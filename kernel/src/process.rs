@@ -209,11 +209,11 @@ pub fn reset_screens(old_pages: usize) {
             }
         }
     }
+    desktop::reset_layout(); // 起動中でも、シェルの窓はもうある
     if system_ui::booting() {
         graphics::clear(graphics::color::BLACK);
         return;
     }
-    desktop::reset_layout();
     redraw();
 }
 
