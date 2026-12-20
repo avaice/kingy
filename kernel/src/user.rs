@@ -11,7 +11,10 @@ pub const HEAP_BASE: usize = paging::USER_BASE + 0x2000_0000;
 pub const HEAP_BASE: usize = paging::USER_BASE + 0x4000_0000; // アプリの先頭から 1GB 先
 const HEAP_MAX: usize = 0x1000_0000;                           // 256MB まで
 // アプリが同時に持てるメモリ（ヒープ + RESERVE の中でさわったページ）。予約しただけの番地は数えない
+#[cfg(target_arch = "x86")]
 pub const RESIDENT_MAX: usize = 0x1000_0000;
+#[cfg(target_arch = "x86_64")]
+pub const RESIDENT_MAX: usize = 384 * 1024 * 1024; // VARM はタイトルのデータを残して病院マップを読むと 300 MiB ほど使う
 
 // コネクタに渡すリクエストを置く場所
 #[cfg(target_arch = "x86")]
