@@ -268,9 +268,11 @@ pub fn launch(app: usize, argument: &[u8]) {
     }
 }
 
+// シェルとして起動するアプリ。カーネルだけが起動する
+pub const DESKTOP: &[u8] = b"desktop";
+
 // デスクトップのアプリを起動する。起動できなければ false
 pub fn open_desktop() -> bool {
-    const DESKTOP: &[u8] = b"desktop";
     let Some(app) = index(DESKTOP) else { return false };
     let Some((binary, permissions)) = load(DESKTOP) else { return false };
     let Some(entry) = user::entry(binary) else { return false };
