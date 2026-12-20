@@ -1150,6 +1150,12 @@ pub fn argument() -> Option<&'static str> {
 
 static mut ARGUMENT: &str = "";
 
+// crates/apprun が、開くファイルを渡す
+#[cfg(feature = "host")]
+pub fn set_argument(argument: &'static str) {
+    unsafe { ARGUMENT = argument }
+}
+
 // 動いているアプリの apps/ の名前（HTML アプリなら、パッケージの名前）。buf に書いて返す
 pub fn app_name(buf: &mut [u8]) -> Option<&str> {
     let len = ok(syscall(APP_NAME, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0]))? as usize;

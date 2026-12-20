@@ -696,8 +696,15 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 (h.setup.package.get(16).copied().unwrap_or(0) & 7 | 0x80 | update) as u64
             }
             53 => unsupported(String::from("apply_update")),
-            102 => unsupported(format!("install_app {}", String::from_utf8_lossy(bytes(a[0], a[1])))),
-            103 => unsupported(format!("remove_app {}", String::from_utf8_lossy(bytes(a[0], a[1])))),
+            // INSTALL_APP・REMOVE_APP は、ユーザーが許したものとして <out>/disk/apps/ に書く
+            102 => {
+                let (name, data) = (String::from_utf8_lossy(bytes(a[0], a[1])), bytes(a[2], a[3]));
+                if !data.starts_with(b"KNGY") || name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) {
+                    return ERROR;
+                }
+                std::fs::write(h.setup.disk.join("apps").join(&*name), data).map_or(ERROR, |()| 0)
+            }
+            103 => std::fs::remove_file(h.setup.disk.join("apps").join(&*String::from_utf8_lossy(bytes(a[0], a[1])))).map_or(ERROR, |()| 0),
             47 => {
                 // DICTIONARY（kind 0 は語の辞書、1 は文の変換の辞書）。フォントと同じく一度だけ読んで持っておく
                 let name = match a[0] { 0 => "system/dict.txt", 1 => "system/sentdict.bin", _ => return ERROR };
