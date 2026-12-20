@@ -1,0 +1,49 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Settings</title>
+<link rel="stylesheet" href="style.css">
+<div id="app">
+  <div id="tabs">
+    <div class="tab" data-tab="display" tabindex="0"></div><div class="tab" data-tab="desktop" tabindex="-1"></div><div class="tab" data-tab="language" tabindex="-1"></div><div class="tab" data-tab="time" tabindex="-1"></div><div class="tab" data-tab="sound" tabindex="-1"></div><div class="tab" data-tab="wifi" tabindex="-1"></div><div class="tab" data-tab="ai" tabindex="-1"></div>
+  </div>
+  <div id="panels">
+    <div class="panel" data-panel="display">
+      <div class="row top"><label data-t="resolution"></label><k-list id="resolution"></k-list></div>
+      <div class="row"><label data-t="scale"></label><k-select id="scale"><option value="100">100%</option><option value="150">150%</option><option value="200">200%</option></k-select></div>
+    </div>
+    <div class="panel" data-panel="desktop">
+      <div class="row top"><label data-t="wallpaper"></label><k-list id="wallpaper"></k-list></div>
+    </div>
+    <div class="panel" data-panel="language">
+      <div class="row"><label data-t="languageLabel"></label><k-select id="lang"><option value="en">English</option><option value="ja">日本語</option></k-select></div>
+    </div>
+    <div class="panel" data-panel="time">
+      <div class="row top"><label data-t="timeZone"></label><k-list id="timezone"></k-list></div>
+    </div>
+    <div class="panel" data-panel="sound">
+      <div class="row"><label data-t="volume"></label><k-slider id="volume"></k-slider><span id="volume-value"></span></div>
+    </div>
+    <div class="panel" data-panel="wifi">
+      <div id="wifi-error" hidden><img src="icons/warning-32.png" width="32" height="32" alt=""><span data-t="noFirmware"></span></div>
+      <div id="wifi-form">
+        <div class="row"><label data-t="state"></label><span id="wifi-state"></span></div>
+        <div class="row top"><label data-t="network"></label><k-list id="network"></k-list></div>
+        <div class="row"><label data-t="password"></label><k-field id="password"></k-field></div>
+      </div>
+    </div>
+    <div class="panel" data-panel="ai">
+      <div class="row"><label data-t="endpoint"></label><k-field class="ai" data-key="endpoint"></k-field></div>
+      <div class="row"><label data-t="apiKey"></label><k-field class="ai" data-key="api_key"></k-field></div>
+      <div class="row"><label data-t="model"></label><k-field class="ai" data-key="model"></k-field></div>
+      <div class="row"><label data-t="effort"></label><k-field class="ai" data-key="effort"></k-field></div>
+      <div class="row"><label data-t="gateway"></label><k-field class="ai" data-key="gateway_only"></k-field></div>
+      <div class="row top"><label data-t="prompt"></label><k-textarea id="prompt"></k-textarea></div>
+      <div class="group"><span data-t="tools"></span><span class="line"></span></div>
+      <div class="row"><label data-t="read"></label><k-select class="access" data-key="read"></k-select></div>
+      <div class="row"><label data-t="write"></label><k-select class="access" data-key="write"></k-select></div>
+      <div class="row"><label data-t="external"></label><k-select class="access" data-key="external"></k-select></div>
+    </div>
+  </div>
+  <div id="foot"><k-button id="ok"></k-button><k-button id="cancel"></k-button><k-button id="apply" disabled></k-button></div>
+</div>
+<script type="module" src="main.ts"></script>

@@ -1,0 +1,122 @@
+//! HTML アプリを Mac の上で動かし、手順どおりに操作して、画面を PNG に書く
+//!   cargo run --profile fast -- <webapps/名前> [手順...] [--size 800x600] [--lang ja] [--out build/apprun] [--timeout 60] [--usb dir] [--seed dir] [--wifi none|no-firmware|ready] [--block host,host] [--window]
+//!   手順: "wait 500" "key Tab" "key Ctrl+s" "key Down 3" "text abc" "hold Ctrl" "release Ctrl" "click 120 80" "shot 名前"
+//! --window: Mac の窓に出して手で操作する（手順・時間切れはない。時刻は実際のもの）
+//! 時刻は仮のもの（アプリが入力を待つたびに進む）。ファイルは <out>/disk（毎回 default_user_space から作り直す）
+use apprun::{host, script};
+use std::path::{Path, PathBuf};
+
+fn usage() -> ! {
+    eprintln!("usage: apprun <webapps/name> [steps...] [--size WxH] [--lang en|ja] [--out dir] [--timeout s] [--usb dir] [--seed dir] [--wifi none|no-firmware|ready] [--block host,host] [--window]");
+    std::process::exit(2);
+}
+
+fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> std::io::Result<()> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<_, _>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let path = e.path();
+        if e.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            collect(root, &path, out)?;
+        } else {
+            let rel = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+            out.push((rel, std::fs::read(&path)?));
+        }
+    }
+    Ok(())
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    if !from.is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        if e.file_name() == ".DS_Store" {
+            continue;
+        }
+        let target = to.join(e.file_name());
+        if e.path().is_dir() {
+            copy_dir(&e.path(), &target)?;
+        } else {
+            std::fs::copy(e.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+fn fail(message: &str) -> ! {
+    eprintln!("{message}");
+    std::process::exit(1);
+}
+
+fn main() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let mut args = std::env::args().skip(1);
+    let (mut app, mut steps) = (None, Vec::new());
+    let (mut size, mut lang, mut out, mut timeout) = ((800, 600), 0, root.join("build/apprun"), 60);
+    let mut window = false;
+    let mut wifi = host::Wifi::Ready;
+    let mut block = Vec::new();
+    let mut usb = None; // 外部の USB メモリ（usb1:）にするフォルダ
+    let mut seed: Option<PathBuf> = None; // ファイルに足すフォルダ
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().unwrap_or_else(|| usage());
+        match arg.as_str() {
+            "--size" => {
+                let v = value();
+                let (w, h) = v.split_once('x').unwrap_or_else(|| usage());
+                size = (w.parse().unwrap_or_else(|_| usage()), h.parse().unwrap_or_else(|_| usage()));
+            }
+            "--lang" => lang = (value() == "ja") as u64,
+            "--out" => out = PathBuf::from(value()),
+            "--timeout" => timeout = value().parse().unwrap_or_else(|_| usage()),
+            "--usb" => usb = Some(PathBuf::from(value())),
+            "--seed" => seed = Some(PathBuf::from(value())),
+            "--wifi" => wifi = match value().as_str() {
+                "none" => host::Wifi::None,
+                "no-firmware" => host::Wifi::NoFirmware,
+                "ready" => host::Wifi::Ready,
+                _ => usage(),
+            },
+            "--block" => block = value().split(',').map(String::from).collect(),
+            "--window" => window = true,
+            _ if arg.starts_with("--") => usage(),
+            _ if app.is_none() => app = Some(PathBuf::from(arg)),
+            _ => steps.push(script::parse(&arg).unwrap_or_else(|e| fail(&format!("{arg}: {e}")))),
+        }
+    }
+    let app = app.unwrap_or_else(|| usage());
+    let name = app.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| usage());
+
+    let mut files = Vec::new();
+    if let Err(e) = collect(&app, &app, &mut files) {
+        fail(&format!("{}: {e}", app.display()));
+    }
+    let bytes = package::pack(&files).unwrap_or_else(|e| fail(&format!("{}:\n{e}", app.display())));
+
+    let disk = out.join("disk");
+    let _ = std::fs::remove_dir_all(&disk);
+    for space in ["default_user_space", "custom_user_space"] {
+        if let Err(e) = copy_dir(&root.join(space), &disk) {
+            fail(&format!("{space}: {e}"));
+        }
+    }
+    if let Some(seed) = &seed {
+        if let Err(e) = copy_dir(seed, &disk) {
+            fail(&format!("{}: {e}", seed.display()));
+        }
+    }
+    std::fs::create_dir_all(disk.join("apps")).unwrap();
+
+    host::start(host::Setup { root, out, disk, usb, name: name.clone(), package: bytes.clone(), size, lang, steps, timeout, window, browser: false, wifi, block });
+    webview::net::mount(&name, bytes);
+    match webview::view::View::open(&format!("apps/{name}/index.html")) {
+        Ok(view) => view.run(),
+        Err(e) => host::finish(&format!("error: {e}"), 1),
+    }
+}

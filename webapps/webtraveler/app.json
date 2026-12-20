@@ -1,0 +1,6 @@
+{
+  "name": { "en": "WebTraveler", "ja": "WebTraveler" },
+  "icon": "icon.kbmp",
+  "small_icon": "small_icon.kbmp",
+  "permissions": ["Read", "Write", "External"]
+}

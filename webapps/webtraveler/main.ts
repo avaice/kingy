@@ -1,0 +1,316 @@
+type Vars = Record<string, string | number>;
+interface Field extends HTMLElement { value: string }
+interface Progress extends HTMLElement { value: number }
+interface Webview extends HTMLElement {
+  src: string; url: string; pageTitle: string; loading: boolean; progress: number;
+  canGoBack: boolean; canGoForward: boolean; secure: string; link: string;
+  navigate(url: string): void; back(): void; forward(): void; reload(): void; stop(): void;
+  history(): { url: string; title: string; current: boolean }[];
+}
+type MenuItem = { label: string; key?: string; off?: boolean; on?: boolean; icon?: string; run?: () => void } | "-";
+
+declare const kingy: {
+  t(key: string, vars?: Vars): string;
+  exit(): void;
+  argument: string | null;
+  readFile(path: string): string | null;
+  size(path: string): number | null;
+  writeFile(path: string, text: string): boolean;
+  dialog(options: { title?: string; text: string; icon?: string; buttons: { label: string; value: string }[] }): Promise<{ button: string; text: string }>;
+};
+
+const t = (key: string, vars?: Vars): string => kingy.t(key, vars);
+const HOME = new URL("home.html", location.href).href;
+const SEARCH = "https://lite.duckduckgo.com/lite/?q=";
+const BOOKMARKS = "system/config/bookmarks.txt"; // 1 行に 1 つ。URL、タブ、題名（題名はなくてもよい）
+
+function $(id: string): HTMLElement {
+  return document.getElementById(id) as HTMLElement;
+}
+
+function make(tag: string, cls: string, text?: string): HTMLElement {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function icon(src: string): HTMLElement {
+  const e = make("img", "icon");
+  e.setAttribute("src", `icons/${src}-16.png`);
+  e.setAttribute("width", "16");
+  e.setAttribute("height", "16");
+  e.setAttribute("alt", "");
+  return e;
+}
+
+// アドレス欄の字の行き先。URL らしくなければ検索
+function toUrl(text: string): string {
+  const s = text.trim();
+  if (s === "") return HOME;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return s;
+  if (!/\s/.test(s) && (s.includes(".") || s.startsWith("localhost"))) return `https://${s}`;
+  return SEARCH + encodeURIComponent(s).replace(/%20/g, "+");
+}
+
+// 引数はエクスプローラーから渡されたファイルの道すじ（"docs/a.html"・"usb1:/a.html"）か、URL
+function argumentUrl(text: string): string {
+  const path = text.replace(/^\/+/, "");
+  if (path !== "" && kingy.size(path) !== null) {
+    return `file:///${path.split("/").map(encodeURIComponent).join("/")}`;
+  }
+  return toUrl(text);
+}
+
+function hostOf(url: string): string {
+  const m = /^[a-z]+:\/\/([^/?#]+)/.exec(url);
+  return m ? m[1] : url;
+}
+
+// ---- 状態 ----
+interface Bookmark { url: string; title: string }
+
+function loadBookmarks(): Bookmark[] {
+  return (kingy.readFile(BOOKMARKS) ?? "").split("\n").map(line => line.trim()).filter(Boolean).map(line => {
+    const [url, ...title] = line.split("\t");
+    return { url, title: title.join(" ") || url };
+  });
+}
+
+function saveBookmarks(): void {
+  const text = bookmarks.map(b => `${b.url}\t${b.title.replace(/[\t\n]/g, " ")}\n`).join("");
+  if (!kingy.writeFile(BOOKMARKS, text)) void kingy.dialog({ text: t("saveFailed"), icon: "warning", buttons: [{ label: "OK", value: "" }] });
+}
+
+let bookmarks: Bookmark[] = loadBookmarks();
+let barShown = true;
+
+const page = $("page") as Webview;
+const urlField = $("url") as Field;
+const progress = $("s-progress") as Progress;
+
+const isHome = (): boolean => page.url === HOME;
+const marked = (): boolean => bookmarks.some(b => b.url === page.url);
+
+// ---- 描く ----
+function tool(id: string, on: boolean, img?: string): void {
+  $(id).className = on ? "tool" : "tool off";
+  if (img) $(`${id}-i`).setAttribute("src", `icons/${img}-16.png`);
+}
+
+function renderToolbar(): void {
+  tool("back", page.canGoBack, page.canGoBack ? "back" : "back-off");
+  tool("forward", page.canGoForward, page.canGoForward ? "forward" : "forward-off");
+  $("reload-i").setAttribute("src", `icons/${page.loading ? "stop" : "reload"}-16.png`);
+  $("reload").setAttribute("title", t(page.loading ? "stop" : "reload"));
+  $("site-i").setAttribute("src", `icons/${page.secure === "secure" ? "lock" : "globe"}-16.png`);
+  if (document.activeElement !== urlField) urlField.value = isHome() ? "" : page.url;
+  $("star-i").setAttribute("src", `icons/${marked() ? "star-on" : "star"}-16.png`);
+  $("star").setAttribute("title", t(marked() ? "removeBookmark" : "addBookmark"));
+  document.title = page.pageTitle || hostOf(page.url) || t("home");
+}
+
+function renderBookmarks(): void {
+  const bar = $("bookmarks");
+  bar.className = barShown ? "" : "hide";
+  bar.replaceChildren(...bookmarks.map(b => {
+    const el = make("div", "bm");
+    el.append(icon("globe"), make("span", "t", b.title));
+    el.setAttribute("title", b.url);
+    el.addEventListener("click", () => go(b.url));
+    el.addEventListener("mouseover", () => setStatus(b.url));
+    el.addEventListener("mouseout", () => setStatus(""));
+    return el;
+  }));
+}
+
+let hint = "";
+function setStatus(text: string): void {
+  hint = text;
+  renderStatus();
+}
+
+function renderStatus(): void {
+  $("s-text").textContent = hint || page.link || (page.loading ? t("loading", { host: hostOf(page.url) }) : "");
+  progress.className = page.loading ? "" : "hide";
+  progress.value = page.progress;
+}
+
+function renderAll(): void {
+  renderToolbar();
+  renderBookmarks();
+  renderStatus();
+}
+
+// ---- 操作 ----
+function go(url: string): void {
+  page.navigate(url);
+  page.focus();
+}
+
+function reloadOrStop(): void {
+  if (page.loading) page.stop();
+  else page.reload();
+}
+
+function toggleBookmark(): void {
+  if (isHome() || !page.url) return;
+  if (marked()) bookmarks = bookmarks.filter(b => b.url !== page.url);
+  else bookmarks.push({ url: page.url, title: page.pageTitle || hostOf(page.url) });
+  saveBookmarks();
+  renderToolbar();
+  renderBookmarks();
+}
+
+function toggleBar(): void {
+  barShown = !barShown;
+  renderBookmarks();
+}
+
+// ---- メニュー ----
+const popup = $("popup");
+let menuOpen = "";
+
+function closeMenu(): void {
+  popup.className = "";
+  menuOpen = "";
+  for (const m of Array.from(document.querySelectorAll(".menu"))) m.className = "menu";
+}
+
+function showMenu(x: number, y: number, entries: MenuItem[], owner = ""): void {
+  closeMenu();
+  menuOpen = owner;
+  const nodes = entries.map((entry: MenuItem): HTMLElement => {
+    if (entry === "-") return make("div", "line");
+    const item = make("div", `item${entry.off ? " off" : ""}${entry.on ? " on" : ""}`);
+    if (entry.icon) item.append(icon(entry.icon));
+    item.append(make("span", "t", entry.label));
+    if (entry.key) item.append(make("kbd", "", entry.key));
+    item.addEventListener("click", () => {
+      if (entry.off) return;
+      closeMenu();
+      entry.run?.();
+    });
+    return item;
+  });
+  popup.replaceChildren(...nodes);
+  popup.className = "open";
+  popup.style.left = "0px";
+  popup.style.top = "0px";
+  const w = popup.offsetWidth;
+  const h = popup.offsetHeight;
+  popup.style.left = `${Math.max(0, Math.min(x, window.innerWidth - w))}px`;
+  popup.style.top = `${Math.max(0, Math.min(y, window.innerHeight - h))}px`;
+}
+
+function menuItems(name: string): MenuItem[] {
+  if (name === "file") {
+    return [
+      { label: t("newWindow"), key: "Ctrl+N", off: true },
+      "-",
+      { label: t("close"), key: "Ctrl+W", run: () => kingy.exit() },
+    ];
+  }
+  if (name === "edit") {
+    return [
+      { label: t("cut"), key: "Ctrl+X", off: true },
+      { label: t("copy"), key: "Ctrl+C", off: true },
+      { label: t("paste"), key: "Ctrl+V", off: true },
+      { label: t("selectAll"), key: "Ctrl+A", off: true },
+      "-",
+      { label: t("find"), key: "Ctrl+F", off: true },
+    ];
+  }
+  if (name === "view") {
+    return [
+      { label: t("bookmarkBar"), key: "Ctrl+Shift+B", on: barShown, run: toggleBar },
+      "-",
+      { label: page.loading ? t("stop") : t("reload"), key: page.loading ? "Esc" : "F5", run: reloadOrStop },
+    ];
+  }
+  if (name === "go") {
+    const recent = page.history().filter(e => !e.current).slice(-10).reverse()
+      .map((e): MenuItem => ({ label: e.url === HOME ? t("home") : e.title || e.url, icon: "globe", run: () => go(e.url) }));
+    return [
+      { label: t("back"), key: "Alt+←", off: !page.canGoBack, run: () => page.back() },
+      { label: t("forward"), key: "Alt+→", off: !page.canGoForward, run: () => page.forward() },
+      { label: t("home"), key: "Alt+Home", run: () => go(HOME) },
+      ...(recent.length ? ["-" as MenuItem, ...recent] : []),
+    ];
+  }
+  return [
+    { label: marked() ? t("removeBookmark") : t("addBookmark"), key: "Ctrl+D", off: isHome(), run: toggleBookmark },
+    ...(bookmarks.length ? ["-" as MenuItem] : []),
+    ...bookmarks.map((b): MenuItem => ({ label: b.title, icon: "globe", run: () => go(b.url) })),
+  ];
+}
+
+const menubar = $("menubar");
+for (const name of ["file", "edit", "view", "go", "bookmarksMenu"]) {
+  const menu = make("div", "menu", t(name));
+  const open = (): void => {
+    const rect = menu.getBoundingClientRect();
+    showMenu(rect.left, rect.bottom, menuItems(name), name);
+    menu.className = "menu open";
+  };
+  menu.addEventListener("mousedown", (e: MouseEvent) => {
+    e.stopPropagation();
+    if (menuOpen === name) closeMenu();
+    else open();
+  });
+  menu.addEventListener("mouseover", () => {
+    if (menuOpen && menuOpen !== name) open();
+  });
+  menubar.append(menu);
+}
+
+// ---- 入力 ----
+$("back").addEventListener("click", () => page.back());
+$("forward").addEventListener("click", () => page.forward());
+$("reload").addEventListener("click", reloadOrStop);
+$("home").addEventListener("click", () => go(HOME));
+$("star").addEventListener("click", toggleBookmark);
+for (const id of ["back", "forward", "home"]) $(id).setAttribute("title", t(id));
+urlField.addEventListener("submit", () => go(toUrl(urlField.value)));
+
+page.addEventListener("change", renderAll);
+page.addEventListener("linkhover", renderStatus);
+page.addEventListener("focus", closeMenu);
+page.addEventListener("crash", async () => {
+  const answer = await kingy.dialog({ text: t("crashed"), icon: "warning", buttons: [{ label: t("reload"), value: "reload" }, { label: t("cancel"), value: "" }] });
+  if (answer.button === "reload") page.reload();
+});
+
+document.addEventListener("mousedown", (e: MouseEvent) => {
+  if (!popup.contains(e.target as Node)) closeMenu();
+});
+
+document.addEventListener("keydown", (e: KeyboardEvent) => {
+  const key = e.key.toLowerCase();
+  const done = (): void => e.preventDefault();
+  if (e.ctrlKey) {
+    if (key === "w") kingy.exit();
+    else if (key === "l") urlField.focus();
+    else if (key === "d") toggleBookmark();
+    else if (key === "b" && e.shiftKey) toggleBar();
+    else return;
+    return done();
+  }
+  if (e.altKey) {
+    if (e.key === "ArrowLeft") page.back();
+    else if (e.key === "ArrowRight") page.forward();
+    else if (e.key === "Home") go(HOME);
+    else return;
+    return done();
+  }
+  if (e.key === "Escape") {
+    if (popup.className) return closeMenu();
+    if (page.loading) return page.stop();
+    return;
+  }
+  if (e.key === "F5") return done(), page.reload();
+  if (e.key === "Backspace" && document.activeElement === page) return done(), page.back();
+});
+
+renderAll();
+page.src = kingy.argument ? argumentUrl(kingy.argument) : HOME;

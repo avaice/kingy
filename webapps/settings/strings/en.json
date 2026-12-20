@@ -1,0 +1,14 @@
+{
+  "title": "Settings", "display": "Display", "desktop": "Desktop", "language": "Language", "time": "Time", "sound": "Sound", "wifi": "Wi-Fi", "ai": "AI",
+  "resolution": "Resolution:", "scale": "Scale:", "languageLabel": "Language:", "timeZone": "Time zone:", "volume": "Volume:", "wallpaper": "Background:", "none": "(None)",
+  "state": "Status:", "network": "Network:", "password": "Password:", "unsupported": "{ssid} (unsupported)",
+  "off": "Not connected", "scanning": "Searching…", "scanFailed": "Unable to search for networks", "connecting": "Connecting to {ssid}…", "connected": "Connected to {ssid}",
+  "wrongPassword": "Wrong password for {ssid}", "notFound": "{ssid} was not found", "failed": "Could not connect to {ssid}", "passwordLength": "The password must be at least 8 characters",
+  "noFirmware": "A wireless network device supported by Kingy was found. Install its firmware to use Wi-Fi.",
+  "endpoint": "Endpoint:", "apiKey": "API key:", "model": "Model:", "effort": "Effort:", "gateway": "Gateway provider:", "prompt": "Prompt:",
+  "tools": "Tool permissions", "read": "Read files:", "write": "Write files:", "external": "Network:",
+  "always": "Always", "ask": "Ask", "restrict": "Restrict",
+  "apply": "Apply", "ok": "OK", "cancel": "Cancel", "keep": "Keep", "revert": "Revert",
+  "keepDisplay": "Keep this display?",
+  "saveFailed": "Could not save", "applyFailed": "Could not apply", "scaleUnavailable": "This scale is not available at this resolution"
+}

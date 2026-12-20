@@ -1,0 +1,701 @@
+// iframe。中の文書を子の Frame として動かし、その絵を親の画像として描く
+use crate::form;
+use crate::frame::{Frame, Viewport};
+use crate::live::Requests;
+use crate::net::{self, Delivery, Streams, Url};
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use engine::{NodeId, names};
+use fetch::encoding::{Encoding, TextDecoder};
+use ui::Point;
+use web::frames::{self, PARENT, Packet, Source, TOP};
+use web::host::Destination;
+
+const MAX_DEPTH: usize = 3;          // 入れ子の深さ
+const MAX_FRAMES: usize = 12;        // 1 つの文書の中で、文書を出す iframe の数
+const MAX_BODY: usize = 8 << 20;
+const MAX_PIXELS: usize = 8 << 20;   // 絵の大きさ（画素）の上限
+const HEAP: usize = 128 << 20;       // JS のヒープの上限。番地だけなので、使うまでメモリは要らない
+
+// iframe の中の文書が、外について知っていること
+pub struct Outside {
+    pub referrer: String,
+    pub name: String,
+    pub origins: Vec<String>, // 親から順に、外の文書の出どころ
+    urls: Vec<String>,        // 同じく URL（# より後ろを除く）
+}
+
+// 取りに行っている文書
+struct Loading {
+    id: u32,
+    url: Url,
+    html: bool,
+    text: bool,
+    refused: bool,
+    charset: Option<String>,
+    body: Vec<u8>,
+}
+
+struct Child {
+    node: NodeId,
+    source: Source,
+    frame: Option<Box<Frame>>,
+    loading: Option<Loading>,
+    lazy: bool,          // 近づくまで読まない
+    told: bool,          // load を出した
+    quiet: bool,         // load を出さない（もう出した）
+    place: [i32; 4],     // 親のページの中の場所（画素。変換する前）。並んでいなければ大きさが 0
+    pixels: Vec<u32>,    // 最後に描いた絵
+    white: Vec<u32>,     // 地の色が透けるときの、白地に描いた絵
+}
+
+// 外のフレームへの知らせ
+pub struct Outgoing {
+    to: u32,
+    packet: Packet,
+    direct: bool, // このフレームの文書が出した
+}
+
+pub struct Frames {
+    list: Vec<Child>,
+    streams: Streams,
+    next: u32,
+    version: Option<u32>,
+    pub outside: Option<Outside>,
+    pub up: Vec<Outgoing>,
+    over: Option<NodeId>,  // ポインタが乗っている iframe
+    grab: Option<NodeId>,  // 中でボタンを押している iframe
+    keyed: Option<NodeId>, // キーを渡す iframe
+}
+
+impl Frames {
+    pub fn new() -> Frames {
+        Frames { list: Vec::new(), streams: Streams::new(), next: 1, version: None, outside: None, up: Vec::new(), over: None, grab: None, keyed: None }
+    }
+
+    // 文書を替えるときに、中のものを捨てる
+    pub fn clear(&mut self) {
+        for child in &self.list {
+            if let Some(loading) = &child.loading {
+                self.streams.abort(loading.id);
+            }
+        }
+        self.list.clear();
+        self.version = None;
+        (self.over, self.grab, self.keyed) = (None, None, None);
+    }
+
+    fn frame(&mut self, node: NodeId) -> Option<&mut Frame> {
+        self.list.iter_mut().find(|child| child.node == node)?.frame.as_deref_mut()
+    }
+
+    pub fn grabbed(&self) -> bool {
+        self.grab.is_some()
+    }
+}
+
+fn bare(url: &str) -> &str {
+    url.split('#').next().unwrap_or("")
+}
+
+fn origin(url: &Url) -> String {
+    match (url.host(), url.port()) {
+        (Some(host), Some(port)) => format!("{}://{host}:{port}", url.scheme()),
+        (Some(host), None) => format!("{}://{host}", url.scheme()),
+        _ => String::from("null"),
+    }
+}
+
+// 応答のヘッダが、iframe の中に出すのを断っているか（X-Frame-Options と CSP の frame-ancestors）
+fn refuses(headers: &[(String, String)], url: &Url, origins: &[String]) -> bool {
+    let own = origin(url);
+    let mut ruled = false;
+    for (_, value) in headers.iter().filter(|(name, _)| name == "content-security-policy") {
+        for directive in value.split([';', ',']) {
+            let mut words = directive.split_ascii_whitespace();
+            if !words.next().is_some_and(|name| name.eq_ignore_ascii_case("frame-ancestors")) {
+                continue;
+            }
+            ruled = true;
+            let sources: Vec<&str> = words.collect();
+            if !origins.iter().all(|origin| sources.iter().any(|source| allows(source, origin, &own))) {
+                return true;
+            }
+        }
+    }
+    if ruled {
+        return false;
+    }
+    headers.iter().filter(|(name, _)| name == "x-frame-options").any(|(_, value)| {
+        let value = value.trim();
+        value.eq_ignore_ascii_case("deny") || value.eq_ignore_ascii_case("sameorigin") && origins.iter().any(|origin| *origin != own)
+    })
+}
+
+// CSP の 1 つの書き方（'self'、*、https:、https://*.example.com など）に origin が合うか
+fn allows(source: &str, origin: &str, own: &str) -> bool {
+    if source.eq_ignore_ascii_case("'none'") {
+        return false;
+    }
+    if source.eq_ignore_ascii_case("'self'") {
+        return origin == own;
+    }
+    let Some((scheme, host)) = origin.split_once("://") else { return false };
+    if source == "*" {
+        return scheme.starts_with("http");
+    }
+    if let Some(want) = source.strip_suffix(':') {
+        return scheme.eq_ignore_ascii_case(want) || want.eq_ignore_ascii_case("http") && scheme == "https";
+    }
+    let (want, rest) = source.split_once("://").map_or((None, source), |(scheme, rest)| (Some(scheme), rest));
+    if want.is_some_and(|want| !want.eq_ignore_ascii_case(scheme) && !(want.eq_ignore_ascii_case("http") && scheme == "https")) {
+        return false;
+    }
+    let rest = rest.split('/').next().unwrap_or("");
+    let rest = rest.strip_suffix(":*").unwrap_or(rest);
+    match rest.strip_prefix("*.") {
+        Some(tail) => host.len() > tail.len() + 1 && host.ends_with(tail) && host.as_bytes()[host.len() - tail.len() - 1] == b'.',
+        None => host.eq_ignore_ascii_case(rest),
+    }
+}
+
+fn decode(body: &[u8], charset: Option<&str>, html: bool) -> (String, Encoding) {
+    let mut decoder = TextDecoder::new(charset.map(str::as_bytes), html);
+    let mut text = String::new();
+    decoder.feed(body, &mut |part| text.push_str(part));
+    decoder.finish(&mut |part| text.push_str(part));
+    (text, decoder.encoding().unwrap_or(Encoding::Utf8))
+}
+
+// 白地と黒地に描いた絵から、透け具合のついた絵（0xAARRGGBB）を作る
+fn blend(white: &[u32], black: &[u32]) -> Vec<u32> {
+    let channel = |v: u32, at: u32| v >> at & 0xFF;
+    white.iter().zip(black).map(|(&w, &b)| {
+        let alpha = 255 - channel(w, 8).saturating_sub(channel(b, 8)).min(255);
+        if alpha == 0 {
+            return 0;
+        }
+        let un = |at: u32| (channel(b, at) * 255 + alpha / 2) / alpha;
+        alpha << 24 | un(16).min(255) << 16 | un(8).min(255) << 8 | un(0).min(255)
+    }).collect()
+}
+
+impl Frame {
+    // スクリプトを動かす前に、文書にある iframe の読み込みを load が待つようにする
+    pub(crate) fn frames_begin(&mut self) {
+        let Some(live) = self.live.as_mut() else { return };
+        for node in frames::list(live.vm()) {
+            frames::began(live.vm(), node);
+        }
+    }
+
+    // iframe を文書に合わせて、中を進める。描き直した iframe があれば true
+    pub(crate) fn frames_tick(&mut self, requests: &mut Requests, moved: bool, view: &Viewport) -> bool {
+        if self.live.is_none() {
+            return false;
+        }
+        let fresh = self.frames_sync();
+        for (to, url) in core::mem::take(&mut requests.opens) {
+            match Url::parse(&url, None) {
+                Ok(url) if to == PARENT || to == TOP => requests.open = Some((url, None)),
+                Ok(url) => self.frame_load(NodeId::from_index(to as usize), url, None),
+                Err(_) => {}
+            }
+        }
+        if let Some((node, submitter)) = requests.submit {
+            self.frames_submit(requests, node, submitter);
+        }
+        for (to, packet) in core::mem::take(&mut requests.posts) {
+            if to == PARENT || to == TOP {
+                self.frames.up.push(Outgoing { to, packet, direct: true });
+            } else if let Some(live) = self.frames.frame(NodeId::from_index(to as usize)).and_then(|frame| frame.live.as_mut()) {
+                frames::message(live.vm(), None, &packet);
+            }
+        }
+        if self.frames.list.is_empty() {
+            return false;
+        }
+        if moved || fresh {
+            let rects = self.screen.borrow().frame_rects();
+            for child in &mut self.frames.list {
+                child.place = rects.iter().find(|(node, _)| *node == child.node).map_or([0; 4], |(_, rect)| [rect.x, rect.y, rect.w, rect.h]);
+            }
+        }
+        self.frames_fetch(view);
+        let mut drawn = false;
+        for at in 0..self.frames.list.len() {
+            drawn |= self.frame_tick(at, requests, view);
+        }
+        drawn
+    }
+
+    // フォームの行き先が別のフレームなら、ここで送る
+    fn frames_submit(&mut self, requests: &mut Requests, node: NodeId, submitter: Option<NodeId>) {
+        let found = {
+            let screen = self.screen.borrow();
+            let Some(doc) = screen.doc() else { return };
+            let by = submitter.filter(|&s| doc.attr(s, names::FORMTARGET).is_some());
+            let (el, attr) = by.map_or((node, names::TARGET), |s| (s, names::FORMTARGET));
+            let to = web::host::destination(doc, el, attr);
+            if to == Destination::Here || to == Destination::Outer && self.frames.outside.is_none() {
+                return;
+            }
+            form::submission(doc, submitter.unwrap_or(node), &self.url).ok().map(|s| (to, s))
+        };
+        requests.submit = None;
+        match found {
+            Some((Destination::Frame(frame), s)) => self.frame_load(frame, s.url, s.body),
+            Some((_, s)) => requests.open = Some((s.url, s.body)),
+            None => {}
+        }
+    }
+
+    // 文書の木が変わっていたら、iframe の一覧を合わせる
+    fn frames_sync(&mut self) -> bool {
+        let Some(live) = self.live.as_mut() else { return false };
+        let version = frames::version(live.vm());
+        if self.frames.version.replace(version) == Some(version) {
+            return false;
+        }
+        let nodes = frames::list(live.vm());
+        if nodes.is_empty() && self.frames.list.is_empty() {
+            return false;
+        }
+        let mut gone = Vec::new();
+        self.frames.list.retain(|child| {
+            let keep = nodes.contains(&child.node);
+            if !keep {
+                gone.push((child.node, child.loading.as_ref().map(|l| l.id)));
+            }
+            keep
+        });
+        for (node, id) in gone {
+            if let Some(id) = id {
+                self.frames.streams.abort(id);
+            }
+            for at in [&mut self.frames.over, &mut self.frames.grab, &mut self.frames.keyed] {
+                if *at == Some(node) {
+                    *at = None;
+                }
+            }
+            frames::gone(live.vm(), node);
+        }
+        for node in nodes {
+            let source = frames::source(live.vm(), node);
+            let at = self.frames.list.iter().position(|child| child.node == node);
+            if at.is_some_and(|at| self.frames.list[at].source == source) {
+                continue;
+            }
+            let old = at.map(|at| self.frames.list.remove(at));
+            // 書き込まれた中身が変わっただけなら、load は出さない
+            let quiet = matches!(source, Source::Written(_)) && old.as_ref().is_some_and(|old| matches!(old.source, Source::Blank | Source::Written(_)) && (old.told || old.quiet));
+            if let Some(old) = old {
+                if let Some(loading) = old.loading {
+                    self.frames.streams.abort(loading.id);
+                }
+                self.screen.borrow_mut().set_live(node, 0, 0, Vec::new(), true);
+            }
+            let lazy = self.screen.borrow().doc().is_some_and(|doc| doc.attr(node, names::LOADING).is_some_and(|v| v.eq_ignore_ascii_case("lazy")));
+            if lazy {
+                frames::gone(live.vm(), node); // load を待たせない
+            } else if !quiet {
+                frames::began(live.vm(), node);
+            }
+            self.frames.list.push(Child { node, source, quiet, frame: None, loading: None, lazy, told: false, place: [0; 4], pixels: Vec::new(), white: Vec::new() });
+        }
+        true
+    }
+
+    // iframe に url を出す。body があれば POST
+    fn frame_load(&mut self, node: NodeId, url: Url, body: Option<String>) {
+        let from = self.screen.borrow().doc().map_or_else(net::Referrer::default, |doc| net::Referrer::of(doc, &self.url));
+        let frames = &mut self.frames;
+        let Some(child) = frames.list.iter_mut().find(|child| child.node == node) else { return };
+        if let Some(old) = child.loading.take() {
+            frames.streams.abort(old.id);
+        }
+        let mut request = net::page_request(if body.is_some() { "POST" } else { "GET" }, url.clone());
+        from.apply(&mut request, "iframe", "navigate");
+        if let Some(body) = body {
+            request.headers.set("Content-Type", b"application/x-www-form-urlencoded");
+            request.body = body.into_bytes();
+        }
+        let id = frames.next;
+        frames.next += 1;
+        frames.streams.start(id, request, true, false, false);
+        child.loading = Some(Loading { id, url, html: false, text: false, refused: false, charset: None, body: Vec::new() });
+        child.lazy = false;
+        child.told = false;
+    }
+
+    // 読み始める iframe を始めて、届いたものを文書にする
+    fn frames_fetch(&mut self, view: &Viewport) {
+        let depth = self.frames.outside.as_ref().map_or(0, |outside| outside.urls.len());
+        let height = self.rect[3];
+        for at in 0..self.frames.list.len() {
+            let child = &mut self.frames.list[at];
+            if child.told || child.frame.is_some() || child.loading.is_some() {
+                continue;
+            }
+            if child.lazy {
+                let top = child.place[1] - self.scroll as i32;
+                if child.place[2] <= 0 || top > height * 2 || top + child.place[3] < -height {
+                    continue;
+                }
+                child.lazy = false;
+            }
+            let node = child.node;
+            let busy = self.frames.list.iter().filter(|child| child.frame.is_some() || child.loading.is_some()).count();
+            if depth >= MAX_DEPTH || busy >= MAX_FRAMES {
+                self.frame_told(node);
+                continue;
+            }
+            match self.frames.list[at].source.clone() {
+                Source::Blank => self.frame_told(node),
+                Source::Srcdoc(text) | Source::Written(text) => self.frame_show(node, self.url.clone(), text, Encoding::Utf8, view),
+                Source::Url(url) => {
+                    // 自分か、外にある文書と同じものは出さない
+                    let same = |other: &str| bare(other) == bare(&url);
+                    let inside = same(self.url.as_str()) || self.frames.outside.as_ref().is_some_and(|outside| outside.urls.iter().any(|other| same(other)));
+                    match Url::parse(&url, None) {
+                        Ok(url) if !inside => self.frame_load(node, url, None),
+                        _ => self.frame_told(node),
+                    }
+                }
+            }
+        }
+        let origins = self.frame_origins();
+        for (id, delivery) in self.frames.streams.poll() {
+            let Some(child) = self.frames.list.iter_mut().find(|child| child.loading.as_ref().is_some_and(|l| l.id == id)) else { continue };
+            let Some(loading) = child.loading.as_mut() else { continue };
+            match delivery {
+                Delivery::Head { headers, url, .. } => {
+                    if let Ok(url) = Url::parse(&url, None) {
+                        loading.url = url;
+                    }
+                    let kind = headers.iter().find(|(name, _)| name == "content-type").map_or("text/html", |(_, value)| value.as_str());
+                    let mime = kind.split(';').next().unwrap_or("").trim();
+                    loading.html = mime.eq_ignore_ascii_case("text/html") || mime.eq_ignore_ascii_case("application/xhtml+xml");
+                    loading.text = mime.starts_with("text/") || mime == "application/json";
+                    loading.charset = kind.split(';').skip(1).find_map(|p| p.trim().strip_prefix("charset=")).map(|c| c.trim_matches('"').into());
+                    loading.refused = refuses(&headers, &loading.url, &origins) || !loading.html && !loading.text && !mime.starts_with("image/");
+                }
+                Delivery::Data(mut bytes) => {
+                    if loading.refused || loading.body.len() + bytes.len() > MAX_BODY {
+                        loading.refused = true;
+                        loading.body = Vec::new();
+                    } else {
+                        loading.body.append(&mut bytes);
+                    }
+                }
+                Delivery::Done(error) => {
+                    let node = child.node;
+                    let Some(loading) = child.loading.take() else { continue };
+                    if loading.refused || error.is_some() && loading.body.is_empty() {
+                        child.frame = None;
+                        self.screen.borrow_mut().set_live(node, 0, 0, Vec::new(), true);
+                        self.frame_told(node);
+                        continue;
+                    }
+                    let (text, encoding) = if loading.html {
+                        decode(&loading.body, loading.charset.as_deref(), true)
+                    } else if loading.text {
+                        let (text, encoding) = decode(&loading.body, loading.charset.as_deref(), false);
+                        (crate::page::text_page(&text), encoding)
+                    } else {
+                        (crate::page::image_page(&loading.url, "", &loading.body), Encoding::Utf8)
+                    };
+                    self.frame_show(node, loading.url, text, encoding, view);
+                }
+            }
+        }
+    }
+
+    // 中の文書から見た、外の文書の出どころ（親から順に）
+    fn frame_origins(&self) -> Vec<String> {
+        let mut origins = alloc::vec![origin(&self.url)];
+        if let Some(outside) = &self.frames.outside {
+            origins.extend(outside.origins.iter().cloned());
+        }
+        origins
+    }
+
+    fn frame_show(&mut self, node: NodeId, url: Url, html: String, encoding: Encoding, view: &Viewport) {
+        let (name, scripts) = {
+            let screen = self.screen.borrow();
+            let Some(doc) = screen.doc() else { return };
+            let sandbox = doc.attr(node, names::SANDBOX);
+            let scripts = sandbox.is_none_or(|v| v.split_ascii_whitespace().any(|word| word.eq_ignore_ascii_case("allow-scripts")));
+            (String::from(doc.attr(node, names::NAME).unwrap_or("")), scripts)
+        };
+        let own = bare(self.url.as_str());
+        let mut urls = alloc::vec![String::from(own)];
+        if let Some(outside) = &self.frames.outside {
+            urls.extend(outside.urls.iter().cloned());
+        }
+        let referrer = self.screen.borrow().doc().and_then(|doc| net::Referrer::of(doc, &self.url).value(&url)).unwrap_or_default();
+        let outside = Outside { referrer, name, origins: self.frame_origins(), urls };
+        let scale = self.scale;
+        let Some(child) = self.frames.list.iter_mut().find(|child| child.node == node) else { return };
+        child.frame = None;
+        let size = [0, 0, child.place[2], child.place[3]];
+        let mut frame = Box::new(Frame::new(url.clone(), size, scale, None));
+        frame.use_host_scrollbar();
+        frame.screen.borrow_mut().inner = true;
+        frame.scripts = scripts && !matches!(child.source, Source::Written(_));
+        frame.frames.outside = Some(outside);
+        child.told = false;
+        child.pixels = Vec::new();
+        if net::with_encoding(encoding, || frame.show(url, html.as_bytes(), HEAP, view)).is_ok() {
+            child.frame = Some(frame);
+        }
+    }
+
+    // load を出す
+    fn frame_told(&mut self, node: NodeId) {
+        if let Some(child) = self.frames.list.iter_mut().find(|child| child.node == node) {
+            child.told = true;
+            if child.quiet {
+                return;
+            }
+        }
+        if let Some(live) = self.live.as_mut() {
+            frames::loaded(live.vm(), node);
+        }
+    }
+
+    // at 番目の iframe の中を進めて、見えていれば描く
+    fn frame_tick(&mut self, at: usize, requests: &mut Requests, view: &Viewport) -> bool {
+        let outer = self.frames.outside.is_some();
+        let Some(child) = self.frames.list.get_mut(at) else { return false };
+        let node = child.node;
+        let [_, top, width, height] = child.place;
+        let Some(frame) = child.frame.as_deref_mut() else {
+            if !child.told && child.loading.is_none() && !child.lazy {
+                self.frame_told(node);
+            }
+            return false;
+        };
+        let height = if width > 0 { height.min((MAX_PIXELS / width as usize) as i32) } else { height };
+        frame.place([0, 0, width, height], self.scale, view);
+        let asked = frame.tick(view);
+        let done = frame.live.as_ref().is_none_or(|live| live.stats.loaded_ms.is_some());
+        let up = core::mem::take(&mut frame.frames.up);
+        let url = frame.url.clone();
+        let mut go = None;
+        if let Some(asked) = asked {
+            if let Some(dialog) = asked.link_dialog {
+                requests.link_dialog = Some(dialog);
+            }
+            if let Some(open) = asked.open {
+                requests.open = Some(open);
+            }
+            if let Some(url) = asked.pushed.and_then(|url| Url::parse(&url, None).ok()) {
+                frame.url = url;
+            }
+            if let Some((form, submitter)) = asked.submit {
+                let screen = frame.screen.borrow();
+                let sent = screen.doc().and_then(|doc| form::submission(doc, submitter.unwrap_or(form), &frame.url).ok());
+                go = sent.map(|s| (s.url, s.body));
+            } else if let Some((url, _)) = asked.navigate {
+                go = Url::parse(&url, None).ok().map(|url| (url, None));
+            } else if asked.reload {
+                go = Some((url, None));
+            }
+        }
+        // 見えている所か、その近くにあるものだけを描く
+        let view_height = self.rect[3];
+        let y = top - self.scroll as i32;
+        let near = width > 0 && height > 0 && y < view_height * 3 / 2 && y + height > -view_height / 2;
+        let mut drawn = false;
+        if near && (child.pixels.is_empty() || frame.needs_draw()) {
+            drawn = true;
+            let (w, h) = (width as usize, height as usize);
+            let clear = frame.screen.borrow().clear_ground();
+            if child.pixels.len() != w * h {
+                child.pixels = alloc::vec![0xFF_FFFF; w * h];
+                frame.invalidate();
+            }
+            if clear {
+                child.white.resize(w * h, 0);
+                frame.paint_on(0xFF_FFFF, &mut child.white, w, h);
+                frame.paint_on(0, &mut child.pixels, w, h);
+            } else {
+                child.white = Vec::new();
+                frame.screen.borrow_mut().set_ground(0xFF_FFFF);
+                frame.draw(&mut child.pixels, w, h, w);
+            }
+            let mut shown = if clear { blend(&child.white, &child.pixels) } else { child.pixels.clone() };
+            frame.paint_thumb(&mut shown, w, clear);
+            self.screen.borrow_mut().set_live(node, w, h, shown, !clear);
+        } else if !near && !child.pixels.is_empty() {
+            (child.pixels, child.white) = (Vec::new(), Vec::new());
+            self.screen.borrow_mut().set_live(node, 0, 0, Vec::new(), true);
+        }
+        let first = done && !core::mem::replace(&mut child.told, done);
+        for Outgoing { to, packet, direct } in up {
+            if to == TOP && outer {
+                self.frames.up.push(Outgoing { to, packet, direct: false });
+            } else if let Some(live) = self.live.as_mut() {
+                frames::message(live.vm(), Some(Some(node).filter(|_| direct)), &packet);
+            }
+        }
+        if first {
+            self.frame_told(node);
+        }
+        if let Some((url, body)) = go {
+            self.frame_load(node, url, body);
+        }
+        drawn
+    }
+
+    // 地の色を color にして、全部描く
+    fn paint_on(&mut self, color: u32, pixels: &mut [u32], width: usize, height: usize) {
+        self.screen.borrow_mut().set_ground(color);
+        self.invalidate();
+        self.draw(pixels, width, height, width);
+    }
+
+    // スクロールできるとき、つまみを重ねる
+    fn paint_thumb(&self, pixels: &mut [u32], width: usize, clear: bool) {
+        let max = self.max_scroll() as i32;
+        let screen = self.screen.borrow();
+        if max == 0 || screen.locked() {
+            return;
+        }
+        let scroller = layout::Scroller { at: (0, self.scroll as i32), max: (0, max), view: (self.rect[2], self.rect[3]), user: (false, true), ..Default::default() };
+        let [_, Some(thumb)] = scroller.thumbs(screen.scale64()) else { return };
+        for y in thumb.y..thumb.y + thumb.h {
+            let row = y as usize * width;
+            let Some(line) = pixels.get_mut(row + thumb.x.max(0) as usize..row + (thumb.x + thumb.w).min(width as i32).max(0) as usize) else { continue };
+            for pixel in line {
+                let alpha = if clear { (*pixel >> 24).max(128) } else { 255 };
+                *pixel = alpha << 24 | (*pixel >> 1 & 0x7F_7F7F) + 0x40_4040;
+            }
+        }
+    }
+
+    // ---- 入力 ----
+
+    // at の下にある、中の文書が出ている iframe と、その中での位置
+    fn frame_at(&self, at: Point) -> Option<(NodeId, Point)> {
+        if self.frames.list.iter().all(|child| child.frame.is_none()) || !crate::frame::inside(self.content(), at) {
+            return None;
+        }
+        let (x, y) = self.page_px(at);
+        let node = self.screen.borrow().element_at(x, y)?;
+        let child = self.frames.list.iter().find(|child| child.node == node && child.frame.is_some())?;
+        let to = self.into_frame(child, at);
+        (to.x >= 0 && to.y >= 0 && to.x < child.place[2] && to.y < child.place[3]).then_some((node, to))
+    }
+
+    fn into_frame(&self, child: &Child, at: Point) -> Point {
+        let (mut x, mut y) = self.page_px(at);
+        let screen = self.screen.borrow();
+        if let Some(place) = screen.placement(child.node) {
+            let ratio = screen.scale64() as f64 / 64.0;
+            if let Some((fx, fy)) = place.find(x as f64 / ratio, y as f64 / ratio) {
+                (x, y) = ((fx * ratio) as i32, (fy * ratio) as i32);
+            }
+        }
+        Point { x: x - child.place[0], y: y - child.place[1] }
+    }
+
+    // ポインタが動いた。iframe の中なら、そこへ渡して true
+    pub(crate) fn frames_move(&mut self, at: Option<Point>, buttons: i32) -> bool {
+        let grab = self.frames.grab.filter(|_| buttons != 0).and_then(|node| {
+            let child = self.frames.list.iter().find(|child| child.node == node)?;
+            Some((node, self.into_frame(child, at?)))
+        });
+        let kit = at.is_some_and(|at| self.kit.as_ref().is_some_and(|kit| kit.wants(at)));
+        let found = grab.or_else(|| at.filter(|_| !kit).and_then(|at| self.frame_at(at)));
+        let over = found.map(|f| f.0);
+        let entered = self.frames.over != over;
+        if entered && let Some(frame) = self.frames.over.and_then(|old| self.frames.frame(old)) {
+            frame.pointer_move(None, 0);
+        }
+        self.frames.over = over;
+        let Some((node, to)) = found else { return false };
+        if entered {
+            let css = at.map(|at| self.css(at));
+            if let Some(live) = self.live.as_mut() {
+                live.pointer_move(css, buttons);
+            }
+            self.hover = Some(node);
+        }
+        if let Some(frame) = self.frames.frame(node) {
+            frame.pointer_move(Some(to), buttons);
+        }
+        true
+    }
+
+    // ボタンを押した。iframe の中なら、そこへ渡して true
+    pub(crate) fn frames_down(&mut self, kind: kingy::PointerKind, at: Point, mods: (bool, bool)) -> bool {
+        let Some((node, to)) = self.frame_at(at) else {
+            self.frames_blur();
+            return false;
+        };
+        if self.frames.keyed != Some(node) {
+            self.frames_blur();
+            self.frames.keyed = Some(node);
+            self.focus_node(Some(node));
+        }
+        self.frames.grab = Some(node);
+        if let Some(frame) = self.frames.frame(node) {
+            frame.pointer(kind, to, mods);
+        }
+        true
+    }
+
+    pub(crate) fn frames_up(&mut self, kind: kingy::PointerKind, at: Point, mods: (bool, bool)) -> bool {
+        let Some(node) = self.frames.grab.take() else { return false };
+        let Some(to) = self.frames.list.iter().find(|child| child.node == node).map(|child| self.into_frame(child, at)) else { return true };
+        if let Some(frame) = self.frames.frame(node) {
+            frame.pointer(kind, to, mods);
+        }
+        true
+    }
+
+    // ホイール。iframe の中で使ったら true
+    pub(crate) fn frames_wheel(&mut self, at: Point, delta: f64, mods: (bool, bool)) -> bool {
+        let Some((node, to)) = self.frame_at(at) else { return false };
+        let Some(frame) = self.frames.frame(node) else { return false };
+        if frame.kit.as_ref().is_some_and(|kit| kit.wants(to)) {
+            frame.pointer(kingy::PointerKind::Wheel((delta / crate::frame::WHEEL as f64) as i8), to, mods);
+            return true;
+        }
+        let before = frame.scroll;
+        if !frame.dispatch_wheel(to, delta, mods) {
+            return true;
+        }
+        if !frame.screen.borrow().locked() {
+            frame.scroll_by((delta * frame.scale as f64 / 100.0) as i64);
+        }
+        frame.scroll != before
+    }
+
+    // キーを渡す iframe。フォーカスがほかへ移っていたら、やめる
+    pub(crate) fn frames_key(&mut self) -> Option<&mut Frame> {
+        let node = self.frames.keyed?;
+        if self.focused() != Some(node) {
+            self.frames_blur();
+            return None;
+        }
+        self.frames.frame(node)
+    }
+
+    pub(crate) fn frames_blur(&mut self) {
+        if let Some(frame) = self.frames.keyed.take().and_then(|node| self.frames.frame(node)) {
+            frame.blur();
+            frame.focus_node(None);
+        }
+    }
+
+    // ポインタの下の、いちばん内側のフレーム
+    pub fn innermost(&self) -> &Frame {
+        let over = self.frames.over.and_then(|node| self.frames.list.iter().find(|child| child.node == node)?.frame.as_deref());
+        over.map_or(self, Frame::innermost)
+    }
+}

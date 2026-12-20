@@ -1,0 +1,24 @@
+[package]
+name = "apprun"
+version = "0.1.0"
+edition = "2024"
+
+# HTML アプリを Mac の上で動かす（システムコールをここで受ける）
+[dependencies]
+kingy = { path = "../../apps/kingy", features = ["host"] }
+webview = { path = "../../apps/webview" }
+package = { path = "../package" }
+canvas = { path = "../canvas" }
+ui = { path = "../ui" }
+minifb = "0.29"
+
+[profile.release]
+opt-level = 3
+
+# テストを回すときに使う（--profile fast）。変更後の再ビルドが短い
+[profile.fast]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 256
+incremental = true

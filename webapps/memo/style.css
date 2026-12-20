@@ -1,0 +1,57 @@
+/* 色は crates/ui/src/skin.rs。並びは Windows XP のメモ帳（メニュー・本文・ステータスバー） */
+html, body { margin: 0; height: 100%; overflow: hidden; }
+body { font: 12px/16px sans-serif; color: #1a1c20; background: #e3e6eb; cursor: default; user-select: none; }
+* { box-sizing: border-box; }
+
+#app { position: absolute; left: 0; top: 0; right: 0; bottom: 0; }
+
+#menubar { position: absolute; left: 0; top: 0; right: 0; display: flex; height: 22px; padding: 1px 2px; }
+.menu { display: flex; align-items: center; padding: 0 8px; border-radius: 3px; }
+.menu:hover { background: #cdd2da; }
+.menu.open, .menu.open:hover { background: #2460b9; color: #fff; }
+
+#popup { display: none; position: absolute; z-index: 5; min-width: 200px; padding: 3px; background: #f5f6f8; border: 1px solid #454b57; border-radius: 4px; }
+#popup.open { display: block; }
+.item { display: flex; align-items: center; height: 22px; padding: 0 12px 0 28px; white-space: nowrap; border-radius: 3px; background-repeat: no-repeat; background-position: 6px center; }
+.item.on { background-image: url(icons/check.png); }
+.item kbd { margin-left: auto; padding-left: 24px; font: inherit; color: #666c78; }
+.item:hover { background-color: #2460b9; color: #fff; }
+.item.on:hover { background-image: url(icons/check-white.png); }
+.item:hover kbd { color: #fff; }
+.item.off, .item.off:hover { color: #9aa0aa; background-color: transparent; }
+.item.off kbd { color: #9aa0aa; }
+.line { height: 0; margin: 3px 2px; border-top: 1px solid #b9bec7; border-bottom: 1px solid #fff; }
+
+#body { position: absolute; left: 0; top: 22px; right: 0; bottom: 22px; border-top: 1px solid #b9bec7; }
+#app.bare #body { bottom: 0; }
+#text { display: block; width: 100%; margin: 0; }
+
+#status { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; height: 22px; padding: 0 2px; border-top: 1px solid #b9bec7; }
+#app.bare #status { display: none; }
+#status span { display: flex; align-items: center; height: 18px; padding: 0 8px; white-space: nowrap; overflow: hidden; }
+#s-name { flex: 1; min-width: 0; }
+#s-pos { flex: none; width: 150px; border-left: 1px solid #b9bec7; }
+
+.veil { display: none; position: absolute; left: 0; top: 0; right: 0; bottom: 0; z-index: 10; align-items: center; justify-content: center; }
+.veil.open { display: flex; }
+.dialog { padding: 1px; background: #eef1f5; border: 1px solid #14161a; border-radius: 4px; }
+#file-dlg { width: 360px; }
+.dlg-in { background: #e3e6eb; border-radius: 3px; overflow: hidden; }
+.dlg-title { display: flex; align-items: center; height: 24px; padding: 0 3px 0 8px; font-weight: 600; color: #fff; background: #1c4a93; }
+.dlg-title span:first-child { flex: 1; }
+.dlg-x { width: 20px; height: 18px; line-height: 18px; text-align: center; color: #fff; background: #cf3a2b; border: 1px solid #7d1a10; border-radius: 3px; }
+.dlg-x:hover { background: #e04a3a; }
+.dlg-x:active { background: #a82a1e; }
+.dlg-buttons { display: flex; justify-content: flex-end; gap: 8px; padding: 0 12px 12px; }
+
+#file-where { display: flex; align-items: center; gap: 6px; padding: 10px 12px 6px; }
+#file-path { flex: 1; min-width: 0; height: 22px; line-height: 20px; padding: 0 6px; white-space: nowrap; overflow: hidden; background: #fff; border: 1px solid #8a909b; border-radius: 3px; }
+.tool { display: flex; align-items: center; justify-content: center; width: 24px; height: 22px; border: 1px solid transparent; border-radius: 3px; }
+.tool:hover { background: #f5f6f8; border-color: #8a909b; }
+.tool:active { background: #cfd4dc; }
+.tool.off { opacity: 0.35; }
+.tool.off:hover { background: none; border-color: transparent; }
+#file-list { display: block; height: 180px; margin: 0 12px; }
+#file-name { display: flex; align-items: center; gap: 8px; padding: 10px 12px; }
+#file-field { flex: 1; }
+

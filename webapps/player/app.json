@@ -1,0 +1,8 @@
+{
+  "name": { "en": "Player", "ja": "プレーヤー" },
+  "icon": "icon.kbmp",
+  "small_icon": "small_icon.kbmp",
+  "permissions": ["Read", "Write"],
+  "resizable": false,
+  "min_height": 80
+}

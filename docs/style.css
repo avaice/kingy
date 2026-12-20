@@ -1,0 +1,90 @@
+:root {
+  --text: #222;
+  --sub: #666;
+  --accent: #d6453d;
+  --line: #ddd;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0 auto;
+  max-width: 800px;
+  padding: 24px 20px 48px;
+  color: var(--text);
+  font: 15px/1.7 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic", "Noto Sans JP", sans-serif;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding-bottom: 12px;
+  border-bottom: 2px solid var(--accent);
+}
+
+header img {
+  width: 96px;
+  height: auto;
+  image-rendering: pixelated;
+}
+
+h1 {
+  margin: 0;
+  font-size: 32px;
+  line-height: 1.2;
+}
+
+section {
+  margin-top: 28px;
+}
+
+h2 {
+  margin: 0 0 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+  font-size: 18px;
+  line-height: 1.4;
+}
+
+h3 {
+  margin: 12px 0 0;
+  font-size: 15px;
+}
+
+p {
+  margin: 0 0 6px;
+}
+
+h3 + p {
+  color: var(--sub);
+}
+
+ul {
+  margin: 0 0 4px;
+  padding-left: 1.4em;
+}
+
+.shots {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+
+.shots h2 {
+  grid-column: 1 / -1;
+  margin-bottom: 0;
+}
+
+.shots img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+}
+
+@media (max-width: 700px) {
+  .shots {
+    grid-template-columns: 1fr;
+  }
+}

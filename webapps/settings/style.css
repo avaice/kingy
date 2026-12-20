@@ -1,0 +1,37 @@
+/* 色は crates/ui/src/skin.rs。設定ウィンドウ（タブ・パネル・適用） */
+html, body { margin: 0; height: 100%; overflow: hidden; }
+body { font: 12px/16px sans-serif; color: #1a1c20; background: #e3e6eb; cursor: default; user-select: none; }
+#wifi-error span { user-select: text; }
+* { box-sizing: border-box; }
+
+#app { position: absolute; left: 0; top: 0; right: 0; bottom: 0; display: flex; flex-direction: column; }
+
+#tabs { display: flex; align-items: flex-end; flex: none; height: 24px; padding: 0 8px; margin-top: 8px; }
+.tab { position: relative; height: 22px; line-height: 20px; padding: 0 10px; margin-right: -1px; white-space: nowrap; background: #d6dae0; border: 1px solid #a3a9b3; border-bottom: 0; border-radius: 3px 3px 0 0; }
+.tab:hover { background: #e6e9ed; }
+.tab.on { z-index: 1; height: 24px; line-height: 22px; margin-bottom: -1px; background: #eef0f3; }
+
+#panels { flex: 1; min-height: 0; margin: 0 8px; background: #eef0f3; border: 1px solid #a3a9b3; border-radius: 0 3px 3px 3px; }
+.panel { display: none; flex-direction: column; gap: 8px; padding: 12px; }
+.panel.on { display: flex; }
+.row { display: flex; align-items: center; gap: 8px; }
+.row.top { align-items: flex-start; }
+.row.top label { line-height: 22px; }
+.row label { flex: none; width: 128px; white-space: nowrap; }
+.row k-field, .row k-textarea { flex: 1; width: auto; }
+.row k-select { width: 140px; }
+#resolution { width: 140px; height: 162px; }
+#wallpaper { width: 200px; height: 162px; }
+#timezone { flex: 1; height: 162px; }
+#prompt { height: 80px; }
+#volume { width: 200px; }
+#network { flex: 1; height: 162px; }
+#wifi-form { display: flex; flex-direction: column; gap: 8px; }
+#wifi-error { display: flex; align-items: flex-start; gap: 12px; }
+#wifi-error span { flex: 1; }
+#wifi-form[hidden], #wifi-error[hidden] { display: none; }
+.group { display: flex; align-items: center; gap: 8px; margin-top: 4px; color: #2460b9; }
+.group .line { flex: 1; height: 0; border-top: 1px solid #b9bec7; }
+
+#foot { display: flex; justify-content: flex-end; gap: 8px; flex: none; padding: 8px; }
+

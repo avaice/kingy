@@ -1,0 +1,7 @@
+{
+  "name": { "en": "System", "ja": "システム" },
+  "icon": "icon.kbmp",
+  "small_icon": "small_icon.kbmp",
+  "permissions": ["Read", "Write", "External"],
+  "resizable": false
+}

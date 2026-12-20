@@ -1,0 +1,9 @@
+{
+  "secret": "Secret", "send": "Send", "stop": "Stop", "title": "Chat", "new": "New chat", "hello": "What can I help with?",
+  "connecting": "Connecting...", "thinking": "Thinking...",
+  "today": "Today", "yesterday": "Yesterday", "week": "Previous 7 days", "older": "Older",
+  "delete": "Delete", "cancel": "Cancel", "allow": "Allow", "deny": "Deny",
+  "deleteTitle": "Delete chat?", "askDelete": "\"{name}\" will be deleted.", "askTool": "Allow this tool?",
+  "saveFailed": "Could not save the chat", "openFailed": "Could not open the chat",
+  "tooMany": "Too many tool calls"
+}

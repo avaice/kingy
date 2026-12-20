@@ -1,0 +1,392 @@
+// 起動した USB メモリを探して、セクタ単位で読み書きできるようにする。あとからつないだ USB メモリ（外部）も扱う
+use crate::remote_update::{BOOT_ID_ADDR, BOOT_ID_LBA, BOOT_MAGIC};
+use crate::{ehci::{self, Ehci}, hid, pci::{self, Pci}, uhci::{self, Uhci}, usb::{self, Host}, usb_storage::{Storage, SECTOR}, xhci::{self, Xhci}};
+use core::sync::atomic::{AtomicBool, Ordering};
+
+const DISK_ID: [u8; 4] = *b"KNGY"; // boot.asm が MBR に書いたディスクID
+
+// USB メモリは、xHCI・EHCI・UHCI のどれかにつながっている
+enum Disk {
+    Xhci(Drive<Xhci>),
+    Ehci(Drive<Ehci>),
+    Uhci(Drive<Uhci>),
+}
+
+// 外部の USB メモリをいくつまで扱うか。番号（dev）は 1 から。0 は起動した USB メモリ
+pub const EXTERNALS: usize = 4;
+
+struct Drive<H: Host> {
+    host: H,
+    storage: Option<Storage<H>>, // つなぎ直せなかったら None
+    port: usize,                 // 起動した USB メモリのポート
+    externals: [Option<(usize, Storage<H>)>; EXTERNALS], // (ポート, 外部の USB メモリ)
+    generations: [u32; EXTERNALS],                         // 入れ替わるたびに増える
+    others: u64,                                           // USB メモリでもマウスでもなかったポート（抜かれるまで試さない）
+}
+
+impl<H: Host> Drive<H> {
+    fn new(host: H, (port, storage): (usize, Storage<H>)) -> Drive<H> {
+        Drive { host, storage: Some(storage), port, externals: [const { None }; EXTERNALS], generations: [0; EXTERNALS], others: 0 }
+    }
+
+    // dev 番の USB メモリで f をする
+    fn access_on(&mut self, dev: usize, mut f: impl FnMut(&mut Storage<H>, &mut H) -> Option<()>) -> Option<()> {
+        if dev == 0 {
+            return self.access(f);
+        }
+        let slot = self.externals.get_mut(dev - 1)?;
+        let (port, storage) = slot.as_mut()?;
+        if f(storage, &mut self.host).is_some() {
+            return Some(());
+        }
+        usb::take_failure();
+        if !self.host.connected(*port) {
+            // 抜かれた
+            if let Some((_, storage)) = slot.take() {
+                storage.close(&mut self.host);
+            }
+        }
+        None
+    }
+
+    // 抜かれた外部の USB メモリを外し、新しくつながったものを空いた番号に入れる
+    fn scan(&mut self) {
+        for slot in &mut self.externals {
+            if slot.as_ref().is_some_and(|(port, _)| !self.host.connected(*port)) {
+                if let Some((_, storage)) = slot.take() {
+                    storage.close(&mut self.host);
+                    self.others = 0; // 番号が足りなくて入れられなかったものを、もう一度試す
+                }
+            }
+        }
+        self.host.drop_mice();
+        for port in 1..=self.host.ports() {
+            let bit = 1u64 << (port % 64);
+            if !self.host.connected(port) {
+                self.others &= !bit;
+                continue;
+            }
+            if self.used(port) || self.others & bit != 0 {
+                continue;
+            }
+            if let Some(device) = self.host.open_port(port).and_then(|device| hid::attach(&mut self.host, port, device)) {
+                match self.externals.iter().position(Option::is_none) {
+                    Some(free) => {
+                        if let Some(storage) = Storage::open(&mut self.host, device) {
+                            self.externals[free] = Some((port, storage));
+                            self.generations[free] += 1;
+                        }
+                    }
+                    None => self.host.close(device),
+                }
+            }
+            if !self.used(port) {
+                if self.externals.iter().any(Option::is_none) {
+                    self.host.reject(port);
+                }
+                self.others |= bit;
+            }
+        }
+        usb::take_failure();
+    }
+
+    fn used(&self, port: usize) -> bool {
+        port == self.port || self.host.has_mouse(port) || self.externals.iter().flatten().any(|(p, _)| *p == port)
+    }
+
+    // 前に scan してから、何かがつながったか抜かれた
+    fn changed(&self) -> bool {
+        self.host.mouse_gone()
+            || (1..=self.host.ports()).filter(|&port| port != self.port).any(|port| {
+                self.host.connected(port) != (self.used(port) || self.others & 1 << (port % 64) != 0)
+            })
+    }
+
+    fn present(&self, dev: usize) -> bool {
+        dev == 0 && self.storage.is_some() || self.externals.get(dev.wrapping_sub(1)).is_some_and(Option::is_some)
+    }
+
+    // 外部の USB メモリを全部外す（コントローラをつなぎ直す前）
+    fn drop_externals(&mut self) {
+        self.others = 0;
+        for slot in &mut self.externals {
+            if let Some((_, storage)) = slot.take() {
+                storage.close(&mut self.host);
+            }
+        }
+    }
+
+    // 失敗したら、コントローラから USB メモリまでつなぎ直して、もう一度だけ試す
+    //   実機で電源を入れたまま長く置くと、USB メモリが返事をしなくなることがあるため
+    fn access(&mut self, mut f: impl FnMut(&mut Storage<H>, &mut H) -> Option<()>) -> Option<()> {
+        unsafe { ERROR_LEN = 0 };
+        if let Some(storage) = self.storage.as_mut() {
+            if f(storage, &mut self.host).is_some() {
+                return Some(());
+            }
+        }
+        let first = usb::take_failure();
+        if let Some(storage) = self.storage.take() {
+            storage.close(&mut self.host);
+        }
+        let then = match self.reconnect() {
+            Some(()) => {
+                let storage = self.storage.as_mut()?;
+                usb::take_failure();
+                if f(storage, &mut self.host).is_some() {
+                    return Some(());
+                }
+                usb::take_failure()
+            }
+            None => usb::Failure { reason: usb::stage_message(), phase: b"", length: 0 },
+        };
+        set_error(&[first, then]);
+        None
+    }
+
+    fn reconnect(&mut self) -> Option<()> {
+        self.drop_externals();
+        usb::reset_progress();
+        self.host.restart()?;
+        usb::progress(1);
+        let (port, storage) = find_boot_disk(&mut self.host)?;
+        (self.port, self.storage) = (port, Some(storage));
+        Some(())
+    }
+}
+
+// 最後の読み書きが失敗した理由（最初の失敗 / つなぎ直したあと）
+static mut ERROR: [u8; 96] = [0; 96];
+static mut ERROR_LEN: usize = 0;
+
+fn set_error(failures: &[usb::Failure]) {
+    let error = unsafe { &mut *(&raw mut ERROR) };
+    let mut len = 0;
+    let mut push = |bytes: &[u8]| {
+        for &byte in bytes {
+            if len < error.len() {
+                error[len] = byte;
+                len += 1;
+            }
+        }
+    };
+    for (i, failure) in failures.iter().enumerate() {
+        if i > 0 {
+            push(b" / ");
+        }
+        push(if failure.reason.is_empty() { b"unknown" } else { failure.reason });
+        if !failure.phase.is_empty() {
+            push(b" in ");
+            push(failure.phase);
+        }
+        if failure.length > 0 {
+            let mut digits = [0u8; 20];
+            let mut at = digits.len();
+            let mut n = failure.length;
+            while n > 0 {
+                at -= 1;
+                digits[at] = b'0' + (n % 10) as u8;
+                n /= 10;
+            }
+            push(b" ");
+            push(&digits[at..]);
+        }
+    }
+    unsafe { ERROR_LEN = len };
+    crate::log::line(&[crate::log::Part::Text(b"disk: "), crate::log::Part::Text(&error[..len])]);
+}
+
+pub fn error() -> Option<&'static [u8]> {
+    let len = unsafe { ERROR_LEN };
+    (len > 0).then(|| unsafe { &(&*(&raw const ERROR))[..len] })
+}
+
+static mut DISK: Option<Disk> = None;
+static mut CONTROLLER: Option<Pci> = None; // DISK がつながっているコントローラ
+static mut BUSY: bool = false;
+static USING: AtomicBool = AtomicBool::new(false); // DISK のコントローラをタスクが使っている（タイマー割り込みからは触らない）
+
+fn using<T>(f: impl FnOnce(&mut Disk) -> T) -> Option<T> {
+    let disk = unsafe { (*(&raw mut DISK)).as_mut()? };
+    USING.store(true, Ordering::SeqCst);
+    let result = f(disk);
+    USING.store(false, Ordering::SeqCst);
+    Some(result)
+}
+
+pub fn init() -> Result<(), &'static [u8]> {
+    let mut found_controller = false;
+    let mut disk = pci::find(xhci::PCI_CLASS, |pci| {
+        found_controller = true;
+        let mut host = Xhci::open(pci)?;
+        usb::progress(1);
+        let found = find_boot_disk(&mut host)?;
+        unsafe { CONTROLLER = Some(pci) };
+        Some(Disk::Xhci(Drive::new(host, found)))
+    });
+    if disk.is_none() {
+        disk = pci::find(ehci::PCI_CLASS, |pci| {
+            found_controller = true;
+            let mut host = Ehci::open(pci)?;
+            usb::progress(1);
+            let found = find_boot_disk(&mut host)?;
+            unsafe { CONTROLLER = Some(pci) };
+            Some(Disk::Ehci(Drive::new(host, found)))
+        });
+    }
+    if disk.is_none() {
+        disk = pci::find(uhci::PCI_CLASS, |pci| {
+            found_controller = true;
+            let mut host = Uhci::open(pci)?;
+            usb::progress(1);
+            let found = find_boot_disk(&mut host)?;
+            unsafe { CONTROLLER = Some(pci) };
+            Some(Disk::Uhci(Drive::new(host, found)))
+        });
+    }
+    let Some(disk) = disk else {
+        return Err(if found_controller { usb::stage_message() } else { b"USB controller not found" });
+    };
+    unsafe { DISK = Some(disk) };
+    Ok(())
+}
+
+// つながっている USB メモリのうち、起動したものを、ポートと一緒に返す
+fn find_boot_disk<H: Host>(host: &mut H) -> Option<(usize, Storage<H>)> {
+    for port in 1..=host.ports() {
+        if host.has_mouse(port) {
+            continue;
+        }
+        let Some(device) = host.open_port(port) else { continue };
+        usb::progress(3);
+        let Some(mut storage) = Storage::open(host, device) else { continue };
+        let mut mbr = [0u8; SECTOR];
+        usb::progress(5);
+        if storage.read(host, 0, &mut mbr).is_some() {
+            let boot_id = unsafe { &*(BOOT_ID_ADDR as *const [u8; 24]) };
+            if mbr[0x1B8..0x1BC] == DISK_ID
+                && boot_id.starts_with(BOOT_MAGIC)
+                && storage.read(host, BOOT_ID_LBA, &mut mbr).is_some()
+                && &mbr[..boot_id.len()] == boot_id
+            {
+                return Some((port, storage));
+            }
+            usb::progress(6);
+        }
+        storage.close(host);
+    }
+    None
+}
+
+// 起動した USB メモリの lba から buf の長さ分（512 の倍数）読む
+pub fn read(lba: u64, buf: &mut [u8]) -> Option<()> {
+    read_on(0, lba, buf)
+}
+
+// 起動した USB メモリの lba から buf の長さ分（512 の倍数）書く
+pub fn write(lba: u64, buf: &[u8]) -> Option<()> {
+    write_on(0, lba, buf)
+}
+
+pub fn sync() -> Option<()> {
+    sync_on(0)
+}
+
+// dev 番（0 は起動した USB メモリ、1 からは外部）の USB メモリを読む
+pub fn read_on(dev: usize, lba: u64, buf: &mut [u8]) -> Option<()> {
+    using(|disk| match disk {
+        Disk::Xhci(drive) => drive.access_on(dev, |storage, host| storage.read(host, lba, buf)),
+        Disk::Ehci(drive) => drive.access_on(dev, |storage, host| storage.read(host, lba, buf)),
+        Disk::Uhci(drive) => drive.access_on(dev, |storage, host| storage.read(host, lba, buf)),
+    })?
+}
+
+pub fn write_on(dev: usize, lba: u64, buf: &[u8]) -> Option<()> {
+    using(|disk| match disk {
+        Disk::Xhci(drive) => drive.access_on(dev, |storage, host| storage.write(host, lba, buf)),
+        Disk::Ehci(drive) => drive.access_on(dev, |storage, host| storage.write(host, lba, buf)),
+        Disk::Uhci(drive) => drive.access_on(dev, |storage, host| storage.write(host, lba, buf)),
+    })?
+}
+
+pub fn sync_on(dev: usize) -> Option<()> {
+    using(|disk| match disk {
+        Disk::Xhci(drive) => drive.access_on(dev, Storage::sync),
+        Disk::Ehci(drive) => drive.access_on(dev, Storage::sync),
+        Disk::Uhci(drive) => drive.access_on(dev, Storage::sync),
+    })?
+}
+
+// 外部の USB メモリとマウスを探し直す（抜かれたものを外し、新しくつながったものを入れる）
+pub fn scan() {
+    using(|disk| match disk {
+        Disk::Xhci(drive) => drive.scan(),
+        Disk::Ehci(drive) => drive.scan(),
+        Disk::Uhci(drive) => drive.scan(),
+    });
+}
+
+// scan が必要か
+pub fn ports_changed() -> bool {
+    if USING.load(Ordering::SeqCst) {
+        return false;
+    }
+    match unsafe { (*(&raw const DISK)).as_ref() } {
+        Some(Disk::Xhci(drive)) => drive.changed(),
+        Some(Disk::Ehci(drive)) => drive.changed(),
+        Some(Disk::Uhci(drive)) => drive.changed(),
+        None => false,
+    }
+}
+
+// 届いているマウスの動きを受け取る（タイマー割り込みから呼ぶ）
+//   タスクがコントローラを使っている間は、そのタスクが返事を待ちながら受け取る
+pub fn poll_mice() {
+    if USING.load(Ordering::SeqCst) {
+        return;
+    }
+    match unsafe { (*(&raw mut DISK)).as_mut() } {
+        Some(Disk::Xhci(drive)) => drive.host.poll_mice(),
+        Some(Disk::Uhci(drive)) => drive.host.poll_mice(),
+        Some(Disk::Ehci(_)) | None => {}
+    }
+}
+
+pub fn controller_pci() -> Option<Pci> {
+    unsafe { CONTROLLER }
+}
+
+// dev 番の USB メモリがつながっていれば、その代（差し替えるたびに変わる）を返す
+pub fn present(dev: usize) -> Option<u32> {
+    let (present, generations) = match unsafe { (*(&raw const DISK)).as_ref()? } {
+        Disk::Xhci(drive) => (drive.present(dev), drive.generations),
+        Disk::Ehci(drive) => (drive.present(dev), drive.generations),
+        Disk::Uhci(drive) => (drive.present(dev), drive.generations),
+    };
+    present.then(|| if dev == 0 { 0 } else { generations[dev - 1] })
+}
+
+// 起動した USB メモリがつながっているコントローラの種類
+pub fn controller() -> Option<&'static [u8]> {
+    match unsafe { (*(&raw const DISK)).as_ref()? } {
+        Disk::Xhci(_) => Some(b"xHCI (USB 3.0)"),
+        Disk::Ehci(_) => Some(b"EHCI (USB 2.0)"),
+        Disk::Uhci(_) => Some(b"UHCI (USB 1.1)"),
+    }
+}
+
+// ディスクを借りて f を動かす。USB の返事を待つ時間を測れるように、その間だけ割り込みを受け付ける
+// 他のタスクが使っていたら、終わるまで待つ（割り込みを止めた状態で呼ぶ）
+pub fn locked<T>(f: impl FnOnce() -> T) -> T {
+    unsafe {
+        while BUSY {
+            core::arch::asm!("sti", "hlt", "cli"); // 使っているタスクに順番を譲る
+        }
+        BUSY = true;
+        core::arch::asm!("sti");
+        let result = f();
+        core::arch::asm!("cli");
+        BUSY = false;
+        result
+    }
+}

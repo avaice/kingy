@@ -1,0 +1,5 @@
+{
+  "playing": "Playing", "paused": "Paused", "stopped": "Stopped", "seeking": "Seeking...", "loading": "Loading...",
+  "read": "Could not read the file", "memory": "Not enough memory", "format": "Unsupported or invalid audio file",
+  "bank": "Could not load the KingyGM bank", "device": "No audio device"
+}

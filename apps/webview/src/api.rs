@@ -1,0 +1,1058 @@
+//! JS から Kingy を使うための `kingy` オブジェクト
+//!
+//! readFile(path) → 文字列か null / writeFile(path, text) / remove(path) / createDir(path) → 真偽
+//! drives() → 外部の USB メモリ [{ path: "usb1:", label }]。ファイルの関数に "usb1:/a.txt" のように渡すと、その USB メモリを読み書きする
+//! copy(from, to) → 真偽（ファイル 1 つをそのまま写す） / size(path) → ファイルの大きさ（バイト）か null / readDir(path) → [{ name, dir }] か null / open(path) → 0 開いた / 1 関連付けられたアプリがない / 2 開けなかった / 3 開くアプリの権限がない / memory() → { used, total }（KB）
+//! appIcon(path) → アプリのファイルの小さいアイコン（PNG の data URL）か null（Read が要る）
+//! ファイルの関数は、app.json の permissions に Read・Write がなければ例外になる
+//! display() → { width, height, scale } / resolutions() → [{ width, height }] / applyDisplay() → system/config/display.ini のとおりの画面にする。真偽
+//! applyLanguage() → system/config/language.ini の言語にする。真偽（applyDisplay・applyLanguage は Write がなければ例外）
+//! timeZone（今のタイムゾーンの識別子） / timeZones() → [{ id, offset }]（IANA の識別子と、今の UTC からのオフセット（分）） / setTimeZone(id) → system/config/timezone.ini に書いてそのタイムゾーンにする。真偽（Write がなければ例外）
+//! revision() → ファイルや背景が書き換えられるたびに変わる文字列
+//! launch(app, argument) → apps/ の app を起動する。真偽（画面のあるときだけ）
+//! overlay(rects) → rects（{ x, y, width, height }。3 つまで）を、ほかのウィンドウより前に表示する（デスクトップだけ）
+//! wallpaper() → デスクトップの背景の画像のパスか null / applyWallpaper(path) → その画像（PNG・JPEG・GIF・WebP）を背景にする。null なら単色。真偽（Write がなければ例外）
+//! wifi → { status() → { state, error, ssid, scanning, scanError, networks: [{ ssid, signal, security }] }, scan(), connect(ssid, password), disconnect() }
+//!   state は none（機器がない）・off・connecting・connected・failed。error と scanError は firmware・notFound・password・device か ""。security は open・password・unsupported。
+//!   scan・connect・disconnect は始めるだけで、様子は status() で見る。connect と disconnect は system/config/wifi.ini を書く。真偽（Write がなければ例外）
+//! language（"ja" か "en"）/ argument（開くファイル。なければ null）/ exit()（画面のあるときだけ）
+//! t(key, vars) → strings/<language>.json の文（なければ en、それもなければ key）。{name} を vars で埋める
+//! pack(dir) → フォルダ（app.json のあるところ）を apps/<フォルダの名前> にまとめる。うまくいけば null、だめならその理由（画面のあるときだけ）
+//! call("app.connector", request) → 返事の文字列。呼べなければ null。request が文字列でなければ JSON にして渡す
+//! connector(name, fn) → コネクタ name を受ける関数を登録する（connectors.ts で使う。fn の戻り値が返事）
+//! edit(textarea, command, text) → 入力欄に編集を頼む（画面のあるときだけ）。command は undo・redo・cut・copy・paste・selectAll・insert（text を入れる）。
+//!   次に描くまでに、フォーカスを移してから行う。結果は input と selectionchange で届く
+//! audio → 音を鳴らす（画面のあるときだけ。audio.rs）
+//! dialog({ title, text, icon, buttons: [{ label, value }], default, cancel, field }) → Promise<{ button, text }>（画面のあるときだけ）
+//!   画面の中央に出すダイアログ。button は押したボタンの value。cancel は Esc・閉じるボタンで選ぶボタンの番号（省くと最後）、
+//!   default は Enter で押すボタンの番号（省くと 0）。icon は "warning" か省く。field を渡すと入力欄を出し、その字が text に入る
+//! navigator.clipboard の readText・writeText は、Kingy のクリップボードを使う（画面のあるときだけ）
+//! tools() → AI が呼べるコネクタ [{ app, name, description, parameters, label, permissions: ["Read", …] }]
+//! access(permission) → AI にその権限を使わせるか（設定アプリで決める）。"always"・"ask"・"restrict"（Read がなければ例外）
+//! ai.send({ system, messages, tools, image }) → 返事を少しずつ返す async iterator（ai.rs。Read・External がなければ例外）
+//!   messages は API の messages と同じ形。tools は [{ name, description, parameters }]。image はツールの結果に付ける PNG のパス
+//!   届くもの: { type: "text", text } / { type: "thinking", on } / { type: "tool", id, name, arguments }。失敗すると例外
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::cell::UnsafeCell;
+use i3engine_js::builtins;
+use i3engine_js::{R, Value, Vm};
+use web::binding::str_arg;
+
+const DIR_BUF: usize = 64 << 10;
+
+// ネイティブ関数は __kingy に置き、使いやすい形には JS で包む
+const PRELUDE: &str = r#"(() => {
+    const n = globalThis.__kingy;
+    delete globalThis.__kingy;
+    // k- 部品。状態は属性にあり、同じ名前のプロパティで読み書きする
+    const part = (tag, props) => {
+        if (typeof HTMLElement === "undefined") return; // 画面のないとき（コネクタ）
+        // focus() できるように、tabindex を付ける（操作しない k-progress は除く）
+        class Part extends HTMLElement {
+            connectedCallback() {
+                if (tag !== "k-progress" && !this.hasAttribute("tabindex")) this.setAttribute("tabindex", "0");
+            }
+        }
+        for (const [name, kind] of Object.entries(props)) {
+            Object.defineProperty(Part.prototype, name, {
+                get() {
+                    const v = this.getAttribute(name);
+                    if (kind === "bool") return v !== null;
+                    if (kind === "number") return v === null ? 0 : Number(v);
+                    if (kind === "index") return v === null ? -1 : Number(v);
+                    return v ?? "";
+                },
+                set(v) {
+                    if (kind === "bool" ? !v : kind === "index" && v < 0) this.removeAttribute(name);
+                    else this.setAttribute(name, kind === "bool" ? "" : String(v));
+                },
+            });
+        }
+        customElements.define(tag, Part);
+    };
+    part("k-button", { disabled: "bool" });
+    part("k-checkbox", { checked: "bool", disabled: "bool" });
+    part("k-radio", { checked: "bool", disabled: "bool", name: "string" });
+    part("k-slider", { value: "number", min: "number", max: "number", disabled: "bool" });
+    part("k-field", { value: "string", disabled: "bool" });
+    part("k-textarea", { value: "string", disabled: "bool" });
+    part("k-select", { value: "string", disabled: "bool" });
+    part("k-progress", { value: "number", max: "number" });
+    part("k-list", { selected: "index", disabled: "bool" });
+    part("k-webview", { src: "string", url: "string", pageTitle: "string", loading: "bool", progress: "number", canGoBack: "bool", canGoForward: "bool", secure: "string", link: "string" });
+    if (n.webview && typeof HTMLElement !== "undefined") {
+        const view = customElements.get("k-webview").prototype;
+        for (const op of ["back", "forward", "reload", "stop"]) view[op] = function () { n.webview(this, op, ""); };
+        view.navigate = function (url) { n.webview(this, "navigate", String(url)); };
+        view.history = function () { return JSON.parse(n.webviewHistory(this)); };
+    }
+    const language = n.language();
+    const load = l => {
+        const text = n.strings(l);
+        try { return text === null ? {} : JSON.parse(text); } catch { return {}; }
+    };
+    const strings = Object.assign(load("en"), language === "en" ? {} : load(language));
+    globalThis.kingy = Object.freeze({
+        readFile: n.readFile,
+        writeFile: n.writeFile,
+        remove: n.remove,
+        size: n.size,
+        copy: n.copy,
+        createDir: n.createDir,
+        drives() {
+            return n.drives().split("\n").filter(Boolean).map(line => {
+                const [path, label] = line.split("\t");
+                return { path, label };
+            });
+        },
+        readDir(path) {
+            const list = n.readDir(path);
+            if (list === null) return null;
+            return list.split("\n").filter(Boolean).map(line => line.endsWith("/") ? { name: line.slice(0, -1), dir: true } : { name: line, dir: false });
+        },
+        open: n.open,
+        appIcon: n.appIcon,
+        launch: n.launch,
+        overlay: (rects) => n.overlay(Array.from(rects, (r) => [r.x, r.y, r.width, r.height].join(" ")).join("\n")),
+        display() {
+            return JSON.parse(n.display());
+        },
+        resolutions() {
+            return JSON.parse(n.resolutions());
+        },
+        applyDisplay: n.applyDisplay,
+        applyLanguage: n.applyLanguage,
+        get timeZone() {
+            return n.timeZone();
+        },
+        timeZones() {
+            return n.timeZones().split("\n").filter(Boolean).map(line => {
+                const [id, offset] = line.split("\t");
+                return { id, offset: Number(offset) };
+            });
+        },
+        setTimeZone: n.setTimeZone,
+        revision: n.revision,
+        wallpaper: n.wallpaper,
+        applyWallpaper: n.applyWallpaper,
+        wifi: Object.freeze({
+            status() {
+                return JSON.parse(n.wifiStatus());
+            },
+            scan: n.wifiScan,
+            connect(ssid, password = "") {
+                return n.wifiConnect(String(ssid), String(password));
+            },
+            disconnect() {
+                return n.wifiConnect("", "");
+            },
+        }),
+        memory() {
+            return { used: n.memoryUsed(), total: n.memoryTotal() };
+        },
+        system() {
+            return JSON.parse(n.system());
+        },
+        language,
+        argument: n.argument(),
+        exit: n.exit,
+        t(key, vars) {
+            const s = Object.hasOwn(strings, key) ? String(strings[key]) : String(key);
+            return vars ? s.replace(/\{(\w+)\}/g, (m, k) => Object.hasOwn(vars, k) ? String(vars[k]) : m) : s;
+        },
+        connector: n.connector,
+        tools() {
+            return JSON.parse(n.tools());
+        },
+        access: n.access,
+        ai: Object.freeze({
+            send({ system = "", messages = [], tools = [], image = "" } = {}) {
+                const queue = [];
+                let wake = null;
+                let over = false;
+                const list = tools.map(t => ({ name: String(t.name), description: String(t.description ?? ""), parameters: typeof t.parameters === "string" ? t.parameters : JSON.stringify(t.parameters ?? { type: "object", properties: {} }) }));
+                const id = n.aiSend(String(system), JSON.stringify(messages), JSON.stringify(list), String(image ?? ""), s => {
+                    queue.push(JSON.parse(s));
+                    if (wake) {
+                        const w = wake;
+                        wake = null;
+                        w();
+                    }
+                });
+                return {
+                    [Symbol.asyncIterator]() {
+                        return this;
+                    },
+                    async next() {
+                        while (queue.length === 0) {
+                            if (over) return { value: undefined, done: true };
+                            await new Promise(r => (wake = r));
+                        }
+                        const e = queue.shift();
+                        if (e.type === "done") {
+                            over = true;
+                            return { value: undefined, done: true };
+                        }
+                        if (e.type === "error") {
+                            over = true;
+                            throw new Error(e.message);
+                        }
+                        return { value: e, done: false };
+                    },
+                    async return() {
+                        over = true;
+                        n.aiCancel(id);
+                        if (wake) {
+                            const w = wake;
+                            wake = null;
+                            w();
+                        }
+                        return { value: undefined, done: true };
+                    },
+                };
+            },
+        }),
+        call(name, request = "") {
+            return n.call(String(name), typeof request === "string" ? request : JSON.stringify(request));
+        },
+        pack: n.pack,
+        edit: n.edit,
+        dialog: n.dialog && (({ title = document.title, text = "", icon = "", buttons = [], default: first = 0, cancel = buttons.length - 1, field } = {}) => {
+            const list = Array.from(buttons, b => ({ label: String(b.label), value: b.value }));
+            if (list.length === 0) throw new TypeError("kingy.dialog: buttons must not be empty");
+            return new Promise(resolve => {
+                n.dialog(String(title), String(text), String(icon), list.map(b => b.label).join("\n"), Number(first), Number(cancel), field === undefined ? null : String(field), (index, typed) => resolve({ button: list[index].value, text: typed }));
+            });
+        }),
+        update: n.update && ((server, onProgress = () => {}) => new Promise(resolve => n.update(String(server), resolve, onProgress))),
+        cancelUpdate: n.cancelUpdate,
+        updateServer: n.updateServer,
+        audio: n.audioOpen && Object.freeze({
+            open: n.audioOpen,
+            play: n.audioPlay,
+            pause: n.audioPause,
+            seek: n.audioSeek,
+            state() {
+                const s = n.audioState();
+                return s === null ? null : JSON.parse(s);
+            },
+            channels() {
+                const s = n.audioChannels();
+                return s === null ? null : JSON.parse(s);
+            },
+            volume() {
+                return JSON.parse(n.volume());
+            },
+            setVolume: n.setVolume,
+        }),
+    });
+    // navigator.clipboard（Clipboard API の readText・writeText）。中身は Kingy のクリップボード
+    if (n.readClipboard && typeof Navigator !== "undefined") {
+        let making = true;
+        class Clipboard extends EventTarget {
+            constructor() {
+                if (!making) throw new TypeError("Illegal constructor");
+                super();
+            }
+            readText() {
+                return Promise.resolve(n.readClipboard());
+            }
+            writeText(data) {
+                if (arguments.length < 1) return Promise.reject(new TypeError("Failed to execute 'writeText' on 'Clipboard': 1 argument required, but only 0 present."));
+                const text = String(data);
+                return n.writeClipboard(text) ? Promise.resolve() : Promise.reject(new DOMException("Write permission denied.", "NotAllowedError"));
+            }
+        }
+        const clipboard = new Clipboard();
+        making = false;
+        Object.defineProperty(Clipboard.prototype, Symbol.toStringTag, { value: "Clipboard", configurable: true });
+        Object.defineProperty(globalThis, "Clipboard", { value: Clipboard, writable: true, configurable: true });
+        Object.defineProperty(Navigator.prototype, "clipboard", { get() { return clipboard; }, enumerable: true, configurable: true });
+    }
+})();"#;
+
+// このタスクが permission を持っているか。持たない権限の要るシステムコールを呼ぶと止められるので、先に確かめる
+pub fn allowed(permission: kingy::Permission) -> bool {
+    static PERMISSIONS: Static<Option<u8>> = Static(UnsafeCell::new(None)); // 起動したあとに変わらない
+    *PERMISSIONS.get().get_or_insert_with(kingy::permissions) & permission as u8 != 0
+}
+
+// permission がなければ、JS の例外にする
+pub(crate) fn require(vm: &mut Vm, permission: kingy::Permission) -> R<()> {
+    if allowed(permission) {
+        return Ok(());
+    }
+    let name = permission_name(permission);
+    let proto = vm.intr.error_proto;
+    Err(vm.make_error(proto, &alloc::format!("missing permission: {name}")))
+}
+
+fn read_file(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Read)?;
+    let path = str_arg(vm, args, 0)?;
+    let Some(size) = kingy::read_file(&path, &mut []) else { return Ok(Value::NULL) };
+    let mut data = vec![0u8; size];
+    if kingy::read_file(&path, &mut data).is_none() {
+        return Ok(Value::NULL);
+    }
+    Ok(vm.new_str(&String::from_utf8_lossy(&data)))
+}
+
+fn write_file(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Write)?;
+    let path = str_arg(vm, args, 0)?;
+    let text = str_arg(vm, args, 1)?;
+    Ok(Value::bool(kingy::write_file(&path, text.as_bytes()).is_some()))
+}
+
+fn size(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Read)?;
+    let path = str_arg(vm, args, 0)?;
+    Ok(match kingy::read_file(&path, &mut []) {
+        Some(size) => vm.number(size as f64),
+        None => Value::NULL,
+    })
+}
+
+fn copy(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Read)?;
+    require(vm, kingy::Permission::Write)?;
+    let from = str_arg(vm, args, 0)?;
+    let to = str_arg(vm, args, 1)?;
+    let Some(size) = kingy::read_file(&from, &mut []) else { return Ok(Value::FALSE) };
+    let mut data = Vec::new();
+    if data.try_reserve_exact(size).is_err() {
+        return Ok(Value::FALSE);
+    }
+    data.resize(size, 0);
+    let done = kingy::read_file(&from, &mut data).is_some() && kingy::write_file(&to, &data).is_some();
+    Ok(Value::bool(done))
+}
+
+fn remove(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Write)?;
+    let path = str_arg(vm, args, 0)?;
+    Ok(Value::bool(kingy::delete(&path).is_some()))
+}
+
+fn drives(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Read)?;
+    let mut buf = [0u8; 512];
+    let size = kingy::drives(&mut buf).unwrap_or(0).min(buf.len());
+    Ok(vm.new_str(&String::from_utf8_lossy(&buf[..size])))
+}
+
+fn create_dir(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Write)?;
+    let path = str_arg(vm, args, 0)?;
+    Ok(Value::bool(kingy::create_dir(&path).is_some()))
+}
+
+// 1 行に 1 つ。ディレクトリは末尾に "/"
+fn read_dir(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Read)?;
+    let path = str_arg(vm, args, 0)?;
+    let mut buf = vec![0u8; DIR_BUF];
+    let Some(entries) = kingy::read_dir(&path, &mut buf) else { return Ok(Value::NULL) };
+    let mut list = String::new();
+    for entry in entries {
+        list.push_str(entry.name);
+        if entry.dir {
+            list.push('/');
+        }
+        list.push('\n');
+    }
+    Ok(vm.new_str(&list))
+}
+
+// アプリのファイル（先頭が KNGY のヘッダ）の小さいアイコンを、PNG の data URL にする。アプリでなければ null
+fn app_icon(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    const START: usize = 88;
+    const SIZE: usize = 16;
+    const PALETTE: [u32; 16] = [
+        0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
+        0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF,
+    ];
+    require(vm, kingy::Permission::Read)?;
+    let path = str_arg(vm, args, 0)?;
+    let mut head = [0u8; START + 8 + SIZE * SIZE / 2];
+    if kingy::read_file_at(&path, 0, &mut head) != Some(head.len()) || &head[..4] != b"KNGY" || head[4] != 5 {
+        return Ok(Value::NULL);
+    }
+    let icon = &head[START..];
+    if icon[1] as usize != SIZE || icon[2] as usize != SIZE {
+        return Ok(Value::NULL);
+    }
+    let mut raw = Vec::with_capacity((SIZE * 4 + 1) * SIZE);
+    for y in 0..SIZE {
+        raw.push(0);
+        for x in 0..SIZE {
+            let byte = icon[8 + y * SIZE / 2 + x / 2];
+            let index = if x % 2 == 0 { byte >> 4 } else { byte & 0xF } as usize;
+            let rgb = PALETTE[index];
+            raw.extend_from_slice(&[(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, if index == 15 { 0 } else { 255 }]);
+        }
+    }
+    let mut z = vec![0x78, 0x01, 1];
+    z.extend_from_slice(&(raw.len() as u16).to_le_bytes());
+    z.extend_from_slice(&(!(raw.len() as u16)).to_le_bytes());
+    z.extend_from_slice(&raw);
+    let (mut a, mut b) = (1u32, 0u32);
+    for &v in &raw {
+        a = (a + u32::from(v)) % 65521;
+        b = (b + a) % 65521;
+    }
+    z.extend_from_slice(&(b << 16 | a).to_be_bytes());
+    let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&(SIZE as u32).to_be_bytes());
+    ihdr.extend_from_slice(&(SIZE as u32).to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    png_chunk(&mut png, b"IHDR", &ihdr);
+    png_chunk(&mut png, b"IDAT", &z);
+    png_chunk(&mut png, b"IEND", &[]);
+    let mut url = String::from("data:image/png;base64,");
+    const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for chunk in png.chunks(3) {
+        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            if i <= chunk.len() {
+                url.push(B64[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                url.push('=');
+            }
+        }
+    }
+    Ok(vm.new_str(&url))
+}
+
+fn png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    let mut crc = !0u32;
+    for &byte in kind.iter().chain(data) {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { 0xEDB8_8320 ^ (crc >> 1) } else { crc >> 1 };
+        }
+    }
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    out.extend_from_slice(&(!crc).to_be_bytes());
+}
+
+fn open(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let path = str_arg(vm, args, 0)?;
+    Ok(Value::smi(match kingy::open(&path) {
+        Ok(()) => 0,
+        Err(kingy::OpenError::NoApp) => 1,
+        Err(kingy::OpenError::Denied) => 3,
+        Err(_) => 2,
+    }))
+}
+
+static OVERLAY: Static<Vec<[f64; 4]>> = Static(UnsafeCell::new(Vec::new()));
+
+fn overlay(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let text = str_arg(vm, args, 0)?;
+    *OVERLAY.get() = text
+        .lines()
+        .filter_map(|line| {
+            let mut values = line.split(' ').filter_map(|value| value.parse().ok());
+            Some([values.next()?, values.next()?, values.next()?, values.next()?])
+        })
+        .collect();
+    Ok(Value::UNDEFINED)
+}
+
+// kingy.overlay で指定された矩形（CSS px）
+pub fn overlays() -> &'static [[f64; 4]] {
+    OVERLAY.get()
+}
+
+// 別の文書を開いたら、前の指定は捨てる
+pub fn clear_overlays() {
+    OVERLAY.get().clear();
+}
+
+fn launch(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let name = str_arg(vm, args, 0)?;
+    let argument = match args.get(1) {
+        Some(&v) if !v.is_nullish() => str_arg(vm, args, 1)?,
+        _ => Default::default(),
+    };
+    Ok(Value::bool(kingy::launch(&name, &argument).is_ok()))
+}
+
+fn memory_used(_vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    Ok(Value::smi((kingy::memory().0 >> 10) as i32))
+}
+
+fn memory_total(_vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    Ok(Value::smi((kingy::memory().1 >> 10) as i32))
+}
+
+// { arch, cpu, usb, sound, network, ip, build, storage: { used, total } }。storage は KB で、読めなければ null
+fn system(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    let mut buf = [0u8; 256];
+    let info = kingy::system_info(&mut buf);
+    let arch = if cfg!(target_arch = "x86") { "x86" } else { "x86_64" };
+    let quote = |text: &str| alloc::format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""));
+    let storage = match allowed(kingy::Permission::Read).then(kingy::disk_usage).flatten() {
+        Some((used, total)) => alloc::format!(r#"{{"used":{},"total":{}}}"#, used >> 10, total >> 10),
+        None => String::from("null"),
+    };
+    Ok(vm.new_str(&alloc::format!(
+        r#"{{"arch":"{arch}","cpu":{},"usb":{},"sound":{},"network":{},"ip":{},"build":{},"storage":{storage}}}"#,
+        quote(info.cpu), quote(info.usb), quote(info.sound), quote(info.network), quote(info.ip), quote(info.build)
+    )))
+}
+
+fn display(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    let (r, scale) = kingy::display();
+    Ok(vm.new_str(&alloc::format!(r#"{{"width":{},"height":{},"scale":{scale}}}"#, r.width, r.height)))
+}
+
+fn resolutions(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    let mut buf = [kingy::Resolution { width: 0, height: 0 }; 64];
+    let list: Vec<String> = kingy::resolutions(&mut buf).iter().map(|r| alloc::format!(r#"{{"width":{},"height":{}}}"#, r.width, r.height)).collect();
+    Ok(vm.new_str(&alloc::format!("[{}]", list.join(","))))
+}
+
+fn apply_display(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Write)?;
+    Ok(Value::bool(kingy::apply_display().is_some()))
+}
+
+fn apply_language(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Write)?;
+    Ok(Value::bool(kingy::apply_language().is_some()))
+}
+
+// Date の Local をカーネルのタイムゾーンにする
+fn sync_time_zone() {
+    let mut buf = [0u8; 64];
+    let name = kingy::timezone(&mut buf).filter(|name| !name.is_empty()).unwrap_or("UTC");
+    builtins::tz::set_default(name);
+}
+
+fn time_zone(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    Ok(vm.new_str(builtins::tz::default_id()))
+}
+
+// IANA の識別子（primary）ごとに「識別子 TAB 今のオフセット（分）」の行
+fn time_zones(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    let now = (builtins::date::now() / 1000.0) as i64;
+    let mut text = String::new();
+    for i in 0..builtins::tz::name_count() {
+        let zone = builtins::tz::zone_of(i);
+        if builtins::tz::name(i) == builtins::tz::primary(zone) {
+            text.push_str(&alloc::format!("{}\t{}\n", builtins::tz::name(i), builtins::tz::offset_at(zone, now) / 60));
+        }
+    }
+    Ok(vm.new_str(&text))
+}
+
+// カーネルは IANA の表を持たないので、規則（POSIX の TZ）も書く。規則のないゾーンは今のオフセットの固定にする
+fn set_time_zone(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Write)?;
+    let id = str_arg(vm, args, 0)?;
+    let Some(i) = builtins::tz::lookup(&id) else { return Ok(Value::FALSE) };
+    let zone = builtins::tz::zone_of(i);
+    let name = builtins::tz::primary(zone);
+    let rule = match builtins::tz::rule(zone) {
+        "" => {
+            let west = -builtins::tz::offset_at(zone, (builtins::date::now() / 1000.0) as i64);
+            alloc::format!("UTC{}{}:{:02}:{:02}", if west < 0 { "-" } else { "" }, west.abs() / 3600, west.abs() / 60 % 60, west.abs() % 60)
+        }
+        rule => String::from(rule),
+    };
+    let text = alloc::format!("timezone={name}\nrule={rule}\n");
+    kingy::create_dir("system"); // すでにあれば何も起きない
+    kingy::create_dir("system/config");
+    let done = kingy::write_file("system/config/timezone.ini", text.as_bytes()).is_some() && kingy::apply_timezone().is_some();
+    if done {
+        sync_time_zone();
+    }
+    Ok(Value::bool(done))
+}
+
+const WIFI: &str = "system/config/wifi.ini";
+
+fn wifi_status(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Read)?;
+    let quote = |text: &str| alloc::format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""));
+    let mut buf = [0u8; kingy::WIFI_STATUS_MAX];
+    let Some(status) = kingy::wifi_status(&mut buf) else {
+        return Ok(vm.new_str(r#"{"state":"none","error":"","ssid":"","scanning":false,"scanError":"","networks":[]}"#));
+    };
+    let networks: Vec<String> = status
+        .networks()
+        .map(|n| alloc::format!(r#"{{"ssid":{},"signal":{},"security":{}}}"#, quote(n.ssid), n.signal, quote(n.security)))
+        .collect();
+    Ok(vm.new_str(&alloc::format!(
+        r#"{{"state":{},"error":{},"ssid":{},"scanning":{},"scanError":{},"networks":[{}]}}"#,
+        quote(status.state), quote(status.error), quote(status.ssid), status.scanning, quote(status.scan_error), networks.join(",")
+    )))
+}
+
+fn wifi_scan(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Read)?;
+    Ok(Value::bool(kingy::wifi_scan().is_some()))
+}
+
+// ssid が空なら、設定を消して切る
+fn wifi_connect(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Write)?;
+    let ssid = str_arg(vm, args, 0)?;
+    let password = str_arg(vm, args, 1)?;
+    if [&ssid, &password].iter().any(|text| text.contains(['\r', '\n'])) {
+        return Ok(Value::FALSE);
+    }
+    let text = if ssid.is_empty() { String::new() } else { alloc::format!("ssid={ssid}\npassword={password}\n") };
+    kingy::create_dir("system"); // すでにあれば何も起きない
+    kingy::create_dir("system/config");
+    Ok(Value::bool(kingy::write_file(WIFI, text.as_bytes()).is_some() && kingy::apply_wifi().is_some()))
+}
+
+// 背景の画像のパスは wallpaper.ini に置く（デスクトップのアプリが描く）
+const WALLPAPER_INI: &str = "system/config/wallpaper.ini";
+
+fn revision(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    Ok(vm.new_str(&alloc::format!("{}", kingy::revision())))
+}
+
+fn wallpaper(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    let mut buf = [0u8; 512];
+    let size = kingy::read_file(WALLPAPER_INI, &mut buf).unwrap_or(0).min(buf.len());
+    let text = String::from_utf8_lossy(&buf[..size]);
+    let path = text.lines().find_map(|line| line.trim().strip_prefix("path=")).map(str::trim).filter(|path| !path.is_empty());
+    Ok(path.map_or(Value::NULL, |path| vm.new_str(path)))
+}
+
+fn apply_wallpaper(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Write)?;
+    let path = match args.first() {
+        Some(&v) if !v.is_nullish() => Some(str_arg(vm, args, 0)?),
+        _ => None,
+    };
+    let done = path.as_deref().is_none_or(is_image);
+    let ini = alloc::format!("path={}\n", path.as_deref().unwrap_or(""));
+    let done = done && kingy::write_file(WALLPAPER_INI, ini.as_bytes()).is_some();
+    Ok(Value::bool(done && kingy::apply_wallpaper().is_some()))
+}
+
+fn is_image(path: &str) -> bool {
+    let Some(size) = kingy::read_file(path, &mut []) else { return false };
+    let mut data = vec![0u8; size];
+    kingy::read_file(path, &mut data).is_some() && image::size(&data).is_some()
+}
+
+fn language(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    Ok(vm.new_str(if kingy::language() == kingy::Language::Japanese { "ja" } else { "en" }))
+}
+
+fn argument(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    Ok(match kingy::argument() {
+        Some(path) => vm.new_str(path),
+        None => Value::NULL,
+    })
+}
+
+fn exit(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    web::Page::flush_storage(vm);
+    kingy::exit(0)
+}
+
+pub(crate) struct Static<T>(pub(crate) UnsafeCell<T>);
+unsafe impl<T> Sync for Static<T> {} // アプリは1つの流れでしか動かない
+
+impl<T> Static<T> {
+    #[allow(clippy::mut_from_ref)]
+    pub(crate) fn get(&self) -> &mut T {
+        unsafe { &mut *self.0.get() }
+    }
+}
+
+// strings/ を探すフォルダ（"apps/demo/" のように / で終わる）
+static BASE: Static<String> = Static(UnsafeCell::new(String::new()));
+// 登録されたコネクタ（名前, persistent の番号）
+static CONNECTORS: Static<Vec<(String, usize)>> = Static(UnsafeCell::new(Vec::new()));
+
+fn strings(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let language = str_arg(vm, args, 0)?;
+    if !language.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-') {
+        return Ok(Value::NULL);
+    }
+    let path = alloc::format!("{}strings/{}.json", BASE.get(), language);
+    Ok(match crate::net::read_local(&path) {
+        Some(bytes) => vm.new_str(&String::from_utf8_lossy(&bytes)),
+        None => Value::NULL,
+    })
+}
+
+// dir の下のファイルを、dir から見たパスで集める
+fn collect(dir: &str, rel: &str, files: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
+    let path = if rel.is_empty() { String::from(dir) } else { alloc::format!("{dir}/{rel}") };
+    let mut buf = vec![0u8; DIR_BUF];
+    let entries = kingy::read_dir(&path, &mut buf).ok_or_else(|| alloc::format!("cannot read {path}"))?;
+    let entries: Vec<(String, bool)> = entries.map(|e| (String::from(e.name), e.dir)).collect();
+    for (name, dir_entry) in entries {
+        if name.starts_with('.') {
+            continue;
+        }
+        let rel = if rel.is_empty() { name } else { alloc::format!("{rel}/{name}") };
+        if dir_entry {
+            collect(dir, &rel, files)?;
+        } else {
+            let file = alloc::format!("{dir}/{rel}");
+            let size = kingy::read_file(&file, &mut []).ok_or_else(|| alloc::format!("cannot read {file}"))?;
+            if size > package::MAX_SIZE {
+                return Err(alloc::format!("{rel} is too large"));
+            }
+            let mut body = vec![0; size];
+            kingy::read_file(&file, &mut body).ok_or_else(|| alloc::format!("cannot read {file}"))?;
+            files.push((rel, body));
+        }
+    }
+    Ok(())
+}
+
+fn pack_dir(dir: &str) -> Result<(), String> {
+    let dir = dir.trim().trim_matches('/');
+    let name = dir.rsplit('/').next().unwrap_or("");
+    if name.is_empty() || name.len() > 32 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+        return Err(alloc::format!("bad app name: {name}"));
+    }
+    let mut files = Vec::new();
+    collect(dir, "", &mut files)?;
+    let bytes = package::pack(&files)?;
+    let out = alloc::format!("apps/{name}");
+    // ほかの（Rust の）アプリを消さない
+    let mut head = [0u8; package::HEADER_SIZE];
+    if kingy::read_file(&out, &mut []).is_some() {
+        kingy::read_file(&out, &mut head);
+        if !package::is_package(&head) {
+            return Err(alloc::format!("apps/{name} is another app"));
+        }
+    }
+    kingy::write_file(&out, &bytes).ok_or_else(|| alloc::format!("cannot write {out}"))?;
+    Ok(())
+}
+
+fn pack(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Read)?;
+    require(vm, kingy::Permission::Write)?;
+    let dir = str_arg(vm, args, 0)?;
+    Ok(match pack_dir(&dir) {
+        Ok(()) => Value::NULL,
+        Err(e) => vm.new_str(&e),
+    })
+}
+
+// kingy.edit で頼まれた編集
+pub enum Command {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    Insert(String),
+}
+
+static EDITS: Static<Vec<(engine::NodeId, Command)>> = Static(UnsafeCell::new(Vec::new()));
+
+fn edit(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let Some(node) = web::binding::node_of(vm, builtins::arg(args, 0)) else {
+        return Err(vm.type_error("kingy.edit: the first argument must be an element"));
+    };
+    let command = match str_arg(vm, args, 1)?.as_str() {
+        "undo" => Command::Undo,
+        "redo" => Command::Redo,
+        "cut" => Command::Cut,
+        "copy" => Command::Copy,
+        "paste" => Command::Paste,
+        "selectAll" => Command::SelectAll,
+        "insert" => Command::Insert(str_arg(vm, args, 2)?),
+        other => return Err(vm.type_error(&alloc::format!("kingy.edit: unknown command {other}"))),
+    };
+    EDITS.get().push((node, command));
+    Ok(Value::UNDEFINED)
+}
+
+// 頼まれた編集を、頼まれた順に取り出す
+pub fn take_edits() -> Vec<(engine::NodeId, Command)> {
+    core::mem::take(EDITS.get())
+}
+
+// ダイアログの答え（ボタンの番号、入力欄の字）を呼び出し元に返す
+pub type DialogCallback = alloc::boxed::Box<dyn FnOnce(&mut crate::frame::Frame, usize, &str)>;
+
+pub struct DialogRequest {
+    pub title: String,
+    pub text: String,
+    pub warning: bool,
+    pub buttons: Vec<String>,
+    pub default: usize,
+    pub cancel: usize,
+    pub field: Option<String>,
+    pub callback: DialogCallback,
+}
+
+static DIALOGS: Static<Vec<DialogRequest>> = Static(UnsafeCell::new(Vec::new()));
+
+fn dialog(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let title = str_arg(vm, args, 0)?;
+    let text = str_arg(vm, args, 1)?;
+    let warning = match str_arg(vm, args, 2)?.as_str() {
+        "" => false,
+        "warning" => true,
+        other => return Err(vm.type_error(&alloc::format!("kingy.dialog: unknown icon {other}"))),
+    };
+    let buttons: Vec<String> = str_arg(vm, args, 3)?.split('\n').map(String::from).collect();
+    let index = |vm: &mut Vm, at: usize| -> R<usize> {
+        let n = vm.to_number(builtins::arg(args, at))?;
+        if !(n >= 0.0 && (n as usize) < buttons.len()) {
+            return Err(vm.type_error("kingy.dialog: default and cancel must be button indexes"));
+        }
+        Ok(n as usize)
+    };
+    let (default, cancel) = (index(vm, 4)?, index(vm, 5)?);
+    let field = builtins::arg(args, 6);
+    let field = if field == Value::NULL { None } else { Some(str_arg(vm, args, 6)?) };
+    let callback = builtins::arg(args, 7);
+    if !vm.is_callable(callback) {
+        return Err(vm.type_error("kingy.dialog: callback must be a function"));
+    }
+    let id = vm.persist(callback);
+    let callback: DialogCallback = alloc::boxed::Box::new(move |frame, button, text| {
+        if let Some(live) = frame.live.as_mut() {
+            answer_dialog(live.vm(), id, button, text);
+        }
+    });
+    DIALOGS.get().push(DialogRequest { title, text, warning, buttons, default, cancel, field, callback });
+    Ok(Value::UNDEFINED)
+}
+
+pub fn take_dialogs() -> Vec<DialogRequest> {
+    core::mem::take(DIALOGS.get())
+}
+
+// <k-webview> に頼まれたこと
+pub enum WebviewOp {
+    Navigate(String),
+    Back,
+    Forward,
+    Reload,
+    Stop,
+}
+
+static WEBVIEW_OPS: Static<Vec<(engine::NodeId, WebviewOp)>> = Static(UnsafeCell::new(Vec::new()));
+static HISTORIES: Static<Vec<(engine::NodeId, String)>> = Static(UnsafeCell::new(Vec::new()));
+
+fn webview(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let Some(node) = web::binding::node_of(vm, builtins::arg(args, 0)) else {
+        return Err(vm.type_error("k-webview: not an element"));
+    };
+    let op = match str_arg(vm, args, 1)?.as_str() {
+        "navigate" => WebviewOp::Navigate(str_arg(vm, args, 2)?),
+        "back" => WebviewOp::Back,
+        "forward" => WebviewOp::Forward,
+        "reload" => WebviewOp::Reload,
+        _ => WebviewOp::Stop,
+    };
+    WEBVIEW_OPS.get().push((node, op));
+    Ok(Value::UNDEFINED)
+}
+
+fn webview_history(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let Some(node) = web::binding::node_of(vm, builtins::arg(args, 0)) else {
+        return Err(vm.type_error("k-webview: not an element"));
+    };
+    let json = HISTORIES.get().iter().find(|(n, _)| *n == node).map_or("[]", |(_, json)| json.as_str());
+    let json = String::from(json);
+    Ok(web::binding::js_str(vm, &json))
+}
+
+pub fn take_webview_ops() -> Vec<(engine::NodeId, WebviewOp)> {
+    core::mem::take(WEBVIEW_OPS.get())
+}
+
+// history() が返すもの（JSON の配列）を置く。None なら消す
+pub fn set_history(node: engine::NodeId, json: Option<String>) {
+    let list = HISTORIES.get();
+    list.retain(|(n, _)| *n != node);
+    if let Some(json) = json {
+        list.push((node, json));
+    }
+}
+
+// ダイアログの答えをページに渡す
+fn answer_dialog(vm: &mut Vm, callback: usize, button: usize, text: &str) {
+    let f = vm.persistent[callback];
+    vm.roots.push(f);
+    let text = vm.new_str(text);
+    vm.roots.push(text);
+    web::window::call_callback(vm, f, &[Value::smi(button as i32), text]);
+    vm.roots.pop();
+    vm.roots.pop();
+    vm.release(callback);
+}
+
+fn read_clipboard(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    let size = kingy::read_clipboard(&mut []).unwrap_or(0);
+    let mut buf = vec![0u8; size];
+    let size = kingy::read_clipboard(&mut buf).unwrap_or(0).min(size);
+    Ok(vm.new_str(&String::from_utf8_lossy(&buf[..size])))
+}
+
+fn write_clipboard(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let text = str_arg(vm, args, 0)?;
+    Ok(Value::bool(kingy::write_clipboard(&text)))
+}
+
+const REPLY_MAX: usize = 1 << 20;
+
+fn call(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let name = str_arg(vm, args, 0)?;
+    let request = str_arg(vm, args, 1)?;
+    let mut buf = vec![0u8; REPLY_MAX];
+    let Some(size) = kingy::call(&name, request.as_bytes(), &mut buf) else { return Ok(Value::NULL) };
+    if size > REPLY_MAX {
+        return Err(vm.range_error("kingy.call: the reply is too large"));
+    }
+    Ok(vm.new_str(&String::from_utf8_lossy(&buf[..size])))
+}
+
+fn permission_name(permission: kingy::Permission) -> &'static str {
+    match permission {
+        kingy::Permission::Read => "Read",
+        kingy::Permission::Write => "Write",
+        kingy::Permission::External => "External",
+    }
+}
+
+const MAX_TOOLS: usize = 64;
+
+fn tools(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    let mut buf = vec![0u8; MAX_TOOLS * kingy::TOOL_SIZE];
+    let quote = |out: &mut String, s: &str| ai::json::quote(out, s);
+    let mut out = String::from("[");
+    for (i, tool) in kingy::tools(&mut buf).enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"app\":");
+        quote(&mut out, tool.app);
+        out.push_str(",\"name\":");
+        quote(&mut out, tool.name);
+        out.push_str(",\"description\":");
+        quote(&mut out, tool.description);
+        out.push_str(",\"parameters\":");
+        quote(&mut out, tool.parameters);
+        out.push_str(",\"label\":");
+        quote(&mut out, tool.label);
+        out.push_str(",\"permissions\":[");
+        let names: Vec<String> = kingy::Permission::ALL.into_iter().filter(|&p| tool.permissions & p as u8 != 0).map(|p| alloc::format!("\"{}\"", permission_name(p))).collect();
+        out.push_str(&names.join(","));
+        out.push_str("]}");
+    }
+    out.push(']');
+    Ok(vm.new_str(&out))
+}
+
+fn access(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Read)?;
+    let name = str_arg(vm, args, 0)?;
+    let Some(permission) = kingy::Permission::ALL.into_iter().find(|&p| permission_name(p) == name) else {
+        return Err(vm.type_error(&alloc::format!("kingy.access: unknown permission {name}")));
+    };
+    Ok(vm.new_str(kingy::access(permission).name()))
+}
+
+fn connector(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let name = str_arg(vm, args, 0)?;
+    let f = builtins::arg(args, 1);
+    if !vm.is_callable(f) {
+        return Err(vm.type_error("kingy.connector: the second argument must be a function"));
+    }
+    let handle = vm.persist(f);
+    let list = CONNECTORS.get();
+    match list.iter_mut().find(|(n, _)| *n == name) {
+        Some(entry) => entry.1 = handle,
+        None => list.push((name, handle)),
+    }
+    Ok(Value::UNDEFINED)
+}
+
+// 登録されたコネクタの関数
+pub fn connector_fn(vm: &Vm, name: &str) -> Option<Value> {
+    CONNECTORS.get().iter().find(|(n, _)| n == name).map(|&(_, h)| vm.persistent[h])
+}
+
+// 文書のスクリプトを動かす前に呼ぶ。base は strings/ を探すフォルダ（/ で終わる）。page は画面のあるとき
+pub fn install(vm: &mut Vm, base: &str, page: bool) {
+    sync_time_zone();
+    *BASE.get() = String::from(base);
+    let shape = vm.intr.plain_shape;
+    let natives = vm.new_object(shape);
+    vm.roots.push(natives);
+    builtins::method(vm, natives, "readFile", 1, read_file);
+    builtins::method(vm, natives, "writeFile", 2, write_file);
+    builtins::method(vm, natives, "remove", 1, remove);
+    builtins::method(vm, natives, "size", 1, size);
+    builtins::method(vm, natives, "copy", 2, copy);
+    builtins::method(vm, natives, "createDir", 1, create_dir);
+    builtins::method(vm, natives, "readDir", 1, read_dir);
+    builtins::method(vm, natives, "drives", 0, drives);
+    builtins::method(vm, natives, "open", 1, open);
+    builtins::method(vm, natives, "appIcon", 1, app_icon);
+    builtins::method(vm, natives, "memoryUsed", 0, memory_used);
+    builtins::method(vm, natives, "memoryTotal", 0, memory_total);
+    builtins::method(vm, natives, "system", 0, system);
+    builtins::method(vm, natives, "display", 0, display);
+    builtins::method(vm, natives, "resolutions", 0, resolutions);
+    builtins::method(vm, natives, "applyDisplay", 0, apply_display);
+    builtins::method(vm, natives, "applyLanguage", 0, apply_language);
+    builtins::method(vm, natives, "timeZone", 0, time_zone);
+    builtins::method(vm, natives, "timeZones", 0, time_zones);
+    builtins::method(vm, natives, "setTimeZone", 1, set_time_zone);
+    builtins::method(vm, natives, "wifiStatus", 0, wifi_status);
+    builtins::method(vm, natives, "wifiScan", 0, wifi_scan);
+    builtins::method(vm, natives, "wifiConnect", 2, wifi_connect);
+    builtins::method(vm, natives, "wallpaper", 0, wallpaper);
+    builtins::method(vm, natives, "revision", 0, revision);
+    builtins::method(vm, natives, "applyWallpaper", 1, apply_wallpaper);
+    builtins::method(vm, natives, "language", 0, language);
+    builtins::method(vm, natives, "argument", 0, argument);
+    if page {
+        builtins::method(vm, natives, "exit", 0, exit);
+        builtins::method(vm, natives, "launch", 2, launch);
+        builtins::method(vm, natives, "overlay", 1, overlay);
+        builtins::method(vm, natives, "pack", 1, pack);
+        builtins::method(vm, natives, "edit", 3, edit);
+        builtins::method(vm, natives, "dialog", 8, dialog);
+        builtins::method(vm, natives, "webview", 3, webview);
+        builtins::method(vm, natives, "webviewHistory", 1, webview_history);
+        builtins::method(vm, natives, "readClipboard", 0, read_clipboard);
+        builtins::method(vm, natives, "writeClipboard", 1, write_clipboard);
+        crate::audio::install(vm, natives);
+        crate::update::install(vm, natives);
+    }
+    builtins::method(vm, natives, "strings", 1, strings);
+    builtins::method(vm, natives, "connector", 2, connector);
+    builtins::method(vm, natives, "call", 2, call);
+    builtins::method(vm, natives, "tools", 0, tools);
+    builtins::method(vm, natives, "access", 1, access);
+    crate::ai::install(vm, natives, page);
+    let global = vm.global;
+    vm.put_str(global, "__kingy", natives, i3engine_js::shape::WRITABLE | i3engine_js::shape::CONFIGURABLE);
+    vm.roots.pop();
+    if page {
+        web::Page::run_script(vm, PRELUDE, "kingy");
+    } else if let Err(e) = vm.eval_script(PRELUDE, "kingy") {
+        panic!("{e}");
+    }
+}

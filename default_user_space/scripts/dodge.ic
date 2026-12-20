@@ -1,0 +1,25 @@
+var player = {x: 200, y: 300}
+var enemies = []
+var score = 0
+var alive = true
+
+while (true) {
+  var k = key()
+  if (k == "Escape") { break }
+  if (alive) {
+    if (k == "Left") { player.x -= 12 }
+    if (k == "Right") { player.x += 12 }
+    if (random(8) == 0) { push(enemies, {x: random(screen().w - 16), y: 0}) }
+    for (e in enemies) {
+      e.y += 6
+      if (abs(e.x - player.x) < 16 && abs(e.y - player.y) < 16) { alive = false }
+    }
+    score++
+  }
+
+  clear(BLACK)
+  rect(player.x, player.y, 16, 16, alive ? YELLOW : RED)
+  for (e in enemies) { rect(e.x, e.y, 16, 16, LIGHT_CYAN) }
+  text(8, 8, "score " + score, WHITE)
+  frame()
+}

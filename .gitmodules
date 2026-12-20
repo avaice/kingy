@@ -1,0 +1,3 @@
+[submodule "i3engine"]
+	path = i3engine
+	url = https://github.com/avaice/i3engine.git

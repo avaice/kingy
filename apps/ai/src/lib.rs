@@ -1,0 +1,376 @@
+// OpenAI 互換の API（/chat/completions）で AI と会話する。つなぎ先は設定アプリが system/config/ai.ini に書く
+//
+//   let mut chat = ai::Chat::new();
+//   chat.user("hello");
+//   let mut reply = chat.send()?;
+//   loop {
+//       match reply.poll()? {
+//           ai::Event::Text(text) => ..., // 新しく届いた分
+//           ai::Event::Pending => ...,    // まだ届いていない。画面を描いたり、キーを見たりできる
+//           ai::Event::Thinking => ...,   // 推論を始めた・終えた。reply.thinking() で見る（中身は見せない）
+//           ai::Event::Done => break,
+//       }
+//   }
+//   for call in chat.finish(reply) {      // ツールを頼まれたら、結果を足してもう一度 send する
+//       chat.tool_result(&call.id, "...");
+//   }
+#![no_std]
+
+extern crate alloc;
+
+mod http;
+pub mod json;
+mod sse;
+mod stream;
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use http::{Decoder, Url};
+use sse::Answer;
+pub use sse::ToolCall;
+use stream::Stream;
+
+const CONFIG: &str = "system/config/ai.ini";
+const PROMPT: &str = "system/config/ai_prompt.txt";
+const TIMEOUT: u64 = 120; // 何も届かないまま待つ時間（秒）
+const WRITE: usize = 8 * 1024; // 1回に送る量
+
+struct Config {
+    endpoint: String, // "https://api.openai.com/v1"
+    api_key: String,  // なければ空
+    model: String,
+    effort: String, // "low" など。推論の強さ。なければ空で、送らない
+    gateway_only: String, // Vercel AI Gateway で使うプロバイダ。なければ空
+    prompt: String, // ユーザーが設定アプリで書いた、AI への指示。なければ空
+    vision: bool,   // 画像を送る。ai.ini に vision=off と書くと送らない（画像が読めないモデル用）
+}
+
+impl Config {
+    fn load() -> Option<Config> {
+        let mut buf = [0; 1024];
+        let len = kingy::read_file(CONFIG, &mut buf)?.min(buf.len());
+        let text = core::str::from_utf8(&buf[..len]).ok()?;
+        let value = |key| kingy::config_value(text, key).unwrap_or("").to_string();
+        let mut prompt = alloc::vec![0; 2048];
+        let len = kingy::read_file(PROMPT, &mut prompt).unwrap_or(0).min(prompt.len());
+        let prompt = String::from_utf8_lossy(&prompt[..len]).trim().to_string();
+        let config = Config {
+            endpoint: value("endpoint"),
+            api_key: value("api_key"),
+            model: value("model"),
+            effort: value("effort"),
+            gateway_only: value("gateway_only"),
+            prompt,
+            vision: value("vision") != "off",
+        };
+        (!config.endpoint.is_empty() && !config.model.is_empty()).then_some(config)
+    }
+}
+
+// AI が呼べるツール
+pub struct Tool {
+    pub name: String,
+    pub description: String,
+    pub parameters: String, // 引数の JSON Schema（{"type":"object","properties":{...}}）
+}
+
+enum Message {
+    System(String),
+    User(String),
+    Assistant { text: String, calls: Vec<ToolCall> },
+    Tool { id: String, result: String },
+    Image(Vec<u8>), // PNG。ツールの結果に付ける画像。保存しない
+}
+
+// 会話。これまでのやりとりを覚えていて、send のたびに全部送る
+pub struct Chat {
+    messages: Vec<Message>,
+    tools: Vec<Tool>,
+}
+
+impl Chat {
+    pub fn new() -> Chat {
+        Chat { messages: Vec::new(), tools: Vec::new() }
+    }
+
+    // AI への指示
+    pub fn system(&mut self, text: &str) {
+        self.messages.push(Message::System(text.to_string()));
+    }
+
+    pub fn user(&mut self, text: &str) {
+        self.messages.push(Message::User(text.to_string()));
+    }
+
+    pub fn tool(&mut self, tool: Tool) {
+        self.tools.push(tool);
+    }
+
+    // 頼まれたツールの結果
+    pub fn tool_result(&mut self, id: &str, result: &str) {
+        self.messages.push(Message::Tool { id: id.to_string(), result: result.to_string() });
+    }
+
+    // ツールの結果に付ける画像（PNG）。直前の画像は捨てる（送る量を増やさないため）
+    pub fn image(&mut self, png: Vec<u8>) {
+        self.messages.retain(|message| !matches!(message, Message::Image(_)));
+        self.messages.push(Message::Image(png));
+    }
+
+    // これまでのやりとりを送る。返事は Reply の poll で少しずつ受け取る
+    pub fn send(&self) -> Result<Reply, String> {
+        let config = Config::load().ok_or_else(|| kingy::tr("Set up AI in Settings", "設定アプリで AI を設定してください").to_string())?;
+        let url = Url::parse(&config.endpoint).ok_or_else(|| kingy::tr("The AI endpoint must start with http:// or https://", "AI のエンドポイントは http:// か https:// で始めてください").to_string())?;
+        let body = self.body(&config, &url);
+        let mut request = format!(
+            "POST {}/chat/completions HTTP/1.1\r\nHost: {}\r\nUser-Agent: Kingy\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n",
+            url.path, url.authority, body.len(),
+        );
+        if !config.api_key.is_empty() {
+            request += &format!("Authorization: Bearer {}\r\n", config.api_key);
+        }
+        request += "\r\n";
+        request += &body;
+
+        let mut reply = Reply { stream: Some(Stream::connect(&url)?), decoder: Decoder::new(), answer: Answer::new(), error: Vec::new(), heard: kingy::time() };
+        for part in request.as_bytes().chunks(WRITE) {
+            reply.stream.as_mut().unwrap().write_all(part)?;
+        }
+        Ok(reply)
+    }
+
+    // 終わった返事を会話に足して、AI が頼んできたツールの呼び出しを返す
+    pub fn finish(&mut self, mut reply: Reply) -> Vec<ToolCall> {
+        let text = core::mem::take(&mut reply.answer.text);
+        let mut calls = core::mem::take(&mut reply.answer.calls);
+        for call in &mut calls {
+            if call.arguments.is_empty() {
+                call.arguments += "{}";
+            }
+        }
+        self.messages.push(Message::Assistant { text, calls: calls.clone() });
+        calls
+    }
+
+    // system 以外のやりとりを JSON（API の messages と同じ形の配列）にする。load で戻せる
+    pub fn save(&self) -> String {
+        let messages: Vec<String> = self.messages.iter().filter(|message| !matches!(message, Message::System(_) | Message::Image(_))).map(Message::json).collect();
+        format!("[{}]", messages.join(","))
+    }
+
+    // save で作った JSON のやりとりを、会話の後ろに足す
+    pub fn load(&mut self, json: &str) -> Option<()> {
+        let string = |value: Option<&json::Value>| value.and_then(json::Value::as_str).unwrap_or("").to_string();
+        for message in json::Value::parse(json)?.items() {
+            let text = string(message.get("content"));
+            self.messages.push(match message.get("role")?.as_str()? {
+                "user" => Message::User(text),
+                "tool" => Message::Tool { id: string(message.get("tool_call_id")), result: text },
+                "assistant" => {
+                    let calls = message.get("tool_calls").map_or(&[][..], json::Value::items).iter().map(|call| {
+                        let function = call.get("function");
+                        ToolCall {
+                            id: string(call.get("id")),
+                            name: string(function.and_then(|function| function.get("name"))),
+                            arguments: string(function.and_then(|function| function.get("arguments"))),
+                        }
+                    });
+                    Message::Assistant { text, calls: calls.collect() }
+                }
+                _ => return None,
+            });
+        }
+        Some(())
+    }
+
+    // API に送る JSON。prompt は最初の system の後ろに付け足す（system で始まらない会話なら、先頭に足す）
+    fn body(&self, config: &Config, url: &Url) -> String {
+        let mut prompt = config.prompt.as_str();
+        let mut messages = Vec::new();
+        if !prompt.is_empty() && !matches!(self.messages.first(), Some(Message::System(_))) {
+            messages.push(Message::System(core::mem::take(&mut prompt).to_string()).json());
+        }
+        for message in &self.messages {
+            if matches!(message, Message::Image(_)) && !config.vision {
+                continue;
+            }
+            messages.push(match message {
+                Message::System(text) if !prompt.is_empty() => Message::System(format!("{text}\n\n{}", core::mem::take(&mut prompt))).json(),
+                _ => message.json(),
+            });
+        }
+        let mut body = String::from("{\"model\":");
+        json::quote(&mut body, &config.model);
+        body += &format!(",\"stream\":true,\"messages\":[{}]", messages.join(","));
+        if !config.effort.is_empty() {
+            body += ",\"reasoning_effort\":";
+            json::quote(&mut body, &config.effort);
+        }
+        if url.tls && url.host.eq_ignore_ascii_case("ai-gateway.vercel.sh") && !config.gateway_only.is_empty() {
+            body += ",\"providerOptions\":{\"gateway\":{\"only\":[";
+            json::quote(&mut body, &config.gateway_only);
+            body += "]}}";
+        }
+        if !self.tools.is_empty() {
+            body += ",\"tools\":[";
+            for (i, tool) in self.tools.iter().enumerate() {
+                if i > 0 {
+                    body.push(',');
+                }
+                body += "{\"type\":\"function\",\"function\":{\"name\":";
+                json::quote(&mut body, &tool.name);
+                body += ",\"description\":";
+                json::quote(&mut body, &tool.description);
+                body += &format!(",\"parameters\":{}}}}}", tool.parameters);
+            }
+            body.push(']');
+        }
+        body.push('}');
+        body
+    }
+}
+
+impl Message {
+    // API の messages に入れる形の JSON
+    fn json(&self) -> String {
+        if let Message::Image(png) = self {
+            let mut json = String::from("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"The screenshot from the tool result above.\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,");
+            base64(&mut json, png);
+            json += "\"}}]}";
+            return json;
+        }
+        let (role, text) = match self {
+            Message::System(text) => ("system", text),
+            Message::User(text) => ("user", text),
+            Message::Assistant { text, .. } => ("assistant", text),
+            Message::Tool { result, .. } => ("tool", result),
+            Message::Image(_) => unreachable!(),
+        };
+        let mut json = format!("{{\"role\":\"{role}\",\"content\":");
+        json::quote(&mut json, text);
+        match self {
+            Message::Assistant { calls, .. } if !calls.is_empty() => {
+                json += ",\"tool_calls\":[";
+                for (i, call) in calls.iter().enumerate() {
+                    if i > 0 {
+                        json.push(',');
+                    }
+                    json += "{\"type\":\"function\",\"id\":";
+                    json::quote(&mut json, &call.id);
+                    json += ",\"function\":{\"name\":";
+                    json::quote(&mut json, &call.name);
+                    json += ",\"arguments\":";
+                    json::quote(&mut json, &call.arguments);
+                    json += "}}";
+                }
+                json.push(']');
+            }
+            Message::Tool { id, .. } => {
+                json += ",\"tool_call_id\":";
+                json::quote(&mut json, id);
+            }
+            _ => {}
+        }
+        json.push('}');
+        json
+    }
+}
+
+fn base64(out: &mut String, data: &[u8]) {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for chunk in data.chunks(3) {
+        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        out.push(TABLE[(n >> 18) as usize & 63] as char);
+        out.push(TABLE[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { TABLE[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[n as usize & 63] as char } else { '=' });
+    }
+}
+
+// poll の結果
+pub enum Event {
+    Pending,      // まだ届いていない
+    Thinking,     // 推論中かどうかが変わった。Reply::thinking で見る
+    Text(String), // 新しく届いた返事の文字
+    Done,         // 返事が終わった
+}
+
+// 届いている途中の返事。捨てると、そこで受け取るのをやめる
+pub struct Reply {
+    stream: Option<Stream>, // 終わったら閉じて None にする（カーネルの接続の枠は限られているので、すぐに返す）
+    decoder: Decoder,
+    answer: Answer,
+    error: Vec<u8>, // エラー（200 以外）の本文
+    heard: u64,     // 最後に何か届いた時刻
+}
+
+impl Reply {
+    // 待たずに、届いている分だけ読む
+    pub fn poll(&mut self) -> Result<Event, String> {
+        let Some(stream) = &mut self.stream else {
+            return Ok(Event::Done);
+        };
+        let mut buf = [0; 4096];
+        let Some(n) = stream.try_read(&mut buf)? else {
+            if kingy::time().saturating_sub(self.heard) > TIMEOUT {
+                return Err("AI: no reply".to_string());
+            }
+            return Ok(Event::Pending);
+        };
+        self.heard = kingy::time();
+        let mut body = Vec::new();
+        let end = self.decoder.feed(&buf[..n], &mut body)? || n == 0;
+        if end && self.decoder.status == 0 {
+            return Err("AI: no reply".to_string()); // ヘッダも届かないうちに切れた
+        }
+
+        if self.decoder.status != 200 && self.decoder.status != 0 {
+            self.error.extend_from_slice(&body);
+            if !end {
+                return Ok(Event::Pending);
+            }
+            let message = core::str::from_utf8(&self.error).ok().and_then(json::Value::parse).and_then(|body| sse::error(&body));
+            return Err(message.unwrap_or_else(|| format!("AI: HTTP {}", self.decoder.status)));
+        }
+        let thinking = self.answer.thinking;
+        let text = self.answer.feed(&body, end)?;
+        if end || self.answer.done {
+            self.close();
+        }
+        Ok(match text.is_empty() {
+            false => Event::Text(text),
+            true if self.stream.is_none() => Event::Done,
+            true if self.answer.thinking != thinking => Event::Thinking,
+            true => Event::Pending,
+        })
+    }
+
+    // 推論中（返事の本文より前に、考えている）
+    pub fn thinking(&self) -> bool {
+        self.answer.thinking
+    }
+
+    // 返事が終わるまで待って、全文を返す（画面を持たないサービス向け。待つ間に届いたキーは捨てる）
+    pub fn wait(mut self) -> Result<String, String> {
+        loop {
+            match self.poll()? {
+                Event::Done => return Ok(core::mem::take(&mut self.answer.text)),
+                Event::Pending | Event::Thinking => drop(kingy::get_key_code()), // 他のタスクに順番を譲る
+                Event::Text(_) => {}
+            }
+        }
+    }
+
+    fn close(&mut self) {
+        if let Some(stream) = self.stream.take() {
+            stream.close();
+        }
+    }
+}
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        self.close();
+    }
+}

@@ -1,0 +1,14 @@
+{
+  "title": "設定", "display": "ディスプレイ", "desktop": "デスクトップ", "language": "言語", "time": "日時", "sound": "サウンド", "wifi": "Wi-Fi", "ai": "AI",
+  "resolution": "解像度:", "scale": "拡大率:", "languageLabel": "言語:", "timeZone": "タイムゾーン:", "volume": "音量:", "wallpaper": "背景:", "none": "（なし）",
+  "state": "状態:", "network": "ネットワーク:", "password": "パスワード:", "unsupported": "{ssid}（非対応）",
+  "off": "未接続", "scanning": "探しています…", "scanFailed": "ネットワークを探せません", "connecting": "{ssid} に接続しています…", "connected": "{ssid} に接続済み",
+  "wrongPassword": "{ssid} のパスワードが違います", "notFound": "{ssid} が見つかりません", "failed": "{ssid} に接続できません", "passwordLength": "パスワードは 8 文字以上です",
+  "noFirmware": "Kingyに対応した無線ネットワークデバイスが見つかりました。ファームウェアをインストールするとWi-Fiが使用できます。",
+  "endpoint": "エンドポイント:", "apiKey": "API キー:", "model": "モデル:", "effort": "Effort:", "gateway": "Gateway のプロバイダ:", "prompt": "プロンプト:",
+  "tools": "ツールの権限", "read": "ファイルを読む:", "write": "ファイルや設定を書く:", "external": "ネットワークを使う:",
+  "always": "常に許可", "ask": "確認する", "restrict": "禁止",
+  "apply": "適用", "ok": "OK", "cancel": "キャンセル", "keep": "使う", "revert": "元に戻す",
+  "keepDisplay": "この表示のまま使いますか？",
+  "saveFailed": "保存できませんでした", "applyFailed": "反映できませんでした", "scaleUnavailable": "この解像度ではこの拡大率にできません"
+}

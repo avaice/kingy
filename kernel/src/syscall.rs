@@ -1,0 +1,1315 @@
+use crate::{association, audio, dictionary, disk, display, drives, entropy, fat32::Fat32, font, graphics, kbmp, keyboard, language, launcher, log, memory, net, paging, process, profile, rtc, system_ui, timer, timezone, user};
+
+// アプリからの「int 0x80」の入口
+#[cfg(target_arch = "x86")]
+#[unsafe(naked)]
+pub extern "C" fn syscall_entry() {
+    core::arch::naked_asm!(
+        "push ds", "push es", "push ebp", "mov ebp, esp", "cld",
+        "mov dx, 0x10", "mov ds, dx", "mov es, dx",
+        "and esp, -16", "sub esp, 4", "push ecx", "push ecx", "push eax",
+        "call {handler}", "mov ecx, [esp+8]", "mov esp, ebp",
+        "pop ebp", "pop es", "pop ds", "iretd", handler = sym syscall32,
+    )
+}
+
+#[cfg(target_arch = "x86")]
+extern "C" fn syscall32(number: u32, ptr: u32) -> u64 {
+    // 先に検証してカーネルスタックへコピーする。処理中にユーザー側のページが消えることもある。
+    let Some(bytes) = user_slice(ptr as u64, 48) else { return ERROR };
+    let args = unsafe { bytes.as_ptr().cast::<[u64; 6]>().read_unaligned() };
+    // EAX の番号は符号拡張する。EXIT は -2。
+    handle(number as i32 as u64, args)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+pub extern "C" fn syscall_entry() {
+    core::arch::naked_asm!(
+        "push rax", "push rcx", "push rdx", "push rsi", "push rdi",
+        "push r8", "push r9", "push r10", "push r11",
+        "cld",
+        "mov rdi, rsp",
+        "call {handler}",
+        "mov [rsp + 64], rax", // 戻り値を、退避してある rax の場所に上書きする
+        "pop r11", "pop r10", "pop r9", "pop r8",
+        "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rax",
+        "iretq",
+        handler = sym syscall_handler,
+    )
+}
+
+#[cfg(target_arch = "x86_64")]
+#[repr(C)]
+struct Frame {
+    r11: u64,
+    r10: u64,
+    r9: u64,
+    r8: u64,
+    rdi: u64,
+    rsi: u64,
+    rdx: u64,
+    rcx: u64,
+    rax: u64,
+}
+
+const WRITE: u64 = 1;
+const PRINT: u64 = 2;
+const RECT: u64 = 3;
+const CLEAR: u64 = 4;
+const DRAW_KBMP: u64 = 5;
+const GET_KEY_CODE: u64 = 6;
+const PRINT_SMALL: u64 = 7;
+const DNS_RESOLVE: u64 = 8;
+const TCP_CONNECT: u64 = 9;
+const TCP_SEND: u64 = 10;
+const TCP_RECV: u64 = 11;
+const TCP_CLOSE: u64 = 12;
+const SCREEN_SIZE: u64 = 13;
+const TIME: u64 = 14;
+const ENTROPY: u64 = 15;
+const GROW: u64 = 16;
+const FIT_TEXT: u64 = 17;
+const BEGIN_FRAME: u64 = 18;
+const PRESENT_FRAME: u64 = 19;
+const READ_FILE: u64 = 21;
+const WRITE_FILE: u64 = 22;
+const DELETE_FILE: u64 = 23;
+const READ_DIR: u64 = 24;
+const CREATE_DIR: u64 = 25;
+const CALL: u64 = 26;
+const REPLY: u64 = 27;
+const DISPLAY: u64 = 28;
+const RESOLUTIONS: u64 = 29;
+const APPLY_DISPLAY: u64 = 30;
+const PROCESSES: u64 = 31;
+const MEMORY: u64 = 32;
+const LANGUAGE: u64 = 33;
+const APPLY_LANGUAGE: u64 = 34;
+const TICKS_PER_SECOND: u64 = 35;
+const PROFILE_START: u64 = 36;
+const PROFILE_STOP: u64 = 37;
+const SURFACE: u64 = 38;
+const PRESENT: u64 = 39;
+const AUDIO_WRITE: u64 = 40;
+const AUDIO_QUEUED: u64 = 41;
+const AUDIO_STOP: u64 = 42;
+const OPEN: u64 = 43;
+const VOLUME: u64 = 44;
+const SET_VOLUME: u64 = 45;
+const DISK_USAGE: u64 = 46;
+const DICTIONARY: u64 = 47;
+const APPLY_IME: u64 = 48;
+const PANIC: u64 = 49;
+const CONNECTORS: u64 = 50;
+const READ_SYSTEM_LOG: u64 = 51;
+const READ_SYSCALL_LOG: u64 = 52;
+const APPLY_UPDATE: u64 = 53;
+const POLL_CLOSE_REQUEST: u64 = 54;
+const POLL_CLICK: u64 = 55;
+const POLL_POINTER: u64 = 56;
+const APP_NAME: u64 = 57;
+const READ_SELF: u64 = 58;
+const POWER: u64 = 59;
+const PERMISSIONS: u64 = 60;
+const FONT: u64 = 61;
+const WINDOW_SIZE: u64 = 62;
+const RESIZE_WINDOW: u64 = 63;
+const KILL: u64 = 64;
+const SYSTEM_INFO: u64 = 65;
+const CLIPBOARD_WRITE: u64 = 66;
+const CLIPBOARD_READ: u64 = 67;
+const DRIVES: u64 = 68;
+const APPLY_WALLPAPER: u64 = 69;
+const REVISION: u64 = 86;
+const LAUNCH: u64 = 87;
+const OVERLAY: u64 = 88;
+const FOCUSED: u64 = 89;
+const LOCK_POINTER: u64 = 90;
+const POLL_MOTION: u64 = 91;
+const FULLSCREEN: u64 = 92;
+const FULLSCREEN_STATE: u64 = 2; // FULLSCREEN に渡すと、今の状態を返す
+const RESERVE: u64 = 70;
+const RELEASE: u64 = 71;
+const DISCARD: u64 = 72;
+const RESIDENT: u64 = 73;
+const READ_FILE_AT: u64 = 74;
+const SPAWN_CHILD: u64 = 75;
+const PLACE_CHILD: u64 = 76;
+const SEND: u64 = 77;
+const RECEIVE: u64 = 78;
+const CHILD_FOCUS: u64 = 79;
+const PARENT: u64 = 80;
+const TIMEZONE: u64 = 81;
+const APPLY_TIMEZONE: u64 = 82;
+const WIFI_STATUS: u64 = 83;
+const WIFI_SCAN: u64 = 84;
+const APPLY_WIFI: u64 = 85;
+const EXIT: u64 = u64::MAX - 1;
+const ERROR: u64 = u64::MAX;
+
+const APP_DISPLAY_AREA_START_X: usize = 0;
+const APP_DISPLAY_AREA_START_Y: usize = system_ui::BAR_HEIGHT;
+
+pub const TEXT_TOP: usize = 10;
+const MAX_TEXT: u64 = 256; // 1回で描ける文字数（2560 幅の画面の1行が入る）
+const MAX_PATH: u64 = 256;
+
+// システムコールを呼ぶのに要る権限（user::READ など）。要らないものは 0
+fn needs(number: u64) -> u8 {
+    match number {
+        READ_FILE | READ_FILE_AT | READ_DIR | DISK_USAGE | READ_SYSTEM_LOG | READ_SYSCALL_LOG | DRIVES | WIFI_STATUS | WIFI_SCAN => user::READ,
+        WRITE_FILE | DELETE_FILE | CREATE_DIR | APPLY_DISPLAY | APPLY_LANGUAGE | APPLY_IME | SET_VOLUME | APPLY_WALLPAPER | APPLY_TIMEZONE | APPLY_WIFI => user::WRITE,
+        DNS_RESOLVE | TCP_CONNECT | TCP_SEND | TCP_RECV | TCP_CLOSE => user::EXTERNAL,
+        APPLY_UPDATE => user::UPDATE,
+        PROFILE_STOP => user::WRITE,
+        OPEN | LAUNCH | AUDIO_WRITE | AUDIO_STOP | KILL | CLIPBOARD_WRITE | CLIPBOARD_READ => user::INTERACTIVE,
+        POWER => user::SYSTEM,
+        _ => 0,
+    }
+}
+
+// システムコールの名前（ログに出す）
+pub fn name(number: u64) -> &'static [u8] {
+    match number {
+        WRITE => b"WRITE", PRINT => b"PRINT", RECT => b"RECT", CLEAR => b"CLEAR", DRAW_KBMP => b"DRAW_KBMP",
+        GET_KEY_CODE => b"GET_KEY_CODE", PRINT_SMALL => b"PRINT_SMALL", DNS_RESOLVE => b"DNS_RESOLVE",
+        TCP_CONNECT => b"TCP_CONNECT", TCP_SEND => b"TCP_SEND", TCP_RECV => b"TCP_RECV", TCP_CLOSE => b"TCP_CLOSE",
+        SCREEN_SIZE => b"SCREEN_SIZE", TIME => b"TIME", ENTROPY => b"ENTROPY", GROW => b"GROW", FIT_TEXT => b"FIT_TEXT",
+        BEGIN_FRAME => b"BEGIN_FRAME", PRESENT_FRAME => b"PRESENT_FRAME", READ_FILE => b"READ_FILE", READ_FILE_AT => b"READ_FILE_AT",
+        WRITE_FILE => b"WRITE_FILE", DELETE_FILE => b"DELETE_FILE", READ_DIR => b"READ_DIR", CREATE_DIR => b"CREATE_DIR",
+        CALL => b"CALL", REPLY => b"REPLY", DISPLAY => b"DISPLAY", RESOLUTIONS => b"RESOLUTIONS",
+        APPLY_DISPLAY => b"APPLY_DISPLAY", PROCESSES => b"PROCESSES", MEMORY => b"MEMORY", LANGUAGE => b"LANGUAGE",
+        APPLY_LANGUAGE => b"APPLY_LANGUAGE", TICKS_PER_SECOND => b"TICKS_PER_SECOND", PROFILE_START => b"PROFILE_START",
+        PROFILE_STOP => b"PROFILE_STOP", SURFACE => b"SURFACE", PRESENT => b"PRESENT", AUDIO_WRITE => b"AUDIO_WRITE",
+        AUDIO_QUEUED => b"AUDIO_QUEUED", AUDIO_STOP => b"AUDIO_STOP", OPEN => b"OPEN", VOLUME => b"VOLUME",
+        SET_VOLUME => b"SET_VOLUME", DISK_USAGE => b"DISK_USAGE", DICTIONARY => b"DICTIONARY", APPLY_IME => b"APPLY_IME",
+        PANIC => b"PANIC", CONNECTORS => b"CONNECTORS", READ_SYSTEM_LOG => b"READ_SYSTEM_LOG",
+        READ_SYSCALL_LOG => b"READ_SYSCALL_LOG", APPLY_UPDATE => b"APPLY_UPDATE",
+        POLL_CLOSE_REQUEST => b"POLL_CLOSE_REQUEST", POLL_CLICK => b"POLL_CLICK",
+        POLL_POINTER => b"POLL_POINTER", APP_NAME => b"APP_NAME", READ_SELF => b"READ_SELF", POWER => b"POWER",
+        PERMISSIONS => b"PERMISSIONS", FONT => b"FONT",
+        FULLSCREEN => b"FULLSCREEN", WINDOW_SIZE => b"WINDOW_SIZE", RESIZE_WINDOW => b"RESIZE_WINDOW", KILL => b"KILL", SYSTEM_INFO => b"SYSTEM_INFO",
+        CLIPBOARD_WRITE => b"CLIPBOARD_WRITE", CLIPBOARD_READ => b"CLIPBOARD_READ", DRIVES => b"DRIVES", APPLY_WALLPAPER => b"APPLY_WALLPAPER", REVISION => b"REVISION", LAUNCH => b"LAUNCH", OVERLAY => b"OVERLAY", FOCUSED => b"FOCUSED",
+        LOCK_POINTER => b"LOCK_POINTER", POLL_MOTION => b"POLL_MOTION",
+        RESERVE => b"RESERVE", RELEASE => b"RELEASE", DISCARD => b"DISCARD", RESIDENT => b"RESIDENT",
+        SPAWN_CHILD => b"SPAWN_CHILD", PLACE_CHILD => b"PLACE_CHILD", SEND => b"SEND", RECEIVE => b"RECEIVE",
+        CHILD_FOCUS => b"CHILD_FOCUS", PARENT => b"PARENT", TIMEZONE => b"TIMEZONE", APPLY_TIMEZONE => b"APPLY_TIMEZONE",
+        WIFI_STATUS => b"WIFI_STATUS", WIFI_SCAN => b"WIFI_SCAN", APPLY_WIFI => b"APPLY_WIFI",
+        EXIT => b"EXIT",
+        _ => b"?",
+    }
+}
+
+// ログに残した番号（u8）の名前
+pub fn logged_name(number: u8) -> &'static [u8] {
+    name(if number == 255 { EXIT } else { number as u64 })
+}
+
+// 描画・入力・時刻取得のように繰り返し呼ばれるものは、ログでは続けて届いた分をまとめる
+fn noisy(number: u64) -> bool {
+    matches!(number, WRITE | PRINT | RECT | CLEAR | DRAW_KBMP | PRINT_SMALL | FIT_TEXT | BEGIN_FRAME | PRESENT_FRAME | SURFACE | PRESENT | SCREEN_SIZE | DISPLAY | LANGUAGE | REVISION | FOCUSED | GET_KEY_CODE | TIME | POLL_CLOSE_REQUEST | POLL_CLICK | POLL_POINTER | POLL_MOTION | SEND | RECEIVE | PLACE_CHILD | WIFI_STATUS)
+}
+
+// ログに残す。戻り値が ERROR なら（GET_KEY_CODE は、キーがないときの普通の返事）、イベントのログにも書く
+fn record(number: u64, args: &[u64; 6], ret: u64, denied: bool) {
+    let error = denied || (ret == ERROR && !matches!(number, GET_KEY_CODE | RECEIVE | PARENT | POLL_MOTION));
+    let task = process::current();
+    let app = process::current_app();
+    let now = timer::ticks() as u32;
+    let new = log::call(log::Call {
+        ret,
+        args: [args[0], args[1], args[2]],
+        first: now,
+        last: now,
+        count: 1,
+        number: number.min(255) as u8, // EXIT（u64::MAX - 1）は 255
+        task: task as u8,
+        app: app as u8,
+        error,
+        noisy: noisy(number),
+    });
+    if error && new {
+        let reason: &[u8] = if denied { b" denied " } else { b" failed " };
+        log::line(&[log::Part::Text(b"syscall "), log::Part::Text(name(number)), log::Part::Text(reason), log::Part::Text(launcher::name(app))]);
+    }
+}
+
+// rax=番号, rdi, rsi, rdx, r10, r8, r9 = 引数1〜6
+#[cfg(target_arch = "x86_64")]
+extern "C" fn syscall_handler(frame: &Frame) -> u64 {
+    let args = [frame.rdi, frame.rsi, frame.rdx, frame.r10, frame.r8, frame.r9];
+    handle(frame.rax, args)
+}
+
+// ファイルや背景が書き換えられるたびに増える。デスクトップが読み直すかを調べる
+static mut CHANGES: u64 = 0;
+
+fn handle(number: u64, args: [u64; 6]) -> u64 {
+    if matches!(number, WRITE_FILE | DELETE_FILE | CREATE_DIR | APPLY_WALLPAPER) {
+        unsafe { CHANGES += 1 };
+    }
+    let needed = needs(number);
+    if process::permissions() & needed != needed {
+        record(number, &args, ERROR, true);
+        process::deny(); // コネクタに書いていない権限を使おうとした
+    }
+    if number == EXIT || number == PANIC {
+        record(number, &args, args[0], false); // 返ってこないので、先に残す
+    }
+    let result = dispatch(number, &args);
+    record(number, &args, result, false);
+    process::finish_close_request();
+    process::exit_if_doomed();
+    result
+}
+
+fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
+    match number {
+        WRITE => on_canvas(|| write(args[0], args[1])),
+        PRINT => on_canvas(|| print(args[0], args[1], args[2], args[3], args[4])),
+        RECT => on_canvas(|| rect(args[0], args[1], args[2], args[3], args[4])),
+        CLEAR => on_canvas(clear),
+        DRAW_KBMP => on_canvas(|| draw_kbmp(args[0], args[1], args[2], args[3], args[4], args[5])),
+        GET_KEY_CODE => get_key_code(),
+        PRINT_SMALL => on_canvas(|| print_small(args[0], args[1], args[2], args[3], args[4])),
+        DNS_RESOLVE => dns_resolve(args[0], args[1], args[2], args[3] == 1),
+        TCP_CONNECT => tcp_connect(args[0], args[1]),
+        TCP_SEND => tcp_send(args[0], args[1], args[2]),
+        TCP_RECV => tcp_recv(args[0], args[1], args[2], args[3] != 0),
+        TCP_CLOSE => tcp_close(args[0]),
+        SCREEN_SIZE => {
+            let (width, height) = crate::desktop::client_size(process::current());
+            ((width as u64) << 32) | height as u64
+        }
+        TIME => rtc::now(),
+        ENTROPY => read_entropy(args[0], args[1]),
+        GROW => grow(args[0]),
+        RESERVE => crate::reserve::reserve(process::current(), args[0] as usize).map_or(ERROR, |addr| addr as u64),
+        RELEASE => if crate::reserve::release(process::current(), args[0] as usize, args[1] as usize) { 0 } else { ERROR },
+        DISCARD => if crate::reserve::discard(process::current(), args[0] as usize, args[1] as usize) { 0 } else { ERROR },
+        RESIDENT => process::resident_pages() as u64,
+        FIT_TEXT => fit_text(args[0], args[1], args[2], args[3] != 0),
+        BEGIN_FRAME => if process::begin_frame() { 0 } else { ERROR },
+        PRESENT_FRAME => if process::present_frame() { 0 } else { ERROR },
+        READ_FILE => read_file(args[0], args[1], args[2], args[3]),
+        READ_FILE_AT => read_file_at(args[0], args[1], args[2], args[3], args[4]),
+        WRITE_FILE => write_file(args[0], args[1], args[2], args[3]),
+        DELETE_FILE => with_path(args[0], args[1], |fs, path| {
+            fs.allow_user_write(path)?;
+            launcher::written(fs, path);
+            fs.delete(path).map(|()| 0)
+        }),
+        READ_DIR => read_dir(args[0], args[1], args[2], args[3]),
+        CREATE_DIR => with_path(args[0], args[1], |fs, path| {
+            fs.allow_user_write(path)?;
+            fs.create_dir(path).map(|()| 0)
+        }),
+        CALL => call(args[0], args[1], args[2], args[3], args[4], args[5]),
+        REPLY => reply(args[0], args[1]),
+        DISPLAY => ((graphics::scale() as u64) << 32) | ((graphics::pixel_width() as u64) << 16) | graphics::pixel_height() as u64,
+        RESOLUTIONS => resolutions(args[0], args[1]),
+        APPLY_DISPLAY => launcher::fs().and_then(|fs| disk::locked(|| display::apply(fs))).map_or(ERROR, |()| 0),
+        PROCESSES => processes(args[0], args[1]),
+        KILL => if process::kill(args[0] as usize) { 0 } else { ERROR },
+        SYSTEM_INFO => system_info(args[0], args[1]),
+        CLIPBOARD_WRITE => clipboard_write(args[0], args[1]),
+        CLIPBOARD_READ => clipboard_read(args[0], args[1]),
+        DRIVES => drives(args[0], args[1]),
+        APPLY_WALLPAPER => 0, // 背景はデスクトップのアプリが描く。REVISION で知る
+        REVISION => unsafe { CHANGES },
+        LAUNCH => launch_app(args[0], args[1], args[2], args[3]),
+        OVERLAY => overlay(args[0], args[1]),
+        FOCUSED => (process::current() == process::foreground()) as u64,
+        MEMORY => {
+            let (used, total) = memory::usage();
+            ((used as u64) << 32) | total as u64
+        }
+        LANGUAGE => language::current() as u64,
+        APPLY_LANGUAGE => launcher::fs().and_then(|fs| disk::locked(|| language::apply(fs))).map_or(ERROR, |()| 0),
+        TIMEZONE => timezone_name(args[0], args[1]),
+        APPLY_TIMEZONE => launcher::fs().and_then(|fs| disk::locked(|| timezone::apply(fs))).map_or(ERROR, |()| {
+            system_ui::refresh_clock();
+            0
+        }),
+        WIFI_STATUS => wifi_status(args[0], args[1]),
+        WIFI_SCAN => if net::wifi::scan() { 0 } else { ERROR },
+        APPLY_WIFI => if net::wifi::connect() { 0 } else { ERROR },
+        TICKS_PER_SECOND => timer::tsc_hz(),
+        PROFILE_START => if profile::start(process::current()) { 0 } else { ERROR },
+        PROFILE_STOP => profile_stop(args[0], args[1]),
+        SURFACE => surface(args[0]),
+        PRESENT => if process::present(args[0] as usize, args[1] as usize, args[2] as usize, args[3] as usize) { 0 } else { ERROR },
+        AUDIO_WRITE => user_slice(args[0], args[1]).and_then(audio::write).map_or(ERROR, |bytes| bytes as u64),
+        AUDIO_QUEUED => audio::queued().map_or(ERROR, |bytes| bytes as u64),
+        AUDIO_STOP => audio::stop().map_or(ERROR, |bytes| bytes as u64),
+        OPEN => open(args[0], args[1]),
+        VOLUME => ((audio::volume().max as u64) << 8) | audio::volume().level as u64,
+        SET_VOLUME => {
+            audio::set_volume(args[0] as usize);
+            0
+        }
+        DISK_USAGE => launcher::fs().and_then(|fs| disk::locked(|| fs.usage())).map_or(ERROR, |(used, total)| (used << 32) | total),
+        DICTIONARY if args[5] == 1 => convert_sentence(args[0], args[1], args[2], args[3], args[4]),
+        DICTIONARY => dictionary(args[0], args[1], args[2], args[3], args[4]),
+        APPLY_IME => {
+            dictionary::reload();
+            if let Some(fs) = launcher::fs() {
+                disk::locked(|| keyboard::apply(fs));
+            }
+            0
+        }
+        CONNECTORS => connectors(args[0], args[1]),
+        APP_NAME => app_name(args[0], args[1]),
+        READ_SELF => read_self(args[0], args[1]),
+        READ_SYSTEM_LOG | READ_SYSCALL_LOG => read_log(number, args[0], args[1]),
+        APPLY_UPDATE => apply_update(args[0], args[1]),
+        POLL_CLOSE_REQUEST => process::poll_close_request() as u64,
+        LOCK_POINTER => lock_pointer(args[0] != 0),
+        POLL_MOTION => poll_motion(),
+        POLL_POINTER if process::parent_of(process::current()).is_some() => {
+            let parent = process::parent_of(process::current());
+            if parent != Some(process::foreground()) || process::at_home() || process::confirming() {
+                0
+            } else {
+                crate::embed::pop_event(process::current()).unwrap_or(0)
+            }
+        }
+        POLL_CLICK | POLL_POINTER => {
+            if process::current() != process::foreground() || process::at_home() || process::confirming() {
+                0
+            } else if number == POLL_CLICK {
+                crate::desktop::pop_click().map_or(0, |click| click + 1)
+            } else {
+                crate::desktop::pop_event().unwrap_or(0)
+            }
+        }
+        PANIC => {
+            let text = user_slice(args[0], args[1].min(system_ui::PANIC_TEXT as u64)).unwrap_or(&[]);
+            log::line(&[log::Part::Text(b"panic "), log::Part::Text(launcher::name(process::current_app())), log::Part::Text(b": "), log::Part::Text(text)]);
+            system_ui::set_panic(text);
+            process::exit(user::PANIC, None)
+        }
+        POWER => power(args[0]),
+        PERMISSIONS => process::permissions() as u64,
+        FONT => font(args[0], args[1], args[2]),
+        FULLSCREEN => fullscreen(args[0]),
+        WINDOW_SIZE => crate::desktop::outer_size(process::current()).map_or(ERROR, pack_size),
+        RESIZE_WINDOW => {
+            let (width, height) = (args[0].min(u32::MAX as u64) as usize, args[1].min(u32::MAX as u64) as usize);
+            crate::desktop::resize(process::current(), width, height).map_or(ERROR, pack_size)
+        }
+        SPAWN_CHILD => user_slice(args[0], args[1].min(MAX_PATH)).and_then(process::spawn_child).map_or(ERROR, |task| task as u64),
+        PLACE_CHILD => place_child(args[0], args[1], args[2]),
+        SEND => user_slice(args[1], args[2])
+            .filter(|data| crate::embed::send(process::current(), args[0] as usize, data))
+            .map_or(ERROR, |_| 0),
+        RECEIVE => receive(args[0], args[1], args[2]),
+        CHILD_FOCUS => if crate::embed::focus(process::current(), args[0] as usize) { 0 } else { ERROR },
+        PARENT => process::parent_of(process::current()).map_or(ERROR, |parent| parent as u64),
+        EXIT => process::exit(args[0], None),
+        _ => ERROR, // 知らない番号
+    }
+}
+
+fn pack_size((width, height): (usize, usize)) -> u64 {
+    ((width as u64) << 32) | height as u64
+}
+
+// アプリは自分のバッファに描く。完成した内容をウィンドウに反映する。
+fn on_canvas(draw: impl FnOnce() -> u64) -> u64 {
+    if !process::has_screen() {
+        return ERROR;
+    }
+    graphics::set_canvas(process::canvas());
+    let result = draw();
+    graphics::set_canvas(None);
+    if result != ERROR {
+        process::canvas_changed();
+    }
+    result
+}
+
+fn user_slice(addr: u64, len: u64) -> Option<&'static [u8]> {
+    if len == 0 {
+        return Some(&[]); // 空のスライスの番地は、でたらめなことがある
+    }
+    let end = addr.checked_add(len)?;
+    if len > isize::MAX as u64 || addr < paging::USER_BASE as u64 || end > paging::USER_END {
+        return None;
+    }
+    // ページのない番地にさわると、カーネルの中のページフォルトになって OS ごと止まる
+    if !paging::user_buffer_mapped(process::space(), addr as usize, len as usize) {
+        return None;
+    }
+    Some(unsafe { core::slice::from_raw_parts(addr as *const u8, len as usize) })
+}
+
+// カーネルが書いてよい、アプリの場所。共有のフォントやアプリの読み取り専用の部分にかかるものは書かせない
+fn user_slice_mut(addr: u64, len: u64) -> Option<&'static mut [u8]> {
+    user_slice(addr, len)?;
+    if len > 0 && addr < user::FONT_END as u64 && addr + len > user::FONT_BASE as u64 {
+        return None;
+    }
+    if len > 0 && addr < (paging::USER_BASE + process::shared()) as u64 {
+        return None; // ほかのタスクと共有している、アプリの読み取り専用の部分
+    }
+    Some(unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len as usize) })
+}
+
+// アプリが描ける範囲の大きさ（ウィンドウの中）
+fn app_width() -> usize {
+    crate::desktop::client(process::current()).0
+}
+
+fn app_height() -> usize {
+    crate::desktop::client(process::current()).1
+}
+
+fn screen_pos(x: u64, y: u64) -> Option<(usize, usize)> {
+    if x >= app_width() as u64 || y >= app_height() as u64 {
+        return None;
+    }
+    Some((x as usize + APP_DISPLAY_AREA_START_X, y as usize + APP_DISPLAY_AREA_START_Y))
+}
+
+fn write(addr: u64, len: u64) -> u64 {
+    let y = process::text_y();
+    let result = print(addr, len, 10, *y as u64, graphics::color::WHITE as u64);
+    if result != ERROR {
+        *y += font::LINE;
+    }
+    result
+}
+
+fn print(addr: u64, len: u64, x: u64, y: u64, color: u64) -> u64 {
+    if len > MAX_TEXT {
+        return ERROR;
+    }
+    let Some(text) = user_slice(addr, len) else {
+        return ERROR;
+    };
+    let Some((x, y)) = screen_pos(x, y) else {
+        return ERROR;
+    };
+    font::draw_text(x, y, text, color as u8);
+    0
+}
+
+fn print_small(addr: u64, len: u64, x: u64, y: u64, color: u64) -> u64 {
+    if len > MAX_TEXT {
+        return ERROR;
+    }
+    let Some(text) = user_slice(addr, len) else {
+        return ERROR;
+    };
+    let Some((x, y)) = screen_pos(x, y) else {
+        return ERROR;
+    };
+    font::draw_small_text(x, y, text, color as u8);
+    0
+}
+
+fn fit_text(addr: u64, len: u64, width: u64, small: bool) -> u64 {
+    if len > MAX_TEXT + 3 {
+        return ERROR;
+    }
+    let Some(text) = user_slice(addr, len) else {
+        return ERROR;
+    };
+    let (bytes, pixels) = font::fit(text, MAX_TEXT as usize, width as usize, small);
+    ((bytes as u64) << 32) | pixels as u64
+}
+
+fn rect(x: u64, y: u64, width: u64, height: u64, color: u64) -> u64 {
+    let Some((x, y)) = screen_pos(x, y) else {
+        return ERROR;
+    };
+    graphics::rect(x, y, width as usize, height as usize, color as u8);
+    0
+}
+
+
+const KBMP_HEADER: u64 = 8;
+const KBMP_MAX_SCALE: u64 = 16;
+
+
+
+fn draw_kbmp(addr: u64, len: u64, x: u64, y: u64, scale: u64, transparent: u64) -> u64 {
+    let Some(bytes) = user_slice(addr, len) else {
+        return ERROR;
+    };
+    if len < KBMP_HEADER || scale == 0 || scale > KBMP_MAX_SCALE {
+        return ERROR;
+    }
+    let Some((x, y)) = screen_pos(x, y) else {
+        return ERROR;
+    };
+    let kbmp = kbmp::read_kbmp(bytes);
+    // ヘッダに書かれた大きさの分だけ画素が揃っているか
+    let stride = (kbmp.width as usize + 1) / 2;
+    if kbmp.pixels.len() < stride * kbmp.height as usize {
+        return ERROR;
+    }
+    kbmp::draw_kbmp(kbmp, x, y, scale as usize, transparent != 0);
+    0
+}
+
+fn get_key_code() -> u64 {
+    if let Some(code) = process::pop_key() {
+        return code as u64;
+    }
+    process::schedule(); // キーが無ければ、他のタスクに順番を譲る
+    ERROR
+}
+
+// アプリの画面を消して、文字を書く位置を一番上に戻す
+fn clear() -> u64 {
+    graphics::rect(APP_DISPLAY_AREA_START_X, APP_DISPLAY_AREA_START_Y, app_width(), app_height(), graphics::color::BLACK);
+    *process::text_y() = TEXT_TOP;
+    0
+}
+
+// ネットワーク。IPアドレスは 4byte を1つの数にして受け渡す（1.2.3.4 → 0x01020304）
+// TCP の接続は、tcp_connect が返す番号（handle）で指す
+
+const TCP_NOT_YET: u64 = u64::MAX - 1; // 待たない受信で、まだ何も届いていない
+
+fn dns_resolve(addr: u64, len: u64, detail: u64, frame_diagnostics: bool) -> u64 {
+    let Some(name) = user_slice(addr, len) else {
+        return ERROR;
+    };
+    match net::socket::resolve(name) {
+        Ok(ip) => u32::from_be_bytes(ip) as u64,
+        Err(error) => error.code(detail, frame_diagnostics),
+    }
+}
+
+fn tcp_connect(ip: u64, port: u64) -> u64 {
+    if ip > u32::MAX as u64 || port > u16::MAX as u64 {
+        return ERROR;
+    }
+    match net::socket::connect(process::current(), (ip as u32).to_be_bytes(), port as u16) {
+        Some(id) => id as u64,
+        None => ERROR,
+    }
+}
+
+fn tcp_send(handle: u64, addr: u64, len: u64) -> u64 {
+    let Some(data) = user_slice(addr, len) else {
+        return ERROR;
+    };
+    net::socket::send(process::current(), handle as usize, data).map_or(ERROR, |n| n as u64)
+}
+
+// 0 が返ったら、相手が送り終わった。no_wait なら、届いている分だけ受け取ってすぐ戻る
+fn tcp_recv(handle: u64, addr: u64, len: u64, no_wait: bool) -> u64 {
+    let Some(buf) = user_slice_mut(addr, len) else {
+        return ERROR;
+    };
+    match net::socket::recv(process::current(), handle as usize, buf, !no_wait) {
+        net::socket::Recv::Data(n) => n as u64,
+        net::socket::Recv::Finished => 0,
+        net::socket::Recv::Empty if no_wait => TCP_NOT_YET,
+        _ => ERROR, // 切れたか、待っても届かなかった
+    }
+}
+
+fn tcp_close(handle: u64) -> u64 {
+    net::socket::close(process::current(), handle as usize);
+    0
+}
+
+// 乱数の種になる値を buf に写す（最大 256byte）
+fn read_entropy(addr: u64, len: u64) -> u64 {
+    let Some(buf) = user_slice_mut(addr, len).filter(|_| len <= 256) else {
+        return ERROR;
+    };
+    entropy::read(buf);
+    0
+}
+
+// 0: 電源を切る、1: 再起動
+fn power(kind: u64) -> u64 {
+    if kind > 1 {
+        return ERROR;
+    }
+    disk::locked(disk::sync);
+    if kind == 0 { crate::power::shutdown() } else { crate::power::restart() }
+}
+
+fn apply_update(addr: u64, len: u64) -> u64 {
+    use crate::remote_update::{PACKAGE_LIMIT, PREFIX_SIZE};
+    if len > (PACKAGE_LIMIT + PREFIX_SIZE) as u64 {
+        return ERROR;
+    }
+    let Some(package) = user_slice(addr, len) else {
+        return ERROR;
+    };
+    crate::update::apply(package)
+}
+
+fn read_log(number: u64, addr: u64, len: u64) -> u64 {
+    if len == 0 {
+        return 0;
+    }
+    if addr < paging::USER_BASE as u64 || addr.checked_add(len).is_none_or(|end| end > paging::USER_END) {
+        return ERROR;
+    }
+    let question = if number == READ_SYSCALL_LOG {
+        language::text(b"Allow access to the syscall log?", "システムコールログの読み取りを許可しますか？".as_bytes())
+    } else {
+        language::text(b"Allow access to the system log?", "システムログの読み取りを許可しますか？".as_bytes())
+    };
+    if !process::confirm(question) {
+        return ERROR;
+    }
+
+    if number == READ_SYSCALL_LOG {
+        read_syscall_log(addr as usize, len as usize)
+    } else {
+        read_system_log(addr as usize, len as usize)
+    }
+}
+
+fn read_system_log(addr: usize, len: usize) -> u64 {
+    let mut chunk = [0; 512];
+    let (mut cursor, mut copied) = (0, 0);
+    while copied < len {
+        let limit = chunk.len().min(len - copied);
+        let (next, count) = log::read(cursor, &mut chunk[..limit]);
+        if count == 0 {
+            break;
+        }
+        if !paging::copy_to_user(process::space(), addr + copied, &chunk[..count]) {
+            return ERROR;
+        }
+        cursor = next;
+        copied += count;
+    }
+    copied as u64
+}
+
+// バッファに入る分だけ、新しい記録を残す。各行は古い方から順に返す。
+fn read_syscall_log(addr: usize, len: usize) -> u64 {
+    let count = log::call_count();
+    let (mut start, mut size) = (count, 0);
+    while let Some(call) = start.checked_sub(1).and_then(log::call_at) {
+        let line = crate::log_view::call_text(call);
+        let line_size = line.as_bytes().len() + 1;
+        if line_size > len - size {
+            break;
+        }
+        start -= 1;
+        size += line_size;
+    }
+
+    let space = process::space();
+    let mut written = 0;
+    for call in (start..count).filter_map(log::call_at) {
+        let line = crate::log_view::call_text(call);
+        let bytes = line.as_bytes();
+        if !paging::copy_to_user(space, addr + written, bytes)
+            || !paging::copy_to_user(space, addr + written + bytes.len(), b"\n")
+        {
+            return ERROR;
+        }
+        written += bytes.len() + 1;
+    }
+    written as u64
+}
+
+// ヒープを bytes だけ伸ばす。伸ばす前の終わり（= 新しく使える場所の先頭）を返す
+fn grow(bytes: u64) -> u64 {
+    let end = process::heap_end();
+    let old = *end;
+    let reserved = crate::reserve::resident(process::current());
+    if user::grow_heap(process::space(), end, bytes as usize, reserved) { old as u64 } else { ERROR }
+}
+
+// ファイル。道すじはルートから（"memo/a.txt"）
+
+// ディスクを借りて、FAT32 の path に f をする。"usb1:" で始まれば外部の USB メモリ（drives.rs）
+fn with_path(addr: u64, len: u64, f: impl FnOnce(&Fat32, &[u8]) -> Option<u64>) -> u64 {
+    let Some(path) = user_slice(addr, len).filter(|_| len <= MAX_PATH) else {
+        return ERROR;
+    };
+    disk::locked(|| {
+        let (fs, path) = drives::resolve(path)?;
+        f(fs, path)
+    })
+    .unwrap_or(ERROR)
+}
+
+// 外部の USB メモリを探し直して、つながっているものを「usb1:<タブ>ラベル」の行で buf に入るだけ書く。全体の長さを返す
+fn drives(addr: u64, len: u64) -> u64 {
+    let Some(buf) = user_slice_mut(addr, len) else {
+        return ERROR;
+    };
+    disk::locked(|| {
+        let mut total = 0;
+        for (dev, fs) in drives::scan() {
+            let mut label = [0u8; 11];
+            let label_len = fs.label(&mut label);
+            let digit = [b'0' + dev as u8];
+            for part in [&b"usb"[..], &digit, b":\t", &label[..label_len], b"\n"] {
+                for &byte in part {
+                    if let Some(slot) = buf.get_mut(total) {
+                        *slot = byte;
+                    }
+                    total += 1;
+                }
+            }
+        }
+        total as u64
+    })
+}
+
+// buf に入るだけ読んで、ファイルの大きさを返す
+fn read_file(path: u64, path_len: u64, addr: u64, len: u64) -> u64 {
+    let Some(buf) = user_slice_mut(addr, len) else {
+        return ERROR;
+    };
+    with_path(path, path_len, |fs, path| {
+        let entry = fs.open(path).filter(|entry| !entry.dir)?;
+        fs.read_into(&entry, buf).map(|size| size as u64)
+    })
+}
+
+// ファイルの offset から、buf に入るだけ読んで、読んだ長さを返す
+fn read_file_at(path: u64, path_len: u64, addr: u64, len: u64, offset: u64) -> u64 {
+    let Some(buf) = user_slice_mut(addr, len) else {
+        return ERROR;
+    };
+    with_path(path, path_len, |fs, path| {
+        let entry = fs.open(path).filter(|entry| !entry.dir)?;
+        fs.read_at(&entry, usize::try_from(offset).ok()?, buf).map(|size| size as u64)
+    })
+}
+
+fn write_file(path: u64, path_len: u64, addr: u64, len: u64) -> u64 {
+    let Some(data) = user_slice(addr, len) else {
+        return ERROR;
+    };
+    with_path(path, path_len, |fs, path| {
+        fs.allow_user_write(path)?;
+        launcher::written(fs, path);
+        fs.write_file(path, data).map(|()| 0)
+    })
+}
+
+// 名前を改行で区切って buf に書く（ディレクトリは名前の後に "/"）。書いた長さを返す
+fn read_dir(path: u64, path_len: u64, addr: u64, len: u64) -> u64 {
+    let Some(buf) = user_slice_mut(addr, len) else {
+        return ERROR;
+    };
+    with_path(path, path_len, |fs, path| {
+        let dir = fs.open(path).filter(|entry| entry.dir)?;
+        let mut used = 0;
+        fs.read_dir(&dir, |entry| {
+            let name = entry.name();
+            if name == b"." || name == b".." {
+                return true;
+            }
+            let end = used + name.len() + entry.dir as usize + 1;
+            if end > buf.len() {
+                return false;
+            }
+            buf[used..used + name.len()].copy_from_slice(name);
+            if entry.dir {
+                buf[end - 2] = b'/';
+            }
+            buf[end - 1] = b'\n';
+            used = end;
+            true
+        })?;
+        Some(used as u64)
+    })
+}
+
+// コネクタ。「アプリ.コネクタ」（"https.get"）で呼ぶ
+
+// apps/ のアプリをサービスとして起動して request を渡し、返事を buf に入るだけ受け取る。返事の大きさを返す。
+// アプリのヘッダの表にないコネクタは呼べない
+fn call(name: u64, name_len: u64, request: u64, request_len: u64, buf: u64, buf_len: u64) -> u64 {
+    let (Some(name), Some(request), Some(_)) = (
+        user_slice(name, name_len).filter(|_| name_len <= MAX_PATH),
+        user_slice(request, request_len).filter(|_| request_len <= user::REQUEST_MAX as u64),
+        user_slice_mut(buf, buf_len),
+    ) else {
+        return ERROR;
+    };
+    let Some(dot) = name.iter().position(|&c| c == b'.') else {
+        return ERROR;
+    };
+    let Some(binary) = launcher::read(&name[..dot]) else {
+        return ERROR;
+    };
+    let connector = &name[dot + 1..];
+    // HTML アプリは、中身を動かすアプリの WEB_CONNECTOR に「コネクタの名前\n」を前に付けて渡す。権限はパッケージの表のもの
+    let (binary, entry, permissions, prefix): (&[u8], usize, u8, &[u8]) = if user::is_web(binary) {
+        let Some(permissions) = user::web_connector(binary, connector) else {
+            return ERROR;
+        };
+        let Some(runtime) = launcher::runtime() else {
+            return ERROR;
+        };
+        let Some((entry, _)) = user::connector(runtime, user::WEB_CONNECTOR) else {
+            return ERROR;
+        };
+        (runtime, entry, permissions, connector)
+    } else {
+        let Some((entry, permissions)) = user::connector(binary, connector) else {
+            return ERROR;
+        };
+        (binary, entry, permissions, b"")
+    };
+    if permissions & !process::permissions() != 0 {
+        process::deny(); // 持っていない権限が要るコネクタを、サービスから呼んで抜けようとした
+    }
+    let app = launcher::index(&name[..dot]).unwrap_or(usize::MAX);
+    let parts: [&[u8]; 3] = if prefix.is_empty() { [request, b"", b""] } else { [prefix, b"\n", request] };
+    process::call(app, binary, entry, permissions, &parts, buf as usize, buf_len as usize).unwrap_or(ERROR)
+}
+
+// 動いているアプリの apps/ の名前（HTML アプリなら、パッケージの名前）を buf に書く。名前の長さを返す
+// CPU の名前・USB のコントローラ・音源の名前・LAN の機器の名前・IP アドレス・ビルド番号を 1 行ずつ buf に書く（わからないものは空の行）。全体の長さを返す
+fn system_info(addr: u64, len: u64) -> u64 {
+    let Some(buf) = user_slice_mut(addr, len) else {
+        return ERROR;
+    };
+    let cpu = cpu_name();
+    let mut ip = [0u8; 15];
+    let ip_len = ip_text(net::config().ip, &mut ip);
+    let lines: [&[u8]; 6] = [
+        cpu.trim_ascii(),
+        disk::controller().unwrap_or(b""),
+        audio::name().unwrap_or(b""),
+        net::name().unwrap_or(b""),
+        &ip[..ip_len],
+        option_env!("KINGY_BUILD").unwrap_or("").as_bytes(), // dev.sh がビルドした時刻（YYMMDDHHMM）
+    ];
+    let mut total = 0;
+    for (i, line) in lines.iter().enumerate() {
+        for &byte in line.iter().chain(if i + 1 < lines.len() { &b"\n"[..] } else { &b""[..] }) {
+            if total < buf.len() {
+                buf[total] = byte;
+            }
+            total += 1;
+        }
+    }
+    total as u64
+}
+
+// 10.0.2.15 のような文字にして、長さを返す。まだ決まっていなければ（0.0.0.0）0
+fn ip_text(ip: net::Ip, out: &mut [u8; 15]) -> usize {
+    if ip == [0; 4] {
+        return 0;
+    }
+    let mut len = 0;
+    for (i, part) in ip.iter().enumerate() {
+        if i > 0 {
+            out[len] = b'.';
+            len += 1;
+        }
+        let digits = [part / 100, part / 10 % 10, part % 10];
+        let skip = if *part >= 100 { 0 } else if *part >= 10 { 1 } else { 2 };
+        for &d in &digits[skip..] {
+            out[len] = b'0' + d;
+            len += 1;
+        }
+    }
+    len
+}
+
+// CPUID が返す CPU の名前（48 文字。前後に空白が入ることがある）。名前を返せない CPU（Pentium III など）なら空白だけ
+fn cpu_name() -> [u8; 48] {
+    use crate::cpu::__cpuid;
+    let mut name = [b' '; 48];
+    if __cpuid(0x8000_0000).eax < 0x8000_0004 {
+        return name;
+    }
+    for (i, leaf) in (0x8000_0002..=0x8000_0004).enumerate() {
+        let r = __cpuid(leaf);
+        for (j, reg) in [r.eax, r.ebx, r.ecx, r.edx].iter().enumerate() {
+            name[i * 16 + j * 4..][..4].copy_from_slice(&reg.to_le_bytes());
+        }
+    }
+    name.map(|b| if b == 0 { b' ' } else { b })
+}
+
+fn app_name(addr: u64, len: u64) -> u64 {
+    let Some(buf) = user_slice_mut(addr, len) else {
+        return ERROR;
+    };
+    let name = launcher::name(process::current_app());
+    let n = name.len().min(buf.len());
+    buf[..n].copy_from_slice(&name[..n]);
+    name.len() as u64
+}
+
+fn timezone_name(addr: u64, len: u64) -> u64 {
+    let Some(buf) = user_slice_mut(addr, len) else {
+        return ERROR;
+    };
+    let name = timezone::name();
+    let n = name.len().min(buf.len());
+    buf[..n].copy_from_slice(&name[..n]);
+    name.len() as u64
+}
+
+// 無線LANの様子（net::wifi::status）を buf に書く。全体の長さを返す
+fn wifi_status(addr: u64, len: u64) -> u64 {
+    let Some(buf) = user_slice_mut(addr, len) else {
+        return ERROR;
+    };
+    let mut total = 0;
+    net::wifi::status(|part| {
+        for &byte in part {
+            if total < buf.len() {
+                buf[total] = byte;
+            }
+            total += 1;
+        }
+    });
+    total as u64
+}
+
+// クリップボード。アプリの間で共有する文字（UTF-8）。置き場所は初めて書くときに借りる
+const CLIPBOARD_PAGES: usize = 64;
+const CLIPBOARD_SIZE: usize = CLIPBOARD_PAGES * memory::PAGE_SIZE;
+static mut CLIPBOARD: usize = 0;
+static mut CLIPBOARD_LEN: usize = 0;
+
+// クリップボードを text にする。大きすぎれば ERROR
+fn clipboard_write(addr: u64, len: u64) -> u64 {
+    let Some(text) = user_slice(addr, len).filter(|_| len <= CLIPBOARD_SIZE as u64) else {
+        return ERROR;
+    };
+    unsafe {
+        if CLIPBOARD == 0 {
+            let Some(pages) = memory::alloc_contiguous(CLIPBOARD_PAGES) else { return ERROR };
+            CLIPBOARD = pages;
+        }
+        core::slice::from_raw_parts_mut(CLIPBOARD as *mut u8, text.len()).copy_from_slice(text);
+        CLIPBOARD_LEN = text.len();
+    }
+    0
+}
+
+// クリップボードの文字を buf に入るだけ写す。全体の長さを返す
+fn clipboard_read(addr: u64, len: u64) -> u64 {
+    let Some(buf) = user_slice_mut(addr, len) else {
+        return ERROR;
+    };
+    let text: &[u8] = unsafe { if CLIPBOARD == 0 { &[] } else { core::slice::from_raw_parts(CLIPBOARD as *const u8, CLIPBOARD_LEN) } };
+    let n = text.len().min(buf.len());
+    buf[..n].copy_from_slice(&text[..n]);
+    text.len() as u64
+}
+
+// 動いているアプリの apps/ のファイルを buf に入るだけ読む。権限は要らない（HTML アプリが自分のパッケージを読む）。大きさを返す
+fn read_self(addr: u64, len: u64) -> u64 {
+    let Some(buf) = user_slice_mut(addr, len) else {
+        return ERROR;
+    };
+    let Some(binary) = launcher::read(launcher::name(process::current_app())) else {
+        return ERROR;
+    };
+    let n = binary.len().min(buf.len());
+    buf[..n].copy_from_slice(&binary[..n]);
+    binary.len() as u64
+}
+
+// system/fonts/ の name（.ttf）を、読み取り専用でアプリに写す。番地を返し、大きさを size に書く
+fn font(name: u64, name_len: u64, size: u64) -> u64 {
+    let (Some(name), Some(fs)) = (user_slice(name, name_len).filter(|_| name_len <= MAX_PATH), launcher::fs()) else {
+        return ERROR;
+    };
+    let Some(out) = user_slice_mut(size, 8) else {
+        return ERROR;
+    };
+    let space = process::space();
+    let Some((addr, len)) = disk::locked(|| crate::webfont::map(fs, space, name)) else {
+        return ERROR;
+    };
+    out.copy_from_slice(&(len as u64).to_le_bytes());
+    addr as u64
+}
+
+// 説明のあるコネクタ（AI のツールにできるもの）を、1つ user::TOOL_SIZE byte で buf に入るだけ書く。書いた個数を返す
+fn connectors(addr: u64, len: u64) -> u64 {
+    let Some(buf) = user_slice_mut(addr, len) else {
+        return ERROR;
+    };
+    let tools = launcher::tools();
+    let count = tools.len().min(buf.len() / user::TOOL_SIZE);
+    for (slot, tool) in buf.chunks_exact_mut(user::TOOL_SIZE).zip(tools) {
+        slot.copy_from_slice(tool);
+    }
+    count as u64
+}
+
+// path のファイルを、拡張子に関連付けられたアプリで開く。フォルダはエクスプローラーで開く。アプリは前に出て、path を引数として受け取る。
+// ショートカットは指し先を開き、apps/ のアプリを指すものはそのアプリを起動する。
+// apps/ にあるアプリのファイルは、そのアプリを起動する。関連付けがなければ NO_APP、開くアプリが呼んだタスクの持たない権限を持つなら DENIED を返す
+fn open(addr: u64, len: u64) -> u64 {
+    const NO_APP: u64 = 1;
+    let (Some(path), Some(fs)) = (user_slice(addr, len).filter(|_| len <= MAX_PATH), launcher::fs()) else {
+        return ERROR;
+    };
+    let mut link = [0; MAX_PATH as usize];
+    let path = if association::is_link(path) {
+        let buf = &mut link[..];
+        let Some((target, dir)) = disk::locked(move || association::link_target(path, buf)) else {
+            return ERROR;
+        };
+        if let Some(name) = target.strip_prefix(b"apps/").filter(|name| !dir && !name.contains(&b'/')) {
+            return start_app(name, b"");
+        }
+        target
+    } else {
+        path
+    };
+    launcher::refresh();
+    if let Some(app) = disk::locked(|| launcher::app_at(fs, path)) {
+        return start_app(app, b""); // apps/ のアプリは、開くとそのアプリが起動する
+    }
+    let mut config = [0; 512];
+    let app = disk::locked(|| {
+        if drives::resolve(path).and_then(|(fs, path)| fs.open(path)).is_some_and(|entry| entry.dir) {
+            Some(&b"explorer"[..])
+        } else {
+            association::app(fs, path, &mut config)
+        }
+    });
+    let Some(app) = app else {
+        return NO_APP;
+    };
+    start_app(app, path)
+}
+
+// デスクトップの画面の矩形（x, y, 幅, 高さ の u32 × count。画素）を、最前面に表示する
+fn overlay(addr: u64, count: u64) -> u64 {
+    if !process::is_desktop(process::current()) || count > crate::desktop::OVERLAYS as u64 {
+        return ERROR;
+    }
+    let Some(bytes) = user_slice(addr, count * 16) else {
+        return ERROR;
+    };
+    let mut areas = [crate::graphics::Rect::new(0, 0, 0, 0); crate::desktop::OVERLAYS];
+    for (area, bytes) in areas.iter_mut().zip(bytes.chunks_exact(16)) {
+        let value = |i: usize| u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]) as usize;
+        *area = crate::graphics::Rect::new(value(0), value(4), value(8), value(12));
+    }
+    crate::desktop::set_overlays(process::current(), &areas);
+    0
+}
+
+// apps/ の name を、引数を渡して起動する。返事は open と同じ
+fn launch_app(addr: u64, len: u64, argument: u64, argument_len: u64) -> u64 {
+    let name = user_slice(addr, len).filter(|_| len <= MAX_PATH);
+    let argument = user_slice(argument, argument_len).filter(|_| argument_len <= MAX_PATH);
+    match (name, argument) {
+        (Some(name), Some(argument)) => start_app(name, argument),
+        _ => ERROR,
+    }
+}
+
+// app を起動して前に出す。呼んだタスクの持たない権限を持つアプリなら DENIED
+fn start_app(app: &[u8], argument: &[u8]) -> u64 {
+    const DENIED: u64 = 2;
+    let Some((binary, permissions)) = launcher::load(app) else {
+        return ERROR;
+    };
+    if permissions & !user::UPDATE & !process::permissions() != 0 {
+        return DENIED;
+    }
+    let Some(entry) = user::entry(binary) else {
+        return ERROR;
+    };
+    let app = launcher::index(app).unwrap_or(usize::MAX);
+    if process::spawn(app, binary, entry, permissions, argument) { 0 } else { ERROR }
+}
+
+// コネクタの返事をして終わる
+// 子のタスクの場所を決める。rects は x・y・幅・高さ（u32、アプリの画面の画素）の並びで、最初が場所、後ろは手前に出すもの
+fn place_child(task: u64, addr: u64, count: u64) -> u64 {
+    let Some(bytes) = user_slice(addr, count.min(1 + crate::embed::COVERS as u64) * 16) else {
+        return ERROR;
+    };
+    let mut rects = [graphics::Rect::new(0, 0, 0, 0); 1 + crate::embed::COVERS];
+    let n = bytes.len() / 16;
+    for (rect, chunk) in rects.iter_mut().zip(bytes.chunks_exact(16)) {
+        let v = |i: usize| u32::from_le_bytes([chunk[i], chunk[i + 1], chunk[i + 2], chunk[i + 3]]) as usize;
+        *rect = graphics::Rect::new(v(0), v(4), v(8), v(12));
+    }
+    if crate::embed::place(process::current(), task as usize, &rects[..n]) { 0 } else { ERROR }
+}
+
+const NOT_YET: u64 = u64::MAX - 1; // まだ何も届いていない
+const GONE: u64 = u64::MAX - 2;    // 子が終わった
+
+fn receive(from: u64, addr: u64, len: u64) -> u64 {
+    let Some(buf) = user_slice_mut(addr, len) else {
+        return ERROR;
+    };
+    match crate::embed::receive(process::current(), from as usize, buf) {
+        Some(crate::embed::Received::Message(size)) => size as u64,
+        Some(crate::embed::Received::Empty) => NOT_YET,
+        Some(crate::embed::Received::Gone) => GONE,
+        None => ERROR,
+    }
+}
+
+fn reply(addr: u64, len: u64) -> u64 {
+    if let Some(data) = user_slice(addr, len) {
+        process::reply(data);
+    }
+    ERROR
+}
+
+// かな漢字変換の辞書から、よみの index 番目の候補を buf に写して、その長さを返す。なければ ERROR
+fn dictionary(reading: u64, reading_len: u64, index: u64, buf: u64, buf_len: u64) -> u64 {
+    let (Some(reading), Some(buf), Some(fs)) = (
+        user_slice(reading, reading_len).filter(|_| reading_len <= MAX_TEXT),
+        user_slice_mut(buf, buf_len),
+        launcher::fs(),
+    ) else {
+        return ERROR;
+    };
+    let Some(word) = dictionary::lookup(fs, reading, index as usize).filter(|word| word.len() <= buf.len()) else {
+        return ERROR;
+    };
+    buf[..word.len()].copy_from_slice(word);
+    word.len() as u64
+}
+
+fn convert_sentence(reading: u64, len: u64, request: u64, out: u64, capacity: u64) -> u64 {
+    use crate::ime::protocol::{MAX_READING, PACKET};
+
+    if len == 0 || len > MAX_READING as u64 || capacity == 0 || capacity > PACKET as u64 {
+        return ERROR;
+    }
+    let mut input = [0; MAX_READING];
+    let Some(reading) = user_slice(reading, len) else { return ERROR };
+    input[..reading.len()].copy_from_slice(reading);
+    let (Some(fs), Some(out)) = (launcher::fs(), user_slice_mut(out, capacity)) else { return ERROR };
+    dictionary::convert(fs, &input[..len as usize], request, out).map_or(ERROR, |len| len as u64)
+}
+
+// 選べる解像度を、幅(2byte)・高さ(2byte) の並びで buf に入るだけ書く。書いた個数を返す
+fn resolutions(addr: u64, len: u64) -> u64 {
+    let Some(buf) = user_slice_mut(addr, len) else {
+        return ERROR;
+    };
+    let mut count = 0;
+    for ((width, height), slot) in display::resolutions().zip(buf.chunks_exact_mut(4)) {
+        slot[..2].copy_from_slice(&width.to_le_bytes());
+        slot[2..].copy_from_slice(&height.to_le_bytes());
+        count += 1;
+    }
+    count
+}
+
+// 動いているアプリとサービスを、1つ 40byte で buf に入るだけ書く。書いた個数を返す
+//   0: タスクの番号   1: 種類（0 = アプリ, 1 = サービス）   2: 状態（0 = 裏, 1 = 前, 2 = 返事待ち）
+//   3: 呼び出し元のタスク（なければ 0xFF）   4: ヒープの大きさ（KB, 4byte）   8〜: 名前（24byte まで、残りは 0）
+//   32: 権限（user::READ などを足したもの）
+fn processes(addr: u64, len: u64) -> u64 {
+    let Some(buf) = user_slice_mut(addr, len) else {
+        return ERROR;
+    };
+    let mut count = 0;
+    for (info, slot) in process::list().zip(buf.chunks_exact_mut(40)) {
+        slot.fill(0);
+        slot[0] = info.task as u8;
+        slot[1] = info.service as u8;
+        slot[2] = if info.waiting { 2 } else { info.foreground as u8 };
+        slot[3] = info.caller.map_or(0xFF, |caller| caller as u8);
+        slot[4..8].copy_from_slice(&((info.heap / 1024) as u32).to_le_bytes());
+        let name = launcher::name(info.app);
+        let name = &name[..name.len().min(24)];
+        slot[8..8 + name.len()].copy_from_slice(name);
+        slot[32] = info.permissions;
+        count += 1;
+    }
+    count
+}
+
+// 記録を止めて、記録した番地を path のファイルに書く。記録した数を返す
+fn profile_stop(path: u64, len: u64) -> u64 {
+    let Some(samples) = profile::stop(process::current()) else {
+        return ERROR;
+    };
+    let result = with_path(path, len, |fs, path| {
+        fs.allow_user_write(path)?;
+        launcher::written(fs, path);
+        fs.write_file(path, samples).map(|()| (samples.len() / 8) as u64)
+    });
+    profile::free();
+    result
+}
+
+// 画面のバッファをアプリに写して、info に [番地, 幅, 高さ, 倍率（%）, 1行の画素数]（8byte ずつ）を書く。
+// 番地はアプリが描ける範囲の左上の画素で、幅と高さはウィンドウの中の画素数。1行は幅より長い
+fn lock_pointer(on: bool) -> u64 {
+    let task = process::current();
+    if !on {
+        if crate::mouse::locked(task) {
+            crate::mouse::unlock();
+        }
+        return 0;
+    }
+    if !process::is_app(task) || task != process::foreground() || process::at_home() || process::confirming() {
+        return ERROR;
+    }
+    if !crate::mouse::locked(task) {
+        crate::mouse::lock(task);
+    }
+    0
+}
+
+fn fullscreen(mode: u64) -> u64 {
+    let task = process::current();
+    if mode == FULLSCREEN_STATE {
+        return (task == process::foreground() && crate::desktop::fullscreen()) as u64;
+    }
+    if !process::is_app(task) || process::is_desktop(task) || task != process::foreground() || process::confirming() || crate::start_menu::is_open() {
+        return ERROR;
+    }
+    crate::desktop::set_fullscreen(mode != 0);
+    0
+}
+
+fn poll_motion() -> u64 {
+    if !crate::mouse::locked(process::current()) {
+        return ERROR;
+    }
+    let ((dx, dy), buttons, pressed, wheel) = crate::mouse::take_motion();
+    let part = |v: i32| v.clamp(i16::MIN as i32, i16::MAX as i32) as u16 as u64;
+    let wheel = wheel.clamp(i8::MIN as i32, i8::MAX as i32) as u8 as u64;
+    wheel << 48 | (pressed as u64) << 40 | (buttons as u64) << 32 | part(dx) << 16 | part(dy)
+}
+
+fn surface(info: u64) -> u64 {
+    let Some(info) = user_slice_mut(info, 40) else {
+        return ERROR;
+    };
+    if !process::surface() {
+        return ERROR;
+    }
+    let top = graphics::px(APP_DISPLAY_AREA_START_Y);
+    let (width, height) = crate::desktop::client_size(process::current());
+    let values = [
+        user::SURFACE_BASE + top * graphics::pixel_width() * graphics::BYTES_PER_PIXEL,
+        graphics::px(width),
+        graphics::px(height),
+        graphics::scale(),
+        graphics::pixel_width(),
+    ];
+    for (slot, value) in info.chunks_exact_mut(8).zip(values) {
+        slot.copy_from_slice(&(value as u64).to_le_bytes());
+    }
+    0
+}

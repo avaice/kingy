@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WebTraveler</title>
+<link rel="stylesheet" href="style.css">
+<div id="app">
+  <div id="menubar"></div>
+  <div id="toolbar">
+    <div class="tool" id="back"><img class="icon" id="back-i" src="icons/back-16.png" width="16" height="16" alt=""></div>
+    <div class="tool" id="forward"><img class="icon" id="forward-i" src="icons/forward-16.png" width="16" height="16" alt=""></div>
+    <div class="tool" id="reload"><img class="icon" id="reload-i" src="icons/reload-16.png" width="16" height="16" alt=""></div>
+    <div class="tool" id="home"><img class="icon" src="icons/home-16.png" width="16" height="16" alt=""></div>
+    <i class="sep"></i>
+    <div id="address"><img class="icon" id="site-i" src="icons/globe-16.png" width="16" height="16" alt=""><k-field id="url"></k-field></div>
+    <div class="tool" id="star"><img class="icon" id="star-i" src="icons/star-16.png" width="16" height="16" alt=""></div>
+  </div>
+  <div id="bookmarks"></div>
+  <k-webview id="page"></k-webview>
+  <div id="status"><span id="s-text"></span><k-progress id="s-progress" max="100"></k-progress></div>
+</div>
+<div id="popup"></div>
+<script type="module" src="main.ts"></script>

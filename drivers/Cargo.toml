@@ -1,0 +1,15 @@
+# Kingy のドライバ。src/bin/ の1ファイル（か1フォルダ）が、ドライバ1つになる
+[package]
+name = "drivers"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+driver = { path = "../crates/driver", features = ["module"] }
+wifi = { path = "../crates/wifi" }
+
+[profile.release]
+panic = "abort" # パニックしたらその場で止まる
+opt-level = "z" # 速度よりサイズ圧縮を優先
+lto = true      # 使わない部分をリンク時に除く
+codegen-units = 1

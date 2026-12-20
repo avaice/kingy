@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>ホーム</title>
+<style>
+  html, body { margin: 0; height: 100%; }
+  body { display: flex; flex-direction: column; align-items: center; font: 14px/22px sans-serif; color: #1a1c20; background: #f4f5f8; }
+  .logo { display: flex; align-items: center; gap: 16px; margin-top: 112px; }
+  .logo img { width: 96px; height: 96px; image-rendering: pixelated; }
+  h1 { margin: 0; font-size: 48px; line-height: 56px; font-weight: bold; color: #1f2430; }
+  h1 b { color: #ff6a2b; }
+  form { display: flex; align-items: center; gap: 8px; margin-top: 36px; }
+  input { width: 400px; height: 34px; font: 15px sans-serif; }
+  button { box-sizing: border-box; height: 34px; min-width: 80px; padding: 0 16px; font: 14px/32px sans-serif; text-align: center; color: #1a1c20; background: #f5f6f8; border: 1px solid #8a909b; border-radius: 3px; }
+</style>
+<div class="logo">
+  <img src="icons/logo-32.png" alt="">
+  <h1>Web<b>Traveler</b></h1>
+</div>
+<form action="https://lite.duckduckgo.com/lite/">
+  <input type="search" name="q" autofocus>
+  <button>検索</button>
+</form>

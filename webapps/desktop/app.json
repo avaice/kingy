@@ -1,0 +1,7 @@
+{
+  "name": { "en": "Desktop", "ja": "デスクトップ" },
+  "icon": "icon.kbmp",
+  "small_icon": "small_icon.kbmp",
+  "permissions": ["Read", "Write", "External"],
+  "visible": false
+}

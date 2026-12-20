@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Explorer</title>
+<link rel="stylesheet" href="style.css">
+<div id="app">
+  <div id="menubar"></div>
+  <div id="toolbar">
+    <div class="tool" id="back"><img class="icon" src="icons/back-16.png" width="16" height="16" alt=""></div>
+    <div class="tool" id="forward"><img class="icon" src="icons/forward-16.png" width="16" height="16" alt=""></div>
+    <div class="tool" id="up"><img class="icon" src="icons/up-16.png" width="16" height="16" alt=""></div>
+    <i class="sep"></i>
+    <div id="address"><img class="icon" id="path-icon" src="icons/user-space-16.png" width="16" height="16" alt=""><div id="crumbs"></div></div>
+  </div>
+  <div id="body">
+    <div id="tree"><div id="tree-in"></div></div>
+    <div id="files">
+      <div id="main">
+        <div id="head"><span class="c name" id="h-name"></span><span class="c size" id="h-size"></span></div>
+        <div id="rows"><div id="rows-in"></div></div>
+      </div>
+      <div id="scroll">
+        <div class="arrow up" id="s-up"></div>
+        <div id="track"><div id="thumb"></div></div>
+        <div class="arrow down" id="s-down"></div>
+      </div>
+    </div>
+  </div>
+  <div id="status"><span id="s-count"></span><span id="s-sel"></span><span id="s-size"></span></div>
+</div>
+<div id="ghost"></div>
+<div id="popup"></div>
+<script type="module" src="main.ts"></script>

@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Kingy 仕様: 対応ハードウェア</title>
+<style>
+body { max-width: 900px; margin: 0 auto; padding: 24px 20px 48px; }
+table { margin: 8px 0 32px; }
+h2 { margin: 32px 0 8px; }
+</style>
+</head>
+<body>
+
+<p><a href="specs.html">目次</a></p>
+
+<h1>対応ハードウェア</h1>
+
+<ul>
+  <li>ドライバの置き場所: <code>system/drivers/</code></li>
+  <li>PCI ID の書式: ベンダー:デバイス</li>
+</ul>
+
+<h2>有線 LAN</h2>
+<table border="1" width="100%">
+  <colgroup><col width="35%"><col width="65%"></colgroup>
+  <thead>
+    <tr><th>機器</th><th>PCI ID</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Intel 82540EM</td><td><code>8086:100E</code> <code>8086:1015</code></td></tr>
+    <tr><td>Intel 82540EP</td><td><code>8086:1016</code> <code>8086:1017</code> <code>8086:101E</code></td></tr>
+    <tr><td>Intel 82541EI</td><td><code>8086:1013</code> <code>8086:1018</code></td></tr>
+    <tr><td>Intel 82541ER</td><td><code>8086:1014</code> <code>8086:1078</code></td></tr>
+    <tr><td>Intel 82541GI</td><td><code>8086:1076</code> <code>8086:1077</code> <code>8086:107C</code></td></tr>
+    <tr><td>Intel 82566MM / 82566DM</td><td><code>8086:1049</code> <code>8086:104A</code></td></tr>
+    <tr><td>Intel 82574L</td><td><code>8086:10D3</code></td></tr>
+    <tr><td>Intel 82557〜82559</td><td><code>8086:1029</code> <code>8086:1030</code> <code>8086:1209</code> <code>8086:1229</code></td></tr>
+    <tr><td>Intel ICH2 内蔵</td><td><code>8086:2449</code> <code>8086:2459</code> <code>8086:245D</code></td></tr>
+    <tr><td>Intel ICH3 内蔵</td><td><code>8086:1031</code>〜<code>8086:1038</code></td></tr>
+    <tr><td>Intel ICH4 内蔵</td><td><code>8086:1039</code>〜<code>8086:103E</code></td></tr>
+  </tbody>
+</table>
+
+<h2>無線 LAN</h2>
+<table border="1" width="100%">
+  <colgroup><col width="35%"><col width="65%"></colgroup>
+  <thead>
+    <tr><th>機器</th><th>PCI ID</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Intel Wi-Fi 6 AX200</td><td><code>8086:2723</code></td></tr>
+    <tr><td>Atheros AR5212 / AR5213</td><td><code>168C:0013</code> <code>168C:1014</code> <code>168C:0014</code>〜<code>168C:0019</code> <code>10B7:0013</code> <code>A727:0013</code></td></tr>
+  </tbody>
+</table>
+<p>AX200 のファームウェアは <a href="firmware.html">ファームウェア</a> を参照。</p>
+
+<h2>オーディオ</h2>
+<table border="1" width="100%">
+  <colgroup><col width="35%"><col width="65%"></colgroup>
+  <thead>
+    <tr><th>機器</th><th>PCI ID</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Intel High Definition Audio（規格どおりのもの）</td><td>PCI クラス <code>04:03</code></td></tr>
+    <tr><td>Intel ICH / ICH0 / ICH2 / ICH3 / ICH4 の AC&apos;97</td><td><code>8086:2415</code> <code>8086:2425</code> <code>8086:2445</code> <code>8086:2485</code> <code>8086:24C5</code></td></tr>
+  </tbody>
+</table>
+
+<h2>ディスプレイ</h2>
+<table border="1" width="100%">
+  <colgroup><col width="35%"><col width="65%"></colgroup>
+  <thead>
+    <tr><th>機器</th><th>PCI ID</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Intel 915GM</td><td><code>8086:2592</code></td></tr>
+    <tr><td>Intel 945GM / 945GME</td><td><code>8086:27A2</code> <code>8086:27AE</code></td></tr>
+    <tr><td>Intel 965GM / 965GME</td><td><code>8086:2A02</code> <code>8086:2A12</code></td></tr>
+    <tr><td>Intel GM45</td><td><code>8086:2A42</code></td></tr>
+  </tbody>
+</table>
+<ul>
+  <li>上記以外のチップも表示可能</li>
+  <li>ネイティブ解像度は上記のチップのみ</li>
+</ul>
+
+<h2>USB</h2>
+<table border="1" width="100%">
+  <colgroup><col width="35%"><col width="65%"></colgroup>
+  <thead>
+    <tr><th>機器</th><th>PCI クラス</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>xHCI（USB 3.x）</td><td><code>0C03:30</code></td></tr>
+    <tr><td>EHCI（USB 2.0）</td><td><code>0C03:20</code></td></tr>
+    <tr><td>UHCI（USB 1.x）</td><td><code>0C03:00</code></td></tr>
+  </tbody>
+</table>
+<table border="1" width="100%">
+  <colgroup><col width="35%"><col width="65%"></colgroup>
+  <thead>
+    <tr><th>機器</th><th>備考</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>USB メモリ</td><td>FAT32 のみ</td></tr>
+    <tr><td>USB マウス</td><td></td></tr>
+  </tbody>
+</table>
+
+<h2>入力</h2>
+<ul>
+  <li>PS/2 キーボード</li>
+  <li>PS/2 マウス（ホイール付きを含む）</li>
+</ul>
+
+<h2>本体</h2>
+<ul>
+  <li>ACPI による AC アダプターとバッテリーの状態の取得、電源の切断</li>
+  <li>ThinkPad（IBM・Lenovo）の本体の音量ボタン</li>
+</ul>
+
+</body>
+</html>

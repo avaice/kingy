@@ -1,0 +1,18 @@
+[package]
+name = "ui"
+version = "0.1.0"
+edition = "2024"
+
+# Kingy の UI 部品。渡された矩形に描き、入力を受けて、起きたことを返す
+[dependencies]
+font = { path = "../../i3engine/crates/font" }
+
+[dev-dependencies]
+canvas = { path = "../canvas" }
+image = { path = "../../i3engine/crates/image" }
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = true
+codegen-units = 1

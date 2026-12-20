@@ -1,0 +1,627 @@
+import { Scroller } from "./scroll.ts";
+
+type Vars = Record<string, string | number>;
+interface Entry { name: string; dir: boolean }
+interface ToolInfo { app: string; name: string; description: string; parameters: string; label: string; permissions: string[] }
+interface Call { id: string; name: string; arguments: string }
+interface Message { role: string; content: string; tool_calls?: { type: string; id: string; function: { name: string; arguments: string } }[]; tool_call_id?: string }
+type AiEvent = { type: "text"; text: string } | { type: "thinking"; on: boolean } | ({ type: "tool" } & Call);
+
+declare const kingy: {
+  t(key: string, vars?: Vars): string;
+  language: string;
+  readFile(path: string): string | null;
+  writeFile(path: string, text: string): boolean;
+  remove(path: string): boolean;
+  readDir(path: string): Entry[] | null;
+  createDir(path: string): boolean;
+  argument: string | null;
+  call(name: string, request?: string): string | null;
+  tools(): ToolInfo[];
+  access(permission: string): "always" | "ask" | "restrict";
+  ai: { send(request: { system?: string; messages?: Message[]; tools?: { name: string; description: string; parameters: string }[]; image?: string }): AsyncIterableIterator<AiEvent> };
+};
+
+const t = (key: string, vars?: Vars): string => kingy.t(key, vars);
+const SYSTEM = "You are the assistant built into Kingy, a small operating system. " +
+  "Reply in plain text without Markdown and keep it short. " +
+  "The user's files are on a USB drive. Paths start from its root, like memo/todo.txt.";
+const DIR = "chat"; // 会話の保存先。会話ごとに 1 つのファイルで、1 行目が題、2 行目が messages の JSON
+const MAX_ROUNDS = 24; // 1 回の質問で、ツールの結果を送り返せる回数
+const MAX_HISTORY = 64;
+const TITLE_BYTES = 96;
+const ASK_TEXT = 240; // 許可を求めるときに見せる引数の長さ
+const DAY = 24 * 60 * 60 * 1000;
+
+function $(id: string): HTMLElement {
+  return document.getElementById(id) as HTMLElement;
+}
+
+function make(tag: string, cls: string, text?: string): HTMLElement {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function icon(name: string, size = 16): HTMLImageElement {
+  const img = document.createElement("img");
+  img.src = `icons/${name}.svg`;
+  img.width = size;
+  img.height = size;
+  img.alt = "";
+  return img;
+}
+
+// Enter・Space でも押せるボタン
+function button(label: string, cls: string, run: () => void): HTMLElement {
+  const b = make("div", `btn ${cls}`, label);
+  b.tabIndex = 0;
+  b.addEventListener("click", run);
+  b.addEventListener("keydown", (e: KeyboardEvent) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    e.stopPropagation();
+    run();
+  });
+  return b;
+}
+
+// ---- ツール ----
+interface Tool { call: string; name: string; info: ToolInfo }
+
+const ORDER = ["always", "ask", "restrict"];
+
+function tools(): Tool[] {
+  return kingy.tools().map(info => ({ call: `${info.app}.${info.name}`, name: `${info.app}_${info.name}`, info }));
+}
+
+// コネクタの権限のうち、いちばん厳しい扱い
+function accessOf(tool: Tool | undefined): string {
+  if (!tool) return "restrict";
+  return tool.info.permissions.map(p => kingy.access(p)).reduce((a, b) => (ORDER.indexOf(b) > ORDER.indexOf(a) ? b : a), "always");
+}
+
+function parse(json: string): Record<string, unknown> | null {
+  try {
+    const v = JSON.parse(json);
+    return v && typeof v === "object" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+// 画面に出す文（する・した・できなかった）。label の {key} に引数の値を入れる。label がなければ名前と引数
+function sentences(tool: Tool | undefined, call: Call): string[] {
+  const parts = tool?.info.label.split("|");
+  if (!parts || parts.length < 3) {
+    const raw = `${call.name} ${call.arguments}`;
+    return [raw, raw, raw];
+  }
+  const values = parse(call.arguments);
+  return parts.slice(0, 3).map(s => s.replace(/\{(\w+)\}/g, (_m: string, key: string) => {
+    const v = values?.[key];
+    return typeof v === "string" && v !== "" ? v : "/";
+  }));
+}
+
+function failed(said: string[], result: string): string {
+  return `${said[2]} (${result.slice(7).split("\n")[0]})`;
+}
+
+function runTool(tool: Tool | undefined, call: Call): string {
+  if (!tool) return "error: unknown tool";
+  return kingy.call(tool.call, call.arguments) ?? "error: the tool failed";
+}
+
+// ---- 画面の部品 ----
+const logBox = new Scroller($("log"));
+const log = logBox.inner;
+const input = $("input") as HTMLTextAreaElement;
+
+// 足す前にいちばん下を見ていたら、足したあともいちばん下を見せる
+function follow(change: () => void): void {
+  const stick = logBox.atEnd();
+  change();
+  if (stick) logBox.end();
+  else logBox.render();
+}
+
+// AI の返事（文・ツールの呼び出し・許可を聞く欄が並ぶ）
+class Turn {
+  readonly body: HTMLElement;
+  private text: HTMLElement | null = null;
+  private steps: HTMLElement | null = null;
+  private state: HTMLElement | null = null;
+
+  constructor() {
+    const row = make("div", "bot");
+    row.append(icon("avatar", 24));
+    this.body = make("div", "body");
+    row.append(this.body);
+    follow(() => log.append(row));
+  }
+
+  private put(e: HTMLElement): void {
+    follow(() => {
+      if (this.state) this.body.insertBefore(e, this.state);
+      else this.body.append(e);
+    });
+  }
+
+  say(text: string): void {
+    if (!this.text) {
+      this.text = make("div", "text");
+      this.steps = null;
+      this.put(this.text);
+    }
+    const node = this.text;
+    follow(() => (node.textContent += text));
+  }
+
+  // ツールの呼び出しの行。返す関数で結果に変える
+  step(text: string, kind: string): (text: string, kind: string) => void {
+    if (!this.steps) {
+      this.steps = make("div", "steps");
+      this.text = null;
+      this.put(this.steps);
+    }
+    const row = make("div", "step");
+    const set = (s: string, k: string): void => {
+      row.className = k === "fail" ? "step fail" : "step";
+      row.replaceChildren(icon(k), make("span", "", s));
+    };
+    set(text, kind);
+    const steps = this.steps;
+    follow(() => steps.append(row));
+    return (s, k) => follow(() => set(s, k));
+  }
+
+  error(text: string): void {
+    this.text = null;
+    this.steps = null;
+    this.put(make("div", "error", text));
+  }
+
+  // 「考えています…」などの行。空にすると消す
+  status(text: string): void {
+    follow(() => {
+      if (text === "") {
+        this.state?.remove();
+        this.state = null;
+        return;
+      }
+      if (!this.state) {
+        this.state = make("div", "state");
+        this.body.append(this.state);
+      }
+      this.state.textContent = text;
+    });
+  }
+
+  // 許可を聞く。押したボタンで決まる（中止したときは false）
+  ask(what: string, args: string): Promise<boolean> {
+    return new Promise((resolve: (yes: boolean) => void) => {
+      const card = make("div", "ask");
+      const head = make("div", "ask-head");
+      head.append(icon("shield", 20), make("span", "", t("askTool")));
+      const buttons = make("div", "ask-buttons");
+      const answer = (yes: boolean): void => {
+        answerAsk = null;
+        card.remove();
+        this.text = null;
+        this.steps = null;
+        logBox.render();
+        input.focus();
+        resolve(yes);
+      };
+      answerAsk = answer;
+      const deny = button(t("deny"), "default", () => answer(false));
+      buttons.append(button(t("allow"), "", () => answer(true)), deny);
+      card.append(head, make("div", "ask-what", what), make("div", "ask-args", args), buttons);
+      this.text = null;
+      this.steps = null;
+      this.put(card);
+      logBox.end();
+      deny.focus(); // 既定は拒否
+    });
+  }
+}
+
+let answerAsk: ((yes: boolean) => void) | null = null;
+
+function userBubble(text: string): void {
+  const row = make("div", "user");
+  row.append(make("div", "bubble", text));
+  follow(() => log.append(row));
+}
+
+// ---- 会話 ----
+const send = $("send");
+let messages: Message[] = [];
+let file: string | null = null; // この会話の保存先。まだ保存していなければ null
+let secret = false; // シークレット（会話を保存しない）
+let busy = false; // 返事を待っている
+let stopped = false;
+let reply: AsyncIterableIterator<AiEvent> | null = null;
+
+function renderChrome(): void {
+  const first = messages.find(m => m.role === "user");
+  $("chat-title").textContent = first ? titleOf(first.content) : t("new");
+  $("hello").className = messages.length === 0 ? "on" : "";
+  $("secret").className = secret ? "tool on" : "tool";
+  send.textContent = t(busy ? "stop" : "send");
+  send.classList.toggle("off", !busy && input.value.trim() === "");
+}
+
+function render(): void {
+  log.replaceChildren();
+  logBox.to(0);
+  const list = tools();
+  let turn: Turn | null = null;
+  for (const m of messages) {
+    if (m.role === "user") {
+      userBubble(m.content);
+      turn = null;
+    }
+    if (m.role !== "assistant") continue;
+    turn ??= new Turn();
+    if (m.content) turn.say(m.content);
+    for (const c of m.tool_calls ?? []) {
+      const call = { id: c.id, name: c.function.name, arguments: c.function.arguments };
+      const result = messages.find(r => r.role === "tool" && r.tool_call_id === c.id)?.content ?? null;
+      const said = sentences(list.find(x => x.name === call.name), call);
+      if (result === null) turn.step(said[0], "wait");
+      else if (result.startsWith("error: ")) turn.step(failed(said, result), "fail");
+      else turn.step(said[1], "done");
+    }
+  }
+  logBox.end();
+  renderChrome();
+}
+
+function system(): string {
+  return kingy.language === "ja" ? `${SYSTEM} Reply in Japanese.` : SYSTEM;
+}
+
+// 題（最初の質問）を UTF-8 で TITLE_BYTES バイトまでにする
+function titleOf(text: string): string {
+  let out = "";
+  let bytes = 0;
+  for (const ch of text.replace(/\s+/g, " ").trim()) {
+    const cp = ch.codePointAt(0) ?? 0;
+    bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+    if (bytes > TITLE_BYTES) break;
+    out += ch;
+  }
+  return out;
+}
+
+function save(turn: Turn): void {
+  const first = messages.find(m => m.role === "user");
+  if (secret || !first || !messages.some(m => m.role === "assistant")) return; // 返事が 1 つもなければ残さない
+  file ??= `${DIR}/${Math.floor(Date.now() / 1000)}.json`;
+  kingy.createDir(DIR);
+  if (!kingy.writeFile(file, `${titleOf(first.content)}\n${JSON.stringify(messages)}`)) {
+    turn.error(t("saveFailed"));
+    return;
+  }
+  renderHistory();
+}
+
+function reset(secretMode = false): void {
+  secret = secretMode;
+  messages = [];
+  file = null;
+  render();
+  renderHistory();
+  input.focus();
+}
+
+function open(path: string): void {
+  const text = kingy.readFile(path);
+  let list: unknown = null;
+  try {
+    list = text === null ? null : JSON.parse(text.slice(text.indexOf("\n") + 1));
+  } catch {
+    list = null;
+  }
+  if (!Array.isArray(list)) {
+    void confirm(t("openFailed"), "", [{ label: "OK", cls: "default", value: "" }]);
+    return;
+  }
+  messages = list as Message[];
+  file = path;
+  secret = false;
+  render();
+  renderHistory();
+  input.focus();
+}
+
+// 返事を 1 回受け取る。頼まれたツールの呼び出しを返す（失敗・中止は null）
+async function receive(turn: Turn, image: string): Promise<Call[] | null> {
+  const list = tools().filter(tool => accessOf(tool) !== "restrict");
+  turn.status(t("connecting"));
+  let text = "";
+  const calls: Call[] = [];
+  try {
+    reply = kingy.ai.send({
+      system: system(),
+      messages,
+      tools: list.map(tool => ({ name: tool.name, description: tool.info.description, parameters: tool.info.parameters })),
+      image,
+    });
+    turn.status(t("thinking"));
+    for await (const e of reply) {
+      if (e.type === "text") {
+        turn.status("");
+        text += e.text;
+        turn.say(e.text);
+      } else if (e.type === "tool") calls.push({ id: e.id, name: e.name, arguments: e.arguments || "{}" });
+    }
+  } catch (error) {
+    turn.status("");
+    turn.error(error instanceof Error ? error.message : String(error));
+    return null;
+  } finally {
+    reply = null;
+  }
+  turn.status("");
+  if (stopped) return null;
+  const m: Message = { role: "assistant", content: text };
+  if (calls.length > 0) m.tool_calls = calls.map(c => ({ type: "function", id: c.id, function: { name: c.name, arguments: c.arguments } }));
+  messages.push(m);
+  return calls;
+}
+
+// ツールを 1 つ動かして（要れば許可を聞いて）、結果を返す
+async function runCall(turn: Turn, tool: Tool | undefined, call: Call): Promise<string> {
+  const said = sentences(tool, call);
+  const access = accessOf(tool);
+  if (access === "ask") {
+    const args = call.arguments.length > ASK_TEXT ? `${call.arguments.slice(0, ASK_TEXT)}…` : call.arguments;
+    if (!(await turn.ask(said[0], args))) {
+      const result = "error: the user denied this tool";
+      turn.step(failed(said, result), "fail");
+      return result;
+    }
+  }
+  if (access === "restrict") {
+    const result = "error: this tool is not allowed";
+    turn.step(failed(said, result), "fail");
+    return result;
+  }
+  const set = turn.step(said[0], "wait");
+  const result = runTool(tool, call);
+  if (result.startsWith("error: ")) set(failed(said, result), "fail");
+  else set(said[1], "done");
+  return result;
+}
+
+// 頼まれたツールを順に動かして、結果を会話に足す。結果にあった画像のパスを返す
+async function runCalls(turn: Turn, calls: Call[]): Promise<string> {
+  const list = tools();
+  let image = "";
+  for (const call of calls) {
+    const result = await runCall(turn, list.find(x => x.name === call.name), call);
+    messages.push({ role: "tool", content: result, tool_call_id: call.id });
+    const shot = result.split("\n").find(line => line.startsWith("image: "));
+    if (shot) image = shot.slice(7).split(" ")[0];
+  }
+  return image;
+}
+
+async function submit(): Promise<void> {
+  const text = input.value.trim();
+  if (busy || text === "") return;
+  input.value = "";
+  messages.push({ role: "user", content: text });
+  busy = true;
+  stopped = false;
+  renderChrome();
+  userBubble(text);
+  const turn = new Turn();
+  logBox.end();
+  let image = "";
+  for (let round = 0; ; round++) {
+    const calls = await receive(turn, image);
+    if (calls === null || calls.length === 0 || stopped) break;
+    if (round === MAX_ROUNDS) {
+      turn.error(t("tooMany"));
+      break;
+    }
+    image = await runCalls(turn, calls);
+    if (stopped) break;
+  }
+  busy = false;
+  save(turn);
+  renderChrome();
+  input.focus();
+}
+
+function stop(): void {
+  stopped = true;
+  answerAsk?.(false);
+  void reply?.return?.();
+}
+
+// ---- 会話の一覧 ----
+const historyBox = new Scroller($("history"));
+const history = historyBox.inner;
+let saved: { path: string; title: string; time: number }[] = [];
+
+function groupOf(time: number): string {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const start = today.getTime();
+  if (time >= start) return "today";
+  if (time >= start - DAY) return "yesterday";
+  if (time >= start - 7 * DAY) return "week";
+  return "older";
+}
+
+function renderHistory(): void {
+  const names = (kingy.readDir(DIR) ?? []).filter(e => !e.dir && e.name.endsWith(".json")).map(e => e.name);
+  names.sort((a, b) => parseInt(b) - parseInt(a)); // 名前は保存し始めた時刻（秒）
+  saved = names.slice(0, MAX_HISTORY).map(name => {
+    const path = `${DIR}/${name}`;
+    const text = kingy.readFile(path) ?? "";
+    const end = text.indexOf("\n");
+    return { path, title: end < 0 ? text : text.slice(0, end), time: parseInt(name) * 1000 };
+  });
+  const nodes: HTMLElement[] = [];
+  let group = "";
+  for (const s of saved) {
+    const g = groupOf(s.time);
+    if (g !== group) {
+      group = g;
+      nodes.push(make("div", "group", t(g)));
+    }
+    const row = make("div", s.path === file ? "item sel" : "item");
+    row.append(make("span", "name", s.title));
+    const del = icon("trash");
+    del.className = "del";
+    del.addEventListener("mousedown", (e: MouseEvent) => {
+      e.stopPropagation();
+      if (!busy) void remove(s.path, s.title);
+    });
+    row.append(del);
+    row.addEventListener("mousedown", () => {
+      if (!busy && s.path !== file) open(s.path);
+    });
+    row.addEventListener("contextmenu", (e: MouseEvent) => {
+      e.preventDefault();
+      if (busy) return;
+      showMenu(e.clientX, e.clientY, [{ label: t("delete"), run: () => void remove(s.path, s.title) }]);
+    });
+    nodes.push(row);
+  }
+  history.replaceChildren(...nodes);
+  historyBox.render();
+}
+
+async function remove(path: string, title: string): Promise<void> {
+  const answer = await confirm(t("deleteTitle"), t("askDelete", { name: title }), [
+    { label: t("delete"), cls: "", value: "yes" },
+    { label: t("cancel"), cls: "default", value: "" },
+  ]);
+  if (answer !== "yes") return;
+  kingy.remove(path);
+  if (path === file) reset();
+  else renderHistory();
+}
+
+$("history").addEventListener("keydown", (e: KeyboardEvent) => {
+  const at = saved.findIndex(s => s.path === file);
+  if (busy) return;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    const next = Math.max(0, Math.min(saved.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)));
+    if (saved[next] && next !== at) open(saved[next].path);
+    $("history").focus();
+  } else if (e.key === "Delete" && at >= 0) {
+    void remove(saved[at].path, saved[at].title);
+  } else return;
+  e.preventDefault();
+});
+
+// ---- メニュー ----
+const popup = $("popup");
+
+function closeMenu(): void {
+  popup.className = "";
+}
+
+function showMenu(x: number, y: number, items: { label: string; run: () => void }[]): void {
+  popup.replaceChildren(...items.map(item => {
+    const e = make("div", "mitem", item.label);
+    e.addEventListener("click", () => {
+      closeMenu();
+      item.run();
+    });
+    return e;
+  }));
+  popup.className = "open";
+  popup.style.left = `${Math.max(0, Math.min(x, window.innerWidth - popup.offsetWidth))}px`;
+  popup.style.top = `${Math.max(0, Math.min(y, window.innerHeight - popup.offsetHeight))}px`;
+}
+
+// ---- 確かめる ----
+let answerModal: ((value: string) => void) | null = null;
+
+// default のボタンにフォーカスを置く（取り消せない操作では、キャンセルを default にする）。閉じたときの答えは ""
+function confirm(title: string, text: string, buttons: { label: string; cls: string; value: string }[]): Promise<string> {
+  return new Promise((resolve: (value: string) => void) => {
+    closeMenu();
+    $("card-cap").textContent = t("title");
+    $("card-title").textContent = title;
+    $("card-text").textContent = text;
+    const done = (value: string): void => {
+      $("modal").className = "";
+      answerModal = null;
+      input.focus();
+      resolve(value);
+    };
+    answerModal = done;
+    const nodes = buttons.map(b => button(b.label, b.cls, () => done(b.value)));
+    $("card-buttons").replaceChildren(...nodes);
+    $("modal").className = "open";
+    nodes[Math.max(0, buttons.findIndex(b => b.cls === "default"))].focus();
+  });
+}
+
+$("card-x").addEventListener("click", () => answerModal?.(""));
+
+// ---- 入力 ----
+const box = $("box");
+
+// textarea は高さの % が効かないので、入れ物に合わせる
+function fit(): void {
+  input.style.width = `${box.clientWidth - send.offsetWidth - 6}px`;
+  input.style.height = `${box.clientHeight}px`;
+  logBox.render();
+  historyBox.render();
+}
+
+$("brand").textContent = t("title");
+$("secret-label").textContent = t("secret");
+$("secret").addEventListener("click", () => {
+  if (!busy) reset(!secret);
+});
+$("hello-text").textContent = t("hello");
+$("new-icon").addEventListener("click", () => {
+  if (!busy) reset();
+});
+send.addEventListener("click", () => (busy ? stop() : void submit()));
+send.addEventListener("keydown", (e: KeyboardEvent) => {
+  if (e.key !== "Enter" && e.key !== " ") return;
+  e.preventDefault();
+  if (busy) stop();
+  else void submit();
+});
+input.addEventListener("input", renderChrome);
+input.addEventListener("keydown", (e: KeyboardEvent) => {
+  if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+  e.preventDefault();
+  if (!busy) void submit();
+});
+
+document.addEventListener("mousedown", (e: MouseEvent) => {
+  if (!popup.contains(e.target as Node)) closeMenu();
+});
+
+document.addEventListener("keydown", (e: KeyboardEvent) => {
+  if (e.key !== "Escape") return;
+  if (answerModal) answerModal("");
+  else if (popup.className === "open") closeMenu();
+  else if (busy) stop();
+});
+
+window.addEventListener("resize", fit);
+fit();
+render();
+renderHistory();
+input.focus();
+if (kingy.argument !== null) {
+  input.value = kingy.argument;
+  void submit();
+}

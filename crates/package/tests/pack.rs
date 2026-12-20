@@ -1,0 +1,100 @@
+use package::{HEADER_SIZE, Package, pack};
+
+fn file(path: &str, text: &str) -> (String, Vec<u8>) {
+    (path.to_string(), text.as_bytes().to_vec())
+}
+
+fn kbmp(size: u8) -> Vec<u8> {
+    let mut b = vec![0u8; 8 + size as usize * size as usize / 2];
+    b[0] = b'K';
+    b[1] = size;
+    b[2] = size;
+    b
+}
+
+const MANIFEST: &str = r#"{
+  "name": { "en": "Todo", "ja": "やること" },
+  "permissions": ["Read", "External"],
+  "resizable": false,
+  "min_width": 320,
+  "max_height": 600,
+  "icon": "icon.kbmp",
+  "small_icon": "small.kbmp",
+  "connectors": {
+    "add": {
+      "permissions": ["Write"],
+      "description": "Add a task.",
+      "parameters": { "type": "object", "properties": { "text": { "type": "string" } } },
+      "label": { "en": "Add {text}|Added {text}|Could not add {text}", "ja": "{text} を追加します|{text} を追加しました|{text} を追加できませんでした" }
+    },
+    "count": {}
+  }
+}"#;
+
+fn files() -> Vec<(String, Vec<u8>)> {
+    vec![
+        file("app.json", MANIFEST),
+        file("index.html", "<script type=module src=main.ts></script>"),
+        file("main.ts", "import { add } from './lib.ts';\nconst n: number = add(1, 2);"),
+        file("lib.ts", "export function add(a: number, b: number): number { return a + b; }"),
+        file("connectors.ts", "kingy.connector('add', (r: string) => r);"),
+        file("strings/ja.json", "{}"),
+        ("icon.kbmp".to_string(), kbmp(32)),
+        ("small.kbmp".to_string(), kbmp(16)),
+    ]
+}
+
+#[test]
+fn round_trip() {
+    let bytes = pack(&files()).unwrap();
+    assert_eq!(&bytes[..4], b"KNGY");
+    assert_eq!(bytes[5], 2);
+    assert_eq!(bytes[6], 2);
+    let p = Package::open(&bytes).unwrap();
+    assert_eq!(p.name(0), "Todo");
+    assert_eq!(p.name(1), "やること");
+    assert_eq!(p.connectors().collect::<Vec<_>>(), ["add", "count"]);
+    assert_eq!(p.file("lib.ts").unwrap(), b"export function add(a: number, b: number): number { return a + b; }");
+    assert_eq!(p.file("strings/ja.json").unwrap(), b"{}");
+    assert!(p.file("nope").is_none());
+    // コネクタの表: 権限、説明、空白を除いた引数
+    let add = &bytes[HEADER_SIZE..];
+    assert_eq!(add[24], 2);
+    assert!(add[32..160].starts_with(b"Add a task.\0"));
+    assert!(add[160..416].starts_with(br#"{"type":"object","properties":{"text":{"type":"string"}}}"#));
+    assert_eq!(bytes[16], 5);
+    assert_eq!(bytes[17], 1);
+    assert_eq!(&bytes[744..752], &[64, 1, 0, 0, 0, 0, 88, 2]);
+    assert_eq!(bytes[88 + 1], 16);
+    assert_eq!(bytes[224 + 1], 32);
+}
+
+#[test]
+fn errors() {
+    let mut f = files();
+    f.push(file("bad.ts", "let a: number = ;\n"));
+    f.push(file("bad2.js", "\nfunction (\n"));
+    let e = pack(&f).unwrap_err();
+    assert!(e.contains("bad.ts:1:17: SyntaxError"), "{e}");
+    assert!(e.contains("bad2.js:2:"), "{e}");
+
+    let mut f = files();
+    f.retain(|(p, _)| p != "connectors.ts");
+    assert!(pack(&f).unwrap_err().contains("connectors.ts is missing"));
+
+    let mut f = files();
+    f[0] = file("app.json", r#"{ "name": { "en": "x" }, "connectors": { "a": { "permissions": ["Root"] } } }"#);
+    assert!(pack(&f).unwrap_err().contains("unknown permission 'root'"));
+
+    let mut f = files();
+    f[0] = file("app.json", r#"{ "name": { "en": "x" }, "min_width": 500, "max_width": 400 }"#);
+    assert!(pack(&f).unwrap_err().contains("min_width is larger than max_width"));
+
+    let mut f = files();
+    f[0] = file("app.json", r#"{ "name": { "en": "x" }, "min_height": 0 }"#);
+    assert!(pack(&f).unwrap_err().contains("min_height must be"));
+
+    let mut f = files();
+    f[0] = file("app.json", "{ \"name\": ");
+    assert!(pack(&f).unwrap_err().starts_with("app.json:1:"));
+}

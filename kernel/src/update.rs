@@ -1,0 +1,139 @@
+use ed25519_dalek::{Signature, VerifyingKey};
+use sha2::{Digest, Sha256};
+
+use crate::{
+    disk, fat32::Fat32, language, launcher, memory, power, process, remote_update::*,
+};
+
+mod area;
+pub mod progress;
+
+const PUBLIC_KEY: &[u8; 32] = include_bytes!(concat!(env!("OUT_DIR"), "/update-key.bin"));
+const SIGNATURE_CAPACITY: usize = 2 * SIGNATURE_SIZE;
+static mut UPDATER_SIGNATURES: [u8; SIGNATURE_CAPACITY] = [0; SIGNATURE_CAPACITY];
+
+fn verify(message: &[u8], signature: &[u8]) -> Option<()> {
+    if *PUBLIC_KEY == [0; 32] {
+        return None;
+    }
+    let key = VerifyingKey::from_bytes(PUBLIC_KEY).ok()?;
+    let signature = Signature::from_slice(signature).ok()?;
+    key.verify_strict(message, &signature).ok()
+}
+
+// 更新アプリ（パッケージとランタイムの組）に付いた署名。candidates の中から探す
+fn app_signature<'a>(package: &[u8], runtime: &[u8], candidates: &'a [u8]) -> Option<&'a [u8]> {
+    let mut message = [0; 72];
+    message[..8].copy_from_slice(APP_MAGIC);
+    message[8..40].copy_from_slice(package);
+    message[40..].copy_from_slice(runtime);
+    candidates
+        .chunks_exact(SIGNATURE_SIZE)
+        .find(|signature| verify(&message, signature).is_some())
+}
+
+fn read_app_signatures(fs: &Fat32, signatures: &mut [u8; SIGNATURE_CAPACITY]) -> Option<()> {
+    let entry = fs.open(APP_SIGNATURE).filter(|entry| !entry.dir)?;
+    match fs.read_into(&entry, signatures)? {
+        SIGNATURE_SIZE | SIGNATURE_CAPACITY => Some(()),
+        _ => None,
+    }
+}
+
+pub fn load_app_signature(fs: &Fat32) {
+    let mut signatures = [0; SIGNATURE_CAPACITY];
+    if read_app_signatures(fs, &mut signatures).is_some() {
+        unsafe { UPDATER_SIGNATURES = signatures };
+    }
+}
+
+// 更新アプリかもしれないなら、パッケージのハッシュ（ランタイムを読むと package は上書きされるので、先に取る）
+pub fn updater_digest(name: &[u8], package: &[u8]) -> Option<[u8; 32]> {
+    (name.eq_ignore_ascii_case(UPDATER) && unsafe { UPDATER_SIGNATURES } != [0; SIGNATURE_CAPACITY])
+        .then(|| Sha256::digest(package).into())
+}
+
+pub fn is_updater(package: &[u8; 32], runtime: &[u8]) -> bool {
+    app_signature(package, &Sha256::digest(runtime), &unsafe { UPDATER_SIGNATURES }).is_some()
+}
+
+// ドライバのファイルの署名を確かめて、署名より前の部分を返す
+pub fn verified_driver(file: &[u8]) -> Option<&[u8]> {
+    let (body, signature) = file.split_at_checked(file.len().checked_sub(SIGNATURE_SIZE)?)?;
+    let mut message = [0; 40];
+    message[..8].copy_from_slice(DRIVER_MAGIC);
+    message[8..].copy_from_slice(&Sha256::digest(body));
+    verify(&message, signature)?;
+    Some(body)
+}
+
+fn verified_payload(package: &[u8]) -> Option<[&[u8]; 2]> {
+    let (metadata, rest) = package.split_at_checked(HEADER_SIZE)?;
+    let (signature, payload) = rest.split_at_checked(SIGNATURE_SIZE)?;
+    let header = Header::parse(metadata)?;
+    if header.size != payload.len() {
+        return None;
+    }
+    verify(metadata, signature)?;
+    if Sha256::digest(payload).as_slice() != header.digest {
+        return None;
+    }
+    let [kernel, area] = system(payload)?;
+    area::validate(area)?;
+    Some([kernel, area])
+}
+
+// 1: 検証失敗、2: 取り消し、3: 書き込み失敗。書けたら再起動するので戻らない
+pub fn apply(package: &[u8]) -> u64 {
+    let Some([kernel, area]) = verified_payload(package) else {
+        return 1;
+    };
+    let question = language::text(b"Update Kingy and restart?", "Kingy を更新して再起動しますか？".as_bytes());
+    progress::start(area::cost(area) + kernel.len());
+    if !process::confirm_and_hold(question) {
+        return 2;
+    }
+    // 時間のかかるユーザー領域を先に書く。カーネルは最後
+    let written = disk::locked(|| {
+        area::install(launcher::fs()?, area)?;
+        write_kernel(kernel)
+    });
+    if written.is_none() {
+        process::release_screen();
+        return 3;
+    }
+    power::restart()
+}
+
+fn write_file(fs: &Fat32, path: &[u8], data: &[u8]) -> Option<()> {
+    let (used, total) = fs.usage()?;
+    if total.saturating_sub(used) * (SECTOR as u64) < data.len() as u64 {
+        return None;
+    }
+    fs.install_update(path, data, &mut progress::add)
+}
+
+fn write_kernel(data: &[u8]) -> Option<()> {
+    let addr = memory::alloc_contiguous(2)?;
+    let buffer = unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, 2 * memory::PAGE_SIZE) };
+    let result = (|| {
+        let (out, input) = buffer.split_at_mut(memory::PAGE_SIZE);
+        for (index, bytes) in data.chunks(out.len()).enumerate() {
+            let len = bytes.len().div_ceil(SECTOR) * SECTOR;
+            let block = &mut out[..len];
+            block[..bytes.len()].copy_from_slice(bytes);
+            block[bytes.len()..].fill(0);
+            let lba = KERNEL_LBA + (index * memory::PAGE_SIZE / SECTOR) as u64;
+            disk::write(lba, block)?;
+            disk::read(lba, &mut input[..len])?;
+            if block != &input[..len] {
+                return None;
+            }
+            progress::add(bytes.len());
+        }
+        disk::sync()
+    })();
+    memory::free(addr);
+    memory::free(addr + memory::PAGE_SIZE);
+    result
+}

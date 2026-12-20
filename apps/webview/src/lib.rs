@@ -1,0 +1,30 @@
+//! HTML+CSS+JS のページを Kingy のアプリの中で動かす（ブラウザと HTML アプリの土台）
+//!
+//! `Screen` が並べて描き、`Live` が JS を動かす。`View` はその 2 つをまとめて、
+//! 1 つのページを開く・入力を渡す・描く、までをする。
+#![no_std]
+
+extern crate alloc;
+
+pub mod ai;
+pub mod api;
+pub mod audio;
+pub mod connector;
+pub mod cookie;
+pub mod download;
+pub mod field;
+pub mod form;
+pub mod frame;
+pub mod frames;
+pub mod page;
+pub mod kit;
+pub mod live;
+mod midi_link;
+pub mod select;
+pub mod net;
+pub mod style;
+pub mod styled;
+pub mod update;
+mod video_controls;
+pub mod view;
+pub mod workers;

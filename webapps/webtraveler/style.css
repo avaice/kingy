@@ -1,0 +1,48 @@
+/* 色は crates/ui/src/skin.rs。ウィンドウの枠とタイトルバーは OS が描く */
+html, body { margin: 0; height: 100%; overflow: hidden; }
+body { font: 12px/16px sans-serif; color: #1a1c20; background: #e3e6eb; cursor: default; user-select: none; }
+* { box-sizing: border-box; }
+.icon { width: 16px; height: 16px; flex: none; }
+
+#app { position: absolute; left: 0; top: 0; right: 0; bottom: 0; display: flex; flex-direction: column; }
+
+#menubar { display: flex; flex: none; height: 22px; padding: 1px 2px; }
+.menu { display: flex; align-items: center; padding: 0 8px; border-radius: 3px; }
+.menu:hover { background: #cdd2da; }
+.menu.open, .menu.open:hover { background: #2460b9; color: #fff; }
+
+#popup { display: none; position: absolute; z-index: 5; min-width: 200px; max-width: 360px; padding: 3px; background: #f5f6f8; border: 1px solid #454b57; border-radius: 4px; }
+#popup.open { display: block; }
+.item { display: flex; align-items: center; gap: 6px; height: 22px; padding: 0 12px 0 28px; white-space: nowrap; border-radius: 3px; background-repeat: no-repeat; background-position: 6px center; }
+.item span.t { overflow: hidden; text-overflow: ellipsis; }
+.item .icon { margin-left: -22px; }
+.item.on { background-image: url(icons/check.png); }
+.item kbd { margin-left: auto; padding-left: 24px; font: inherit; color: #666c78; }
+.item:hover { background-color: #2460b9; color: #fff; }
+.item.on:hover { background-image: url(icons/check-white.png); }
+.item:hover kbd { color: #fff; }
+.item.off, .item.off:hover { color: #9aa0aa; background-color: transparent; }
+.item.off kbd { color: #9aa0aa; }
+.line { height: 0; margin: 3px 2px; border-top: 1px solid #b9bec7; border-bottom: 1px solid #fff; }
+
+#toolbar { display: flex; align-items: center; gap: 2px; flex: none; height: 30px; padding: 0 4px; border-top: 1px solid #b9bec7; border-bottom: 1px solid #b9bec7; }
+.tool { display: flex; align-items: center; justify-content: center; flex: none; width: 24px; height: 22px; border: 1px solid transparent; border-radius: 3px; }
+.tool:hover { background: #f5f6f8; border-color: #8a909b; }
+.tool:active { background: #cfd4dc; }
+.tool.off:hover, .tool.off:active { background: none; border-color: transparent; }
+.sep { flex: none; width: 0; height: 18px; margin: 0 3px; border-left: 1px solid #b9bec7; border-right: 1px solid #fff; }
+#address { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; padding-left: 2px; }
+#url { flex: 1; width: auto; min-width: 0; }
+
+#bookmarks { display: flex; align-items: center; gap: 2px; flex: none; height: 24px; padding: 0 4px; border-bottom: 1px solid #b9bec7; overflow: hidden; }
+#bookmarks.hide { display: none; }
+.bm { display: flex; align-items: center; gap: 4px; flex: none; max-width: 160px; height: 20px; padding: 0 6px 0 4px; border: 1px solid transparent; border-radius: 3px; white-space: nowrap; overflow: hidden; }
+.bm span.t { overflow: hidden; text-overflow: ellipsis; }
+.bm:hover { background: #f5f6f8; border-color: #8a909b; }
+
+#page { display: block; flex: 1; min-height: 0; width: auto; height: auto; background: #fff; }
+
+#status { display: flex; align-items: center; gap: 8px; flex: none; height: 22px; padding: 0 8px; border-top: 1px solid #b9bec7; }
+#s-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#s-progress { width: 120px; height: 14px; }
+#s-progress.hide { display: none; }

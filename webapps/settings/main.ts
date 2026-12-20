@@ -1,0 +1,432 @@
+type Vars = Record<string, string | number>;
+interface Size { width: number; height: number }
+interface Display extends Size { scale: number }
+interface Value extends HTMLElement { value: string }
+interface Slider extends HTMLElement { value: number; min: number; max: number }
+interface List extends HTMLElement { selected: number }
+interface Choice { label: string; value: string }
+interface Entry { name: string; dir: boolean }
+interface Zone { id: string; offset: number }
+interface Network { ssid: string; signal: number; security: string }
+interface Wifi { state: string; error: string; ssid: string; scanning: boolean; scanError: string; networks: Network[] }
+
+declare const kingy: {
+  argument: string | null;
+  t(key: string, vars?: Vars): string;
+  readFile(path: string): string | null;
+  writeFile(path: string, text: string): boolean;
+  createDir(path: string): boolean;
+  display(): Display;
+  resolutions(): Size[];
+  applyDisplay(): boolean;
+  applyLanguage(): boolean;
+  timeZone: string;
+  timeZones(): Zone[];
+  setTimeZone(id: string): boolean;
+  wifi: { status(): Wifi; scan(): boolean; connect(ssid: string, password: string): boolean; disconnect(): boolean };
+  wallpaper(): string | null;
+  applyWallpaper(path: string | null): boolean;
+  readDir(path: string): Entry[] | null;
+  language: string;
+  exit(): void;
+  audio: { volume(): { value: number; max: number }; setVolume(value: number): void };
+  dialog(options: { title?: string; text: string; icon?: string; buttons: Choice[]; default?: number }): Promise<{ button: string; text: string }>;
+};
+
+const t = (key: string, vars?: Vars): string => kingy.t(key, vars);
+const CONFIG = "system/config";
+const DISPLAY = `${CONFIG}/display.ini`;
+const LANGUAGE = `${CONFIG}/language.ini`;
+const AI = `${CONFIG}/ai.ini`;
+const PROMPT = `${CONFIG}/ai_prompt.txt`;
+const TOOLS = `${CONFIG}/ai_tools.ini`; // 権限ごとに always / ask / restrict
+const ACCESS = ["always", "ask", "restrict"];
+const WALLPAPERS = "system/wallpapers";
+const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
+const DEFAULT_ACCESS: Record<string, string> = { read: "always", write: "ask", external: "ask" }; // apps/kingy の default_access と同じ
+
+function $(id: string): HTMLElement {
+  return document.getElementById(id) as HTMLElement;
+}
+
+function all<T extends HTMLElement>(selector: string): T[] {
+  return Array.from(document.querySelectorAll(selector)) as T[];
+}
+
+// 「key=値」を 1 行ずつ書いた設定ファイルから、key の値を取り出す（apps/kingy の config_value と同じ）
+function configValue(text: string, key: string): string | null {
+  for (const line of text.split("\n")) {
+    const rest = line.trim();
+    if (!rest.startsWith(key)) continue;
+    const after = rest.slice(key.length).trimStart();
+    if (after.startsWith("=")) return after.slice(1).trim();
+  }
+  return null;
+}
+
+function save(path: string, text: string): boolean {
+  kingy.createDir("system"); // すでにあれば何も起きない
+  kingy.createDir(CONFIG);
+  return kingy.writeFile(path, text);
+}
+
+// ---- 部品 ----
+if (kingy.wifi.status().state === "none") $("tabs").querySelector("[data-tab=wifi]")?.remove();
+const tabs = all<HTMLElement>(".tab");
+const resolution = $("resolution") as List;
+const scale = $("scale") as Value;
+const lang = $("lang") as Value;
+const volume = $("volume") as Slider;
+const wallpaper = $("wallpaper") as List;
+const timezone = $("timezone") as List;
+const network = $("network") as List;
+const password = $("password") as Value & { disabled: boolean };
+const aiFields = all<Value>(".ai");
+const prompt = $("prompt") as Value;
+const access = all<Value>(".access");
+const apply = $("apply") as Value & { disabled: boolean };
+
+document.title = t("title");
+for (const e of all<HTMLElement>("[data-t]")) e.textContent = t(e.dataset.t as string);
+for (const tab of tabs) tab.textContent = t(tab.dataset.tab as string);
+apply.textContent = t("apply");
+$("ok").textContent = t("ok");
+$("cancel").textContent = t("cancel");
+for (const select of access) {
+  for (const name of ACCESS) {
+    const option = document.createElement("option");
+    option.value = name;
+    option.textContent = t(name);
+    select.append(option);
+  }
+}
+
+const sizes = kingy.resolutions().sort((a: Size, b: Size): number => b.width - a.width || b.height - a.height);
+for (const size of sizes) {
+  const item = document.createElement("k-item");
+  item.textContent = `${size.width} x ${size.height}`;
+  resolution.append(item);
+}
+
+// 背景の候補。null は画像なし。今の背景が候補になければ足す
+const wallpapers: (string | null)[] = [null];
+for (const entry of kingy.readDir(WALLPAPERS) ?? []) {
+  if (!entry.dir && IMAGE.test(entry.name)) wallpapers.push(`${WALLPAPERS}/${entry.name}`);
+}
+const current = kingy.wallpaper();
+if (current !== null && !wallpapers.includes(current)) wallpapers.push(current);
+for (const path of wallpapers) {
+  const item = document.createElement("k-item");
+  item.textContent = path === null ? t("none") : (path.split("/").pop() as string).replace(IMAGE, "");
+  wallpaper.append(item);
+}
+
+// タイムゾーン。UTC からのオフセット、名前の順
+const zones = kingy.timeZones().filter((zone: Zone): boolean => !zone.id.startsWith("Etc/")).sort((a: Zone, b: Zone): number => a.offset - b.offset || (a.id < b.id ? -1 : 1));
+for (const zone of zones) {
+  const item = document.createElement("k-item");
+  const minutes = Math.abs(zone.offset);
+  const clock = `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+  item.textContent = `(UTC${zone.offset < 0 ? "-" : "+"}${clock}) ${zone.id}`;
+  timezone.append(item);
+}
+
+// ---- 保存してある設定 ----
+interface Saved { display: Display; wallpaper: string | null; language: string; timeZone: string; ai: string[]; prompt: string; access: string[] }
+let saved: Saved;
+
+function load(): Saved {
+  const ai = kingy.readFile(AI) ?? "";
+  const tools = kingy.readFile(TOOLS) ?? "";
+  return {
+    display: kingy.display(),
+    wallpaper: kingy.wallpaper(),
+    language: kingy.language,
+    timeZone: kingy.timeZone,
+    ai: aiFields.map((field: Value): string => configValue(ai, field.dataset.key as string) ?? ""),
+    prompt: (kingy.readFile(PROMPT) ?? "").replace(/\r/g, ""),
+    access: access.map((select: Value): string => {
+      const key = select.dataset.key as string;
+      const value = configValue(tools, key);
+      return value !== null && ACCESS.includes(value) ? value : DEFAULT_ACCESS[key];
+    }),
+  };
+}
+
+function chosenSize(): Size | null {
+  return sizes[resolution.selected] ?? null;
+}
+
+// 部品を、保存してある設定に合わせる
+function show(): void {
+  const d = saved.display;
+  resolution.selected = sizes.findIndex((s: Size): boolean => s.width === d.width && s.height === d.height);
+  scale.value = String(d.scale);
+  wallpaper.selected = Math.max(0, wallpapers.indexOf(saved.wallpaper));
+  lang.value = saved.language;
+  timezone.selected = zones.findIndex((zone: Zone): boolean => zone.id === saved.timeZone);
+  aiFields.forEach((field: Value, i: number) => (field.value = saved.ai[i]));
+  prompt.value = saved.prompt;
+  access.forEach((select: Value, i: number) => (select.value = saved.access[i]));
+  update();
+}
+
+function displayChanged(): boolean {
+  const size = chosenSize();
+  const d = saved.display;
+  return size !== null && (size.width !== d.width || size.height !== d.height || Number(scale.value) !== d.scale);
+}
+
+function chosenWallpaper(): string | null {
+  return wallpapers[wallpaper.selected] ?? null;
+}
+
+function wallpaperChanged(): boolean {
+  return chosenWallpaper() !== saved.wallpaper;
+}
+
+function chosenZone(): string | null {
+  return zones[timezone.selected]?.id ?? null;
+}
+
+function timeZoneChanged(): boolean {
+  const id = chosenZone();
+  return id !== null && id !== saved.timeZone;
+}
+
+// パスワードを入れ直したときも、同じネットワークにつなぎ直す
+function wifiChanged(): boolean {
+  const chosen = networks[network.selected];
+  return chosen !== undefined && chosen.security !== "unsupported" && (chosen.ssid !== kingy.wifi.status().ssid || password.value !== "");
+}
+
+function aiChanged(): boolean {
+  return aiFields.some((field: Value, i: number): boolean => field.value !== saved.ai[i]) || prompt.value !== saved.prompt;
+}
+
+function toolsChanged(): boolean {
+  return access.some((select: Value, i: number): boolean => select.value !== saved.access[i]);
+}
+
+function update(): void {
+  apply.disabled = !(displayChanged() || wallpaperChanged() || lang.value !== saved.language || timeZoneChanged() || wifiChanged() || aiChanged() || toolsChanged());
+}
+
+for (const e of [resolution, scale, wallpaper, lang, timezone, ...access]) e.addEventListener("change", update);
+for (const e of [...aiFields, prompt, password]) e.addEventListener("input", update);
+
+// ---- 音量（動かすとすぐ変わる） ----
+function showVolume(): void {
+  const { value, max } = kingy.audio.volume();
+  volume.max = max;
+  volume.value = value;
+  $("volume-value").textContent = String(value);
+}
+
+volume.addEventListener("input", () => {
+  kingy.audio.setVolume(volume.value);
+  $("volume-value").textContent = String(volume.value);
+});
+
+// ---- Wi-Fi ----
+const OFF: Network = { ssid: "", signal: 0, security: "open" }; // 一覧の先頭。つながない
+let networks: Network[] = [OFF];
+let shownNetworks = "";
+let watching = 0;
+
+// 一覧を今の様子に合わせる。選んでいたものは選んだままにする
+function showNetworks(status: Wifi): void {
+  const found = status.networks.map((n: Network): Network => ({ ...n, signal: 0 }));
+  if (status.ssid !== "" && !found.some((n: Network): boolean => n.ssid === status.ssid)) found.unshift({ ssid: status.ssid, signal: 0, security: "password" });
+  const key = JSON.stringify(found);
+  if (key === shownNetworks) return;
+  const chosen = shownNetworks === "" ? status.ssid : (networks[network.selected]?.ssid ?? "");
+  shownNetworks = key;
+  networks = [OFF, ...found];
+  network.replaceChildren(...networks.map((n: Network): HTMLElement => {
+    const item = document.createElement("k-item");
+    item.textContent = n === OFF ? t("none") : n.security === "unsupported" ? t("unsupported", { ssid: n.ssid }) : n.ssid;
+    return item;
+  }));
+  network.selected = Math.max(0, networks.findIndex((n: Network): boolean => n.ssid === chosen));
+}
+
+function showWifi(): void {
+  const status = kingy.wifi.status();
+  const missing = status.error === "firmware" || status.scanError === "firmware";
+  $("wifi-error").hidden = !missing;
+  $("wifi-form").hidden = missing;
+  const reasons: Record<string, string> = { password: "wrongPassword", notFound: "notFound" };
+  const key = status.state === "failed" ? (reasons[status.error] ?? "failed") : status.state !== "off" ? status.state : status.scanning ? "scanning" : status.scanError !== "" ? "scanFailed" : "off";
+  $("wifi-state").textContent = t(key, { ssid: status.ssid });
+  showNetworks(status);
+  password.disabled = networks[network.selected]?.security !== "password";
+  update();
+}
+
+// タブを開いている間は、様子を見続ける
+function watchWifi(on: boolean): void {
+  clearInterval(watching);
+  if (!on) return;
+  kingy.wifi.scan();
+  showWifi();
+  watching = setInterval(showWifi, 500);
+}
+
+network.addEventListener("change", () => {
+  password.value = "";
+  showWifi();
+});
+
+function applyWifi(): string | null {
+  const chosen = networks[network.selected];
+  if (chosen === OFF) return kingy.wifi.disconnect() ? null : t("saveFailed");
+  if (chosen.security === "password" && password.value.length < 8) return t("passwordLength");
+  if (!kingy.wifi.connect(chosen.ssid, password.value)) return t("saveFailed");
+  password.value = "";
+  return null;
+}
+
+// ---- タブ ----
+function select(tab: HTMLElement): void {
+  for (const other of tabs) {
+    const on = other === tab;
+    other.className = on ? "tab on" : "tab";
+    other.tabIndex = on ? 0 : -1;
+  }
+  for (const panel of all<HTMLElement>(".panel")) panel.className = panel.dataset.panel === tab.dataset.tab ? "panel on" : "panel";
+  if (tab.dataset.tab === "sound") showVolume(); // 開いている間に、音量キーで変わっているかもしれない
+  watchWifi(tab.dataset.tab === "wifi");
+}
+
+function step(by: number): void {
+  const at = tabs.findIndex((tab: HTMLElement): boolean => tab.classList.contains("on"));
+  const next = tabs[(at + by + tabs.length) % tabs.length];
+  select(next);
+  if (tabs.includes(document.activeElement as HTMLElement)) next.focus();
+}
+
+for (const tab of tabs) {
+  tab.addEventListener("mousedown", () => select(tab));
+  tab.addEventListener("keydown", (e: KeyboardEvent) => {
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      step(e.key === "ArrowLeft" ? -1 : 1);
+      e.preventDefault();
+    }
+  });
+}
+
+// ---- メッセージ ----
+let answering = false;
+
+// buttons の最後は、閉じたときの答え。focus は初めにフォーカスを置くボタン。ask なら注意の絵を出さない
+async function message(body: string, buttons: Choice[] = [{ label: t("ok"), value: "" }], focus = 0, ask = false): Promise<string> {
+  answering = true;
+  const answer = await kingy.dialog({ title: t("title"), text: body, icon: ask ? undefined : "warning", buttons, default: focus });
+  answering = false;
+  return answer.button;
+}
+
+// ---- 適用 ----
+function writeDisplay(d: Display): boolean {
+  return save(DISPLAY, `width=${d.width}\nheight=${d.height}\nscale=${d.scale}\n`);
+}
+
+// 選んだ画面にして、そのまま使うかを尋ねる。うまくいかなければ理由、元に戻したら ""
+async function applyDisplay(): Promise<string | null> {
+  const size = chosenSize();
+  if (size === null) return null;
+  const previous = kingy.display();
+  const chosen = { ...size, scale: Number(scale.value) };
+  if (!writeDisplay(chosen)) return t("saveFailed");
+  if (!kingy.applyDisplay()) {
+    writeDisplay(previous); // 次に起動したときに同じ失敗をしないように、元の設定を書いておく
+    return t("applyFailed");
+  }
+  if (kingy.display().scale !== chosen.scale) await message(t("scaleUnavailable"));
+  const keep = await message(t("keepDisplay"), [{ label: t("keep"), value: "keep" }, { label: t("revert"), value: "" }], 1, true);
+  if (keep === "keep") return null;
+  return writeDisplay(previous) && kingy.applyDisplay() ? "" : t("applyFailed");
+}
+
+function applyWallpaper(): string | null {
+  return kingy.applyWallpaper(chosenWallpaper()) ? null : t("applyFailed");
+}
+
+function applyLanguage(): string | null {
+  if (!save(LANGUAGE, `language=${lang.value}\n`)) return t("saveFailed");
+  return kingy.applyLanguage() ? null : t("applyFailed");
+}
+
+function applyTimeZone(): string | null {
+  return kingy.setTimeZone(chosenZone() as string) ? null : t("applyFailed");
+}
+
+// AI を呼ぶアプリは呼ぶたびに読むので、反映はいらない
+function applyAi(): string | null {
+  const config = aiFields.map((field: Value): string => `${field.dataset.key}=${field.value.trim()}\n`).join("");
+  return save(AI, config) && save(PROMPT, prompt.value) ? null : t("saveFailed");
+}
+
+function applyTools(): string | null {
+  const config = access.map((select: Value): string => `${select.dataset.key}=${select.value}\n`).join("");
+  return save(TOOLS, config) ? null : t("saveFailed");
+}
+
+let busy = false;
+
+// 変更を反映する。全部そのとおりになれば true
+async function run(): Promise<boolean> {
+  if (apply.disabled) return true;
+  busy = true;
+  const errors: (string | null)[] = [];
+  if (lang.value !== saved.language) errors.push(applyLanguage());
+  if (timeZoneChanged()) errors.push(applyTimeZone());
+  if (wifiChanged()) errors.push(applyWifi());
+  if (aiChanged()) errors.push(applyAi());
+  if (toolsChanged()) errors.push(applyTools());
+  if (displayChanged()) {
+    errors.push(await applyDisplay());
+  }
+  if (wallpaperChanged()) errors.push(applyWallpaper());
+  const error = errors.find((e: string | null): boolean => e !== null);
+  if (error) await message(error);
+  const done = errors.every((e: string | null): boolean => e === null);
+  saved = load();
+  show();
+  if (document.activeElement === apply) tabs.find((tab: HTMLElement): boolean => tab.classList.contains("on"))?.focus(); // 押せなくなったボタンに残さない
+  busy = false;
+  return done;
+}
+
+apply.addEventListener("click", () => {
+  if (!busy) void run();
+});
+$("ok").addEventListener("click", async () => {
+  if (!busy && (await run())) kingy.exit();
+});
+$("cancel").addEventListener("click", () => {
+  if (!busy) kingy.exit();
+});
+
+document.addEventListener("keydown", (e: KeyboardEvent) => {
+  if (e.key === "Escape") {
+    if (!busy) kingy.exit();
+    return;
+  }
+  if (answering || busy) return;
+  if (e.ctrlKey && e.key === "Tab") {
+    step(e.shiftKey ? -1 : 1);
+    e.preventDefault();
+  }
+});
+
+// ウィンドウの中身を width × height にする
+window.resizeTo(480 + window.outerWidth - window.innerWidth, 452 + window.outerHeight - window.innerHeight);
+saved = load();
+show();
+showVolume();
+// 引数があれば、そのタブを開く
+const first = tabs.find((tab: HTMLElement): boolean => tab.dataset.tab === kingy.argument) ?? tabs[0];
+select(first);
+first.focus();

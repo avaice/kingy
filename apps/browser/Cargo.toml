@@ -1,0 +1,12 @@
+[package]
+name = "browser"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+kingy = { path = "../kingy", features = ["heap"] }
+ai = { path = "../ai" }
+engine = { path = "../../i3engine/crates/engine" }
+flow = { path = "../../crates/flow" }
+fetch = { path = "../../i3engine/crates/fetch" }
+webview = { path = "../webview" }

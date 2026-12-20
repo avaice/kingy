@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Player</title>
+<link rel="stylesheet" href="style.css">
+<div id="app">
+  <div id="screen"><canvas id="midi"></canvas></div>
+  <div id="bottom">
+  <k-slider id="seek" min="0" max="0" value="0" disabled></k-slider>
+  <div id="controls">
+    <div class="btn off" id="play"><img src="icons/play.png" width="16" height="16" alt=""></div>
+    <div class="btn off" id="pause"><img src="icons/pause.png" width="16" height="16" alt=""></div>
+    <div class="btn off" id="stop"><img src="icons/stop.png" width="16" height="16" alt=""></div>
+    <div class="sep"></div>
+    <div class="btn off" id="rewind"><img src="icons/rewind.png" width="16" height="16" alt=""></div>
+    <div class="btn off" id="forward"><img src="icons/forward.png" width="16" height="16" alt=""></div>
+    <div class="fill"></div>
+    <img src="icons/speaker.png" width="16" height="16" alt="">
+    <k-slider id="volume" min="0" max="0" value="0"></k-slider>
+  </div>
+  <div id="status"><span id="s-state"></span><span id="s-name"></span><span id="s-time"></span></div>
+  </div>
+</div>
+<script type="module" src="main.ts"></script>

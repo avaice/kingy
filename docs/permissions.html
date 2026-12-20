@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Kingy 仕様: 権限</title>
+</head>
+<body>
+
+<p><a href="specs.html">目次</a></p>
+
+<h1>権限</h1>
+
+<p>
+  アプリが使える機能を制限する仕組みの仕様。
+  「しなければならない」はこの仕様の要求、「できる」は許可、「してはならない」は禁止を表す。
+  アプリ側の作り手とカーネル側の作り手のどちらも、ここに書いたことを守る。
+  システムコールごとの引数や戻り値は <a href="syscalls.html">システムコール</a> を参照。
+</p>
+
+<h2>目次</h2>
+<ol>
+  <li><a href="#terms">用語</a></li>
+  <li><a href="#defs">権限の定義</a></li>
+  <li><a href="#grant">付与</a></li>
+  <li><a href="#enforce">強制</a></li>
+  <li><a href="#confirm">ユーザーの確認</a></li>
+  <li><a href="#declare">宣言</a></li>
+  <li><a href="#open">アプリを開く</a></li>
+  <li><a href="#chain">呼び出しの連鎖</a></li>
+  <li><a href="#protect">保護されるファイル</a></li>
+  <li><a href="#update">更新の適用</a></li>
+  <li><a href="#ai">AI のツールの許可</a></li>
+  <li><a href="#codes">戻り値・終了コード</a></li>
+</ol>
+
+<h2 id="terms">1. 用語</h2>
+
+<table border="1">
+  <thead>
+    <tr><th>用語</th><th>意味</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>タスク</td><td>動いているアプリ、またはサービス</td></tr>
+    <tr><td>アプリ</td><td>画面を持つタスク。ユーザーの操作で起動する</td></tr>
+    <tr><td>サービス</td><td>画面を持たないタスク。コネクタが呼ばれたときに起動し、返事をして終わる</td></tr>
+    <tr><td>コネクタ</td><td>アプリが外に公開する、名前のついた入口。他のアプリや AI から呼べる</td></tr>
+    <tr><td>権限</td><td>ある機能を使ってよいことを表す 1 ビット。タスクが持つ権限の集まりは 1 バイト</td></tr>
+  </tbody>
+</table>
+
+<h2 id="defs">2. 権限の定義</h2>
+
+<table border="1">
+  <thead>
+    <tr><th>名前</th><th>値</th><th>使える機能</th><th>宣言</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>READ</td><td>0x01</td><td>ファイルやログを読む</td><td>できる</td></tr>
+    <tr><td>WRITE</td><td>0x02</td><td>ファイルや設定を書く</td><td>できる</td></tr>
+    <tr><td>EXTERNAL</td><td>0x04</td><td>ネットワークを使う</td><td>できる</td></tr>
+    <tr><td>UPDATE</td><td>0x08</td><td>更新を適用する</td><td>できない</td></tr>
+    <tr><td>SYSTEM</td><td>0x10</td><td>電源を切る、再起動する</td><td>できない</td></tr>
+    <tr><td>INTERACTIVE</td><td>0x80</td><td>アプリを開く、音を出す</td><td>できない</td></tr>
+  </tbody>
+</table>
+
+<ul>
+  <li>0x20、0x40 は予約。使ってはならない。</li>
+  <li>「宣言できる」権限だけを、アプリとコネクタが宣言できる（<a href="#declare">6 章</a>）。</li>
+  <li>システムコールごとに、必要な権限が決まっている。<a href="syscalls.html">システムコール</a>の各表の「権限」の列に書いてある。</li>
+</ul>
+
+<h2 id="grant">3. 付与</h2>
+
+<ol>
+  <li>アプリは、ヘッダに宣言した権限と INTERACTIVE だけを持たなければならない。それ以外の権限を持ってはならない。</li>
+  <li>HTML アプリの画面は、ランタイムではなく、パッケージのヘッダの宣言を使わなければならない。</li>
+  <li>コネクタ経由で起動したサービスは、そのコネクタが宣言した権限だけを持たなければならない。それ以外の権限を持ってはならない。INTERACTIVE と SYSTEM は持たない。</li>
+  <li>UPDATE は、<a href="#update">10 章</a>の検証に通ったアプリにだけ付けなければならない。それ以外のタスクに付けてはならない。</li>
+  <li>SYSTEM は、どのタスクにも付けない。</li>
+  <li>タスクの権限は、起動したあとに増えてはならない。</li>
+</ol>
+
+<h2 id="enforce">4. 強制</h2>
+
+<ol>
+  <li>カーネルは、システムコールの本体を実行する前に、呼んだタスクが必要な権限をすべて持っているか調べなければならない。</li>
+  <li>持っていないときは、システムコールを実行してはならない。</li>
+  <li>持っていないときは、呼んだタスクを終了コード <code>KILLED</code> で止めなければならない。<code>ERROR</code> を返して続行させてはならない。</li>
+  <li>止めたときは、システムコールの記録に拒否として残し、システムログに <code>syscall &lt;名前&gt; denied &lt;アプリ名&gt;</code> を書かなければならない。</li>
+  <li>必要な権限がないシステムコールは、権限なしで呼べる。</li>
+</ol>
+
+<h2 id="confirm">5. ユーザーの確認</h2>
+
+<p>権限とは別に、実行のたびにユーザーの許可を求めるシステムコールがある。</p>
+
+<table border="1">
+  <thead>
+    <tr><th>システムコール</th><th>確認する内容</th><th>拒否のときの戻り値</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>READ_SYSTEM_LOG</td><td>システムログの読み取り</td><td><code>ERROR</code></td></tr>
+    <tr><td>READ_SYSCALL_LOG</td><td>システムコールの記録の読み取り</td><td><code>ERROR</code></td></tr>
+    <tr><td>APPLY_UPDATE</td><td>更新の適用（カーネルとユーザー領域）</td><td>2</td></tr>
+  </tbody>
+</table>
+
+<ol>
+  <li>カーネルは、ユーザーが明示的に許可するまで、これらのシステムコールを実行してはならない。</li>
+  <li>確認には、どのアプリが何をしようとしているかを、ユーザーの言語で表示しなければならない。</li>
+  <li>許可と拒否は、キーボードでもポインタでも選べなければならない。</li>
+  <li>確認が出ている間は、アプリに入力を渡してはならない。確認を求めたタスクは、返事が来るまで進んではならない。</li>
+  <li>ユーザーが確認を見られない状態では、許可してはならない。確認が出せないときは、拒否として扱わなければならない。
+    次の場合は、確認が出せない状態にあたる。
+    <ul>
+      <li>呼んだタスクが前面にいない</li>
+      <li>ホーム画面から呼ばれた</li>
+      <li>サービスから呼ばれた</li>
+    </ul>
+  </li>
+  <li>確認が出ている間に、確認の前提が変わったとき（画面の大きさの変更など）は、拒否として扱わなければならない。</li>
+</ol>
+
+<h2 id="declare">6. 宣言</h2>
+
+<ol>
+  <li>アプリは、画面として動くときに使う権限を宣言しなければならない。コネクタは、使う権限をコネクタごとに宣言しなければならない。宣言のないものは、権限なしとして扱う。</li>
+  <li>宣言できるのは、READ、WRITE、EXTERNAL だけ。ほかのビットが書いてあっても、カーネルは無視しなければならない。</li>
+  <li>アプリの宣言は、ヘッダの位置 16 の 1 バイトに、権限の値の合計で書かなければならない。</li>
+  <li>コネクタの宣言は、ヘッダのコネクタの表の、各件の位置 24 の 1 バイトに、権限の値の合計で書かなければならない。</li>
+  <li>表にない名前のコネクタは、呼べてはならない。</li>
+</ol>
+
+<h3>宣言の書き方</h3>
+
+<table border="1">
+  <thead>
+    <tr><th>アプリの種類</th><th>場所</th><th>書式</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>ネイティブ</td>
+      <td><code>app!</code> の <code>permissions</code></td>
+      <td><code>permissions: [Read, Write]</code></td>
+    </tr>
+    <tr>
+      <td>HTML アプリ</td>
+      <td><code>app.json</code> の <code>permissions</code></td>
+      <td><code>["Read", "Write"]</code></td>
+    </tr>
+    <tr>
+      <td>ネイティブのコネクタ</td>
+      <td><code>app!</code> の <code>connectors</code></td>
+      <td><code>名前: { permissions: [Read, Write], ... }</code></td>
+    </tr>
+    <tr>
+      <td>HTML アプリのコネクタ</td>
+      <td><code>app.json</code> の <code>connectors.&lt;名前&gt;.permissions</code></td>
+      <td><code>["Read", "Write"]</code></td>
+    </tr>
+  </tbody>
+</table>
+
+<ul>
+  <li>使える名前は <code>Read</code>、<code>Write</code>、<code>External</code>。<code>app.json</code> では大文字小文字を区別しない。</li>
+  <li>知らない名前は、ネイティブではコンパイルエラー、HTML アプリではパッケージの作成エラーにしなければならない。</li>
+</ul>
+
+<h3>HTML アプリ</h3>
+
+<ol>
+  <li>画面（<code>index.html</code> から読む ts / js）は、アプリとして動く。権限は <code>app.json</code> の <code>permissions</code> と INTERACTIVE だけ。ランタイム自身の宣言は使ってはならない。</li>
+  <li>ランタイムは、画面のスクリプトが持たない権限の要る API を呼んだとき、システムコールを呼ばずにスクリプトの例外にしなければならない。</li>
+  <li>コネクタ（<code>connectors.ts</code>）は、サービスとして動く。権限は <code>app.json</code> の宣言だけ。ランタイム自身の宣言は使ってはならない。</li>
+</ol>
+
+<h2 id="open">7. アプリを開く</h2>
+
+<ol>
+  <li>アプリを開くタスクは、開かれるアプリが宣言した権限を、すべて持っていなければならない。</li>
+  <li>持っていないときは、開いてはならない。OPEN は 2 を返す。開こうとしたタスクは止めない。</li>
+  <li>ユーザーの操作（ランチャー、デスクトップ）で開くときは、この制限を受けない。</li>
+</ol>
+
+<h2 id="chain">8. 呼び出しの連鎖</h2>
+
+<ol>
+  <li>コネクタを呼ぶタスクは、呼ばれるコネクタが宣言した権限を、すべて持っていなければならない。</li>
+  <li>持っていないときは、呼んだタスクを 4 章と同じに止めなければならない。</li>
+  <li>呼ぶ側が権限を持つなら、そのコネクタは宣言した権限だけで動く（呼ぶ側の権限は引き継がない）。</li>
+  <li>したがって、コネクタを何段つないでも、権限が増えてはならない。</li>
+</ol>
+
+<h2 id="protect">9. 保護されるファイル</h2>
+
+<p>次のファイルは、WRITE を持つタスクも、システムコールで書き換え・削除・作成してはならない。</p>
+
+<table border="1">
+  <thead>
+    <tr><th>パス</th><th>内容</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>system/KNGYUPD.SIG</code></td><td>更新アプリの署名</td></tr>
+  </tbody>
+</table>
+
+<ul>
+  <li>名前は大文字小文字を区別せずに比べる。</li>
+  <li>パスの書き方（<code>.</code> や <code>..</code> を含むなど）が違っても、同じファイルを指すなら保護しなければならない（親ディレクトリを実際に解決して比べる）。</li>
+  <li>これらを変えられるのは、<a href="#update">10 章</a>の更新だけ。</li>
+  <li>これ以外のパスには、権限があれば書ける。</li>
+</ul>
+
+<h2 id="update">10. 更新の適用</h2>
+
+<h3>更新アプリ</h3>
+
+<ol>
+  <li>UPDATE を付けてよいのは、次のすべてを満たすアプリだけ。
+    <ul>
+      <li>アプリの名前が <code>sysinfo</code>（大文字小文字は区別しない）で、HTML アプリのパッケージ</li>
+      <li><code>system/KNGYUPD.SIG</code> の署名のどれかが、そのパッケージと、それを動かすランタイム（<code>apps/webapp</code>）の組に対する署名として正しい</li>
+    </ul>
+  </li>
+  <li>署名の対象は、<code>"KNGYAPP2"</code>（8 バイト）、パッケージの SHA-256（32 バイト）、ランタイムの SHA-256（32 バイト）をつないだもの。方式は Ed25519。</li>
+  <li><code>system/KNGYUPD.SIG</code> は、64 バイトの署名を 1 つか 2 つ並べたもの。ほかの長さなら無効にしなければならない。</li>
+  <li>検証する公開鍵は、カーネルのビルドに埋め込む。公開鍵がない（全部 0 の）ときは、どの署名も無効にしなければならない。</li>
+</ol>
+
+<h3>APPLY_UPDATE</h3>
+
+<p>パッケージの形式:</p>
+
+<table border="1">
+  <thead>
+    <tr><th>位置</th><th>長さ</th><th>内容</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>0</td><td>8</td><td><code>"KNGYPKG2"</code></td></tr>
+    <tr><td>8</td><td>4</td><td>0</td></tr>
+    <tr><td>12</td><td>4</td><td>本体の大きさ（リトルエンディアン）</td></tr>
+    <tr><td>16</td><td>32</td><td>本体の SHA-256</td></tr>
+    <tr><td>48</td><td>64</td><td>署名（先頭の 48 バイトに対する Ed25519）</td></tr>
+    <tr><td>112</td><td>本体の大きさ</td><td>本体</td></tr>
+  </tbody>
+</table>
+
+<p>本体は、カーネルとユーザー領域の大きさ（4 バイトずつ、リトルエンディアン）のあとに、カーネル（393216 バイトまで）とユーザー領域（134217728 バイトまで）を続けたもの。</p>
+
+<ol>
+  <li>カーネルは、書き込みの前に、署名・ハッシュ・大きさ・本体の形式を検証しなければならない。1 つでも通らなければ、何も書いてはならない（戻り値 1）。</li>
+  <li>検証に通ったものについて、5 章のユーザーの確認を取らなければならない。取り消されたら、何も書いてはならない（戻り値 2）。</li>
+  <li>書き込みに失敗したときは、戻り値 3。</li>
+  <li>書き込めたら再起動する（戻らない）。</li>
+</ol>
+
+<h2 id="ai">11. AI のツールの許可</h2>
+
+<p>
+  説明（<code>description</code>）を持つコネクタは、チャットアプリが AI のツールとして呼べる。
+  AI に使わせるかどうかは、権限ごとの設定で決める。
+</p>
+
+<h3>設定ファイル</h3>
+
+<table border="1">
+  <thead>
+    <tr><th>項目</th><th>値</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>ファイル</td><td><code>system/config/ai_tools.ini</code></td></tr>
+    <tr><td>書式</td><td><code>キー=値</code> を 1 行に 1 つ。前後の空白は無視する。先頭の 128 バイトだけ読む</td></tr>
+    <tr><td>キー</td><td><code>read</code>、<code>write</code>、<code>external</code>（READ、WRITE、EXTERNAL に対応）</td></tr>
+    <tr><td>値</td><td><code>always</code>、<code>ask</code>、<code>restrict</code></td></tr>
+  </tbody>
+</table>
+
+<table border="1">
+  <thead>
+    <tr><th>値</th><th>意味</th><th>厳しさ</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>always</code></td><td>聞かずに実行する</td><td>0</td></tr>
+    <tr><td><code>ask</code></td><td>実行のたびに、ユーザーに許可を聞く</td><td>1</td></tr>
+    <tr><td><code>restrict</code></td><td>実行しない</td><td>2</td></tr>
+  </tbody>
+</table>
+
+<table border="1">
+  <thead>
+    <tr><th>キー</th><th>既定値</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>read</code></td><td><code>always</code></td></tr>
+    <tr><td><code>write</code></td><td><code>ask</code></td></tr>
+    <tr><td><code>external</code></td><td><code>ask</code></td></tr>
+  </tbody>
+</table>
+
+<h3>要求</h3>
+
+<ol>
+  <li>ファイルがない、キーの行がない、値が 3 つ以外のときは、そのキーの既定値を使わなければならない。</li>
+  <li>コネクタの設定は、そのコネクタが宣言した権限のそれぞれの設定のうち、厳しさが最大のものにしなければならない。権限を宣言していないコネクタは <code>always</code>。</li>
+  <li><code>restrict</code> のコネクタは、AI にツールとして渡してはならない。AI が名前を指定して呼んでも、実行してはならない。</li>
+  <li><code>ask</code> のコネクタは、実行の前に、何をするかを表示して、ユーザーが許可したときだけ実行しなければならない。</li>
+  <li>設定は、ツールを使うたびに読み直さなければならない。</li>
+  <li>この確認は、5 章のカーネルの確認とは別。カーネルの権限の判定（4 章）の代わりにはならない。</li>
+</ol>
+
+<h2 id="codes">12. 戻り値・終了コード</h2>
+
+<table border="1">
+  <thead>
+    <tr><th>名前</th><th>値</th><th>意味</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>ERROR</td><td><code>u64::MAX</code></td><td>システムコールの失敗</td></tr>
+    <tr><td>KILLED</td><td><code>u64::MAX</code></td><td>タスクの終了コード。権限不足などで、カーネルが止めた</td></tr>
+    <tr><td>PANIC</td><td>101</td><td>タスクの終了コード。PANIC システムコールで終わった</td></tr>
+  </tbody>
+</table>
+
+<table border="1">
+  <thead>
+    <tr><th>APPLY_UPDATE の戻り値</th><th>意味</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>1</td><td>検証に失敗した</td></tr>
+    <tr><td>2</td><td>ユーザーが取り消した</td></tr>
+    <tr><td>3</td><td>書き込みに失敗した</td></tr>
+    <tr><td><code>ERROR</code></td><td>長さが上限を超えた、番地が範囲外</td></tr>
+  </tbody>
+</table>
+
+<ul>
+  <li>終了コードが KILLED か PANIC のときは、システムログに <code>crash &lt;アプリ名&gt; code &lt;コード&gt; rip &lt;番地&gt;</code> を書かなければならない。</li>
+  <li>前面のアプリがこの 2 つで終わったときは、ホームでユーザーに知らせなければならない。</li>
+</ul>
+
+</body>
+</html>

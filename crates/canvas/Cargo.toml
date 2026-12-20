@@ -1,0 +1,16 @@
+[package]
+name = "canvas"
+version = "0.1.0"
+edition = "2024"
+
+# メモリの上に描く画面（カーネルと同じ色・字の重ね方）と、PNG への書き出し。ic の headless 実行で使う
+[dependencies]
+
+[dev-dependencies]
+image = { path = "../../i3engine/crates/image" }
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = true
+codegen-units = 1

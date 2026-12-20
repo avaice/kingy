@@ -1,0 +1,15 @@
+{
+  "title": "Explorer", "file": "File", "edit": "Edit", "view": "View",
+  "open": "Open", "newFolder": "New folder", "rename": "Rename", "delete": "Delete", "close": "Close",
+  "cut": "Cut", "copy": "Copy", "paste": "Paste", "selectAll": "Select all", "refresh": "Refresh",
+  "back": "Back", "forward": "Forward", "up": "Up", "userSpace": "User Space", "usbDrive": "USB Drive",
+  "name": "Name", "size": "Size", "items": "{n} items", "selected": "{n} selected",
+  "favorites": "Favorites", "addFavorite": "Add to Favorites", "removeFavorite": "Remove from Favorites",
+  "createLink": "Create shortcut", "createDesktopLink": "Create shortcut on desktop",
+  "ok": "OK", "cancel": "Cancel", "newFolderName": "New folder name", "renameTo": "New name",
+  "deleteOne": "Delete \"{name}\"?", "deleteLink": "Delete \"{name} (shortcut)\"?", "deleteMany": "Delete {n} items?",
+  "noApp": "No app is associated with this file", "openFailed": "Could not open", "loadFailed": "Could not load",
+  "pasteSelf": "Cannot paste a folder into itself", "nameUsed": "The name is already in use", "pasteFailed": "Could not paste", "moveFailed": "Could not move", "copyFailed": "Could not copy",
+  "deleteFailed": "Could not delete", "createFailed": "Could not create the folder",
+  "renameFailed": "Could not rename", "badName": "This name cannot be used"
+}

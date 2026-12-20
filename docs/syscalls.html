@@ -1,0 +1,743 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Kingy 仕様: システムコール</title>
+</head>
+<body>
+
+<p><a href="specs.html">目次</a></p>
+
+<h1>システムコール</h1>
+
+<p>アプリがカーネルの機能を使う入口。権限の判定は <a href="permissions.html">権限</a> を参照。</p>
+
+<h2>目次</h2>
+<ol>
+  <li><a href="#abi">呼び出し規約</a></li>
+  <li><a href="#common">共通の決まり</a></li>
+  <li><a href="#draw">描画・ウィンドウ</a></li>
+  <li><a href="#input">入力</a></li>
+  <li><a href="#file">ファイル</a></li>
+  <li><a href="#net">ネットワーク</a></li>
+  <li><a href="#connector">コネクタ</a></li>
+  <li><a href="#audio">音</a></li>
+  <li><a href="#system">システム情報・設定</a></li>
+  <li><a href="#ime">日本語入力</a></li>
+  <li><a href="#log">ログ・更新</a></li>
+  <li><a href="#process">プロセス</a></li>
+  <li><a href="#source">実装</a></li>
+</ol>
+
+<h2 id="abi">1. 呼び出し規約</h2>
+
+<pre>
+int 0x80
+</pre>
+
+<table border="1">
+  <thead>
+    <tr><th>レジスタ</th><th>入力</th><th>出力</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>rax</td><td>システムコール番号</td><td>戻り値</td></tr>
+    <tr><td>rdi</td><td>引数 1</td><td>保存される</td></tr>
+    <tr><td>rsi</td><td>引数 2</td><td>保存される</td></tr>
+    <tr><td>rdx</td><td>引数 3</td><td>保存される</td></tr>
+    <tr><td>r10</td><td>引数 4</td><td>保存される</td></tr>
+    <tr><td>r8</td><td>引数 5</td><td>保存される</td></tr>
+    <tr><td>r9</td><td>引数 6</td><td>保存される</td></tr>
+  </tbody>
+</table>
+
+<p>rax 以外のレジスタは呼び出しの前後で変わらない。</p>
+
+<h2 id="common">2. 共通の決まり</h2>
+
+<ul>
+  <li>失敗は <code>ERROR</code>（<code>u64::MAX</code>）。知らない番号も <code>ERROR</code>。</li>
+  <li>権限が足りないときは <code>ERROR</code> を返さず、タスクが止まる（<a href="permissions.html#deny">権限がないとき</a>）。</li>
+  <li>権限があっても、ユーザーの確認が要るものがある（READ_SYSTEM_LOG、READ_SYSCALL_LOG、APPLY_UPDATE）。拒否されたときの戻り値は各表の説明に書いた（<a href="permissions.html#confirm">ユーザーの確認</a>）。</li>
+  <li>呼べる権限は、アプリが ALL、コネクタ経由のサービスが宣言した分だけ。UPDATE は検証済みの更新アプリだけ（<a href="permissions.html#tasks">タスクが持つ権限</a>）。</li>
+  <li>ポインタは、ユーザー領域（アプリの先頭より後ろ、<code>0x0000_8000_0000_0000</code> より前）の、ページがある（RESERVE で予約した所を含む）場所を指していなければならない。外れていれば <code>ERROR</code>。</li>
+  <li>「addr, len」の組は、バッファの先頭の番地と長さ（バイト）。</li>
+  <li>パス（path）は USB メモリのルートからの道すじ（<code>memo/a.txt</code>）。256 バイトまで。</li>
+  <li>描画系は、ウィンドウの中の座標（左上が 0, 0）で指定する。範囲外は <code>ERROR</code>。</li>
+  <li>画面を持たないタスク（コネクタ経由のサービス）は、描画系が <code>ERROR</code> になる。</li>
+</ul>
+
+<p>以降の表の「権限」は、<code>-</code> なら不要。</p>
+
+<h2 id="draw">3. 描画・ウィンドウ</h2>
+
+<table border="1">
+  <thead>
+    <tr><th>番号</th><th>名前</th><th>引数</th><th>戻り値</th><th>説明</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>1</td><td>WRITE</td>
+      <td>addr, len</td>
+      <td>0</td>
+      <td>白で 1 行書く。次の行へ進む。256 バイトまで</td>
+    </tr>
+    <tr>
+      <td>2</td><td>PRINT</td>
+      <td>addr, len, x, y, color</td>
+      <td>0</td>
+      <td>文字を描く。256 バイトまで</td>
+    </tr>
+    <tr>
+      <td>7</td><td>PRINT_SMALL</td>
+      <td>addr, len, x, y, color</td>
+      <td>0</td>
+      <td>小さい文字を描く。256 バイトまで</td>
+    </tr>
+    <tr>
+      <td>3</td><td>RECT</td>
+      <td>x, y, width, height, color</td>
+      <td>0</td>
+      <td>四角を塗る</td>
+    </tr>
+    <tr>
+      <td>4</td><td>CLEAR</td>
+      <td>-</td>
+      <td>0</td>
+      <td>画面を消して、WRITE の位置を先頭に戻す</td>
+    </tr>
+    <tr>
+      <td>5</td><td>DRAW_KBMP</td>
+      <td>addr, len, x, y, scale, transparent</td>
+      <td>0</td>
+      <td>kbmp の画像を描く。scale は 1〜16。transparent が 0 以外なら透明色を抜く</td>
+    </tr>
+    <tr>
+      <td>17</td><td>FIT_TEXT</td>
+      <td>addr, len, width, small</td>
+      <td>(バイト数 &lt;&lt; 32) | 幅の画素数</td>
+      <td>width に収まる文字数を調べる。len は 259 まで</td>
+    </tr>
+    <tr>
+      <td>13</td><td>SCREEN_SIZE</td>
+      <td>-</td>
+      <td>(幅 &lt;&lt; 32) | 高さ</td>
+      <td>ウィンドウの中の大きさ</td>
+    </tr>
+    <tr>
+      <td>18</td><td>BEGIN_FRAME</td>
+      <td>-</td>
+      <td>0</td>
+      <td>画面に出さずに描き始める。バッファは真っ黒から始まり、WRITE の位置は先頭に戻る</td>
+    </tr>
+    <tr>
+      <td>19</td><td>PRESENT_FRAME</td>
+      <td>-</td>
+      <td>0</td>
+      <td>BEGIN_FRAME 以降に描いた内容を画面に出す。BEGIN_FRAME していなければ <code>ERROR</code></td>
+    </tr>
+    <tr>
+      <td>38</td><td>SURFACE</td>
+      <td>info（40 バイトのバッファ）</td>
+      <td>0</td>
+      <td>
+        画面のバッファをアプリの領域に写す。info に u64 を 5 つ（リトルエンディアン）書く:
+        番地、幅、高さ、倍率（%）、1 行の画素数。画素は 4 バイト。以降の描画もこのバッファに描かれる
+      </td>
+    </tr>
+    <tr>
+      <td>39</td><td>PRESENT</td>
+      <td>x, y, width, height</td>
+      <td>0</td>
+      <td>SURFACE で借りたバッファの範囲を画面に出す。画面の大きさが変わっていたら <code>ERROR</code>（SURFACE を借り直す）</td>
+    </tr>
+    <tr>
+      <td>54</td><td>POLL_CLOSE_REQUEST</td>
+      <td>-</td>
+      <td>1 = 閉じる要求あり、0 = なし</td>
+      <td>初めて呼ぶと、アプリが閉じる処理を自分で受け持つ登録になる。登録しないアプリは、閉じる操作でそのまま終了する</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>color は 0〜255 のパレット番号。</p>
+
+<h2 id="input">4. 入力</h2>
+
+<table border="1">
+  <thead>
+    <tr><th>番号</th><th>名前</th><th>引数</th><th>戻り値</th><th>説明</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>6</td><td>GET_KEY_CODE</td>
+      <td>-</td>
+      <td>スキャンコード。キーがなければ <code>ERROR</code></td>
+      <td>キーが届くのは前面のタスクだけ。<code>ERROR</code> のとき、他のタスクに順番を譲る</td>
+    </tr>
+    <tr>
+      <td>55</td><td>POLL_CLICK</td>
+      <td>-</td>
+      <td>0 = なし、それ以外は ((x &lt;&lt; 32) | y) + 1</td>
+      <td>クリック位置を古い順に 1 つ返す</td>
+    </tr>
+    <tr>
+      <td>56</td><td>POLL_POINTER</td>
+      <td>-</td>
+      <td>下の表</td>
+      <td>マウスの動きを古い順に 1 つ返す</td>
+    </tr>
+    <tr>
+      <td>90</td><td>LOCK_POINTER</td>
+      <td>on</td>
+      <td>0</td>
+      <td>on が 0 以外なら、ポインターを隠して動いた量だけを受け取る。0 なら戻す。前面のアプリでなければ ERROR。別のウィンドウ、メニュー、確認ダイアログに移ると解除される</td>
+    </tr>
+    <tr>
+      <td>91</td><td>POLL_MOTION</td>
+      <td>-</td>
+      <td>下の表</td>
+      <td>LOCK_POINTER の間に、前に呼んでから動いた量を返す。解除されていれば ERROR</td>
+    </tr>
+    <tr>
+      <td>92</td><td>FULLSCREEN</td>
+      <td>mode</td>
+      <td>0。mode が 2 なら、全画面のとき 1</td>
+      <td>mode が 1 なら、枠もバーもない全画面にする。0 なら元のウィンドウに戻す。前面のアプリでなければ ERROR。別のウィンドウ、メニュー、確認ダイアログに移ると元に戻る</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>
+  POLL_CLICK と POLL_POINTER は、前面のウィンドウで、ホーム画面でも確認ダイアログでもないときだけ値を返す。
+  それ以外は 0。座標はウィンドウの中の論理座標。
+</p>
+
+<h3>POLL_POINTER の戻り値</h3>
+
+<table border="1">
+  <thead>
+    <tr><th>ビット</th><th>内容</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>48 以上</td><td>種類。0 = イベントなし、1 = Move、2 = Down、3 = Up、4 = Wheel、5 = Leave</td></tr>
+    <tr><td>40〜47</td><td>Wheel のときは回転量（符号つき 8 ビット）。Down / Up のときはビット 41 が 1 なら右ボタン、0 なら左ボタン</td></tr>
+    <tr><td>32〜33</td><td>押されているボタン。ビット 32 = 左、ビット 33 = 右</td></tr>
+    <tr><td>16〜31</td><td>x（符号つき 16 ビット）</td></tr>
+    <tr><td>0〜15</td><td>y（符号つき 16 ビット）</td></tr>
+  </tbody>
+</table>
+
+<h3>POLL_MOTION の戻り値</h3>
+
+<table border="1">
+  <thead>
+    <tr><th>ビット</th><th>内容</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>40〜41</td><td>前に呼んでから押されたボタン。ビット 40 = 左、ビット 41 = 右</td></tr>
+    <tr><td>32〜33</td><td>押されているボタン。ビット 32 = 左、ビット 33 = 右</td></tr>
+    <tr><td>16〜31</td><td>右に動いた画素数（符号つき 16 ビット）</td></tr>
+    <tr><td>0〜15</td><td>下に動いた画素数（符号つき 16 ビット）</td></tr>
+  </tbody>
+</table>
+
+<h2 id="file">5. ファイル</h2>
+
+<table border="1">
+  <thead>
+    <tr><th>番号</th><th>名前</th><th>権限</th><th>引数</th><th>戻り値</th><th>説明</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>21</td><td>READ_FILE</td><td>READ</td>
+      <td>path, path_len, buf, buf_len</td>
+      <td>ファイルの大きさ</td>
+      <td>buf に入るだけ読む。buf が空なら大きさだけ分かる。ディレクトリは <code>ERROR</code></td>
+    </tr>
+    <tr>
+      <td>22</td><td>WRITE_FILE</td><td>WRITE</td>
+      <td>path, path_len, data, data_len</td>
+      <td>0</td>
+      <td>作る。あれば置き換える。更新で管理されるファイルは <code>ERROR</code></td>
+    </tr>
+    <tr>
+      <td>23</td><td>DELETE_FILE</td><td>WRITE</td>
+      <td>path, path_len</td>
+      <td>0</td>
+      <td>消す。更新で管理されるファイルは <code>ERROR</code></td>
+    </tr>
+    <tr>
+      <td>24</td><td>READ_DIR</td><td>READ</td>
+      <td>path, path_len, buf, buf_len</td>
+      <td>書いた長さ</td>
+      <td>名前を改行で区切って書く。ディレクトリは名前の後ろに <code>/</code>。<code>.</code> と <code>..</code> は含まない。buf に入りきらないときは、入る分だけ</td>
+    </tr>
+    <tr>
+      <td>25</td><td>CREATE_DIR</td><td>WRITE</td>
+      <td>path, path_len</td>
+      <td>0</td>
+      <td>ディレクトリを作る。更新で管理されるファイルは <code>ERROR</code></td>
+    </tr>
+    <tr>
+      <td>46</td><td>DISK_USAGE</td><td>READ</td>
+      <td>-</td>
+      <td>(使用中 &lt;&lt; 32) | 全体</td>
+      <td>どちらも 512 バイトのセクタ数。初めて呼ぶときは空きを数えるので時間がかかる</td>
+    </tr>
+    <tr>
+      <td>43</td><td>OPEN</td><td>INTERACTIVE</td>
+      <td>path, path_len</td>
+      <td>0、1、2、<code>ERROR</code></td>
+      <td>拡張子に関連付けたアプリで開く。アプリが前に出て、path を引数に受け取る。関連付けがなければ 1。開くアプリの権限を持っていなければ 2</td>
+    </tr>
+    <tr>
+      <td>61</td><td>FONT</td><td>-</td>
+      <td>name, name_len, size</td>
+      <td>番地</td>
+      <td><code>system/fonts/</code> の直下の name（.ttf）を、読み取り専用でアプリに写す。大きさを size（8 バイト）に書く。中身はほかのアプリと共有する</td>
+    </tr>
+    <tr>
+      <td>57</td><td>APP_NAME</td><td>-</td>
+      <td>buf, buf_len</td>
+      <td>名前の長さ</td>
+      <td>動いているアプリの <code>apps/</code> での名前。HTML アプリならパッケージの名前</td>
+    </tr>
+    <tr>
+      <td>58</td><td>READ_SELF</td><td>-</td>
+      <td>buf, buf_len</td>
+      <td>ファイルの大きさ</td>
+      <td>動いているアプリ自身の <code>apps/</code> のファイルを、buf に入るだけ読む</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2 id="net">6. ネットワーク</h2>
+
+<p>権限は EXTERNAL。IP アドレスは 4 バイトを 1 つの数にする（1.2.3.4 は <code>0x01020304</code>）。接続は TCP_CONNECT が返す番号（handle）で指す。</p>
+
+<table border="1">
+  <thead>
+    <tr><th>番号</th><th>名前</th><th>引数</th><th>戻り値</th><th>説明</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>8</td><td>DNS_RESOLVE</td>
+      <td>name, len, detail, diagnostics</td>
+      <td>IP アドレス、または失敗</td>
+      <td>
+        名前を引く。失敗は <code>ERROR</code>、
+        detail が 1 以上のときは <code>0x1_0000_0000</code> 以上の失敗コード（0 = 通信機器なし、1 = リンクなし、2 = DHCP 失敗、…）になることがある
+      </td>
+    </tr>
+    <tr>
+      <td>9</td><td>TCP_CONNECT</td>
+      <td>ip, port</td>
+      <td>handle</td>
+      <td>つなぐ</td>
+    </tr>
+    <tr>
+      <td>10</td><td>TCP_SEND</td>
+      <td>handle, addr, len</td>
+      <td>送った量</td>
+      <td></td>
+    </tr>
+    <tr>
+      <td>11</td><td>TCP_RECV</td>
+      <td>handle, buf, len, no_wait</td>
+      <td>受け取った量</td>
+      <td>
+        0 = 相手が送り終わった。<code>ERROR</code> = 切れた、または待っても届かなかった。
+        no_wait が 0 以外なら待たず、何も届いていなければ <code>u64::MAX - 1</code>
+      </td>
+    </tr>
+    <tr>
+      <td>12</td><td>TCP_CLOSE</td>
+      <td>handle</td>
+      <td>0</td>
+      <td>閉じる。閉じ忘れた接続は、タスクが終わるときに切られる</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2 id="connector">7. コネクタ</h2>
+
+<table border="1">
+  <thead>
+    <tr><th>番号</th><th>名前</th><th>引数</th><th>戻り値</th><th>説明</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>26</td><td>CALL</td>
+      <td>name, name_len, request, request_len, buf, buf_len</td>
+      <td>返事の大きさ</td>
+      <td>
+        <code>アプリ.コネクタ</code>（<code>https.get</code>）で呼ぶ。サービスが返事をして終わるまで待つ。
+        返事は buf に入るだけ書く。request は 1 MB まで。
+        名前の形が違う、アプリやコネクタがない、サービスが返事なしで終わった、のどれかなら <code>ERROR</code>。
+        呼ぶ側が持たない権限のコネクタは呼べない（呼んだタスクが止まる）
+      </td>
+    </tr>
+    <tr>
+      <td>27</td><td>REPLY</td>
+      <td>addr, len</td>
+      <td>戻らない</td>
+      <td>サービスが返事をして終わる。コネクタ経由で起動されていなければ <code>ERROR</code></td>
+    </tr>
+    <tr>
+      <td>50</td><td>CONNECTORS</td>
+      <td>buf, buf_len</td>
+      <td>書いた個数</td>
+      <td>説明つきのコネクタ（AI のツールにできるもの）を 1 件 744 バイトで書く</td>
+    </tr>
+  </tbody>
+</table>
+
+<h3>CONNECTORS の 1 件（744 バイト）</h3>
+
+<table border="1">
+  <thead>
+    <tr><th>位置</th><th>長さ</th><th>内容</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>0</td><td>16</td><td>アプリ名</td></tr>
+    <tr><td>16</td><td>16</td><td>コネクタ名</td></tr>
+    <tr><td>32</td><td>1</td><td>権限（READ = 1、WRITE = 2、EXTERNAL = 4 の合計）</td></tr>
+    <tr><td>40</td><td>128</td><td>英語の説明</td></tr>
+    <tr><td>168</td><td>256</td><td>引数の JSON Schema</td></tr>
+    <tr><td>424</td><td>160 × 2</td><td>チャットに出す文（英語、日本語の順）。「する|した|できなかった」を <code>|</code> で区切る</td></tr>
+  </tbody>
+</table>
+
+<p>文字列の残りは 0 で埋める。</p>
+
+<h2 id="audio">8. 音</h2>
+
+<p>48 kHz・16 ビット・ステレオ（1 サンプル 4 バイト）。同時に鳴らせるのは 1 つのアプリだけ。</p>
+
+<table border="1">
+  <thead>
+    <tr><th>番号</th><th>名前</th><th>権限</th><th>引数</th><th>戻り値</th><th>説明</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>40</td><td>AUDIO_WRITE</td><td>INTERACTIVE</td>
+      <td>addr, len</td>
+      <td>足した量（バイト）</td>
+      <td>鳴っていない音の後ろに足す。いっぱいなら len より少ない。音源がなければ <code>ERROR</code></td>
+    </tr>
+    <tr>
+      <td>41</td><td>AUDIO_QUEUED</td><td>-</td>
+      <td>-</td>
+      <td>まだ鳴っていない量（バイト）</td>
+      <td>音源がなければ <code>ERROR</code></td>
+    </tr>
+    <tr>
+      <td>42</td><td>AUDIO_STOP</td><td>INTERACTIVE</td>
+      <td>-</td>
+      <td>止めた量（バイト）</td>
+      <td>鳴っている音を止める</td>
+    </tr>
+    <tr>
+      <td>44</td><td>VOLUME</td><td>-</td>
+      <td>-</td>
+      <td>(最大 &lt;&lt; 8) | 今の値</td>
+      <td>0 は無音</td>
+    </tr>
+    <tr>
+      <td>45</td><td>SET_VOLUME</td><td>WRITE</td>
+      <td>level</td>
+      <td>0</td>
+      <td><code>system/config/audio.ini</code> に保存され、次の起動でも同じ</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2 id="system">9. システム情報・設定</h2>
+
+<table border="1">
+  <thead>
+    <tr><th>番号</th><th>名前</th><th>権限</th><th>引数</th><th>戻り値</th><th>説明</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>14</td><td>TIME</td><td>-</td>
+      <td>-</td>
+      <td>秒</td>
+      <td>1970 年 1 月 1 日 0 時からの秒数</td>
+    </tr>
+    <tr>
+      <td>35</td><td>TICKS_PER_SECOND</td><td>-</td>
+      <td>-</td>
+      <td>1 秒のカウント数</td>
+      <td>タイムスタンプカウンタ（TSC）の周波数</td>
+    </tr>
+    <tr>
+      <td>15</td><td>ENTROPY</td><td>-</td>
+      <td>buf, len</td>
+      <td>0</td>
+      <td>乱数の種になる値を書く。256 バイトまで。偏りがあるので、ハッシュに通してから使う</td>
+    </tr>
+    <tr>
+      <td>16</td><td>GROW</td><td>-</td>
+      <td>bytes</td>
+      <td>新しく使える場所の先頭</td>
+      <td>ヒープを伸ばす。ヒープは 256 MB まで</td>
+    </tr>
+    <tr>
+      <td>32</td><td>MEMORY</td><td>-</td>
+      <td>-</td>
+      <td>(使用中 &lt;&lt; 32) | 全体</td>
+      <td>どちらもページ数（1 ページ 4096 バイト）</td>
+    </tr>
+    <tr>
+      <td>28</td><td>DISPLAY</td><td>-</td>
+      <td>-</td>
+      <td>(倍率 &lt;&lt; 32) | (幅 &lt;&lt; 16) | 高さ</td>
+      <td>画面の大きさ（画素）</td>
+    </tr>
+    <tr>
+      <td>29</td><td>RESOLUTIONS</td><td>-</td>
+      <td>buf, buf_len</td>
+      <td>書いた個数</td>
+      <td>選べる解像度を、幅（2 バイト）と高さ（2 バイト）のリトルエンディアンで並べる</td>
+    </tr>
+    <tr>
+      <td>30</td><td>APPLY_DISPLAY</td><td>WRITE</td>
+      <td>-</td>
+      <td>0</td>
+      <td><code>system/config/display.ini</code> を読み直して、そのとおりの画面にする</td>
+    </tr>
+    <tr>
+      <td>33</td><td>LANGUAGE</td><td>-</td>
+      <td>-</td>
+      <td>言語の番号</td>
+      <td>0 = 英語、1 = 日本語</td>
+    </tr>
+    <tr>
+      <td>34</td><td>APPLY_LANGUAGE</td><td>WRITE</td>
+      <td>-</td>
+      <td>0</td>
+      <td>言語の設定ファイルを読み直す</td>
+    </tr>
+    <tr>
+      <td>83</td><td>WIFI_STATUS</td><td>READ</td>
+      <td>buf, buf_len</td>
+      <td>全体の長さ</td>
+      <td>無線 LAN の様子と見つけたネットワークを書く（下の表）</td>
+    </tr>
+    <tr>
+      <td>84</td><td>WIFI_SCAN</td><td>READ</td>
+      <td>-</td>
+      <td>0</td>
+      <td>まわりのネットワークを探し始める。終わるのは待たない</td>
+    </tr>
+    <tr>
+      <td>85</td><td>APPLY_WIFI</td><td>WRITE</td>
+      <td>-</td>
+      <td>0</td>
+      <td><code>system/config/wifi.ini</code>（<code>ssid=</code> と <code>password=</code>）を読み直して、そのネットワークにつなぎ始める。<code>ssid</code> がなければ切る。終わるのは待たない</td>
+    </tr>
+    <tr>
+      <td>86</td><td>REVISION</td><td>-</td>
+      <td>-</td>
+      <td>数</td>
+      <td>ファイルや背景が書き換えられるたびに増える</td>
+    </tr>
+    <tr>
+      <td>87</td><td>LAUNCH</td><td>INTERACTIVE</td>
+      <td>name, name_len, arg, arg_len</td>
+      <td>0 / 2</td>
+      <td><code>apps/</code> の name を、引数を渡して起動する。呼んだタスクの持たない権限を持つアプリなら 2</td>
+    </tr>
+    <tr>
+      <td>88</td><td>OVERLAY</td><td>-</td>
+      <td>ptr, count</td>
+      <td>0 / エラー</td>
+      <td>画面の矩形（x, y, 幅, 高さ の u32。4 つまで）を、前面の間は全部のウィンドウより前に表示する。デスクトップだけ</td>
+    </tr>
+    <tr>
+      <td>89</td><td>FOCUSED</td><td>-</td>
+      <td></td>
+      <td>0 / 1</td>
+      <td>呼んだタスクが前面なら 1</td>
+    </tr>
+    <tr>
+      <td>31</td><td>PROCESSES</td><td>-</td>
+      <td>buf, buf_len</td>
+      <td>書いた個数</td>
+      <td>動いているアプリとサービスを 1 件 32 バイトで書く（下の表）</td>
+    </tr>
+  </tbody>
+</table>
+
+<h3>WIFI_STATUS の行</h3>
+
+<table border="1">
+  <thead>
+    <tr><th>行</th><th>内容</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>1</td><td>状態。none = 機器がない、off = 設定がない、connecting、connected、failed</td></tr>
+    <tr><td>2</td><td>つなげなかった理由。firmware = ファームウェアがない、notFound、password、device</td></tr>
+    <tr><td>3</td><td>設定にあるネットワークの名前</td></tr>
+    <tr><td>4</td><td>探している間は 1</td></tr>
+    <tr><td>5</td><td>探せなかった理由</td></tr>
+    <tr><td>6〜</td><td>見つけたネットワークを強い順に 1 件ずつ。強さ（dBm の絶対値）、暗号（open、password、unsupported）、名前をタブで区切る</td></tr>
+  </tbody>
+</table>
+
+<h3>PROCESSES の 1 件（32 バイト）</h3>
+
+<table border="1">
+  <thead>
+    <tr><th>位置</th><th>長さ</th><th>内容</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>0</td><td>1</td><td>タスクの番号</td></tr>
+    <tr><td>1</td><td>1</td><td>種類。0 = アプリ、1 = サービス</td></tr>
+    <tr><td>2</td><td>1</td><td>状態。0 = 裏、1 = 前、2 = 返事待ち</td></tr>
+    <tr><td>3</td><td>1</td><td>呼び出し元のタスク。なければ 0xFF</td></tr>
+    <tr><td>4</td><td>4</td><td>ヒープの大きさ（KB、リトルエンディアン）</td></tr>
+    <tr><td>8</td><td>24</td><td>名前。残りは 0</td></tr>
+  </tbody>
+</table>
+
+<h2 id="ime">10. 日本語入力</h2>
+
+<table border="1">
+  <thead>
+    <tr><th>番号</th><th>名前</th><th>権限</th><th>引数</th><th>戻り値</th><th>説明</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>47</td><td>DICTIONARY</td><td>-</td>
+      <td>reading, len, index, buf, buf_len, 0</td>
+      <td>候補の長さ</td>
+      <td>辞書から、よみの index 番目の候補を buf に写す。なければ <code>ERROR</code>。よみは 256 バイトまで</td>
+    </tr>
+    <tr>
+      <td>47</td><td>DICTIONARY</td><td>-</td>
+      <td>reading, len, request, out, capacity, 1</td>
+      <td>書いた長さ</td>
+      <td>引数 6 が 1 のとき、文の変換になる。よみは 1 バイト以上</td>
+    </tr>
+    <tr>
+      <td>48</td><td>APPLY_IME</td><td>WRITE</td>
+      <td>-</td>
+      <td>0</td>
+      <td>辞書とキー配列の設定を読み直す</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2 id="log">11. ログ・更新</h2>
+
+<table border="1">
+  <thead>
+    <tr><th>番号</th><th>名前</th><th>権限</th><th>引数</th><th>戻り値</th><th>説明</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>51</td><td>READ_SYSTEM_LOG</td><td>READ</td>
+      <td>buf, len</td>
+      <td>写した量</td>
+      <td>システムログを写す</td>
+    </tr>
+    <tr>
+      <td>52</td><td>READ_SYSCALL_LOG</td><td>READ</td>
+      <td>buf, len</td>
+      <td>写した量</td>
+      <td>システムコールの記録を、buf に入る分の新しいものから古い順に写す。1 件は改行で終わる</td>
+    </tr>
+    <tr>
+      <td>53</td><td>APPLY_UPDATE</td><td>UPDATE</td>
+      <td>addr, len</td>
+      <td>1 = 検証失敗、2 = ユーザーが取り消し、3 = 書き込み失敗。範囲外の番地や大きさは <code>ERROR</code>。書き込めたら戻らない</td>
+      <td>署名を検証して、カーネルとユーザー領域を更新する。検証に通ったら、ユーザーに確認してから書き込み、再起動する</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>
+  3 つとも、実行の前に画面で確認が出る。許可されなかったとき、
+  前面のアプリでないとき、ホーム画面のときは、ログは <code>ERROR</code>、更新は 2。
+</p>
+
+<p>システムコールの記録は、番号・引数の先頭 3 つ・戻り値・回数・時刻をタスクごとに残す。描画・入力・時刻のように繰り返し呼ばれるものは、続けて届いた分を 1 件にまとめる。失敗と権限不足は、システムログにも 1 行出す。</p>
+
+<h2 id="process">12. プロセス</h2>
+
+<table border="1">
+  <thead>
+    <tr><th>番号</th><th>名前</th><th>権限</th><th>引数</th><th>戻り値</th><th>説明</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>36</td><td>PROFILE_START</td><td>-</td>
+      <td>-</td>
+      <td>0</td>
+      <td>このアプリが実行している番地を 1 ミリ秒ごとに記録し始める（約 65 秒まで）</td>
+    </tr>
+    <tr>
+      <td>37</td><td>PROFILE_STOP</td><td>WRITE</td>
+      <td>path, path_len</td>
+      <td>記録した数</td>
+      <td>記録を止めて、番地を path のファイルに書く（8 バイトずつ）。更新で管理されるファイルは <code>ERROR</code></td>
+    </tr>
+    <tr>
+      <td>49</td><td>PANIC</td><td>-</td>
+      <td>addr, len</td>
+      <td>戻らない</td>
+      <td>メッセージを残して、終了コード 101 で終わる。ホームで知らせる</td>
+    </tr>
+    <tr>
+      <td>59</td><td>POWER</td><td>SYSTEM</td>
+      <td>kind</td>
+      <td>戻らない。知らない kind は <code>ERROR</code></td>
+      <td>ディスクに書き出してから、kind が 0 なら電源を切り、1 なら再起動する</td>
+    </tr>
+    <tr>
+      <td>60</td><td>PERMISSIONS</td><td>-</td>
+      <td>-</td>
+      <td>権限の値の合計</td>
+      <td>動いているタスクが持つ権限</td>
+    </tr>
+    <tr>
+      <td>u64::MAX - 1</td><td>EXIT</td><td>-</td>
+      <td>code</td>
+      <td>戻らない</td>
+      <td>終わる。code は終了コード</td>
+    </tr>
+  </tbody>
+</table>
+
+<h3>終了コード</h3>
+
+<table border="1">
+  <thead>
+    <tr><th>コード</th><th>意味</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>101</td><td>PANIC</td></tr>
+    <tr><td><code>u64::MAX</code></td><td>カーネルが止めた（権限不足、例外など）</td></tr>
+  </tbody>
+</table>
+
+<p>この 2 つで終わったときは、ログに <code>crash</code> を 1 行書いて、ホームで知らせる。</p>
+
+<h2 id="source">13. 実装</h2>
+
+<table border="1">
+  <thead>
+    <tr><th>内容</th><th>場所</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>入口、番号、各システムコール</td><td>kernel/src/syscall.rs</td></tr>
+    <tr><td>呼ぶ側（Rust のラッパー）</td><td>apps/kingy/src/lib.rs</td></tr>
+    <tr><td>タスク、フレーム、サービス</td><td>kernel/src/process.rs</td></tr>
+    <tr><td>権限</td><td>kernel/src/user.rs</td></tr>
+  </tbody>
+</table>
+
+</body>
+</html>

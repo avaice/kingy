@@ -1,0 +1,1614 @@
+#![no_std]
+
+pub mod ui;
+
+#[path = "../../../shared/remote_update.rs"]
+pub mod remote_update;
+
+#[path = "../../../shared/keyboard.rs"]
+mod keyboard;
+
+#[path = "../../../shared/romaji.rs"]
+mod romaji;
+
+#[path = "../../../shared/ime.rs"]
+pub mod ime;
+
+#[cfg(all(feature = "heap", not(feature = "host")))]
+mod heap;
+#[cfg(all(feature = "heap", not(feature = "host")))]
+mod slab;
+#[cfg(all(feature = "heap", not(feature = "host")))]
+pub use heap::usage as heap_usage;
+
+// host: Mac の上で動かすとき、システムコールなどを動かす側（crates/apprun）が用意する
+#[cfg(feature = "host")]
+unsafe extern "Rust" {
+    fn kingy_host_syscall(number: u64, args: [u64; 6]) -> u64;
+    fn kingy_host_ticks() -> u64;
+    fn kingy_host_heap() -> (usize, usize);
+}
+
+#[cfg(feature = "host")]
+pub fn heap_usage() -> (usize, usize) {
+    unsafe { kingy_host_heap() }
+}
+
+#[cfg(not(feature = "host"))]
+use core::panic::PanicInfo;
+
+const WRITE: u64 = 1;
+const PRINT: u64 = 2;
+const RECT: u64 = 3;
+const CLEAR: u64 = 4;
+const DRAW_KBMP: u64 = 5;
+const GET_KEY_CODE: u64 = 6;
+const PRINT_SMALL: u64 = 7;
+const DNS_RESOLVE: u64 = 8;
+const TCP_CONNECT: u64 = 9;
+const TCP_SEND: u64 = 10;
+const TCP_RECV: u64 = 11;
+const TCP_CLOSE: u64 = 12;
+const SCREEN_SIZE: u64 = 13;
+const TIME: u64 = 14;
+const ENTROPY: u64 = 15;
+const GROW: u64 = 16;
+const FIT_TEXT: u64 = 17;
+const BEGIN_FRAME: u64 = 18;
+const PRESENT_FRAME: u64 = 19;
+const READ_FILE: u64 = 21;
+const WRITE_FILE: u64 = 22;
+const DELETE_FILE: u64 = 23;
+const READ_DIR: u64 = 24;
+const CREATE_DIR: u64 = 25;
+const CALL: u64 = 26;
+const REPLY: u64 = 27;
+const DISPLAY: u64 = 28;
+const RESOLUTIONS: u64 = 29;
+const APPLY_DISPLAY: u64 = 30;
+const PROCESSES: u64 = 31;
+const MEMORY: u64 = 32;
+const LANGUAGE: u64 = 33;
+const APPLY_LANGUAGE: u64 = 34;
+const TICKS_PER_SECOND: u64 = 35;
+const PROFILE_START: u64 = 36;
+const PROFILE_STOP: u64 = 37;
+const SURFACE: u64 = 38;
+const PRESENT: u64 = 39;
+const AUDIO_WRITE: u64 = 40;
+const AUDIO_QUEUED: u64 = 41;
+const AUDIO_STOP: u64 = 42;
+const OPEN: u64 = 43;
+const VOLUME: u64 = 44;
+const SET_VOLUME: u64 = 45;
+const DISK_USAGE: u64 = 46;
+const DICTIONARY: u64 = 47;
+const APPLY_IME: u64 = 48;
+const PANIC: u64 = 49;
+const CONNECTORS: u64 = 50;
+const READ_SYSTEM_LOG: u64 = 51;
+const READ_SYSCALL_LOG: u64 = 52;
+const APPLY_UPDATE: u64 = 53;
+const POLL_CLOSE_REQUEST: u64 = 54;
+const POLL_CLICK: u64 = 55;
+const POLL_POINTER: u64 = 56;
+const APP_NAME: u64 = 57;
+const READ_SELF: u64 = 58;
+const POWER: u64 = 59;
+const PERMISSIONS: u64 = 60;
+const FONT: u64 = 61;
+const WINDOW_SIZE: u64 = 62;
+const RESIZE_WINDOW: u64 = 63;
+const KILL: u64 = 64;
+const SYSTEM_INFO: u64 = 65;
+const CLIPBOARD_WRITE: u64 = 66;
+const CLIPBOARD_READ: u64 = 67;
+const DRIVES: u64 = 68;
+const APPLY_WALLPAPER: u64 = 69;
+const REVISION: u64 = 86;
+const LAUNCH: u64 = 87;
+const OVERLAY: u64 = 88;
+const FOCUSED: u64 = 89;
+const LOCK_POINTER: u64 = 90;
+const POLL_MOTION: u64 = 91;
+const FULLSCREEN: u64 = 92;
+const RESERVE: u64 = 70;
+const RELEASE: u64 = 71;
+const DISCARD: u64 = 72;
+const RESIDENT: u64 = 73;
+const READ_FILE_AT: u64 = 74;
+const SPAWN_CHILD: u64 = 75;
+const PLACE_CHILD: u64 = 76;
+const SEND: u64 = 77;
+const RECEIVE: u64 = 78;
+const CHILD_FOCUS: u64 = 79;
+const PARENT: u64 = 80;
+const TIMEZONE: u64 = 81;
+const APPLY_TIMEZONE: u64 = 82;
+const WIFI_STATUS: u64 = 83;
+const WIFI_SCAN: u64 = 84;
+const APPLY_WIFI: u64 = 85;
+const EXIT: u64 = u64::MAX - 1;
+pub const ERROR: u64 = u64::MAX;
+
+#[cfg(feature = "host")]
+fn syscall(number: u64, args: [u64; 6]) -> u64 {
+    unsafe { kingy_host_syscall(number, args) }
+}
+
+// rax=番号, rdi, rsi, rdx, r10, r8, r9 = 引数1〜6 でカーネルに渡す
+#[cfg(all(not(feature = "host"), target_arch = "x86"))]
+fn syscall(number: u64, args: [u64; 6]) -> u64 {
+    let (lo, hi): (u32, u32);
+    unsafe {
+        core::arch::asm!("int 0x80", inlateout("eax") number as u32 => lo,
+                         in("ecx") args.as_ptr(), lateout("edx") hi);
+    }
+    (hi as u64) << 32 | lo as u64
+}
+
+#[cfg(all(not(feature = "host"), target_arch = "x86_64"))]
+fn syscall(number: u64, args: [u64; 6]) -> u64 {
+    let result: u64;
+    unsafe {
+        core::arch::asm!(
+            "int 0x80",
+            inlateout("rax") number => result,
+            in("rdi") args[0],
+            in("rsi") args[1],
+            in("rdx") args[2],
+            in("r10") args[3],
+            in("r8") args[4],
+            in("r9") args[5],
+        );
+    }
+    result
+}
+
+pub fn write(text: &[u8]) -> u64 {
+    syscall(WRITE, [text.as_ptr() as u64, text.len() as u64, 0, 0, 0, 0])
+}
+
+pub fn print(text: &[u8], x: u64, y: u64, color: u8) -> u64 {
+    if let Some(surface) = target() {
+        return surface.print(text, x, y, color, false);
+    }
+    syscall(PRINT, [text.as_ptr() as u64, text.len() as u64, x, y, color as u64, 0])
+}
+
+// 描き先を、画面の代わりに差し替える（画面を持たない実行で、メモリの上に描くため）。
+// with_target の間、print・print_small・rect・clear・screen_size と、ui の部品の文字の測り方は、surface に向く
+pub trait DrawTarget {
+    fn rect(&mut self, x: u64, y: u64, width: u64, height: u64, color: u8);
+    fn print(&mut self, text: &[u8], x: u64, y: u64, color: u8, small: bool) -> u64;
+    /// width に入るバイト数と、その幅
+    fn fit(&self, text: &[u8], width: u64, small: bool) -> (usize, u64);
+    fn size(&self) -> (u64, u64);
+}
+
+static mut TARGET: Option<*mut dyn DrawTarget> = None;
+
+fn target() -> Option<&'static mut dyn DrawTarget> {
+    // アプリは1つの流れでしか動かない
+    unsafe { (*(&raw const TARGET)).map(|target| &mut *target) }
+}
+
+pub fn with_target<R>(target: &mut dyn DrawTarget, f: impl FnOnce() -> R) -> R {
+    let raw: *mut (dyn DrawTarget + '_) = target;
+    let raw: *mut (dyn DrawTarget + 'static) = unsafe { core::mem::transmute(raw) };
+    let previous = unsafe { core::mem::replace(&mut *(&raw mut TARGET), Some(raw)) };
+    let result = f();
+    unsafe { *(&raw mut TARGET) = previous };
+    result
+}
+
+// 小さい文字で書く（1回に256バイトまで）
+pub fn print_small(text: &[u8], x: u64, y: u64, color: u8) -> u64 {
+    if let Some(surface) = target() {
+        return surface.print(text, x, y, color, true);
+    }
+    syscall(PRINT_SMALL, [text.as_ptr() as u64, text.len() as u64, x, y, color as u64, 0])
+}
+
+fn fit_text(text: &[u8], width: u64, small: bool) -> (usize, u64) {
+    if text.is_empty() {
+        return (0, 0);
+    }
+    if let Some(surface) = target() {
+        return surface.fit(text, width, small);
+    }
+    let len = text.len().min(259); // 256バイト目にかかるUTF-8文字も判定する
+    let result = syscall(FIT_TEXT, [text.as_ptr() as u64, len as u64, width, small as u64, 0, 0]);
+    if result == ERROR {
+        return (0, 0);
+    }
+    ((result >> 32) as usize, result & 0xFFFF_FFFF)
+}
+
+pub fn rect(x: u64, y: u64, width: u64, height: u64, color: u8) -> u64 {
+    if let Some(surface) = target() {
+        surface.rect(x, y, width, height, color);
+        return 0;
+    }
+    syscall(RECT, [x, y, width, height, color as u64, 0])
+}
+
+pub fn clear() -> u64 {
+    if let Some(surface) = target() {
+        let (width, height) = surface.size();
+        surface.rect(0, 0, width, height, 0);
+        return 0;
+    }
+    syscall(CLEAR, [0; 6])
+}
+
+// 画面に出さずに描き始める。描いたものは present_frame でまとめて画面に出る
+pub fn begin_frame() -> bool {
+    syscall(BEGIN_FRAME, [0; 6]) == 0
+}
+
+pub fn present_frame() -> bool {
+    syscall(PRESENT_FRAME, [0; 6]) == 0
+}
+
+pub fn draw_kbmp(data: &[u8], x: u64, y: u64, scale: u64, transparent: bool) -> u64 {
+    syscall(DRAW_KBMP, [data.as_ptr() as u64, data.len() as u64, x, y, scale, transparent as u64])
+}
+
+// 押されたキーのスキャンコード。無ければ None
+pub fn get_key_code() -> Option<u8> {
+    match syscall(GET_KEY_CODE, [0; 6]) {
+        ERROR => None,
+        code => Some(code as u8),
+    }
+}
+
+/// 前面のウィンドウでクリックされた位置を、アプリ内の論理座標で返します。
+pub fn poll_click() -> Option<(u64, u64)> {
+    let click = ok(syscall(POLL_CLICK, [0; 6]))?.checked_sub(1)?;
+    Some((click >> 32, click & u32::MAX as u64))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MouseButton {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PointerKind {
+    Move,
+    Down(MouseButton),
+    Up(MouseButton),
+    Wheel(i8), // 手前に回すと正
+    Leave,     // ウィンドウの外へ出た
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Pointer {
+    pub kind: PointerKind,
+    // アプリ内の論理座標。押したまま外へ出ると、負や画面より大きい値になる
+    pub x: i64,
+    pub y: i64,
+    pub left: bool, // このウィンドウの中で押し始めて、まだ離していない
+    pub right: bool,
+}
+
+/// 前面のウィンドウでのマウスの動きを、古い順に受け取ります。
+pub fn poll_pointer() -> Option<Pointer> {
+    let event = syscall(POLL_POINTER, [0; 6]);
+    let button = if event >> 40 & 2 != 0 { MouseButton::Right } else { MouseButton::Left };
+    Some(Pointer {
+        kind: match event >> 48 {
+            1 => PointerKind::Move,
+            2 => PointerKind::Down(button),
+            3 => PointerKind::Up(button),
+            4 => PointerKind::Wheel((event >> 40) as i8),
+            5 => PointerKind::Leave,
+            _ => return None,
+        },
+        x: (event >> 16) as i16 as i64,
+        y: event as i16 as i64,
+        left: event >> 32 & 1 != 0,
+        right: event >> 32 & 2 != 0,
+    })
+}
+
+/// マウスポインターを隠し、動いた量を `poll_motion` で受け取ります。前面のウィンドウでなければ false。
+/// 別のウィンドウやメニューに移ると、自動で解除されます。
+pub fn lock_pointer() -> bool {
+    syscall(LOCK_POINTER, [1, 0, 0, 0, 0, 0]) == 0
+}
+
+pub fn unlock_pointer() {
+    syscall(LOCK_POINTER, [0; 6]);
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Motion {
+    // 前に呼んでから動いた量。右と下が正
+    pub dx: i32,
+    pub dy: i32,
+    pub left: bool, // 押されている
+    pub right: bool,
+    pub left_pressed: bool, // 前に呼んでから押された（もう離していても true）
+    pub right_pressed: bool,
+    pub wheel: i32, // 前に呼んでからホイールを回した量。手前が正
+}
+
+/// `lock_pointer` している間のマウスの動き。解除されていれば None。
+pub fn poll_motion() -> Option<Motion> {
+    let motion = ok(syscall(POLL_MOTION, [0; 6]))?;
+    let bit = |n: u32| motion >> n & 1 != 0;
+    Some(Motion {
+        dx: (motion >> 16) as i16 as i32,
+        dy: motion as i16 as i32,
+        left: bit(32),
+        right: bit(33),
+        left_pressed: bit(40),
+        right_pressed: bit(41),
+        wheel: (motion >> 48) as i8 as i32,
+    })
+}
+
+/// ウィンドウを閉じる要求をアプリで扱うよう登録し、保留中の要求を受け取る。
+pub fn poll_close_request() -> bool {
+    syscall(POLL_CLOSE_REQUEST, [0; 6]) == 1
+}
+
+fn ok(result: u64) -> Option<u64> {
+    if result == ERROR { None } else { Some(result) }
+}
+
+// 名前（example.com）から IPv4 アドレスを調べる
+pub fn dns_resolve(name: &[u8]) -> Option<[u8; 4]> {
+    dns_resolve_with_error(name).ok()
+}
+
+pub fn dns_resolve_with_error(name: &[u8]) -> Result<[u8; 4], &'static str> {
+    let mut args = [name.as_ptr() as u64, name.len() as u64, 2, 1, 0, 0];
+    let mut result = syscall(DNS_RESOLVE, args);
+    if result == ERROR {
+        args[2] = 1; // DHCP の詳細コードに未対応のカーネル用
+        result = syscall(DNS_RESOLVE, args);
+    }
+    match result {
+        0..=0xFFFF_FFFF => Ok((result as u32).to_be_bytes()),
+        0x1_0000_0000 => Err("No supported Ethernet device"),
+        0x1_0000_0001 => Err("Ethernet link down"),
+        0x1_0000_0002 => Err("DHCP failed"),
+        0x1_0000_0003 => Err("No DNS server from DHCP"),
+        0x1_0000_0004 => Err("DHCP: could not queue packet"),
+        0x1_0000_0005 => Err("DHCP: no address offer"),
+        0x1_0000_0006 => Err("DHCP: no lease confirmation"),
+        0x1_0000_0007 => Err("DHCP: lease rejected"),
+        0x1_0000_0009 => Err("DHCP: no good Ethernet TX"),
+        0x1_0000_000A => Err("DHCP: TX seen, no good Ethernet RX"),
+        0x1_0000_000B => Err("DHCP: invalid address offer"),
+        0x1_0000_000C => Err("DHCP: TX/RX seen, no address offer"),
+        _ => Err("DNS failed"),
+    }
+}
+
+// TCP でつなぐ。返ってくる番号を tcp_send などに渡す
+pub fn tcp_connect(ip: [u8; 4], port: u16) -> Option<u64> {
+    ok(syscall(TCP_CONNECT, [u32::from_be_bytes(ip) as u64, port as u64, 0, 0, 0, 0]))
+}
+
+pub fn tcp_send(handle: u64, data: &[u8]) -> Option<usize> {
+    ok(syscall(TCP_SEND, [handle, data.as_ptr() as u64, data.len() as u64, 0, 0, 0])).map(|n| n as usize)
+}
+
+// 届いた分を buf に受け取る。Some(0) は相手が送り終わった
+pub fn tcp_recv(handle: u64, buf: &mut [u8]) -> Option<usize> {
+    ok(syscall(TCP_RECV, [handle, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0])).map(|n| n as usize)
+}
+
+// tcp_try_recv の結果
+pub enum TcpRecv {
+    Data(usize), // buf に受け取った量
+    NotYet,      // まだ届いていない
+    End,         // 相手が送り終わった
+    Closed,      // 切れた
+}
+
+// 待たずに、届いている分だけ buf に受け取る
+pub fn tcp_try_recv(handle: u64, buf: &mut [u8]) -> TcpRecv {
+    const NOT_YET: u64 = ERROR - 1;
+    match syscall(TCP_RECV, [handle, buf.as_mut_ptr() as u64, buf.len() as u64, 1, 0, 0]) {
+        ERROR => TcpRecv::Closed,
+        NOT_YET => TcpRecv::NotYet,
+        0 => TcpRecv::End,
+        n => TcpRecv::Data(n as usize),
+    }
+}
+
+pub fn tcp_close(handle: u64) {
+    syscall(TCP_CLOSE, [handle, 0, 0, 0, 0, 0]);
+}
+
+// アプリが描ける範囲の (幅, 高さ)
+pub fn screen_size() -> (u64, u64) {
+    if let Some(surface) = target() {
+        return surface.size();
+    }
+    let size = syscall(SCREEN_SIZE, [0; 6]);
+    (size >> 32, size & 0xFFFF_FFFF)
+}
+
+// ウィンドウの (幅, 高さ)（枠を含む）。ウィンドウがなければ None
+pub fn window_size() -> Option<(u64, u64)> {
+    ok(syscall(WINDOW_SIZE, [0; 6])).map(|size| (size >> 32, size & 0xFFFF_FFFF))
+}
+
+// ウィンドウの大きさ（枠を含む）を変える。画面に収めた大きさを返す。アプリは screen_size で新しい大きさを知る
+pub fn resize_window(width: u64, height: u64) -> Option<(u64, u64)> {
+    ok(syscall(RESIZE_WINDOW, [width, height, 0, 0, 0, 0])).map(|size| (size >> 32, size & 0xFFFF_FFFF))
+}
+
+// 枠もバーもない全画面にするか、元のウィンドウに戻す。前面にいなければ false。アプリは screen_size で新しい大きさを知る。
+// 別のウィンドウやスタートメニューが前に出ると、元のウィンドウに戻る
+pub fn set_fullscreen(on: bool) -> bool {
+    syscall(FULLSCREEN, [on as u64, 0, 0, 0, 0, 0]) == 0
+}
+
+// 今、全画面で出ているか
+pub fn fullscreen() -> bool {
+    const STATE: u64 = 2;
+    syscall(FULLSCREEN, [STATE, 0, 0, 0, 0, 0]) == 1
+}
+
+// 今の日時（1970年1月1日 0時からの秒）
+pub fn time() -> u64 {
+    syscall(TIME, [0; 6])
+}
+
+// 乱数の種になる値（そのままでは偏りがあるので、ハッシュに通してから使う）
+pub fn entropy(buf: &mut [u8; 256]) {
+    syscall(ENTROPY, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0]);
+}
+
+/// カーネルがユーザーに確認してから、システムログを buf に写す。戻り値は写したバイト数。
+pub fn read_system_log(buf: &mut [u8]) -> Option<usize> {
+    ok(syscall(READ_SYSTEM_LOG, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0])).map(|size| size as usize)
+}
+
+/// ユーザーの確認後、buf に入る最新のシステムコール記録を古い順に写す。
+/// 1件は改行で終わる。戻り値は写したバイト数。
+pub fn read_syscall_log(buf: &mut [u8]) -> Option<usize> {
+    ok(syscall(READ_SYSCALL_LOG, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0])).map(|size| size as usize)
+}
+
+/// 署名付きの更新パッケージを確かめて入れ、再起動する。戻ったら 1: 検証失敗、2: 取り消し、3: 書き込み失敗
+pub fn apply_update(package: &[u8]) -> u64 {
+    syscall(APPLY_UPDATE, [package.as_ptr() as u64, package.len() as u64, 0, 0, 0, 0])
+}
+
+pub enum Power {
+    Shutdown = 0,
+    Restart = 1,
+}
+
+pub fn power(kind: Power) -> ! {
+    syscall(POWER, [kind as u64, 0, 0, 0, 0, 0]);
+    loop {}
+}
+
+// ヒープを bytes だけ伸ばす。新しく使えるようになった場所の先頭を返す
+pub fn grow(bytes: usize) -> Option<usize> {
+    ok(syscall(GROW, [bytes as u64, 0, 0, 0, 0, 0])).map(|addr| addr as usize)
+}
+
+// mmap（匿名）と同じ。bytes をページ単位で予約して、先頭を返す。0 で埋まっていて、さわるまでページは来ない
+pub fn reserve(bytes: usize) -> Option<usize> {
+    ok(syscall(RESERVE, [bytes as u64, 0, 0, 0, 0, 0])).map(|addr| addr as usize)
+}
+
+// munmap と同じ。予約した範囲（ページ境界から。一部でもよい）を手放して、ページを返す
+pub fn release(addr: usize, bytes: usize) -> bool {
+    ok(syscall(RELEASE, [addr as u64, bytes as u64, 0, 0, 0, 0])).is_some()
+}
+
+// madvise(DONTNEED) と同じ。ページだけ返して予約は残す。次にさわると 0 で埋まった新しいページが来る
+pub fn discard(addr: usize, bytes: usize) -> bool {
+    ok(syscall(DISCARD, [addr as u64, bytes as u64, 0, 0, 0, 0])).is_some()
+}
+
+// ヒープと予約の中で、いまページを持っている量（byte）
+pub fn resident() -> usize {
+    syscall(RESIDENT, [0; 6]) as usize * 4096
+}
+
+// ファイル。道すじは USB メモリのルートから（"memo/a.txt"）。名前は ASCII で 32 文字まで
+
+fn with_path(number: u64, path: &str, addr: u64, len: usize) -> Option<u64> {
+    ok(syscall(number, [path.as_ptr() as u64, path.len() as u64, addr, len as u64, 0, 0]))
+}
+
+// buf に入るだけ読む。ファイルの大きさを返す（buf より大きければ、途中までしか読んでいない）
+pub fn read_file(path: &str, buf: &mut [u8]) -> Option<usize> {
+    with_path(READ_FILE, path, buf.as_mut_ptr() as u64, buf.len()).map(|size| size as usize)
+}
+
+// ファイルの offset から buf に入るだけ読んで、読んだ長さを返す。カーネルが対応していなければ None
+pub fn read_file_at(path: &str, offset: usize, buf: &mut [u8]) -> Option<usize> {
+    ok(syscall(READ_FILE_AT, [path.as_ptr() as u64, path.len() as u64, buf.as_mut_ptr() as u64, buf.len() as u64, offset as u64, 0]))
+        .map(|size| size as usize)
+}
+
+// ファイルの中身を data にする。なければ作る
+pub fn write_file(path: &str, data: &[u8]) -> Option<()> {
+    with_path(WRITE_FILE, path, data.as_ptr() as u64, data.len()).map(|_| ())
+}
+
+// ファイルか、空のディレクトリを消す
+pub fn delete(path: &str) -> Option<()> {
+    with_path(DELETE_FILE, path, 0, 0).map(|_| ())
+}
+
+pub fn create_dir(path: &str) -> Option<()> {
+    with_path(CREATE_DIR, path, 0, 0).map(|_| ())
+}
+
+pub struct DirEntry<'a> {
+    pub name: &'a str,
+    pub dir: bool,
+}
+
+// ディレクトリの中身（buf に入るだけ）
+pub fn read_dir<'a>(path: &str, buf: &'a mut [u8]) -> Option<impl Iterator<Item = DirEntry<'a>>> {
+    let len = with_path(READ_DIR, path, buf.as_mut_ptr() as u64, buf.len())? as usize;
+    let list: &'a [u8] = &buf[..len.min(buf.len())];
+    Some(list.split(|&c| c == b'\n').filter_map(|line| {
+        let (name, dir) = match line.strip_suffix(b"/") {
+            Some(name) => (name, true),
+            None => (line, false),
+        };
+        let name = core::str::from_utf8(name).ok().filter(|name| !name.is_empty())?;
+        Some(DirEntry { name, dir })
+    }))
+}
+
+// 画面の設定
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+#[repr(C)]
+pub struct Resolution {
+    pub width: u16,
+    pub height: u16,
+}
+
+// 今の (解像度, 倍率（%）)
+pub fn display() -> (Resolution, usize) {
+    let display = syscall(DISPLAY, [0; 6]);
+    (Resolution { width: (display >> 16) as u16, height: display as u16 }, (display >> 32) as usize)
+}
+
+// 選べる解像度（buf に入るだけ）
+pub fn resolutions(buf: &mut [Resolution]) -> &[Resolution] {
+    let count = ok(syscall(RESOLUTIONS, [buf.as_mut_ptr() as u64, size_of_val(buf) as u64, 0, 0, 0, 0])).unwrap_or(0);
+    &buf[..count as usize]
+}
+
+// system/config/display.ini を読み直して、そのとおりの画面にする
+pub fn apply_display() -> Option<()> {
+    ok(syscall(APPLY_DISPLAY, [0; 6])).map(|_| ())
+}
+
+// system/config/wallpaper.bmp をデスクトップの背景にする（なければ単色）
+// ファイルや背景が書き換えられるたびに変わる数。見た目を作り直すかを調べる
+pub fn revision() -> u64 {
+    syscall(REVISION, [0; 6])
+}
+
+pub fn apply_wallpaper() -> Option<()> {
+    ok(syscall(APPLY_WALLPAPER, [0; 6])).map(|_| ())
+}
+
+// 言語
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum Language {
+    English,
+    Japanese,
+}
+
+// システムの設定言語
+pub fn language() -> Language {
+    match syscall(LANGUAGE, [0; 6]) {
+        1 => Language::Japanese,
+        _ => Language::English,
+    }
+}
+
+// 設定言語の方を返す
+pub fn tr<'a>(en: &'a str, ja: &'a str) -> &'a str {
+    match language() {
+        Language::English => en,
+        Language::Japanese => ja,
+    }
+}
+
+// system/config/language.ini（language=en か language=ja）を読み直して、そのとおりの言語にする
+pub fn apply_language() -> Option<()> {
+    ok(syscall(APPLY_LANGUAGE, [0; 6])).map(|_| ())
+}
+
+// 今のタイムゾーンの名前（Asia/Tokyo など。設定がなければ空）。buf に書いて返す
+pub fn timezone(buf: &mut [u8]) -> Option<&str> {
+    let len = ok(syscall(TIMEZONE, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0]))? as usize;
+    core::str::from_utf8(buf.get(..len)?).ok()
+}
+
+// system/config/timezone.ini を読み直して、そのとおりのタイムゾーンにする
+pub fn apply_timezone() -> Option<()> {
+    ok(syscall(APPLY_TIMEZONE, [0; 6])).map(|_| ())
+}
+
+// 無線LANの様子と、見つけたネットワーク
+pub struct WifiStatus<'a> {
+    pub state: &'a str,      // none（機器がない） off（設定がない） connecting connected failed
+    pub error: &'a str,      // つなげなかった理由: firmware notFound password device
+    pub ssid: &'a str,       // 設定にあるネットワーク
+    pub scanning: bool,
+    pub scan_error: &'a str, // 探せなかった理由
+    networks: &'a str,
+}
+
+pub struct Network<'a> {
+    pub ssid: &'a str,
+    pub signal: i32,       // dBm
+    pub security: &'a str, // open password unsupported
+}
+
+pub const WIFI_STATUS_MAX: usize = 2048;
+
+pub fn wifi_status(buf: &mut [u8; WIFI_STATUS_MAX]) -> Option<WifiStatus<'_>> {
+    let len = ok(syscall(WIFI_STATUS, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0]))? as usize;
+    let mut lines = core::str::from_utf8(buf.get(..len)?).ok()?.splitn(6, '\n');
+    let mut next = || lines.next().unwrap_or("");
+    Some(WifiStatus { state: next(), error: next(), ssid: next(), scanning: next() == "1", scan_error: next(), networks: next() })
+}
+
+impl<'a> WifiStatus<'a> {
+    // 強い順
+    pub fn networks(&self) -> impl Iterator<Item = Network<'a>> {
+        self.networks.lines().filter_map(|line| {
+            let mut parts = line.splitn(3, '\t');
+            Some(Network { signal: -parts.next()?.parse().ok()?, security: parts.next()?, ssid: parts.next()? })
+        })
+    }
+}
+
+// まわりのネットワークを探し始める（結果は wifi_status に出る）
+pub fn wifi_scan() -> Option<()> {
+    ok(syscall(WIFI_SCAN, [0; 6])).map(|_| ())
+}
+
+// system/config/wifi.ini を読み直して、そのネットワークにつなぎ始める（なければ切る）
+pub fn apply_wifi() -> Option<()> {
+    ok(syscall(APPLY_WIFI, [0; 6])).map(|_| ())
+}
+
+// 設定ファイル（system/config/ の「key=値」を1行ずつ書いたファイル）の中身から、key の値を取り出す
+pub fn config_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines().find_map(|line| Some(line.trim().strip_prefix(key)?.trim_start().strip_prefix('=')?.trim()))
+}
+
+// 動いているアプリとサービス
+
+#[derive(Clone, Copy)]
+pub struct Process {
+    pub id: u8,               // タスクの番号
+    pub service: bool,        // コネクタ経由で起動した、画面を持たないアプリ
+    pub foreground: bool,     // 画面とキーボードを使っている
+    pub waiting: bool,        // 呼んだコネクタの返事を待っている
+    pub caller: Option<u8>,   // サービスを呼んだタスクの番号（0 はホーム）
+    pub heap_kb: u32,
+    pub permissions: u8,      // Permission を足したもの
+    name: [u8; 24],
+}
+
+impl Process {
+    pub const EMPTY: Process = Process { id: 0, service: false, foreground: false, waiting: false, caller: None, heap_kb: 0, permissions: 0, name: [0; 24] };
+
+    pub fn name(&self) -> &str {
+        let len = self.name.iter().position(|&c| c == 0).unwrap_or(self.name.len());
+        core::str::from_utf8(&self.name[..len]).unwrap_or("?")
+    }
+
+    pub fn has(&self, permission: Permission) -> bool {
+        self.permissions & permission as u8 != 0
+    }
+}
+
+// buf に入るだけ書いて、その分を返す
+pub fn processes(buf: &mut [Process]) -> &[Process] {
+    let mut raw = [0u8; 40 * 16];
+    let max = buf.len().min(16);
+    let count = ok(syscall(PROCESSES, [raw.as_mut_ptr() as u64, (max * 40) as u64, 0, 0, 0, 0])).unwrap_or(0) as usize;
+    for (slot, bytes) in buf.iter_mut().zip(raw.chunks_exact(40)).take(count) {
+        *slot = Process {
+            id: bytes[0],
+            service: bytes[1] == 1,
+            foreground: bytes[2] == 1,
+            waiting: bytes[2] == 2,
+            caller: (bytes[3] != 0xFF).then_some(bytes[3]),
+            heap_kb: u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
+            permissions: bytes[32],
+            name: bytes[8..32].try_into().unwrap(),
+        };
+    }
+    &buf[..count]
+}
+
+// タスクを終わらせる
+pub fn kill(id: u8) -> bool {
+    ok(syscall(KILL, [u64::from(id), 0, 0, 0, 0, 0])).is_some()
+}
+
+// メモリの (使用中, 全体) のバイト数
+pub fn memory() -> (u64, u64) {
+    let pages = syscall(MEMORY, [0; 6]);
+    ((pages >> 32) * 4096, (pages & 0xFFFF_FFFF) * 4096)
+}
+
+// ディスクの (使用中, 全体) のバイト数。初めて呼ぶときは空きを数えるので時間がかかる
+pub fn disk_usage() -> Option<(u64, u64)> {
+    let sectors = syscall(DISK_USAGE, [0; 6]);
+    (sectors != ERROR).then_some(((sectors >> 32) * 512, (sectors & 0xFFFF_FFFF) * 512))
+}
+
+// CPU の名前・USB のコントローラ・音源の名前・LAN の機器の名前・IP アドレス・ビルド番号（わからないものは空）
+pub struct SystemInfo<'a> {
+    pub cpu: &'a str,
+    pub usb: &'a str,
+    pub sound: &'a str,
+    pub network: &'a str,
+    pub ip: &'a str,
+    pub build: &'a str, // YYMMDDHHMM
+}
+
+pub fn system_info(buf: &mut [u8; 256]) -> SystemInfo<'_> {
+    let len = ok(syscall(SYSTEM_INFO, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0])).unwrap_or(0) as usize;
+    let text = core::str::from_utf8(&buf[..len.min(buf.len())]).unwrap_or("");
+    let mut lines = text.split('\n');
+    let mut next = || lines.next().unwrap_or("");
+    SystemInfo { cpu: next(), usb: next(), sound: next(), network: next(), ip: next(), build: next() }
+}
+
+// かな漢字変換の辞書から、reading の index 番目の候補を word に写して、その長さを返す。なければ None。
+// 送りがなのある語の reading は、送りがなの最初のローマ字で終わる（おくr → 送）
+pub fn dictionary(reading: &[u8], index: usize, word: &mut [u8]) -> Option<usize> {
+    let args = [reading.as_ptr() as u64, reading.len() as u64, index as u64, word.as_mut_ptr() as u64, word.len() as u64, 0];
+    ok(syscall(DICTIONARY, args)).map(|len| len as usize)
+}
+
+// 日本語入力（辞書と文の変換はカーネルに頼む）
+pub fn new_ime() -> ime::Ime {
+    ime::Ime::new(dictionary, convert_sentence)
+}
+
+pub(crate) fn convert_sentence(reading: &[u8], request: u64, out: &mut [u8]) -> Option<usize> {
+    let args = [reading.as_ptr() as u64, reading.len() as u64, request, out.as_mut_ptr() as u64, out.len() as u64, 1];
+    ok(syscall(DICTIONARY, args)).map(|len| len as usize)
+}
+
+// 日本語入力の設定（system/config/ime.ini）とユーザー辞書（system/config/userdict.txt）を読み直させる
+pub fn apply_ime() {
+    syscall(APPLY_IME, [0; 6]);
+}
+
+// 画面に直接描く
+
+// アプリが画素を直接書ける画面。借りた後は rect や print もここに描かれ、どれも present するまで画面には出ない
+pub struct Surface {
+    pixels: *mut u32,
+    pub width: usize,  // 画素数（screen_size に倍率を掛けたもの）
+    pub height: usize,
+    pub stride: usize, // 1行の画素数（width 以上）
+    pub scale: usize,  // 倍率（%）
+}
+
+impl Surface {
+    // 座標 v の画素の位置（rect や print と同じ丸め方）
+    pub fn px(&self, v: usize) -> usize {
+        v * self.scale / 100
+    }
+
+    // 画素（0x00RRGGBB）。左上から横に stride 個ずつ並ぶ（そのうち左の width 個が画面）
+    pub fn pixels(&mut self) -> &mut [u32] {
+        unsafe { core::slice::from_raw_parts_mut(self.pixels, self.stride * self.height) }
+    }
+
+    // (x, y) から width × height 画素を画面に出す。画面の大きさが変わっていたら false（surface で借り直す）
+    pub fn present(&self, x: usize, y: usize, width: usize, height: usize) -> bool {
+        syscall(PRESENT, [x as u64, y as u64, width as u64, height as u64, 0, 0]) == 0
+    }
+}
+
+// 子のタスク。窓を持たず、親の窓の一部に絵を出す（surface に描いて present すると、親が決めた場所に出る）。
+// 親と子は send・receive で知らせを送り合う。親から見た子は spawn_child が返す番号、子から見た親は 0
+
+/// 動いているアプリと同じものを、子のタスクとして起動します。子の番号を返します。
+pub fn spawn_child(argument: &str) -> Option<u64> {
+    ok(syscall(SPAWN_CHILD, [argument.as_ptr() as u64, argument.len() as u64, 0, 0, 0, 0]))
+}
+
+/// 子の絵を出す場所を決めます。rects[0] が場所、後ろは親が手前に出すもの（画素。x・y・幅・高さ）。空なら出しません。
+pub fn place_child(child: u64, rects: &[[u32; 4]]) -> bool {
+    ok(syscall(PLACE_CHILD, [child, rects.as_ptr() as u64, rects.len() as u64, 0, 0, 0])).is_some()
+}
+
+/// 知らせを送ります。相手の受け取りが追いついていなければ false。
+pub fn send(to: u64, data: &[u8]) -> bool {
+    ok(syscall(SEND, [to, data.as_ptr() as u64, data.len() as u64, 0, 0, 0])).is_some()
+}
+
+pub enum Received {
+    Message(usize), // buf に入るだけ写した。数は全体の長さ
+    Gone,           // 子が終わった
+}
+
+/// 届いた知らせを 1 つ受け取ります。
+pub fn receive(from: u64, buf: &mut [u8]) -> Option<Received> {
+    match syscall(RECEIVE, [from, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0]) {
+        ERROR | NOT_YET => None,
+        GONE => Some(Received::Gone),
+        size => Some(Received::Message(size as usize)),
+    }
+}
+
+/// キーを渡す先を子にします（0 なら自分）。
+pub fn focus_child(child: u64) -> bool {
+    ok(syscall(CHILD_FOCUS, [child, 0, 0, 0, 0, 0])).is_some()
+}
+
+/// 子のタスクなら、親の番号。
+pub fn parent() -> Option<u64> {
+    ok(syscall(PARENT, [0; 6]))
+}
+
+const NOT_YET: u64 = u64::MAX - 1;
+const GONE: u64 = u64::MAX - 2;
+
+pub fn surface() -> Option<Surface> {
+    let mut info = [0u64; 5];
+    ok(syscall(SURFACE, [info.as_mut_ptr() as u64, 0, 0, 0, 0, 0]))?;
+    Some(Surface { pixels: info[0] as *mut u32, width: info[1] as usize, height: info[2] as usize, stride: info[4] as usize, scale: info[3] as usize })
+}
+
+// 音。48kHz・16bit・ステレオ（1サンプル 4byte）で渡す。同時に鳴らせるのは1つのアプリだけ
+
+pub const AUDIO_RATE: usize = 48_000;
+
+// まだ鳴っていない音の後ろに足す。足せた量（byte。いっぱいなら data より少ない）を返す。音源がなければ None
+pub fn audio_write(data: &[u8]) -> Option<usize> {
+    ok(syscall(AUDIO_WRITE, [data.as_ptr() as u64, data.len() as u64, 0, 0, 0, 0])).map(|bytes| bytes as usize)
+}
+
+// まだ鳴っていない音の量（byte）
+pub fn audio_queued() -> Option<usize> {
+    ok(syscall(AUDIO_QUEUED, [0; 6])).map(|bytes| bytes as usize)
+}
+
+// まだ鳴っていない音を捨てて、すぐに静かにする。捨てた量（byte）を返す
+pub fn audio_stop() -> Option<usize> {
+    ok(syscall(AUDIO_STOP, [0; 6])).map(|bytes| bytes as usize)
+}
+
+// 音量の (今の値, 最大の値)。0 は無音
+pub fn volume() -> (usize, usize) {
+    let volume = syscall(VOLUME, [0; 6]) as usize;
+    (volume & 0xFF, volume >> 8 & 0xFF)
+}
+
+// 音量を変える。system/config/audio.ini に保存されて、次の起動でも同じ音量になる
+pub fn set_volume(level: usize) {
+    syscall(SET_VOLUME, [level as u64, 0, 0, 0, 0, 0]);
+}
+
+// ファイルを開く
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OpenError {
+    NoApp,  // 拡張子に関連付けられたアプリがない
+    Denied, // 開くアプリの権限を、このアプリが持っていない
+    Failed, // アプリを起動できなかった
+}
+
+// path のファイルを、拡張子に関連付けられたアプリ（system/config/associations.ini）で開く。
+// 開いたアプリが前に出て、終わるとこのアプリが前に戻る
+pub fn open(path: &str) -> Result<(), OpenError> {
+    match syscall(OPEN, [path.as_ptr() as u64, path.len() as u64, 0, 0, 0, 0]) {
+        0 => Ok(()),
+        1 => Err(OpenError::NoApp),
+        2 => Err(OpenError::Denied),
+        _ => Err(OpenError::Failed),
+    }
+}
+
+// デスクトップの画面の矩形 [x, y, 幅, 高さ]（画素。4 つまで）を、最前面に表示する
+pub fn set_overlays(areas: &[[u32; 4]]) {
+    syscall(OVERLAY, [areas.as_ptr() as u64, areas.len() as u64, 0, 0, 0, 0]);
+}
+
+// このアプリのウィンドウが前面にある
+pub fn focused() -> bool {
+    syscall(FOCUSED, [0; 6]) != 0
+}
+
+// apps/ の name のアプリを、引数を渡して起動する
+pub fn launch(name: &str, argument: &str) -> Result<(), OpenError> {
+    match syscall(LAUNCH, [name.as_ptr() as u64, name.len() as u64, argument.as_ptr() as u64, argument.len() as u64, 0, 0]) {
+        0 => Ok(()),
+        2 => Err(OpenError::Denied),
+        _ => Err(OpenError::Failed),
+    }
+}
+
+// ファイルを開くために起動されたときの、そのファイルの道すじ。ランチャーから起動されたときは None
+pub fn argument() -> Option<&'static str> {
+    Some(unsafe { ARGUMENT }).filter(|argument| !argument.is_empty())
+}
+
+static mut ARGUMENT: &str = "";
+
+// 動いているアプリの apps/ の名前（HTML アプリなら、パッケージの名前）。buf に書いて返す
+pub fn app_name(buf: &mut [u8]) -> Option<&str> {
+    let len = ok(syscall(APP_NAME, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0]))? as usize;
+    core::str::from_utf8(buf.get(..len)?).ok()
+}
+
+// system/fonts/ の name（.ttf）。カーネルが読み取り専用で写したものを、ほかのアプリと共有する。権限は要らない
+pub fn font(name: &str) -> Option<&'static [u8]> {
+    let mut size = 0u64;
+    let addr = ok(syscall(FONT, [name.as_ptr() as u64, name.len() as u64, (&raw mut size) as u64, 0, 0, 0]))?;
+    Some(unsafe { core::slice::from_raw_parts(addr as *const u8, size as usize) })
+}
+
+// このタスクが持つ権限（Permission などを足したもの）
+pub fn permissions() -> u8 {
+    syscall(PERMISSIONS, [0; 6]) as u8
+}
+
+pub fn has(permission: Permission) -> bool {
+    permissions() & permission as u8 != 0
+}
+
+// 動いているアプリの apps/ のファイルを buf に入るだけ読んで、大きさを返す（buf が空なら大きさだけ）。権限は要らない
+pub fn read_self(buf: &mut [u8]) -> Option<usize> {
+    ok(syscall(READ_SELF, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0])).map(|n| n as usize)
+}
+
+// クリップボード（アプリの間で共有する文字）を text にする。画面のあるアプリだけ
+pub fn write_clipboard(text: &str) -> bool {
+    ok(syscall(CLIPBOARD_WRITE, [text.as_ptr() as u64, text.len() as u64, 0, 0, 0, 0])).is_some()
+}
+
+// クリップボードの文字を buf に入るだけ写し、全体の長さを返す。画面のあるアプリだけ
+pub fn read_clipboard(buf: &mut [u8]) -> Option<usize> {
+    ok(syscall(CLIPBOARD_READ, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0])).map(|n| n as usize)
+}
+
+// 外部の USB メモリを探し直して、「usb1:<タブ>ラベル」の行を buf に入るだけ書き、全体の長さを返す。Read の権限が要る
+// ファイルの関数に "usb1:/a.txt" のような道すじを渡すと、その USB メモリを読み書きする
+pub fn drives(buf: &mut [u8]) -> Option<usize> {
+    ok(syscall(DRIVES, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0])).map(|n| n as usize)
+}
+
+// 計測
+
+// CPU のクロックで数えた今の時刻。差を ticks_per_second で割ると秒になる
+pub fn ticks() -> u64 {
+    #[cfg(feature = "host")]
+    return unsafe { kingy_host_ticks() };
+    #[cfg(all(not(feature = "host"), target_arch = "x86"))]
+    unsafe { core::arch::x86::_rdtsc() }
+    #[cfg(all(not(feature = "host"), target_arch = "x86_64"))]
+    unsafe { core::arch::x86_64::_rdtsc() }
+}
+
+pub fn ticks_per_second() -> u64 {
+    syscall(TICKS_PER_SECOND, [0; 6])
+}
+
+// このアプリが実行している番地を、1ms ごとに記録し始める（約65秒ぶんまで）
+pub fn profile_start() -> Option<()> {
+    ok(syscall(PROFILE_START, [0; 6])).map(|_| ())
+}
+
+// 記録を止めて、path のファイルに書く（tools/profile.py で読む）。記録した数を返す
+pub fn profile_stop(path: &str) -> Option<usize> {
+    with_path(PROFILE_STOP, path, 0, 0).map(|count| count as usize)
+}
+
+// コネクタ。ほかのアプリが app! の connectors に並べた関数を呼ぶ
+
+// "https.get" のように「アプリ.コネクタ」で呼ぶ。返事を buf に入るだけ受け取って、返事の大きさを返す
+pub fn call(name: &str, request: &[u8], buf: &mut [u8]) -> Option<usize> {
+    let args = [name.as_ptr() as u64, name.len() as u64, request.as_ptr() as u64, request.len() as u64, buf.as_mut_ptr() as u64, buf.len() as u64];
+    ok(syscall(CALL, args)).map(|size| size as usize)
+}
+
+// コネクタの返事をして終わる
+pub fn reply(data: &[u8]) -> ! {
+    syscall(REPLY, [data.as_ptr() as u64, data.len() as u64, 0, 0, 0, 0]);
+    exit(1) // コネクタ経由で起動されていない
+}
+
+// コネクタが使う権限。app! の permissions に書く。コネクタ経由で動いている間は、書いた権限の分しかシステムコールを呼べない
+//   Read: ファイルを読む   Write: ファイルや設定を書く   External: ネットワークを使う
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum Permission {
+    Read = 1,
+    Write = 2,
+    External = 4,
+}
+
+// 権限を AI にどう使わせるか（設定アプリで決める）
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum Access {
+    Always,   // 聞かずに使わせる
+    Ask,      // 使うたびに聞く
+    Restrict, // 使わせない
+}
+
+const TOOLS_CONFIG: &str = "system/config/ai_tools.ini";
+
+impl Access {
+    pub const ALL: [Access; 3] = [Access::Always, Access::Ask, Access::Restrict];
+
+    // ai_tools.ini に書く名前
+    pub const fn name(self) -> &'static str {
+        match self {
+            Access::Always => "always",
+            Access::Ask => "ask",
+            Access::Restrict => "restrict",
+        }
+    }
+}
+
+impl Permission {
+    pub const ALL: [Permission; 3] = [Permission::Read, Permission::Write, Permission::External];
+
+    // ai_tools.ini に書く名前
+    pub const fn name(self) -> &'static str {
+        match self {
+            Permission::Read => "read",
+            Permission::Write => "write",
+            Permission::External => "external",
+        }
+    }
+
+    // 設定がないときの扱い。読むだけなら聞かない
+    const fn default_access(self) -> Access {
+        match self {
+            Permission::Read => Access::Always,
+            Permission::Write | Permission::External => Access::Ask,
+        }
+    }
+}
+
+// permission を AI にどう使わせるか。ai_tools.ini を見る
+pub fn access(permission: Permission) -> Access {
+    let mut buf = [0; 128];
+    let len = read_file(TOOLS_CONFIG, &mut buf).unwrap_or(0).min(buf.len());
+    let value = core::str::from_utf8(&buf[..len]).ok().and_then(|text| config_value(text, permission.name()));
+    Access::ALL.into_iter().find(|access| Some(access.name()) == value).unwrap_or(permission.default_access())
+}
+
+// 説明のあるコネクタ（AI がツールとして呼べるもの）の1つ。名前は「アプリ.コネクタ」で呼ぶ
+pub struct ToolInfo<'a> {
+    pub app: &'a str,
+    pub name: &'a str,
+    pub permissions: u8, // Permission を足したもの
+    pub description: &'a str,
+    pub parameters: &'a str, // 引数の JSON Schema
+    pub label: &'a str,      // 今の言語の、チャットに出す文（なければ空）。「する|した|できなかった」を | で区切る
+}
+
+impl ToolInfo<'_> {
+    pub fn has(&self, permission: Permission) -> bool {
+        self.permissions & permission as u8 != 0
+    }
+}
+
+pub const TOOL_SIZE: usize = 744; // カーネルが返す、ツール1つ分の大きさ（アプリ名 16, コネクタ名 16, 権限 8, 説明 128, 引数 256, 文 160 × 2 言語）
+
+// 説明のあるコネクタを buf に入るだけ集めて返す（buf は TOOL_SIZE byte のツールいくつか分）
+pub fn tools(buf: &mut [u8]) -> impl Iterator<Item = ToolInfo<'_>> {
+    let count = ok(syscall(CONNECTORS, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0])).unwrap_or(0) as usize;
+    fn text(bytes: &[u8]) -> &str {
+        let len = bytes.iter().position(|&c| c == 0).unwrap_or(bytes.len());
+        core::str::from_utf8(&bytes[..len]).unwrap_or("")
+    }
+    let japanese = language() == Language::Japanese;
+    buf.chunks_exact(TOOL_SIZE).take(count).map(move |tool| {
+        let (english, japanese_label) = (text(&tool[424..584]), text(&tool[584..744]));
+        ToolInfo {
+            app: text(&tool[..16]),
+            name: text(&tool[16..32]),
+            permissions: tool[32],
+            description: text(&tool[40..168]),
+            parameters: text(&tool[168..424]),
+            label: if japanese && !japanese_label.is_empty() { japanese_label } else { english },
+        }
+    })
+}
+
+// アプリの先頭に置くヘッダ（app! が作って、カーネルの user.rs が読む）
+#[repr(C)]
+pub struct Header<const N: usize> {
+    magic: [u8; 4],
+    version: u8,
+    kind: u8,
+    connectors: u8,
+    hidden: u8,
+    entry: extern "C" fn(*const u8, usize) -> !,
+    #[cfg(target_arch = "x86")]
+    entry_high: u32,
+    permissions: u8, // 画面として動くときの権限（Permission を足したもの）
+    fixed_size: u8,  // ユーザーがウィンドウの大きさを変えられない
+    reserved: [u8; 6],
+    names: [[u8; NAME_LEN]; 2],           // Language の順
+    small_icon: [u8; icon_len(SMALL_ICON)],
+    icon: [u8; icon_len(ICON)],
+    min_size: [u16; 2], // ウィンドウの中身の最小の (幅, 高さ)。0 は決めない
+    max_size: [u16; 2], // ウィンドウの中身の最大の (幅, 高さ)。0 は決めない
+    table: [Connector; N],
+}
+
+const NAME_LEN: usize = 32;
+const SMALL_ICON: u8 = 16; // タスクバー用のアイコンの幅と高さ
+const ICON: u8 = 32;
+
+// size × size の kbmp（1画素 4bit）の大きさ
+const fn icon_len(size: u8) -> usize {
+    8 + size as usize * size as usize / 2
+}
+
+// bytes の後ろを 0 で埋めて、M byte にする
+const fn padded<const M: usize>(bytes: &[u8]) -> [u8; M] {
+    let mut padded = [0; M];
+    let mut i = 0;
+    while i < bytes.len() {
+        padded[i] = bytes[i];
+        i += 1;
+    }
+    padded
+}
+
+const DESCRIPTION_LEN: usize = 128;
+const PARAMETERS_LEN: usize = 256;
+const LABEL_LEN: usize = 160;
+
+#[repr(C)]
+pub struct Connector {
+    name: [u8; 16],
+    entry: extern "C" fn(*const u8, usize) -> !,
+    #[cfg(target_arch = "x86")]
+    entry_high: u32,
+    permissions: u8,
+    reserved: [u8; 7],
+    description: [u8; DESCRIPTION_LEN], // 英語の説明。空なら AI のツールにしない
+    parameters: [u8; PARAMETERS_LEN],   // 引数の JSON Schema
+    labels: [[u8; LABEL_LEN]; 2],       // チャットに出す文。Language の順
+}
+
+impl<const N: usize> Header<N> {
+    pub const fn new(kind: u8, table: [Connector; N]) -> Self {
+        assert!(N <= u8::MAX as usize, "too many connectors");
+        Header {
+            magic: *b"KNGY",
+            version: 5,
+            kind,
+            connectors: N as u8,
+            hidden: 0,
+            entry: _start,
+            #[cfg(target_arch = "x86")]
+            entry_high: 0,
+            permissions: 0,
+            fixed_size: 0,
+            reserved: [0; 6],
+            names: [[0; NAME_LEN]; 2],
+            small_icon: [0; icon_len(SMALL_ICON)],
+            icon: [0; icon_len(ICON)],
+            min_size: [0; 2],
+            max_size: [0; 2],
+            table,
+        }
+    }
+
+    pub const fn permissions(mut self, permissions: u8) -> Self {
+        self.permissions = permissions;
+        self
+    }
+
+    pub const fn visible(mut self, visible: bool) -> Self {
+        self.hidden = (!visible) as u8;
+        self
+    }
+
+    pub const fn resizable(mut self, resizable: bool) -> Self {
+        self.fixed_size = (!resizable) as u8;
+        self
+    }
+
+    pub const fn min_size(mut self, width: u16, height: u16) -> Self {
+        assert!(width > 0 && height > 0, "min_size must be larger than 0");
+        self.min_size = [width, height];
+        self
+    }
+
+    pub const fn max_size(mut self, width: u16, height: u16) -> Self {
+        assert!(width > 0 && height > 0, "max_size must be larger than 0");
+        assert!(self.min_size[0] <= width && self.min_size[1] <= height, "min_size is larger than max_size");
+        self.max_size = [width, height];
+        self
+    }
+
+    pub const fn en(self, name: &str) -> Self {
+        self.name(Language::English, name)
+    }
+
+    pub const fn ja(self, name: &str) -> Self {
+        self.name(Language::Japanese, name)
+    }
+
+    const fn name(mut self, language: Language, name: &str) -> Self {
+        assert!(name.len() <= NAME_LEN, "app name is too long (max 32 bytes)");
+        self.names[language as usize] = padded(name.as_bytes());
+        self
+    }
+
+    pub const fn small_icon(mut self, kbmp: &[u8]) -> Self {
+        assert!(is_icon(kbmp, SMALL_ICON), "small_icon must be a 16x16, 16-color kbmp");
+        self.small_icon = padded(kbmp);
+        self
+    }
+
+    pub const fn icon(mut self, kbmp: &[u8]) -> Self {
+        assert!(is_icon(kbmp, ICON), "icon must be a 32x32, 16-color kbmp");
+        self.icon = padded(kbmp);
+        self
+    }
+}
+
+// size × size で 16色の kbmp か（1: 幅, 2: 高さ）
+const fn is_icon(kbmp: &[u8], size: u8) -> bool {
+    kbmp.len() == icon_len(size) && kbmp[1] == size && kbmp[2] == size
+}
+
+impl Connector {
+    pub const fn new(name: &str, entry: extern "C" fn(*const u8, usize) -> !, permissions: u8) -> Self {
+        assert!(name.len() <= 16, "connector name is too long (max 16)");
+        Connector {
+            name: padded(name.as_bytes()),
+            entry,
+            #[cfg(target_arch = "x86")]
+            entry_high: 0,
+            permissions,
+            reserved: [0; 7],
+            description: [0; DESCRIPTION_LEN],
+            parameters: [0; PARAMETERS_LEN],
+            labels: [[0; LABEL_LEN]; 2],
+        }
+    }
+
+    // AI のツールにする。説明（英語）と、引数の JSON Schema を付ける
+    pub const fn describe(mut self, description: &str, parameters: &str) -> Self {
+        assert!(!description.is_empty() && description.len() <= DESCRIPTION_LEN, "connector description must be 1 to 128 bytes");
+        assert!(description.is_ascii(), "connector description must be English");
+        assert!(parameters.len() <= PARAMETERS_LEN, "connector parameters are too long (max 256)");
+        self.description = padded(description.as_bytes());
+        self.parameters = padded(parameters.as_bytes());
+        self
+    }
+
+    pub const fn en(self, label: &str) -> Self {
+        self.label(Language::English, label)
+    }
+
+    pub const fn ja(self, label: &str) -> Self {
+        self.label(Language::Japanese, label)
+    }
+
+    // チャットに出す文。「する|した|できなかった」を | で区切って書く。{url} のように、AI が渡した引数の名前を入れられる
+    const fn label(mut self, language: Language, label: &str) -> Self {
+        assert!(label.len() <= LABEL_LEN, "connector label is too long (max 160 bytes)");
+        self.labels[language as usize] = padded(label.as_bytes());
+        self
+    }
+}
+
+// コネクタの関数に request を渡して、戻り値を返事にする（app! が使う）
+pub fn serve<R: AsRef<[u8]>>(connector: impl FnOnce(&[u8]) -> R, request: *const u8, len: usize) -> ! {
+    let request = unsafe { core::slice::from_raw_parts(request, len) };
+    reply(connector(request).as_ref())
+}
+
+// アプリの種類・名前・アイコンと、ほかのアプリから呼べる関数を決める。アプリに1つ書く。
+// type のほかは省ける。書くときはこの順にする
+//   type: app（画面を持つ）か service（画面を持たない）
+//   visible: false でホームのアプリ一覧と検索候補から隠す（省略時は true）
+//   resizable: false でユーザーがウィンドウの大きさを変えられなくする（省略時は true）
+//   min_size: (320, 240) のように、ウィンドウの中身の最小の (幅, 高さ)
+//   max_size: (800, 600) のように、ウィンドウの中身の最大の (幅, 高さ)
+//   name: { en: "Memo", ja: "メモ" } のように、言語ごとの名前（32byte まで）。
+//         設定言語の名前がなければ en、en もなければファイルの名前で表示される
+//   icon: 32×32 の kbmp のパス（Cargo.toml のある場所から）。16色で、白は透明
+//   small_icon: タスクバー用の、16×16 の kbmp のパス
+//   connectors: ほかのアプリから呼べる関数（fn(&[u8]) -> Vec<u8> など）。
+//               呼ばれたときは画面を持たないサービスとして起動し、main は動かない。
+//               名前だけなら権限なし。使う権限は permissions に書く（Read, Write, External）。
+//               書いていない権限のシステムコールを呼ぶと、そのサービスは止められる。
+//               description（英語）と parameters（JSON Schema）を書くと、チャットの AI がツールとして呼べる
+//                 connectors: [read: { permissions: [Read], description: "Read a file.", parameters: SCHEMA }]
+//               さらに label を書くと、チャットにその文が出る。「する|した|できなかった」を | で区切り、{path} のように引数を入れられる
+//                 label: { en: "Read {path}|Read {path}|Could not read {path}", ja: "{path} を読み込みます|{path} を読み込みました|{path} を読み込めませんでした" }
+#[macro_export]
+macro_rules! app {
+    (
+        type: $kind:ident
+        $(, permissions: [$($app_permission:ident),* $(,)?])?
+        $(, visible: $visible:expr)?
+        $(, resizable: $resizable:expr)?
+        $(, min_size: ($min_width:expr, $min_height:expr))?
+        $(, max_size: ($max_width:expr, $max_height:expr))?
+        $(, name: { $($language:ident: $title:literal),* $(,)? })?
+        $(, icon: $icon:literal)?
+        $(, small_icon: $small_icon:literal)?
+        $(, connectors: [$($name:ident $(: { permissions: [$($permission:ident),* $(,)?] $(, description: $description:expr, parameters: $parameters:expr $(, label: { $($label_language:ident: $label:expr),* $(,)? })?)? $(,)? })?),* $(,)?])?
+        $(,)?
+    ) => {
+        // アプリの中の名前とぶつからないように、名前のない場所に置く
+        const _: () = {
+            #[used]
+            #[unsafe(link_section = ".header")]
+            static HEADER: $crate::Header<{ <[&str]>::len(&[$($(stringify!($name)),*)?]) }> = $crate::Header::new(
+                $crate::app!(@type $kind),
+                [$($($crate::Connector::new(stringify!($name), {
+                    extern "C" fn entry(request: *const u8, len: usize) -> ! {
+                        $crate::serve($name, request, len)
+                    }
+                    entry
+                }, 0 $($(| $crate::Permission::$permission as u8)*)?) $($(.describe($description, $parameters) $($(.$label_language($label))*)?)?)?),*)?],
+            )
+            .permissions(0 $($(| $crate::Permission::$app_permission as u8)*)?)
+            $(.visible($visible))?
+            $(.resizable($resizable))?
+            $(.min_size($min_width, $min_height))?
+            $(.max_size($max_width, $max_height))?
+            $($(.$language($title))*)?
+            $(.icon(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/", $icon))))?
+            $(.small_icon(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/", $small_icon))))?;
+        };
+    };
+    (@type app) => { 0 };
+    (@type service) => { 1 };
+}
+
+pub fn exit(code: u64) -> ! {
+    #[cfg(any(feature = "host", target_arch = "x86"))]
+    {
+        syscall(EXIT, [code, 0, 0, 0, 0, 0]);
+        loop {}
+    }
+    #[cfg(all(not(feature = "host"), target_arch = "x86_64"))]
+    unsafe {
+        core::arch::asm!(
+            "int 0x80",
+            in("rax") EXIT,
+            in("rdi") code,
+            options(noreturn),
+        );
+    }
+}
+
+pub fn pause() -> ! {
+    let (_, height) = screen_size();
+    rect(10, height - 40, 300, 30, 15);
+    print(b"[ESC] to continue..", 10, height - 35, 0);
+    loop{
+        if let Some(code) = get_key_code() {
+            if code == 0x01 {
+                break;
+            }
+        }
+    }
+    exit(0);
+}
+
+#[cfg(not(feature = "host"))]
+unsafe extern "Rust" {
+    fn main();
+}
+
+
+// argument は、カーネルが渡す引数（argument() で読む）
+// host では呼ばれない（Header が番地を持つだけ）
+#[cfg(feature = "host")]
+pub extern "C" fn _start(_argument: *const u8, _len: usize) -> ! {
+    exit(0)
+}
+
+#[cfg(not(feature = "host"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn _start(argument: *const u8, len: usize) -> ! {
+    unsafe {
+        if len > 0 {
+            ARGUMENT = core::str::from_utf8(core::slice::from_raw_parts(argument, len)).unwrap_or("");
+        }
+        main()
+    };
+    exit(0); // main が最後まで来たら、終了コード 0 で終わる
+}
+
+// パニックしたら、場所とメッセージをカーネルに渡して、終了コード 101 で終わる。
+// メモリが足りなくてパニックすることもあるので、ヒープは使わない
+#[cfg(not(feature = "host"))]
+#[panic_handler]
+fn panic(info: &PanicInfo) -> ! {
+    struct Buffer {
+        bytes: [u8; 512],
+        len: usize,
+    }
+    impl core::fmt::Write for Buffer {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            for c in s.chars() {
+                let mut utf8 = [0; 4];
+                let c = c.encode_utf8(&mut utf8).as_bytes();
+                if self.len + c.len() > self.bytes.len() {
+                    return Err(core::fmt::Error); // 入りきらない分は捨てる（文字の途中では切らない）
+                }
+                self.bytes[self.len..self.len + c.len()].copy_from_slice(c);
+                self.len += c.len();
+            }
+            Ok(())
+        }
+    }
+    let mut buffer = Buffer { bytes: [0; 512], len: 0 };
+    let _ = match info.location() {
+        Some(location) => core::fmt::write(&mut buffer, format_args!("{}:{}: {}", location.file(), location.line(), info.message())),
+        None => core::fmt::write(&mut buffer, format_args!("{}", info.message())),
+    };
+    syscall(PANIC, [buffer.bytes.as_ptr() as u64, buffer.len as u64, 0, 0, 0, 0]);
+    exit(101) // カーネルが PANIC を知らなかったとき
+}
+
+// Linux 向けのターゲットを借りてビルドしている（小数を CPU の命令で計算するため）。
+// そのターゲットは、下の関数が OS のライブラリにある前提なので、自前で用意する
+
+#[cfg(all(not(feature = "host"), target_arch = "x86"))]
+#[path = "../../../shared/mem32.rs"]
+mod mem32;
+
+// n byte を写す（重なっていないこと）。書く先を 8 の倍数の番地にそろえてから、8 byte ずつ写す
+#[cfg(all(not(feature = "host"), target_arch = "x86_64"))]
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn memcpy(dest: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+    core::arch::naked_asm!(
+        "mov rax, rdi",
+        "cmp rdx, 16",
+        "jb 2f",
+        "mov rcx, rdi",
+        "neg rcx",
+        "and ecx, 7",
+        "sub rdx, rcx",
+        "rep movsb",
+        "mov rcx, rdx",
+        "shr rcx, 3",
+        "rep movsq",
+        "and edx, 7",
+        "2:",
+        "mov rcx, rdx",
+        "rep movsb",
+        "ret",
+    )
+}
+
+// n byte を写す（重なっていてもよい）。後ろへずらすときは、後ろから写す
+#[cfg(all(not(feature = "host"), target_arch = "x86_64"))]
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn memmove(dest: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+    core::arch::naked_asm!(
+        "mov rcx, rdi",
+        "sub rcx, rsi",
+        "cmp rcx, rdx",
+        "jae {memcpy}", // 重なっていないか、前へずらす
+        "mov rax, rdi",
+        "lea rsi, [rsi + rdx - 8]",
+        "lea rdi, [rdi + rdx - 8]",
+        "std",
+        "mov rcx, rdx",
+        "shr rcx, 3",
+        "rep movsq",
+        "add rsi, 7",
+        "add rdi, 7",
+        "mov rcx, rdx",
+        "and ecx, 7",
+        "rep movsb",
+        "cld",
+        "ret",
+        memcpy = sym memcpy,
+    )
+}
+
+// n byte を c で埋める
+#[cfg(all(not(feature = "host"), target_arch = "x86_64"))]
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn memset(dest: *mut u8, c: i32, n: usize) -> *mut u8 {
+    core::arch::naked_asm!(
+        "mov r8, rdi",
+        "movzx eax, sil",
+        "mov r9, 0x0101010101010101",
+        "imul rax, r9",
+        "cmp rdx, 16",
+        "jb 2f",
+        "mov rcx, rdi",
+        "neg rcx",
+        "and ecx, 7",
+        "sub rdx, rcx",
+        "rep stosb",
+        "mov rcx, rdx",
+        "shr rcx, 3",
+        "rep stosq",
+        "and edx, 7",
+        "2:",
+        "mov rcx, rdx",
+        "rep stosb",
+        "mov rax, r8",
+        "ret",
+    )
+}
+
+// n byte を比べる。同じなら 0、最初に違った byte が a の方が小さければ負、大きければ正
+#[cfg(all(not(feature = "host"), target_arch = "x86_64"))]
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
+    core::arch::naked_asm!(
+        "mov rcx, rdx",
+        "shr rcx, 3",
+        "repe cmpsq",
+        "jne 2f",
+        "mov rcx, rdx",
+        "and ecx, 7",
+        "repe cmpsb",
+        "jne 3f",
+        "xor eax, eax",
+        "ret",
+        "2:", // 違う 8 byte の中から、最初に違う byte を探す
+        "sub rdi, 8",
+        "sub rsi, 8",
+        "mov ecx, 8",
+        "repe cmpsb",
+        "3:",
+        "movzx eax, byte ptr [rdi - 1]",
+        "movzx ecx, byte ptr [rsi - 1]",
+        "sub eax, ecx",
+        "ret",
+    )
+}
+
+#[cfg(all(not(feature = "host"), target_arch = "x86_64"))]
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
+    core::arch::naked_asm!("jmp {memcmp}", memcmp = sym memcmp)
+}
+
+// パニックしたらその場で終わるので、どちらも呼ばれない（Linux 向けのライブラリが名前だけ探す）
+#[cfg(not(feature = "host"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn _Unwind_Resume() -> ! {
+    exit(101)
+}
+
+#[cfg(not(feature = "host"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_eh_personality() {}

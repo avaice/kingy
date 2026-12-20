@@ -1,0 +1,9 @@
+[package]
+name = "webapp"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+kingy = { path = "../kingy", features = ["heap"] }
+webview = { path = "../webview" }
+package = { path = "../../crates/package" }

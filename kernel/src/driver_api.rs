@@ -1,0 +1,115 @@
+// ドライバに渡す関数表。ドライバはここ以外からカーネルを触らない（それぞれの意味は crates/driver の api.rs を参照）
+use crate::{audio, disk, display, entropy, launcher, log, memory, net, paging, process, timer};
+use driver::abi::{Api, AudioOps, Bytes, NetOps, WifiOps};
+use driver::{Network, Volume};
+
+pub static API: Api = Api {
+    map_mmio,
+    alloc_dma,
+    alloc_dma_pages,
+    free_dma_pages,
+    read_file,
+    random,
+    now,
+    rest,
+    delay_us,
+    log,
+    panic,
+    video_memory,
+    register_panel,
+    register_net,
+    register_wifi,
+    found_network,
+    register_audio,
+    register_volume,
+};
+
+extern "C" fn map_mmio(addr: usize, size: usize) -> usize {
+    paging::map_mmio(addr, size).unwrap_or(0)
+}
+
+extern "C" fn alloc_dma() -> usize {
+    memory::alloc().unwrap_or(0)
+}
+
+extern "C" fn alloc_dma_pages(count: usize) -> usize {
+    memory::alloc_contiguous(count).unwrap_or(0)
+}
+
+extern "C" fn free_dma_pages(addr: usize, count: usize) {
+    for page in 0..count {
+        memory::free(addr + page * memory::PAGE_SIZE);
+    }
+}
+
+extern "C" fn read_file(path: Bytes, buf: *mut u8, size: usize) -> isize {
+    let (path, buf) = unsafe { (path.get(), core::slice::from_raw_parts_mut(buf, size)) };
+    let read = launcher::fs().and_then(|fs| {
+        disk::locked(|| {
+            let entry = fs.open(path).filter(|entry| !entry.dir && entry.size as usize <= buf.len())?;
+            fs.read_into(&entry, buf)
+        })
+    });
+    read.map_or(-1, |len| len as isize)
+}
+
+extern "C" fn random(out: &mut [u8; 32]) {
+    *out = entropy::random();
+}
+
+extern "C" fn now() -> u64 {
+    timer::ticks()
+}
+
+extern "C" fn rest() {
+    process::rest();
+}
+
+extern "C" fn delay_us(us: u64) {
+    timer::delay_us(us);
+}
+
+extern "C" fn log(line: Bytes) {
+    log::text(unsafe { line.get() });
+}
+
+extern "C" fn panic() -> ! {
+    panic!()
+}
+
+extern "C" fn video_memory() -> usize {
+    display::video_memory()
+}
+
+extern "C" fn register_panel(width: u16, height: u16, pitch: u16, enable: extern "C" fn() -> bool) {
+    display::register_panel(width, height, pitch, enable);
+}
+
+// 名前はドライバのメモリにある。届け出たドライバはメモリに残り続ける
+extern "C" fn register_net(ops: &'static NetOps, name: Bytes) {
+    net::register(ops, unsafe { name.get() });
+}
+
+extern "C" fn register_wifi(ops: &'static WifiOps, name: Bytes) {
+    net::wifi::register(ops, unsafe { name.get() });
+}
+
+extern "C" fn found_network(network: &Network) {
+    net::wifi::found(*network);
+}
+
+extern "C" fn register_audio(ops: &'static AudioOps, name: Bytes) {
+    audio::register(ops, unsafe { name.get() });
+}
+
+static mut READ_VOLUME: Option<extern "C" fn(&mut Volume) -> bool> = None;
+
+fn read_volume() -> Option<Volume> {
+    let mut volume = Volume { level: 0, max: 0, muted: false };
+    (unsafe { READ_VOLUME }?)(&mut volume).then_some(volume)
+}
+
+extern "C" fn register_volume(read: extern "C" fn(&mut Volume) -> bool) {
+    unsafe { READ_VOLUME = Some(read) };
+    audio::register_volume(read_volume);
+}

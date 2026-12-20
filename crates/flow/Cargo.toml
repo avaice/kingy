@@ -1,0 +1,8 @@
+[package]
+name = "flow"
+version = "0.1.0"
+edition = "2024"
+
+# 文書を、カーネルの等幅フォントで読める行の並びにする（CSS を使わない簡易レイアウト）
+[dependencies]
+engine = { path = "../../i3engine/crates/engine" }

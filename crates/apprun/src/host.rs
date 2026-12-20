@@ -1,0 +1,608 @@
+// カーネルの代わりにシステムコールを受ける（apps/kingy の host 機能から呼ばれる）
+use crate::script::Step;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::io::{ErrorKind, Read as _, Write as _};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::time::{Duration, Instant};
+
+const ERROR: u64 = u64::MAX;
+const EXIT: u64 = u64::MAX - 1;
+const STEP_NS: u64 = 10_000_000; // アプリが入力を待つたびに進める時間
+const SETTLE_MS: u64 = 100; // 入力のあと、次の手順までに待つ時間
+const FIRST_MS: u64 = 500; // 開いてから最初の手順までの時間
+const LAST_MS: u64 = 1100; // 最後に待つ時間（console.txt は 1 秒ごとに書かれる）
+const TOTAL_MEMORY: u64 = 512 << 20;
+const NOT_YET: u64 = ERROR - 1; // TCP_RECV: まだ届いていない
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Wifi {
+    None,
+    NoFirmware,
+    Ready,
+}
+
+pub struct Setup {
+    pub wifi: Wifi,
+    pub root: PathBuf,
+    pub out: PathBuf,
+    pub disk: PathBuf,
+    pub usb: Option<PathBuf>,
+    pub name: String,
+    pub package: Vec<u8>,
+    pub size: (usize, usize),
+    pub lang: u64,
+    pub steps: Vec<Step>,
+    pub timeout: u64,
+    pub window: bool,
+    pub browser: bool,
+    pub block: Vec<String>, // 名前を引かないホスト（サブドメインも）
+}
+
+struct Host {
+    setup: Setup,
+    pixels: Vec<u32>,
+    clock: u64, // ns
+    until: u64,
+    steps: VecDeque<Step>,
+    keys: VecDeque<u8>,
+    pointers: VecDeque<u64>,
+    fonts: HashMap<String, &'static [u8]>,
+    epoch: u64,
+    rng: u64,
+    entropy: Option<std::fs::File>,
+    log: String,
+    clipboard: Vec<u8>,
+    view: Option<crate::window::View>,
+    started: Instant,
+    sockets: HashMap<u64, TcpStream>,
+    next_socket: u64,
+    timezone: String,
+    wifi_scan: Option<u64>, // 探し始めた時刻
+    wifi_connect: u64,      // つなぎ始めた時刻
+}
+
+// 時間切れ・パニックのときに、別の流れから報告するために持っておく
+struct Shared {
+    out: PathBuf,
+    disk: PathBuf,
+    pixels: usize, // 画面の画素の番地
+    size: (usize, usize),
+    started: Instant,
+    clock: u64,
+    unsupported: BTreeMap<String, usize>,
+    shots: Vec<String>,
+}
+
+static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
+static DONE: AtomicBool = AtomicBool::new(false);
+static mut HOST: Option<Host> = None;
+
+fn host() -> &'static mut Host {
+    unsafe { (*(&raw mut HOST)).as_mut().unwrap() }
+}
+
+fn shared<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
+    let mut guard = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    f(guard.as_mut().unwrap())
+}
+
+pub fn start(mut setup: Setup) {
+    let (width, height) = setup.size;
+    let pixels = vec![0xFFFFFF; width * height];
+    let epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let timeout = setup.timeout;
+    let window = setup.window;
+    let browser = setup.browser;
+    let entropy = browser.then(|| std::fs::File::open("/dev/urandom").expect("open /dev/urandom"));
+    let view = window.then(|| crate::window::View::open(&setup.name, setup.size).unwrap_or_else(|e| {
+        eprintln!("window: {e}");
+        std::process::exit(1);
+    }));
+    let mut steps: VecDeque<Step> = std::mem::take(&mut setup.steps).into();
+    steps.push_back(Step::Wait(LAST_MS));
+    *SHARED.lock().unwrap() = Some(Shared {
+        out: setup.out.clone(),
+        disk: setup.disk.clone(),
+        pixels: pixels.as_ptr() as usize,
+        size: setup.size,
+        started: Instant::now(),
+        clock: 0,
+        unsupported: BTreeMap::new(),
+        shots: Vec::new(),
+    });
+    unsafe {
+        *(&raw mut HOST) = Some(Host {
+            setup: Setup { steps: Vec::new(), ..setup },
+            pixels,
+            clock: 0,
+            until: FIRST_MS * 1_000_000,
+            steps,
+            keys: VecDeque::new(),
+            pointers: VecDeque::new(),
+            fonts: HashMap::new(),
+            epoch,
+            rng: 0x9E37_79B9_7F4A_7C15,
+            entropy,
+            log: String::new(),
+            clipboard: Vec::new(),
+            view,
+            started: Instant::now(),
+            sockets: HashMap::new(),
+            next_socket: 1,
+            timezone: String::new(),
+            wifi_scan: None,
+            wifi_connect: 0,
+        });
+        host().load_timezone();
+    }
+    if browser {
+        return;
+    }
+    std::panic::set_hook(Box::new(|info| {
+        let place = info.location().map(|l| format!("{}:{}: ", l.file(), l.line())).unwrap_or_default();
+        let message = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
+        finish(&format!("panic: {place}{message}"), 101);
+    }));
+    if !window {
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(timeout));
+            finish(&format!("timeout: {timeout}s"), 124);
+        });
+    }
+}
+
+fn png(path: &Path, pixels: &[u32], (width, height): (usize, usize)) -> String {
+    let _ = std::fs::write(path, canvas::encode_png(width, height, pixels));
+    path.display().to_string()
+}
+
+// 画面を書いて、報告を出して終わる
+pub fn finish(status: &str, code: i32) -> ! {
+    if DONE.swap(true, Relaxed) {
+        loop {
+            std::thread::park();
+        }
+    }
+    let mut report = String::new();
+    shared(|s| {
+        let pixels = unsafe { std::slice::from_raw_parts(s.pixels as *const u32, s.size.0 * s.size.1) };
+        let last = png(&s.out.join("last.png"), pixels, s.size);
+        s.shots.push(last);
+        let memory = crate::resident() as f64 / 1048576.0;
+        let _ = writeln!(report, "status: {status}");
+        let _ = writeln!(report, "time: {}ms real, {}ms virtual", s.started.elapsed().as_millis(), s.clock / 1_000_000);
+        let _ = writeln!(report, "memory: {memory:.1}MB");
+        let _ = writeln!(report, "shots: {}", s.shots.join(" "));
+        if !s.unsupported.is_empty() {
+            let list: Vec<String> = s.unsupported.iter().map(|(n, c)| format!("{n} x{c}")).collect();
+            let _ = writeln!(report, "unsupported: {}", list.join(", "));
+        }
+        let console = std::fs::read_to_string(s.disk.join("console.txt")).unwrap_or_default();
+        if !console.is_empty() {
+            let _ = write!(report, "console:\n{console}");
+        }
+    });
+    print!("{report}");
+    std::process::exit(code);
+}
+
+fn unsupported(name: String) -> u64 {
+    if host().setup.browser {
+        return ERROR;
+    }
+    shared(|s| *s.unsupported.entry(name).or_default() += 1);
+    ERROR
+}
+
+impl Host {
+    // 枠は AppKit が持つ（ファイルもフォントも使わない）
+    fn bare(&self) -> bool {
+        self.setup.browser && self.setup.disk.as_os_str().is_empty()
+    }
+
+    fn ticks(&self) -> u64 {
+        if self.setup.browser || self.view.is_some() { self.started.elapsed().as_nanos() as u64 } else { self.clock }
+    }
+
+    // アプリが入力を待っている: 時間を進めて、手順を進める
+    fn idle(&mut self) {
+        if let Some(view) = &mut self.view {
+            view.idle(&self.pixels, &mut self.keys, &mut self.pointers);
+            self.clock = self.started.elapsed().as_nanos() as u64;
+            shared(|s| s.clock = self.clock);
+            return;
+        }
+        if !self.sockets.is_empty() {
+            std::thread::sleep(Duration::from_nanos(STEP_NS)); // 通信のあいだは実際の時間に合わせる
+        }
+        self.clock += STEP_NS;
+        shared(|s| s.clock = self.clock);
+        while self.clock >= self.until {
+            match self.steps.pop_front() {
+                None => finish("ok", 0),
+                Some(Step::Wait(ms)) => self.until = self.clock + ms * 1_000_000,
+                Some(Step::Keys(codes)) => {
+                    self.keys.extend(codes);
+                    self.until = self.clock + SETTLE_MS * 1_000_000;
+                }
+                Some(Step::Pointer(events)) => {
+                    self.pointers.extend(events);
+                    self.until = self.clock + SETTLE_MS * 1_000_000;
+                }
+                Some(Step::Shot(name)) => {
+                    let path = png(&self.setup.out.join(format!("{name}.png")), &self.pixels, self.setup.size);
+                    shared(|s| s.shots.push(path));
+                }
+            }
+        }
+    }
+
+    // "usb1:" で始まれば --usb のフォルダ、ほかは <out>/disk
+    // 仮の無線LAN。kingy と cafe につながる（kingy のパスワードは password）
+    fn wifi_status(&self) -> String {
+        const SCAN: u64 = 1_500_000_000;
+        const CONNECT: u64 = 2_000_000_000;
+        if self.setup.wifi == Wifi::None {
+            return "none\n\n\n\n\n".into();
+        }
+        let ini = std::fs::read_to_string(self.setup.disk.join("system/config/wifi.ini")).unwrap_or_default();
+        let value = |key: &str| ini.lines().find_map(|line| line.strip_prefix(key)).unwrap_or("").to_string();
+        let (ssid, password) = (value("ssid="), value("password="));
+        let firmware = self.setup.wifi != Wifi::NoFirmware;
+        let (state, error) = match ssid.as_str() {
+            "" => ("off", ""),
+            _ if !firmware => ("failed", "firmware"),
+            _ if self.ticks() < self.wifi_connect + CONNECT => ("connecting", ""),
+            "kingy" if password != "password" => ("failed", "password"),
+            "kingy" | "cafe" => ("connected", ""),
+            _ => ("failed", "notFound"),
+        };
+        let scanning = firmware && self.wifi_scan.is_some_and(|start| self.ticks() < start + SCAN);
+        let scan_error = if self.wifi_scan.is_some() && !firmware { "firmware" } else { "" };
+        let networks = if firmware && self.wifi_scan.is_some() && !scanning { "42\tpassword\tkingy\n60\topen\tcafe\n71\tunsupported\toffice\n" } else { "" };
+        format!("{state}\n{error}\n{ssid}\n{}\n{scan_error}\n{networks}", if scanning { "1" } else { "" })
+    }
+
+    // Mac のタイムゾーン（TZ か /etc/localtime）。system/config/timezone.ini があればそちらを使う
+    fn load_timezone(&mut self) {
+        let mac = std::env::var("TZ").ok().map(|z| z.trim_start_matches(':').to_string()).filter(|z| !z.is_empty()).or_else(|| {
+            let link = std::fs::read_link("/etc/localtime").ok()?;
+            Some(link.to_string_lossy().split("zoneinfo/").nth(1)?.to_string())
+        });
+        let ini = std::fs::read_to_string(self.setup.disk.join("system/config/timezone.ini")).ok();
+        let file = ini.as_deref().and_then(|text| kingy::config_value(text, "timezone")).map(str::to_string);
+        self.timezone = file.or(mac).unwrap_or_else(|| "UTC".into());
+    }
+
+    fn on_disk(&self, path: &str) -> PathBuf {
+        match (path.strip_prefix("usb1:"), &self.setup.usb) {
+            (Some(rest), Some(usb)) => usb.join(rest.trim_start_matches('/')),
+            (Some(_), None) => PathBuf::from("/nonexistent"),
+            _ => self.setup.disk.join(path),
+        }
+    }
+
+    // apps/<名前> はパッケージ、system/ の焼いたものは build/ から読む。ほかは <out>/disk
+    fn source(&self, path: &str) -> Option<PathBuf> {
+        let disk = self.on_disk(path);
+        if disk.exists() {
+            return Some(disk);
+        }
+        let root = &self.setup.root;
+        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let path = match dir {
+            "system/fonts" if name.ends_with(".ttf") => root.join("build/fonts").join(name),
+            "system/fonts" | "system" => root.join("build").join(name),
+            "system/media" => root.join("assets/kingygm").join(name),
+            _ => return None,
+        };
+        path.exists().then_some(path)
+    }
+
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        if path == format!("apps/{}", self.setup.name) {
+            return Some(self.setup.package.clone());
+        }
+        let source = self.source(path)?;
+        if source.is_dir() {
+            return None;
+        }
+        std::fs::read(source).ok()
+    }
+
+    fn list(&self, path: &str) -> Option<Vec<String>> {
+        let mut names = Vec::new();
+        let disk = self.on_disk(path);
+        if !disk.is_dir() {
+            return None;
+        }
+        for e in std::fs::read_dir(disk).ok()? {
+            let e = e.ok()?;
+            let dir = e.path().is_dir();
+            names.push(format!("{}{}", e.file_name().to_string_lossy(), if dir { "/" } else { "" }));
+        }
+        if path == "apps" {
+            names.push(self.setup.name.clone());
+        }
+        names.sort();
+        Some(names)
+    }
+
+    fn font(&mut self, name: &str) -> Option<&'static [u8]> {
+        if let Some(data) = self.fonts.get(name) {
+            return Some(data);
+        }
+        if self.bare() {
+            return None; // WebTraveler uses Core Text directly.
+        }
+        let data = self.read(&format!("system/fonts/{name}"))?;
+        let data: &'static [u8] = Vec::leak(data);
+        self.fonts.insert(name.to_string(), data);
+        Some(data)
+    }
+}
+
+unsafe fn bytes<'a>(addr: u64, len: u64) -> &'a [u8] {
+    if len == 0 { &[] } else { unsafe { std::slice::from_raw_parts(addr as *const u8, len as usize) } }
+}
+
+unsafe fn bytes_mut<'a>(addr: u64, len: u64) -> &'a mut [u8] {
+    if len == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(addr as *mut u8, len as usize) } }
+}
+
+unsafe fn path<'a>(addr: u64, len: u64) -> Option<&'a str> {
+    let path = std::str::from_utf8(unsafe { bytes(addr, len) }).ok()?.trim_start_matches('/');
+    (!path.split('/').any(|p| p == ".." || p == ".")).then_some(path)
+}
+
+fn copy_out(data: &[u8], buf: &mut [u8]) -> u64 {
+    let n = data.len().min(buf.len());
+    buf[..n].copy_from_slice(&data[..n]);
+    data.len() as u64
+}
+
+#[unsafe(no_mangle)]
+fn kingy_host_ticks() -> u64 {
+    host().ticks()
+}
+
+#[unsafe(no_mangle)]
+fn kingy_host_heap() -> (usize, usize) {
+    // 空いた分は Mac に返っているので、伸ばした量も同じにする
+    let used = crate::CUR.load(Relaxed);
+    (used, used)
+}
+
+static VOLUME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(8);
+static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[unsafe(no_mangle)]
+fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
+    let h = host();
+    let (width, height) = h.setup.size;
+    if matches!(number, 22 | 23 | 25 | 69) {
+        REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    unsafe {
+        match number {
+            86 => REVISION.load(std::sync::atomic::Ordering::Relaxed),
+            88 => 0, // OVERLAY（ウィンドウがないので何もしない）
+            89 => 1, // FOCUSED
+            // アプリの起動はしないで、何を起動しようとしたかを報告に残す
+            87 => unsupported(format!("launch {} {}", String::from_utf8_lossy(bytes(a[0], a[1])), String::from_utf8_lossy(bytes(a[2], a[3])))),
+            1 => {
+                if !h.setup.browser {
+                    h.log.push_str(&String::from_utf8_lossy(bytes(a[0], a[1])));
+                }
+                0
+            }
+            6 => match h.keys.pop_front() {
+                Some(code) => code as u64,
+                None => {
+                    if !h.setup.browser && h.pointers.is_empty() {
+                        h.idle();
+                    }
+                    ERROR
+                }
+            },
+            8 => {
+                let Ok(name) = std::str::from_utf8(bytes(a[0], a[1])) else { return ERROR };
+                if h.setup.block.iter().any(|b| name.strip_suffix(b.as_str()).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))) {
+                    return 0x1_0000_0008;
+                }
+                let ip = (name, 0).to_socket_addrs().ok().and_then(|mut addrs| addrs.find_map(|a| match a.ip() {
+                    std::net::IpAddr::V4(ip) => Some(ip),
+                    _ => None,
+                }));
+                ip.map_or(0x1_0000_0008, |ip| u32::from(ip) as u64)
+            }
+            9 => {
+                let addr = (std::net::Ipv4Addr::from(a[0] as u32), a[1] as u16).into();
+                match TcpStream::connect_timeout(&addr, Duration::from_secs(10)) {
+                    Ok(stream) => {
+                        if h.setup.browser {
+                            let timeout = Some(Duration::from_secs(10));
+                            if stream.set_read_timeout(timeout).and_then(|()| stream.set_write_timeout(timeout)).is_err() {
+                                return ERROR;
+                            }
+                        }
+                        let _ = stream.set_nodelay(true);
+                        let handle = h.next_socket;
+                        h.next_socket += 1;
+                        h.sockets.insert(handle, stream);
+                        handle
+                    }
+                    Err(_) => ERROR,
+                }
+            }
+            10 => match h.sockets.get_mut(&a[0]) {
+                Some(stream) => stream.set_nonblocking(false).and_then(|()| stream.write_all(bytes(a[1], a[2]))).map_or(ERROR, |()| a[2]),
+                None => ERROR,
+            },
+            11 => match h.sockets.get_mut(&a[0]) {
+                Some(stream) => {
+                    let _ = stream.set_nonblocking(a[3] != 0);
+                    match stream.read(bytes_mut(a[1], a[2])) {
+                        Ok(n) => n as u64,
+                        Err(e) if a[3] != 0 && e.kind() == ErrorKind::WouldBlock => NOT_YET,
+                        Err(_) => ERROR,
+                    }
+                }
+                None => ERROR,
+            },
+            12 => {
+                h.sockets.remove(&a[0]);
+                0
+            }
+            13 => (width as u64) << 32 | height as u64,
+            14 => h.epoch + h.ticks() / 1_000_000_000,
+            15 => {
+                if let Some(entropy) = &mut h.entropy {
+                    return entropy.read_exact(bytes_mut(a[0], a[1])).map_or(ERROR, |()| 0);
+                }
+                for b in bytes_mut(a[0], a[1]) {
+                    h.rng ^= h.rng << 13;
+                    h.rng ^= h.rng >> 7;
+                    h.rng ^= h.rng << 17;
+                    *b = h.rng as u8;
+                }
+                0
+            }
+            18 | 19 | 39 => 0, // BEGIN_FRAME, PRESENT_FRAME, PRESENT
+            21..=25 | 38 if h.bare() => ERROR,
+            21 => match path(a[0], a[1]).and_then(|p| h.read(p)) {
+                Some(data) => copy_out(&data, bytes_mut(a[2], a[3])),
+                None => ERROR,
+            },
+            74 => match path(a[0], a[1]).and_then(|p| h.read(p)) {
+                Some(data) => {
+                    let buf = bytes_mut(a[2], a[3]);
+                    copy_out(data.get(a[4] as usize..).unwrap_or(&[]), buf).min(buf.len() as u64)
+                }
+                None => ERROR,
+            },
+            22 => {
+                let Some(p) = path(a[0], a[1]) else { return ERROR };
+                let target = h.on_disk(p);
+                if !target.parent().is_some_and(Path::is_dir) || target.is_dir() {
+                    return ERROR;
+                }
+                std::fs::write(target, bytes(a[2], a[3])).map_or(ERROR, |()| 0)
+            }
+            // ファイルか、空のディレクトリを消す
+            23 => path(a[0], a[1]).map(|p| h.on_disk(p)).and_then(|p| std::fs::remove_file(&p).or_else(|_| std::fs::remove_dir(&p)).ok()).map_or(ERROR, |()| 0),
+            24 => match path(a[0], a[1]).and_then(|p| h.list(p)) {
+                Some(names) => {
+                    let buf = bytes_mut(a[2], a[3]);
+                    let mut used = 0;
+                    for name in names {
+                        let end = used + name.len() + 1;
+                        if end > buf.len() {
+                            break;
+                        }
+                        buf[used..end - 1].copy_from_slice(name.as_bytes());
+                        buf[end - 1] = b'\n';
+                        used = end;
+                    }
+                    used as u64
+                }
+                None => ERROR,
+            },
+            25 => path(a[0], a[1]).and_then(|p| std::fs::create_dir(h.on_disk(p)).ok()).map_or(ERROR, |()| 0),
+            28 => 100 << 32 | (width as u64) << 16 | height as u64,
+            32 => (crate::resident() as u64).min(TOTAL_MEMORY) << 32 | TOTAL_MEMORY,
+            72 => if crate::discard(a[0] as usize, a[1] as usize) { 0 } else { ERROR },
+            33 => h.setup.lang,
+            35 => 1_000_000_000,
+            38 => {
+                let info = bytes_mut(a[0], 40);
+                let values = [h.pixels.as_mut_ptr() as u64, width as u64, height as u64, 100, width as u64];
+                for (slot, v) in info.chunks_exact_mut(8).zip(values) {
+                    slot.copy_from_slice(&v.to_le_bytes());
+                }
+                0
+            }
+            40..=42 | 63 => ERROR, // 音はない。ウィンドウの大きさは変えない
+            75 | 79 | 80 => ERROR, // 子のタスクは作れない（webview は同じプロセスでページを動かす）
+            62 => (width as u64) << 32 | height as u64,
+            29 => {
+                // RESOLUTIONS: 今の大きさと、よくある大きさ
+                let list = [(1920, 1080), (1280, 800), (1024, 768), (800, 600), (width as u16, height as u16)];
+                let mut out = Vec::new();
+                for (w, h) in list {
+                    if !out.contains(&(w, h)) {
+                        out.push((w, h));
+                    }
+                }
+                let buf = bytes_mut(a[0], a[1]);
+                let mut count = 0;
+                for ((w, h), slot) in out.into_iter().zip(buf.chunks_exact_mut(4)) {
+                    slot[..2].copy_from_slice(&w.to_le_bytes());
+                    slot[2..].copy_from_slice(&h.to_le_bytes());
+                    count += 1;
+                }
+                count
+            }
+            81 => copy_out(h.timezone.as_bytes(), bytes_mut(a[0], a[1])), // TIMEZONE
+            82 => {
+                h.load_timezone(); // APPLY_TIMEZONE
+                0
+            }
+            83 => copy_out(h.wifi_status().as_bytes(), bytes_mut(a[0], a[1])), // WIFI_STATUS
+            84 | 85 if h.setup.wifi == Wifi::None => ERROR,
+            84 => {
+                h.wifi_scan = Some(h.ticks()); // WIFI_SCAN
+                0
+            }
+            85 => {
+                h.wifi_connect = h.ticks(); // APPLY_WIFI
+                0
+            }
+            30 | 34 | 69 => 0, // APPLY_DISPLAY, APPLY_LANGUAGE, APPLY_WALLPAPER（画面・言語・背景は変えない）
+            44 => VOLUME.load(Relaxed) | 16 << 8,
+            45 => {
+                VOLUME.store(a[0].min(16), Relaxed);
+                0
+            }
+            46 => 1 << 32 | 128, // DISK_USAGE
+            54 => h.view.as_ref().is_some_and(|v| !v.is_open()) as u64, // POLL_CLOSE_REQUEST
+            55 => 0, // POLL_CLICK
+            56 => h.pointers.pop_front().unwrap_or(0),
+            57 => copy_out(h.setup.name.as_bytes(), bytes_mut(a[0], a[1])),
+            65 => copy_out(b"apprun CPU\nxHCI (USB 3.0)\napprun sound\napprun network\n10.0.2.15\n2612151200", bytes_mut(a[0], a[1])), // SYSTEM_INFO
+            58 => copy_out(&h.setup.package, bytes_mut(a[0], a[1])),
+            66 => {
+                h.clipboard = bytes(a[0], a[1]).to_vec();
+                0
+            }
+            67 => copy_out(&h.clipboard, bytes_mut(a[0], a[1])),
+            68 => copy_out(if h.setup.usb.is_some() { b"usb1:\tAPPRUN\n" } else { b"" }, bytes_mut(a[0], a[1])), // DRIVES
+            60 if h.bare() => kingy::Permission::External as u64,
+            60 if h.setup.browser => 0x87,
+            60 => {
+                let update = if h.setup.name == "sysinfo" { 8 } else { 0 }; // 更新アプリ
+                (h.setup.package.get(16).copied().unwrap_or(0) & 7 | 0x80 | update) as u64
+            }
+            53 => unsupported(String::from("apply_update")),
+            61 => {
+                let Ok(name) = std::str::from_utf8(bytes(a[0], a[1])) else { return ERROR };
+                match h.font(name) {
+                    Some(data) => {
+                        bytes_mut(a[2], 8).copy_from_slice(&(data.len() as u64).to_le_bytes());
+                        data.as_ptr() as u64
+                    }
+                    None => ERROR,
+                }
+            }
+            EXIT if h.setup.browser => std::process::exit(a[0] as i32),
+            EXIT => finish(&format!("exit {}", a[0]), if a[0] == 0 { 0 } else { 1 }),
+            26 => unsupported(format!("call {}", String::from_utf8_lossy(bytes(a[0], a[1])))),
+            43 => unsupported(format!("open {}", String::from_utf8_lossy(bytes(a[0], a[1])))),
+            _ => unsupported(format!("syscall {number}")),
+        }
+    }
+}

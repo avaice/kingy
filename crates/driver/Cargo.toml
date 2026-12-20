@@ -1,0 +1,8 @@
+[package]
+name = "driver"
+version = "0.1.0"
+edition = "2024"
+
+# カーネルとドライバの境界。カーネルと drivers/ の両方が使う
+[features]
+module = [] # ドライバ側（drivers/）が有効にする。カーネルへの頼みごと（api）と、起動のためのコードが入る

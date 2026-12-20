@@ -1,0 +1,6 @@
+{
+  "name": { "en": "Notepad", "ja": "メモ帳" },
+  "icon": "icon.kbmp",
+  "small_icon": "small_icon.kbmp",
+  "permissions": ["Read", "Write"]
+}

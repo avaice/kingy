@@ -1,0 +1,1096 @@
+// JS が動くページ。web::Page と、その Embedder（通信・時計・cookie・localStorage・レイアウトの問い合わせ）
+use crate::cookie;
+use crate::net::{Delivery, Streams, Url};
+use crate::styled::Screen;
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::RefCell;
+use engine::{Document, NodeId, NodeKind, names};
+use fetch::http::Request;
+use i3engine_js::Vm;
+use kingy::ui::Key;
+use web::frames::Packet;
+use web::events::{self, KeyInit, MouseInit, Target};
+use web::geometry::LayoutBox;
+use web::host::Point;
+use web::location::Environment;
+use web::net::{Credentials, NetRequest};
+
+// JS のヒープの上限。番地を予約するだけでメモリは使わない（さわったページだけが物理メモリになる）ので、空きを見ずに固定にする
+pub const HEAP_LIMIT: usize = 256 << 20;
+pub const FRAME_MS: f64 = 16.0;        // requestAnimationFrame の間隔
+const MEDIA_MS: f64 = 8.0;         // 動画を進める間隔
+const CONSOLE_MAX: usize = 64 << 10;
+const CONSOLE_FILE: &str = "console.txt";
+const STORAGE_DIR: &str = "system/storage";
+
+// 起動してからのミリ秒
+pub fn now_ms() -> f64 {
+    kingy::ticks() as f64 * 1000.0 / kingy::ticks_per_second().max(1) as f64
+}
+
+// Date.now()（1970 年からのミリ秒）
+fn wall_ms() -> f64 {
+    static mut BASE: Option<(f64, f64)> = None;
+    let base = unsafe { *(&raw mut BASE).as_mut().unwrap().get_or_insert_with(|| (kingy::time() as f64 * 1000.0, now_ms())) };
+    base.0 + now_ms() - base.1
+}
+
+// 文書に JS があるか（srcset のある画像を選ぶのも JS の側）
+fn has_script(doc: &Document) -> bool {
+    let (mut any, mut handlers) = (false, false);
+    for n in doc.descendants(doc.root()) {
+        if doc.kind(n) != NodeKind::Element {
+            continue;
+        }
+        if doc.attr(n, names::SRCSET).is_some() {
+            return true;
+        }
+        if doc.is_html(n, names::SCRIPT) {
+            let ty = doc.attr(n, names::TYPE).unwrap_or("").trim();
+            if !(ty.is_empty() || ty.eq_ignore_ascii_case("text/javascript") || ty.eq_ignore_ascii_case("application/javascript") || ty.eq_ignore_ascii_case("module")) {
+                continue;
+            }
+            any = true;
+        } else if !handlers {
+            handlers = doc.attrs(n).iter().any(|a| doc.atoms().name(a.name).starts_with("on"));
+        }
+    }
+    any || handlers
+}
+
+// アプリと Embedder で分け合うもの
+struct Shared {
+    streams: Streams,
+    url: String,
+    navigate: Option<(String, bool)>,
+    link_dialog: Option<crate::api::DialogRequest>,
+    reload: bool,
+    history: i32,
+    pushed: Option<String>,
+    submit: Option<(NodeId, Option<NodeId>)>,
+    scroll: (f64, f64),        // CSS px
+    scroll_to: Option<f64>,    // JS が頼んだスクロール位置（CSS px）
+    scrolled: Vec<NodeId>,     // 中をスクロールして、まだ scroll を出していない要素
+    view: (f64, f64),          // ビューポートの大きさ（CSS px）
+    outer: Option<(f64, f64)>, // ウィンドウの外側の大きさ（CSS px）。なければ view
+    resize_to: Option<(f64, f64)>, // JS が頼んだウィンドウの外側の大きさ（CSS px）
+    screen_size: (f64, f64),
+    ratio: f64,                // 1 CSS px の画素数
+    posts: Vec<(u32, Packet)>,     // 別のフレームへの知らせ
+    opens: Vec<(u32, String)>,     // 別のフレームの移動
+    worker_ops: Vec<crate::workers::Op>, // Worker への頼み
+    console: String,
+    console_dirty: bool,
+}
+
+impl Shared {
+    fn log(&mut self, level: u8, message: &str) {
+        let console = &mut self.console;
+        if console.len() > CONSOLE_MAX {
+            let cut = console.len() - CONSOLE_MAX / 2;
+            let cut = (cut..console.len()).find(|&i| console.is_char_boundary(i)).unwrap_or(console.len());
+            console.drain(..cut);
+        }
+        console.push_str(["", "[warn] ", "[error] "][level.min(2) as usize]);
+        console.push_str(message);
+        console.push('\n');
+        self.console_dirty = true;
+    }
+
+    fn note_scroll(&mut self, node: NodeId) {
+        if !self.scrolled.contains(&node) {
+            self.scrolled.push(node);
+        }
+    }
+}
+
+struct Host {
+    shared: Rc<RefCell<Shared>>,
+    screen: Rc<RefCell<Screen>>,
+    fonts: font::Fonts, // canvas の字
+}
+
+impl Host {
+    // canvas の font の値に合うフォント
+    fn canvas_font(&mut self, font: &str) -> Option<font::Font> {
+        let (bold, italic, px) = web::canvas::parse_font(font)?;
+        let style = font::Style { mono: font.contains("monospace"), bold, italic };
+        let px = (px + 0.5) as u32;
+        loop {
+            match self.fonts.font(style, px) {
+                Ok(found) => return Some(found),
+                Err(missing) => self.fonts.add(crate::styled::read_font(&missing.file())?).ok()?,
+            }
+        }
+    }
+}
+
+fn storage_path(origin: &str) -> String {
+    // 名前は 32 文字までなので、ハッシュにする
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in origin.bytes() {
+        h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
+    }
+    format!("{STORAGE_DIR}/{h:016x}.txt")
+}
+
+fn escape(out: &mut String, text: &str) {
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c => out.push(c),
+        }
+    }
+}
+
+fn unescape(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('t') => out.push('\t'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some(c) => out.push(c),
+            None => {}
+        }
+    }
+    out
+}
+
+fn origin_of(url: &str) -> Option<String> {
+    let url = Url::parse(url, None).ok()?;
+    let host = url.host()?;
+    Some(match url.port() {
+        Some(port) => format!("{}://{host}:{port}", url.scheme()),
+        None => format!("{}://{host}", url.scheme()),
+    })
+}
+
+// JS の fetch を、通信の層に渡す
+pub(crate) fn start_fetch(streams: &mut Streams, id: u32, req: &NetRequest) {
+    let Ok(url) = Url::parse(&req.url, None) else { return streams.fail(id) };
+    let page_origin = origin_of(&req.referrer);
+    let same = page_origin.is_some() && page_origin == origin_of(&req.url);
+    let mut request = Request::new(&req.method, url);
+    request.headers.set("User-Agent", web::location::DEFAULT_USER_AGENT.as_bytes());
+    request.headers.set("Accept-Language", crate::net::accept_language());
+    const SKIP: [&str; 9] = ["host", "content-length", "connection", "cookie", "accept-encoding", "transfer-encoding", "user-agent", "origin", "referer"];
+    for (name, value) in &req.headers {
+        if !SKIP.iter().any(|skip| name.eq_ignore_ascii_case(skip)) {
+            request.headers.set(name, value.as_bytes());
+        }
+    }
+    if let Some(origin) = &page_origin {
+        if !same || !matches!(req.method.as_str(), "GET" | "HEAD") {
+            request.headers.set("Origin", origin.as_bytes());
+        }
+        crate::net::Referrer::new(Url::parse(&req.referrer, None).ok(), &req.referrer_policy).apply(&mut request, req.dest, req.mode);
+    }
+    request.body = req.body.clone();
+    let cookies = match req.credentials {
+        Credentials::Omit => false,
+        Credentials::SameOrigin => same,
+        Credentials::Include => true,
+    };
+    streams.start(id, request, cookies, req.low, req.keep);
+}
+
+/// 組み込みの JS のコンパイル結果（このプロセスのページと Worker で使い回す）
+pub(crate) fn code_cache() -> Rc<web::CodeCache> {
+    static CACHE: crate::api::Static<Option<Rc<web::CodeCache>>> = crate::api::Static(core::cell::UnsafeCell::new(None));
+    CACHE.get().get_or_insert_with(|| Rc::new(web::CodeCache::default())).clone()
+}
+
+impl web::Embedder for Host {
+    fn code_cache(&mut self) -> Option<Rc<web::CodeCache>> {
+        Some(code_cache())
+    }
+
+    fn text_metrics(&mut self, font: &str, text: &str) -> (f64, f64, f64) {
+        let Some(found) = self.canvas_font(font) else { return (0.0, 0.0, 0.0) };
+        let metrics = self.fonts.metrics(found);
+        let unit = f64::from(font::UNIT);
+        (f64::from(self.fonts.width(found, text)) / unit, f64::from(metrics.ascent) / unit, f64::from(metrics.descent) / unit)
+    }
+
+    fn text_coverage(&mut self, font: &str, text: &str, x: f64, y: f64, coverage: &mut [u8], width: usize) {
+        let Some(found) = self.canvas_font(font) else { return };
+        let height = coverage.len() / width.max(1);
+        // 黒の上に白で描くと、色がそのまま濃さになる
+        let mut pixels = alloc::vec![0u32; width * height];
+        let mut target = font::Target { pixels: &mut pixels, width, height, stride: width, clip: font::Rect::ALL };
+        self.fonts.draw(&mut target, found, (x * f64::from(font::UNIT)) as i32, (y + 0.5) as i32, 0xFF_FFFF, text);
+        for (cover, pixel) in coverage.iter_mut().zip(&pixels) {
+            *cover = (*pixel & 0xFF) as u8;
+        }
+    }
+
+    fn console(&mut self, level: u8, message: &str) {
+        let Ok(mut shared) = self.shared.try_borrow_mut() else { return };
+        shared.log(level, message);
+    }
+
+    fn now(&mut self) -> f64 {
+        now_ms()
+    }
+
+    fn read_media_file(&mut self, url: &str) -> Option<Vec<u8>> {
+        crate::net::read_media_file(url)
+    }
+
+    fn fetch(&mut self, id: u32, req: &NetRequest) {
+        let Ok(mut shared) = self.shared.try_borrow_mut() else { return };
+        start_fetch(&mut shared.streams, id, req);
+    }
+
+    fn hurry(&mut self, id: u32) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.streams.hurry(id);
+        }
+    }
+
+    fn abort(&mut self, id: u32) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.streams.abort(id);
+        }
+    }
+
+    fn cookie_get(&mut self, url: &str) -> String {
+        Url::parse(url, None).map_or(String::new(), |url| cookie::get(&url, false))
+    }
+
+    fn cookie_set(&mut self, url: &str, value: &str) {
+        if let Ok(url) = Url::parse(url, None) {
+            cookie::set(&url, value, false);
+        }
+    }
+
+    fn storage_load(&mut self, origin: &str) -> Vec<(String, String)> {
+        if !crate::api::allowed(kingy::Permission::Read) {
+            return Vec::new();
+        }
+        let path = storage_path(origin);
+        let Some(size) = kingy::read_file(&path, &mut []) else { return Vec::new() };
+        let mut data = alloc::vec![0u8; size];
+        if kingy::read_file(&path, &mut data).is_none() {
+            return Vec::new();
+        }
+        let text = String::from_utf8_lossy(&data);
+        let mut lines = text.lines();
+        if lines.next() != Some(origin) {
+            return Vec::new(); // ハッシュがぶつかった
+        }
+        lines.filter_map(|line| line.split_once('\t')).map(|(k, v)| (unescape(k), unescape(v))).collect()
+    }
+
+    fn storage_save(&mut self, origin: &str, items: &[(String, String)]) {
+        if !crate::api::allowed(kingy::Permission::Write) {
+            return;
+        }
+        let mut text = String::from(origin);
+        text.push('\n');
+        for (k, v) in items {
+            escape(&mut text, k);
+            text.push('\t');
+            escape(&mut text, v);
+            text.push('\n');
+        }
+        let path = storage_path(origin);
+        if kingy::write_file(&path, text.as_bytes()).is_none() {
+            kingy::create_dir("system");
+            kingy::create_dir(STORAGE_DIR);
+            kingy::write_file(&path, text.as_bytes());
+        }
+    }
+
+    fn handle_link(&mut self, url: &web::url::Url) -> bool {
+        let Ok(mut shared) = self.shared.try_borrow_mut() else { return false };
+        let Some(dialog) = crate::midi_link::confirm(&shared.url, url) else { return false };
+        shared.link_dialog = Some(dialog);
+        true
+    }
+
+    fn navigate(&mut self, url: &str, replace: bool) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.navigate = Some((String::from(url), replace));
+        }
+    }
+
+    fn reload(&mut self) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.reload = true;
+        }
+    }
+
+    fn history_update(&mut self, url: &str, _kind: u8) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.url = String::from(url);
+            shared.pushed = Some(String::from(url));
+        }
+    }
+
+    fn history_go(&mut self, delta: i32) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.history += delta;
+        }
+    }
+
+    fn environment(&mut self) -> Environment {
+        let Ok(shared) = self.shared.try_borrow() else { return Environment::default() };
+        Environment {
+            inner_width: shared.view.0,
+            inner_height: shared.view.1,
+            outer_width: shared.outer.unwrap_or(shared.view).0,
+            outer_height: shared.outer.unwrap_or(shared.view).1,
+            screen_width: shared.screen_size.0,
+            screen_height: shared.screen_size.1,
+            device_pixel_ratio: shared.ratio,
+            scroll_x: shared.scroll.0,
+            scroll_y: shared.scroll.1,
+            dark: false,
+            reduced_motion: false,
+            language: String::from(if kingy::language() == kingy::Language::Japanese { "ja-JP" } else { "en-US" }),
+        }
+    }
+
+    fn random(&mut self) -> u64 {
+        let mut buf = [0u8; 256];
+        kingy::entropy(&mut buf);
+        let mut h: u64 = kingy::ticks() ^ 0x9E37_79B9_7F4A_7C15;
+        for chunk in buf.chunks(8) {
+            let mut word = [0u8; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            h = (h ^ u64::from_le_bytes(word)).wrapping_mul(0xbf58_476d_1ce4_e5b9).rotate_left(31);
+        }
+        h | 1
+    }
+
+    fn line_boxes(&mut self, _doc: &Document, node: NodeId) -> Vec<[f64; 4]> {
+        let (sx, sy) = self.shared.try_borrow().map_or((0.0, 0.0), |shared| shared.scroll);
+        let Ok(mut screen) = self.screen.try_borrow_mut() else { return Vec::new() };
+        screen.refresh();
+        let ratio = screen.scale64() as f64 / 64.0;
+        screen.set_scroll((sy * ratio) as i32);
+        let css = |v: i32| v as f64 / ratio;
+        screen.inline_rects(node).into_iter().map(|r| [css(r.x) - sx, css(r.y) - sy, css(r.w), css(r.h)]).collect()
+    }
+
+    fn layout_box(&mut self, _doc: &Document, node: NodeId) -> Option<LayoutBox> {
+        let (sx, sy) = self.shared.try_borrow().map_or((0.0, 0.0), |shared| shared.scroll);
+        let mut screen = self.screen.try_borrow_mut().ok()?;
+        screen.refresh();
+        let ratio = screen.scale64() as f64 / 64.0;
+        screen.set_scroll((sy * ratio) as i32);
+        let rect = screen.rect(node)?;
+        let ([top, right, bottom, left], (positioned, fixed, holds)) = screen.box_info(node);
+        let scroller = screen.scroller(node);
+        let inline = !screen.inline_rects(node).is_empty();
+        let extent = screen.extent(node).unwrap_or((rect.w, rect.h));
+        let place = screen.placement(node).map(|p| p.seen_from(sx, sy).0);
+        drop(screen);
+        let css = |v: i32| v as f64 / ratio;
+        let (width, height) = (css(rect.w), css(rect.h));
+        let inner = if inline { (0.0, 0.0) } else { ((width - left - right).max(0.0), (height - top - bottom).max(0.0)) };
+        let (scroll_width, scroll_height) = match scroller {
+            Some(s) => (inner.0 + css(s.max.0 - s.min.0), inner.1 + css(s.max.1 - s.min.1)),
+            None => {
+                let over = |end: i32, size: i32, inner: f64, border: f64| if end > size { css(end) - border } else { inner };
+                (over(extent.0, rect.w, inner.0, left), over(extent.1, rect.h, inner.1, top))
+            }
+        };
+        Some(LayoutBox {
+            x: css(rect.x) - sx,
+            y: css(rect.y) - sy,
+            width,
+            height,
+            border_top: top,
+            border_left: left,
+            client_width: inner.0,
+            client_height: inner.1,
+            scroll_width,
+            scroll_height,
+            positioned,
+            fixed,
+            holds,
+            place,
+        })
+    }
+
+    fn svg_shapes(&mut self, _doc: &Document, svg: NodeId) -> Option<(Rc<web::geometry::SvgShapes>, (f64, f64))> {
+        let (sx, sy) = self.shared.try_borrow().map_or((0.0, 0.0), |shared| shared.scroll);
+        let mut screen = self.screen.try_borrow_mut().ok()?;
+        screen.refresh();
+        let (shapes, (x, y)) = screen.svg_shapes(svg)?;
+        Some((shapes, (x - sx, y - sy)))
+    }
+
+    fn computed_style(&mut self, _doc: &Document, node: NodeId, pseudo: &str, name: &str) -> String {
+        let Ok(mut screen) = self.screen.try_borrow_mut() else { return String::new() };
+        screen.refresh();
+        screen.computed(node, pseudo, name)
+    }
+
+    fn scroll_position(&mut self, _doc: &Document, node: Option<NodeId>) -> (f64, f64) {
+        let Some(node) = node else { return self.shared.try_borrow().map_or((0.0, 0.0), |shared| shared.scroll) };
+        let Ok(mut screen) = self.screen.try_borrow_mut() else { return (0.0, 0.0) };
+        screen.refresh();
+        let ratio = screen.scale64() as f64 / 64.0;
+        screen.scroller(node).map_or((0.0, 0.0), |s| (s.at.0 as f64 / ratio, s.at.1 as f64 / ratio))
+    }
+
+    fn scroll_to(&mut self, _doc: &Document, node: Option<NodeId>, x: f64, y: f64, _smooth: bool) {
+        let (Ok(mut shared), Ok(mut screen)) = (self.shared.try_borrow_mut(), self.screen.try_borrow_mut()) else { return };
+        screen.refresh();
+        let ratio = screen.scale64() as f64 / 64.0;
+        match node {
+            Some(node) => {
+                let px = |v: f64| (v * ratio + if v < 0.0 { -0.5 } else { 0.5 }) as i32;
+                if screen.scroll_node(node, px(x), px(y)) {
+                    shared.note_scroll(node);
+                }
+            }
+            None => {
+                let y = y.min(screen.height() as f64 / ratio - shared.view.1).max(0.0);
+                shared.scroll_to = Some(y);
+                shared.scroll.1 = y;
+            }
+        }
+    }
+
+    fn resize_window(&mut self, width: f64, height: f64) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.resize_to = Some((width, height));
+        }
+    }
+
+    fn hit_test(&mut self, _doc: &Document, x: f64, y: f64) -> Vec<NodeId> {
+        let (sx, sy) = self.shared.try_borrow().map_or((0.0, 0.0), |shared| shared.scroll);
+        let Ok(mut screen) = self.screen.try_borrow_mut() else { return Vec::new() };
+        screen.refresh();
+        let ratio = screen.scale64() as f64 / 64.0;
+        screen.set_scroll((sy * ratio) as i32);
+        screen.targets_at(((x + sx) * ratio) as i32, ((y + sy) * ratio) as i32)
+    }
+
+    fn has_frames(&mut self) -> bool {
+        true
+    }
+
+    fn frame_post(&mut self, to: u32, packet: Packet) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            if to >= web::frames::WORKER && to < web::frames::TOP.min(web::frames::WORKER + 0x1000_0000) {
+                shared.worker_ops.push(crate::workers::Op::Packet(to - web::frames::WORKER, packet));
+            } else {
+                shared.posts.push((to, packet));
+            }
+        }
+    }
+
+    fn font_add(&mut self, id: u32, css: &str, data: &[u8]) -> bool {
+        self.screen.try_borrow_mut().is_ok_and(|mut screen| screen.font_add(id, css, data))
+    }
+
+    fn font_remove(&mut self, id: u32) {
+        if let Ok(mut screen) = self.screen.try_borrow_mut() {
+            screen.font_remove(id);
+        }
+    }
+
+    fn font_state(&mut self, family: &str, force: bool) -> u8 {
+        self.screen.try_borrow_mut().map_or(1, |mut screen| screen.font_state(family, force))
+    }
+
+    fn has_workers(&mut self) -> bool {
+        true
+    }
+
+    fn worker_start(&mut self, id: u32, url: &str, module: bool, name: &str, source: Option<&str>) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.worker_ops.push(crate::workers::Op::Start { id, url: String::from(url), module, name: String::from(name), source: source.map(String::from) });
+        }
+    }
+
+    fn worker_post(&mut self, id: u32, data: &str) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.worker_ops.push(crate::workers::Op::Post(id, String::from(data)));
+        }
+    }
+
+    fn worker_end(&mut self, id: u32) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.worker_ops.push(crate::workers::Op::End(id));
+        }
+    }
+
+    fn frame_navigate(&mut self, to: u32, url: &str) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.opens.push((to, String::from(url)));
+        }
+    }
+
+    fn submit_form(&mut self, _doc: &Document, form: NodeId, submitter: Option<NodeId>) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.submit = Some((form, submitter));
+        }
+    }
+}
+
+// 1 回の tick で、アプリにしてほしいこと
+#[derive(Default)]
+pub struct Requests {
+    pub navigate: Option<(String, bool)>,
+    pub link_dialog: Option<crate::api::DialogRequest>,
+    pub reload: bool,
+    pub history: i32,
+    pub pushed: Option<String>,
+    pub submit: Option<(NodeId, Option<NodeId>)>,
+    pub scroll_to: Option<f64>,
+    pub resize_to: Option<(f64, f64)>, // ウィンドウの外側の大きさ（CSS px）
+    pub posts: Vec<(u32, Packet)>,     // 別のフレームへの知らせ
+    pub opens: Vec<(u32, String)>,     // 別のフレームの移動
+    pub open: Option<(Url, Option<String>)>, // iframe の中から頼まれた、ページの移動（POST の中身）
+}
+
+// 計測
+#[derive(Default, Clone, Copy)]
+pub struct Stats {
+    pub heap: usize,     // JS のヒープ（byte）
+    pub frames: u64,     // 出した動画のフレーム
+    pub loaded_ms: Option<f64>, // load イベントまで
+}
+
+pub struct Live {
+    vm: Box<Vm>,           // page より先に捨てる
+    page: Box<web::Page>,  // Screen が Doc::Js で指している
+    shared: Rc<RefCell<Shared>>,
+    screen: Rc<RefCell<Screen>>,
+    pcm: Vec<i16>,         // まだ音の機器に渡せていない音
+    workers: crate::workers::Workers,
+    last_frame: f64,
+    last_media: f64,
+    last_flush: f64,
+    started: f64,
+    scrolled: f64,         // JS に伝えたスクロール位置
+    pub mods: (bool, bool), // Shift・Ctrl が押されている（イベントに載せる）
+    pub alt: bool,          // Alt が押されている（キーのイベントに載せる）
+    pub stats: Stats,
+}
+
+impl Live {
+    // doc を JS が動くページにする。JS がなければ doc を返す
+    pub fn open(doc: Document, url: &Url, screen: Rc<RefCell<Screen>>) -> Result<Live, Document> {
+        if has_script(&doc) { Live::open_sized(doc, url, screen, HEAP_LIMIT) } else { Err(doc) }
+    }
+
+    // JS のヒープの大きさ（byte）を決めて開く。スクリプトのない文書でも JS を用意する
+    pub fn open_sized(doc: Document, url: &Url, screen: Rc<RefCell<Screen>>, heap: usize) -> Result<Live, Document> {
+        unsafe { i3engine_js::builtins::date::NOW = wall_ms };
+        // Date の地方時と Intl は、今のタイムゾーンで
+        let mut zone = [0u8; 64];
+        i3engine_js::builtins::tz::set_default(kingy::timezone(&mut zone).filter(|name| !name.is_empty()).unwrap_or("UTC"));
+        let shared = Rc::new(RefCell::new(Shared {
+            streams: Streams::new(),
+            url: String::from(url.as_str()),
+            navigate: None,
+            link_dialog: None,
+            reload: false,
+            history: 0,
+            pushed: None,
+            submit: None,
+            scroll: (0.0, 0.0),
+            scroll_to: None,
+            scrolled: Vec::new(),
+            view: (1024.0, 768.0),
+            outer: None,
+            resize_to: None,
+            screen_size: (1024.0, 768.0),
+            ratio: 1.0,
+            posts: Vec::new(),
+            opens: Vec::new(),
+            worker_ops: Vec::new(),
+            console: String::new(),
+            console_dirty: false,
+        }));
+        let host = Host { shared: shared.clone(), screen: screen.clone(), fonts: font::Fonts::new() };
+        let mut vm = Vm::new(heap);
+        // 空いた JS ヒープのページを OS に返す
+        vm.set_discard(|p, n| {
+            kingy::discard(p as usize, n);
+        });
+        let page = web::Page::new(&mut vm, doc, Box::new(host));
+        web::Page::set_url(&mut vm, url.as_str());
+        web::Page::set_charset(&vm, crate::net::encoding());
+        // Core2 Duo の 1 コアで間に合う大きさまで
+        web::media::set_limits(&vm, web::media::Limits { max_long: 640, max_short: 360, max_fps: 30, max_level: 40 });
+        let now = now_ms();
+        Ok(Live { vm, page, shared, screen, pcm: Vec::new(), workers: Default::default(), last_frame: 0.0, last_media: 0.0, last_flush: now, started: now, scrolled: 0.0, mods: (false, false), alt: false, stats: Stats { heap, ..Stats::default() } })
+    }
+
+    // 文書を出す前に始めた通信（先読み）を、このページの通信にする
+    pub fn use_streams(&mut self, streams: Streams) {
+        self.shared.borrow_mut().streams = streams;
+    }
+
+    // スクリプトを動かす前に、アプリがグローバルを足すのに使う
+    pub fn vm(&mut self) -> &mut Vm {
+        &mut self.vm
+    }
+
+    // フォーカスのある要素
+    pub fn focused(&self) -> Option<NodeId> {
+        web::Page::focused(&self.vm)
+    }
+
+    // Screen に渡す文書
+    pub fn page_ptr(&mut self) -> *mut web::Page {
+        &mut *self.page
+    }
+
+    // 文書のスクリプトを動かし始める
+    pub fn start(&mut self) {
+        web::Page::start(&mut self.vm);
+    }
+
+    // ビューポート（CSS px）・画面の大きさ・倍率・スクロール位置（CSS px）を伝える
+    pub fn set_view(&mut self, view: (f64, f64), screen: (f64, f64), ratio: f64, scroll: f64) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.view = view;
+            shared.screen_size = screen;
+            shared.ratio = ratio;
+            if shared.scroll_to.is_none() {
+                shared.scroll.1 = scroll;
+            }
+        }
+    }
+
+    // ウィンドウの外側の大きさ（CSS px）を伝える
+    pub fn set_outer(&mut self, outer: (f64, f64)) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.outer = Some(outer);
+        }
+    }
+
+    // 時間を進める: 通信の結果を渡し、タイマー・requestAnimationFrame・動画を動かす
+    pub fn tick(&mut self) -> Requests {
+        let vm = &mut *self.vm;
+        let deliveries = self.shared.borrow_mut().streams.poll();
+        for (id, delivery) in deliveries {
+            match delivery {
+                Delivery::Head { status, text, headers, url } => web::net::net_response(vm, id, status, &text, &headers, &url),
+                Delivery::Data(bytes) => web::net::net_data(vm, id, &bytes),
+                Delivery::Done(error) => web::net::net_done(vm, id, error.as_deref()),
+            }
+        }
+        crate::ai::pump(vm);
+        crate::update::pump(vm);
+        let ops = core::mem::take(&mut self.shared.borrow_mut().worker_ops);
+        for op in ops {
+            self.workers.apply(op);
+        }
+        if !self.workers.is_empty() {
+            let logs = self.workers.tick(vm);
+            let mut shared = self.shared.borrow_mut();
+            for (level, message) in logs {
+                shared.log(level, &message);
+            }
+        }
+        web::Page::run_timers(vm);
+        let now = now_ms();
+        let scroll = self.shared.borrow().scroll.1;
+        if scroll != self.scrolled {
+            self.scrolled = scroll;
+            web::host::scrolled(vm, None);
+        }
+        let nodes = core::mem::take(&mut self.shared.borrow_mut().scrolled);
+        for node in nodes {
+            web::host::scrolled(vm, Some(node));
+        }
+        // アニメーションを今の時刻に進めて、始まりや終わりを伝える
+        let moved = match self.screen.try_borrow_mut() {
+            Ok(mut screen) => {
+                screen.advance();
+                screen.refresh();
+                screen.take_motion_events()
+            }
+            Err(_) => Vec::new(),
+        };
+        for event in moved {
+            web::host::motion(vm, &event);
+        }
+        if now - self.last_frame >= FRAME_MS && web::Page::next_deadline(vm).is_some_and(|t| t <= now_ms()) {
+            self.last_frame = now;
+            web::Page::run_animation_frames(vm);
+        }
+        let media_active = web::media::active(vm);
+        if media_active && now - self.last_media >= MEDIA_MS {
+            self.last_media = now;
+            self.media(now);
+        } else {
+            if !media_active {
+                self.screen.borrow_mut().set_media_states(Vec::new());
+            }
+            if !self.pcm.is_empty() {
+                self.feed_audio();
+            }
+        }
+        for (node, width, height, pixels) in web::canvas::take_changes(&mut self.vm) {
+            if let Ok(mut screen) = self.screen.try_borrow_mut() {
+                screen.set_canvas(node, width, height, pixels);
+            }
+        }
+        if now - self.last_flush >= 1000.0 {
+            self.last_flush = now;
+            web::Page::flush_storage(&mut self.vm);
+            self.flush_console();
+        }
+        if self.stats.loaded_ms.is_none() && events::ready_state(&self.vm) == 2 {
+            self.stats.loaded_ms = Some(now - self.started);
+        }
+        let mut shared = self.shared.borrow_mut();
+        Requests {
+            navigate: shared.navigate.take(),
+            link_dialog: shared.link_dialog.take(),
+            reload: core::mem::take(&mut shared.reload),
+            history: core::mem::take(&mut shared.history),
+            pushed: shared.pushed.take(),
+            submit: shared.submit.take(),
+            scroll_to: shared.scroll_to.take(),
+            resize_to: shared.resize_to.take(),
+            posts: core::mem::take(&mut shared.posts),
+            opens: core::mem::take(&mut shared.opens),
+            open: None,
+        }
+    }
+
+    // 動画を進めて、フレームを Screen に、音を音の機器に渡す
+    fn media(&mut self, now: f64) {
+        let queued = kingy::audio_queued().map(|bytes| bytes / 4 + self.pcm.len() / 2);
+        let outputs = web::media::tick(&mut self.vm, now as u64, queued);
+        for output in outputs {
+            if output.stop_audio {
+                kingy::audio_stop();
+                self.pcm.clear();
+            }
+            if queued.is_some() {
+                self.pcm.extend_from_slice(&output.pcm);
+            }
+            if let Some(frame) = output.frame {
+                self.stats.frames += 1;
+                if let Ok(mut screen) = self.screen.try_borrow_mut() {
+                    screen.set_frame(output.node, frame);
+                }
+            }
+        }
+        self.screen.borrow_mut().set_media_states(web::media::control_states(&self.vm));
+        self.feed_audio();
+    }
+
+    // 書けるだけ書いて、残りは次に回す
+    fn feed_audio(&mut self) {
+        if self.pcm.is_empty() {
+            return;
+        }
+        let bytes = unsafe { core::slice::from_raw_parts(self.pcm.as_ptr() as *const u8, self.pcm.len() * 2) };
+        match kingy::audio_write(&bytes[..bytes.len() & !3]) {
+            Some(written) => {
+                self.pcm.drain(..(written / 2).min(self.pcm.len()));
+            }
+            None => self.pcm.clear(),
+        }
+    }
+
+    fn flush_console(&mut self) {
+        let mut shared = self.shared.borrow_mut();
+        if core::mem::take(&mut shared.console_dirty) && crate::api::allowed(kingy::Permission::Write) {
+            kingy::write_file(CONSOLE_FILE, shared.console.as_bytes());
+        }
+    }
+
+    fn focus_target(&self) -> NodeId {
+        if let Some(n) = web::Page::focused(&self.vm) {
+            return n;
+        }
+        let doc = &self.page.doc;
+        doc.descendants(doc.root()).find(|&n| doc.is_html(n, names::BODY)).unwrap_or(doc.root())
+    }
+
+    // キーを押して離した。キャンセルされなければ true（アプリの操作に使ってよい）
+    pub fn key(&mut self, key: Key, shift: bool) -> bool {
+        let (name, code, key_code): (String, String, i32) = match key {
+            Key::Character(c) => {
+                let ch = c as char;
+                let code = match ch {
+                    'a'..='z' | 'A'..='Z' => format!("Key{}", ch.to_ascii_uppercase()),
+                    '0'..='9' => format!("Digit{ch}"),
+                    ' ' => String::from("Space"),
+                    _ => String::new(),
+                };
+                let key_code = if ch.is_ascii_alphanumeric() { ch.to_ascii_uppercase() as i32 } else { c as i32 };
+                (String::from(ch), code, key_code)
+            }
+            Key::Enter => ("Enter".into(), "Enter".into(), 13),
+            Key::Backspace => ("Backspace".into(), "Backspace".into(), 8),
+            Key::Delete => ("Delete".into(), "Delete".into(), 46),
+            Key::Tab | Key::BackTab => ("Tab".into(), "Tab".into(), 9),
+            Key::Escape => ("Escape".into(), "Escape".into(), 27),
+            Key::Up => ("ArrowUp".into(), "ArrowUp".into(), 38),
+            Key::Down => ("ArrowDown".into(), "ArrowDown".into(), 40),
+            Key::Left | Key::ShiftLeft => ("ArrowLeft".into(), "ArrowLeft".into(), 37),
+            Key::Right | Key::ShiftRight => ("ArrowRight".into(), "ArrowRight".into(), 39),
+            Key::Home => ("Home".into(), "Home".into(), 36),
+            Key::End => ("End".into(), "End".into(), 35),
+            Key::PageUp => ("PageUp".into(), "PageUp".into(), 33),
+            Key::PageDown => ("PageDown".into(), "PageDown".into(), 34),
+            Key::F1 | Key::F2 | Key::F3 | Key::F4 | Key::F5 | Key::F6 | Key::F7 | Key::F8 | Key::F9 | Key::F10 | Key::F11 | Key::F12 => {
+                let n = [Key::F1, Key::F2, Key::F3, Key::F4, Key::F5, Key::F6, Key::F7, Key::F8, Key::F9, Key::F10, Key::F11, Key::F12].iter().position(|&f| f == key).unwrap_or(0) + 1;
+                (format!("F{n}"), format!("F{n}"), 111 + n as i32)
+            }
+            _ => return true,
+        };
+        let shift = shift || matches!(key, Key::BackTab | Key::ShiftLeft | Key::ShiftRight);
+        let target = Target::Node(self.focus_target());
+        let init = KeyInit { key: &name, code: &code, key_code, shift, ctrl: self.mods.1, alt: self.alt, ..KeyInit::default() };
+        let vm = &mut *self.vm;
+        let ok = events::fire_key(vm, target, "keydown", &init);
+        if ok && matches!(key, Key::Character(_) | Key::Enter) {
+            events::fire_key(vm, target, "keypress", &init);
+        }
+        let closed = ok && key == Key::Escape && web::host::escape(vm);
+        events::fire_key(vm, target, "keyup", &init);
+        ok && !closed
+    }
+
+    // ビューポートの (x, y)（CSS px）をクリックした。既定の動作をした要素を返す（キャンセルされたら None）
+    pub fn click(&mut self, x: f64, y: f64) -> Option<NodeId> {
+        let target = self.hit(x, y);
+        self.press(target, x, y)
+    }
+
+    // 要素をクリックしたことにする（キーボードで選んだリンクなど）
+    pub fn activate(&mut self, node: NodeId) -> Option<NodeId> {
+        self.press(node, 0.0, 0.0)
+    }
+
+    fn press(&mut self, target: NodeId, x: f64, y: f64) -> Option<NodeId> {
+        let m = self.input_mods();
+        web::host::pointer_down(&mut self.vm, target, x, y, 0, 1, &m);
+        web::host::pointer_up(&mut self.vm, target, x, y, 0, 1, &m)
+    }
+
+    fn input_mods(&self) -> web::host::Mods {
+        web::host::Mods { shift: self.mods.0, ctrl: self.mods.1, alt: self.alt, meta: false }
+    }
+
+    fn hit(&self, x: f64, y: f64) -> NodeId {
+        let (sx, sy) = self.shared.borrow().scroll;
+        let target = {
+            let mut screen = self.screen.borrow_mut();
+            screen.refresh();
+            let ratio = screen.scale64() as f64 / 64.0;
+            screen.set_scroll((sy * ratio) as i32);
+            screen.target_at(((x + sx) * ratio) as i32, ((y + sy) * ratio) as i32)
+        };
+        target.unwrap_or_else(|| self.focus_target())
+    }
+
+    // ポインタがビューポートの (x, y)（CSS px）へ動いた（None は外へ出た）。buttons は押しているボタン（1 左、2 右）。
+    // 乗っている要素を返す
+    pub fn pointer_move(&mut self, at: Option<(f64, f64)>, buttons: i32) -> Option<NodeId> {
+        let target = at.map(|(x, y)| self.hit(x, y));
+        let (x, y) = at.unwrap_or((0.0, 0.0));
+        let m = self.input_mods();
+        web::host::pointer_move(&mut self.vm, target, x, y, Some(buttons), &m)
+    }
+
+    // ボタンを押した（button は 0 左、2 右）。clicks は続けて押した回数。
+    // 押した要素と、mousedown がキャンセルされなかったかを返す
+    pub fn pointer_down(&mut self, x: f64, y: f64, button: i32, clicks: i32) -> (NodeId, bool) {
+        let target = self.hit(x, y);
+        let m = self.input_mods();
+        web::host::pointer_down(&mut self.vm, target, x, y, button, clicks, &m)
+    }
+
+    // ボタンを離した。左なら click と dblclick（押した要素の上で離したとき）、右なら contextmenu は押したときに出ている。
+    // click の既定の動作をした要素を返す
+    pub fn pointer_up(&mut self, x: f64, y: f64, button: i32, clicks: i32) -> Option<NodeId> {
+        let target = self.hit(x, y);
+        let m = self.input_mods();
+        web::host::pointer_up(&mut self.vm, target, x, y, button, clicks, &m)
+    }
+
+    // 文書の選択（始まり, 終わり, 後ろ向きか）
+    pub fn selection(&mut self) -> Option<(Point, Point, bool)> {
+        web::host::selection(&mut self.vm)
+    }
+
+    // 文書の選択が変わるたびに増える数
+    pub fn selection_version(&self) -> u32 {
+        web::host::selection_version(&self.vm)
+    }
+
+    // 利用者の操作で、文書の選択を anchor から focus までにする（None は外す）
+    pub fn select(&mut self, range: Option<(Point, Point)>) {
+        web::host::select(&mut self.vm, range);
+    }
+
+    // 利用者が node から選び始める（selectstart）。キャンセルされたら false
+    pub fn select_start(&mut self, node: NodeId) -> bool {
+        web::host::select_start(&mut self.vm, node)
+    }
+
+    // ホイールを回した（delta は CSS px。下へ回すと正）。キャンセルされなければ true
+    pub fn wheel(&mut self, x: f64, y: f64, delta: f64) -> bool {
+        let target = self.hit(x, y);
+        let m = self.input_mods();
+        web::host::wheel(&mut self.vm, target, x, y, 0.0, delta, &m)
+    }
+
+    // (x, y)（CSS px）から、中でスクロールできる要素を (dx, dy)（CSS px）動かす。動けば true
+    pub fn scroll_inner(&mut self, x: f64, y: f64, dx: f64, dy: f64) -> bool {
+        let target = self.hit(x, y);
+        self.scroll_from(target, dx, dy)
+    }
+
+    // target から外へ、中でスクロールできるいちばん近い要素を動かす
+    pub fn scroll_from(&mut self, target: NodeId, dx: f64, dy: f64) -> bool {
+        let mut screen = self.screen.borrow_mut();
+        let ratio = screen.scale64() as f64 / 64.0;
+        let (dx, dy) = ((dx * ratio) as i32, (dy * ratio) as i32);
+        let Some(node) = screen.scroller_from(target, dx, dy) else { return false };
+        let Some(s) = screen.scroller(node) else { return false };
+        let moved = screen.scroll_node(node, s.at.0.saturating_add(dx), s.at.1.saturating_add(dy));
+        drop(screen);
+        self.shared.borrow_mut().note_scroll(node);
+        moved
+    }
+
+    // 箱の中を (x, y)（画素）までスクロールする（つまみを引いた）
+    pub fn scroll_node(&mut self, node: NodeId, x: i32, y: i32) {
+        if self.screen.borrow_mut().scroll_node(node, x, y) {
+            self.shared.borrow_mut().note_scroll(node);
+        }
+    }
+
+    // 要素にイベントを出す（k- 部品で起きたことを伝える）
+    pub fn fire(&mut self, node: NodeId, event_type: &str) {
+        let vm = &mut *self.vm;
+        vm.note_stack();
+        if web::page(vm).doc.is_alive(node) {
+            events::fire(vm, Target::Node(node), event_type, true, false);
+        }
+        events::checkpoint(vm);
+    }
+
+    // 要素をクリックしたことにする（k-button）
+    pub fn fire_click(&mut self, node: NodeId) {
+        let vm = &mut *self.vm;
+        vm.note_stack();
+        if web::page(vm).doc.is_alive(node) {
+            let init = MouseInit { detail: 1, ..MouseInit::default() };
+            events::fire_mouse(vm, Target::Node(node), "click", &init);
+        }
+        events::checkpoint(vm);
+    }
+
+    // フォーカスを移す（None は body）
+    pub fn set_focus(&mut self, node: Option<NodeId>) {
+        web::Page::set_focus(&mut self.vm, node);
+    }
+
+    // 入力欄の値を書き換えた（input と change を出す）
+    pub fn edited(&mut self, node: NodeId, text: &str) {
+        web::host::edited(&mut self.vm, node, text);
+    }
+
+    // select の選択肢を選んだ
+    pub fn choose(&mut self, option: NodeId) {
+        web::host::choose(&mut self.vm, option);
+    }
+
+    // 入力欄に打った（値は先に文書に入れておく）
+    pub fn typed(&mut self, node: NodeId, data: Option<&str>, kind: &str, selection: (u32, u32, bool)) {
+        web::host::typed(&mut self.vm, node, data, kind, selection);
+    }
+
+    // 入力欄のカーソルと選択（UTF-16 の始まり, 終わり, 後ろ向きか）
+    pub fn field_selection(&self, node: NodeId) -> (u32, u32, bool) {
+        web::host::field_selection(&self.vm, node)
+    }
+
+    // 入力欄のカーソルと選択が動いた
+    pub fn selected(&mut self, node: NodeId, start: u32, end: u32, backward: bool) {
+        web::host::selected(&mut self.vm, node, start, end, backward);
+    }
+
+    // ウィンドウが前面になった・外れた（focus・blur）
+    pub fn window_focus(&mut self, focused: bool) {
+        let vm = &mut *self.vm;
+        vm.note_stack();
+        events::fire_focus(vm, Target::Window, if focused { "focus" } else { "blur" }, None);
+        events::checkpoint(vm);
+    }
+
+    // ウィンドウの大きさが変わった（resize）
+    pub fn resized(&mut self) {
+        let vm = &mut *self.vm;
+        vm.note_stack();
+        events::fire(vm, Target::Window, "resize", false, false);
+        events::checkpoint(vm);
+    }
+
+    // 閉じるか、ページに聞く（beforeunload）。キャンセルされたら false
+    pub fn before_unload(&mut self) -> bool {
+        let vm = &mut *self.vm;
+        vm.note_stack();
+        let ok = events::fire(vm, Target::Window, "beforeunload", false, true);
+        events::checkpoint(vm);
+        ok
+    }
+
+    // 入力欄で Enter を押した（フォームを送る）
+    pub fn submit(&mut self, node: NodeId) {
+        web::host::submit(&mut self.vm, node);
+    }
+
+    // 計測の結果（ファイルに書く用）
+    pub fn report(&self) -> String {
+        let (used, total) = kingy::memory();
+        let (heap_used, heap_grown) = kingy::heap_usage();
+        format!(
+            "js heap {} MB  memory {}/{} MB  app heap {}/{} MB  load {} ms  frames {}  js live {}/{} MB  discarded {} MB  {}\n",
+            self.stats.heap >> 20,
+            used >> 20,
+            total >> 20,
+            heap_used >> 20,
+            heap_grown >> 20,
+            self.stats.loaded_ms.map_or(-1, |ms| ms as i64),
+            self.stats.frames,
+            self.vm.heap.live_after_gc >> 20,
+            self.vm.heap.used() >> 20,
+            self.vm.discarded_bytes() >> 20,
+            self.screen.try_borrow().map(|screen| screen.memory_report()).unwrap_or_default(),
+        )
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        if !self.pcm.is_empty() || web::media::active(&self.vm) {
+            kingy::audio_stop();
+        }
+        web::Page::flush_storage(&mut self.vm);
+        self.flush_console();
+    }
+}

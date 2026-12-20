@@ -1,0 +1,8 @@
+[package]
+name = "package"
+version = "0.1.0"
+edition = "2024"
+
+# HTML アプリを 1 ファイル（apps/ に置くヘッダ＋中身）にまとめる・読む
+[dependencies]
+jsparse = { path = "../../i3engine/crates/jsparse" }

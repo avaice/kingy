@@ -1,0 +1,1157 @@
+import { type Entry, copyAll, deleteAll, exists, join, list, split } from "./fs.ts";
+
+type Vars = Record<string, string | number>;
+interface Clip { path: string; dir: boolean; cut: boolean }
+interface Choice { label: string; value: string }
+interface Mods { shift: boolean; ctrl: boolean }
+type MenuItem = { label: string; key?: string; off?: boolean; icon?: string; now?: boolean; run?: () => void } | "-";
+
+declare const kingy: {
+  t(key: string, vars?: Vars): string;
+  open(path: string): number; // 0 開いた、1 アプリがない、2 開けなかった、3 開くアプリの権限がない
+  createDir(path: string): boolean;
+  readDir(path: string): Entry[] | null;
+  readFile(path: string): string | null;
+  writeFile(path: string, text: string): boolean;
+  size(path: string): number | null;
+  appIcon(path: string): string | null;
+  argument: string | null;
+  exit(): void;
+  drives(): Drive[];
+  dialog(options: { title?: string; text: string; icon?: string; field?: string; buttons: Choice[]; default?: number }): Promise<{ button: string; text: string }>;
+};
+
+const t = (key: string, vars?: Vars): string => kingy.t(key, vars);
+const ROW = 20;
+const NAME_MAX = 32;
+
+function $(id: string): HTMLElement {
+  return document.getElementById(id) as HTMLElement;
+}
+
+function make(tag: string, cls: string, text?: string): HTMLElement {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function icon(src: string, url = false): HTMLElement {
+  const e = make("img", "icon");
+  e.setAttribute("src", url ? src : `icons/${src}-16.png`);
+  e.setAttribute("width", "16");
+  e.setAttribute("height", "16");
+  e.setAttribute("alt", "");
+  return e;
+}
+
+// ---- 状態 ----
+interface Drive { path: string; label: string }
+
+let path = "";
+let drives: Drive[] = kingy.drives();
+let items: Entry[] = [];
+let sizes: Record<string, number | null> = {};
+let selected: string[] = [];
+let cursor = -1;
+let anchor = -1;
+let clip: Clip[] = [];
+let past: string[] = [];
+let future: string[] = [];
+let expanded: string[] = [""];
+let top = 0; // 一覧のスクロール（画素）
+let treeTop = 0;
+let lastClick = { name: "", time: 0 };
+let busy = false; // ダイアログが開いている
+
+const rowsBox = $("rows");
+const rowsIn = $("rows-in");
+const treeBox = $("tree");
+const treeIn = $("tree-in");
+
+// ---- 文字 ----
+$("h-name").textContent = t("name");
+$("h-size").textContent = t("size");
+for (const id of ["back", "forward", "up"]) $(id).setAttribute("title", t(id));
+
+function formatSize(bytes: number): string {
+  const kb = String(Math.max(1, Math.ceil(bytes / 1024)));
+  return `${bytes === 0 ? "0" : kb.replace(/\B(?=(\d{3})+$)/g, ",")} KB`;
+}
+
+function sizeOf(name: string): number | null {
+  if (!(name in sizes)) sizes[name] = kingy.size(join(path, name));
+  return sizes[name];
+}
+
+// ---- ショートカット ----
+// ○○.link の 1 行目が指し先。開くのはカーネル
+const LINK = ".link";
+const DESKTOP = "desktop";
+let targets: Record<string, string | null> = {};
+
+function isLink(name: string, dir: boolean): boolean {
+  return !dir && name.length > LINK.length && name.toLowerCase().endsWith(LINK);
+}
+
+// 画面に出す名前
+function shown(name: string, dir: boolean): string {
+  return isLink(name, dir) ? name.slice(0, -LINK.length) : name;
+}
+
+function linkTarget(p: string): string | null {
+  return kingy.readFile(p)?.split("\n")[0].trim() || null;
+}
+
+function fileIcon(name: string, dir: boolean): string {
+  return dir ? "folder" : name.endsWith(".txt") ? "text-file" : "file";
+}
+
+// ショートカットは、指し先の絵に矢印を重ねる
+// アプリのファイルは、自分のアイコンを出す。拡張子のないものだけ調べる
+const appIcons = new Map<string, string | null>();
+function appIcon(p: string, name: string): string | null {
+  if (name.includes(".")) return null;
+  const key = `${p}\n${name}`;
+  if (!appIcons.has(key)) appIcons.set(key, kingy.appIcon(join(p, name)));
+  return appIcons.get(key) ?? null;
+}
+
+function entryIcon(e: Entry): HTMLElement {
+  if (!isLink(e.name, e.dir)) {
+    const own = e.dir ? null : appIcon(path, e.name);
+    return own === null ? icon(fileIcon(e.name, e.dir)) : icon(own, true);
+  }
+  if (!(e.name in targets)) targets[e.name] = linkTarget(join(path, e.name));
+  const target = targets[e.name];
+  const box = make("span", "ico");
+  const arrow = icon("link");
+  arrow.classList.add("arrow-mark");
+  box.append(icon(target === null ? "file" : fileIcon(target, kingy.readDir(target) !== null)), arrow);
+  return box;
+}
+
+// sources を指すショートカットを dir に作る。ショートカットは指し先を写す
+function createLinks(sources: Source[], dir: string): void {
+  if (dir === DESKTOP && !exists(DESKTOP)) kingy.createDir(DESKTOP);
+  const names: string[] = [];
+  let failed = false;
+  for (const c of sources) {
+    const base = shown(split(c.path)[1], c.dir);
+    let name = "";
+    for (let n = 1; name === "" || exists(join(dir, name)); n++) {
+      const suffix = n === 1 ? "" : ` ${n}`;
+      name = `${base.slice(0, NAME_MAX - LINK.length - suffix.length)}${suffix}${LINK}`;
+    }
+    const target = (isLink(split(c.path)[1], c.dir) ? linkTarget(c.path) : null) ?? c.path;
+    if (kingy.writeFile(join(dir, name), target)) names.push(name);
+    else failed = true;
+  }
+  update(path, dir === path ? names : selected);
+  if (failed) void alertBox(t("createFailed"));
+}
+
+// ---- 一覧 ----
+function maxTop(): number {
+  return Math.max(0, items.length * ROW - rowsBox.clientHeight);
+}
+
+function revealCursor(): void {
+  const height = rowsBox.clientHeight;
+  if (cursor * ROW < top) top = cursor * ROW;
+  else if ((cursor + 1) * ROW > top + height) top = (cursor + 1) * ROW - height;
+  top = Math.max(0, Math.min(top, maxTop()));
+}
+
+function renderList(): void {
+  top = Math.max(0, Math.min(top, maxTop()));
+  const height = rowsBox.clientHeight;
+  const first = Math.floor(top / ROW);
+  const last = Math.min(items.length, Math.ceil((top + height) / ROW));
+  const rows: HTMLElement[] = [];
+  for (let i = first; i < last; i++) {
+    const item = items[i];
+    const row = make("div", selected.includes(item.name) ? "row sel" : "row");
+    row.setAttribute("data-index", String(i));
+    if (item.dir) {
+      const dir = join(path, item.name);
+      row.setAttribute("data-dir", dir);
+      if (carry?.to === dir) row.classList.add("drop");
+    }
+    const name = make("span", "c name");
+    const label = make("span", "label");
+    label.append(entryIcon(item), shown(item.name, item.dir));
+    name.append(label);
+    const size = make("span", "c size", item.dir ? "" : formatSize(sizeOf(item.name) ?? 0));
+    row.append(name, size);
+    row.addEventListener("mousedown", (e: MouseEvent) => rowDown(i, e));
+    row.addEventListener("contextmenu", (e: MouseEvent) => {
+      e.preventDefault();
+      showMenu(e.clientX, e.clientY, itemMenu(item));
+    });
+    rows.push(row);
+  }
+  rowsIn.style.marginTop = `${-(top % ROW)}px`;
+  rowsIn.replaceChildren(...rows);
+  renderScroll();
+}
+
+function renderScroll(): void {
+  const thumb = $("thumb");
+  const space = $("track").clientHeight;
+  const max = maxTop();
+  if (max === 0 || space === 0) {
+    thumb.style.display = "none";
+    return;
+  }
+  const size = Math.max(16, Math.round((space * rowsBox.clientHeight) / (items.length * ROW)));
+  thumb.style.display = "block";
+  thumb.style.height = `${size}px`;
+  thumb.style.top = `${Math.round(((space - size) * top) / max)}px`;
+}
+
+function scrollTo(y: number): void {
+  const next = Math.max(0, Math.min(y, maxTop()));
+  if (next === top) return;
+  top = next;
+  renderList();
+}
+
+function renderStatus(): void {
+  $("s-count").textContent = t("items", { n: items.length });
+  $("s-sel").textContent = selected.length ? t("selected", { n: selected.length }) : "";
+  let bytes = 0;
+  let files = 0;
+  for (const name of selected) {
+    const entry = items.find(e => e.name === name);
+    if (entry && !entry.dir) {
+      bytes += sizeOf(name) ?? 0;
+      files++;
+    }
+  }
+  $("s-size").textContent = files ? formatSize(bytes) : "";
+}
+
+// ---- 選択 ----
+function select(index: number, mods: Mods): void {
+  if (index < 0 || index >= items.length) return;
+  if (mods.shift && anchor >= 0) {
+    const [a, b] = anchor < index ? [anchor, index] : [index, anchor];
+    const range = items.slice(a, b + 1).map(e => e.name);
+    selected = mods.ctrl ? selected.concat(range.filter(n => !selected.includes(n))) : range;
+  } else if (mods.ctrl) {
+    const name = items[index].name;
+    selected = selected.includes(name) ? selected.filter(n => n !== name) : selected.concat(name);
+    anchor = index;
+  } else {
+    selected = [items[index].name];
+    anchor = index;
+  }
+  cursor = index;
+  revealCursor();
+  renderList();
+  renderStatus();
+}
+
+function selectedEntries(): Entry[] {
+  return items.filter(e => selected.includes(e.name));
+}
+
+function rowDown(index: number, e: MouseEvent): void {
+  const name = items[index].name;
+  closeMenu();
+  if (e.button === 2) {
+    if (!selected.includes(name)) select(index, { shift: false, ctrl: false });
+    return;
+  }
+  const now = Date.now();
+  const again = lastClick.name === name && now - lastClick.time < 500 && !e.shiftKey && !e.ctrlKey;
+  lastClick = again ? { name: "", time: 0 } : { name, time: now };
+  // 選択中の行は、ドラッグしなかったときに mouseup で選び直す
+  if (!again && !e.shiftKey && selected.includes(name)) return;
+  select(index, { shift: e.shiftKey, ctrl: again ? false : e.ctrlKey });
+  if (again) {
+    endBand();
+    endCarry();
+    openSelected();
+  }
+}
+
+// ---- 範囲選択 ----
+// y は一覧の中身の座標、px と py はポインタの画面座標
+interface Band { x: number; y: number; startX: number; startY: number; px: number; py: number; ctrl: boolean; shift: boolean; base: string[]; on: boolean }
+let band: Band | null = null;
+let bandTimer = 0;
+const bandEl = make("div", "");
+bandEl.id = "band";
+rowsBox.append(bandEl);
+
+function clamp(v: number, max: number): number {
+  return Math.max(0, Math.min(v, max));
+}
+
+function updateBand(): void {
+  if (!band?.on) return;
+  const box = rowsBox.getBoundingClientRect();
+  const x = clamp(band.px - box.left, box.width);
+  const y = clamp(band.py - box.top, box.height) + top;
+  const lo = Math.min(band.y, y);
+  const hi = Math.max(band.y, y);
+  const first = Math.floor(lo / ROW);
+  const last = Math.min(items.length - 1, Math.floor(hi / ROW));
+  const hit = items.slice(first, last + 1).map(e => e.name);
+  const { base } = band;
+  if (band.shift) selected = base.concat(hit.filter(n => !base.includes(n)));
+  else if (band.ctrl) selected = base.filter(n => !hit.includes(n)).concat(hit.filter(n => !base.includes(n)));
+  else selected = hit;
+  if (hit.length) {
+    cursor = y >= band.y ? last : first;
+    anchor = y >= band.y ? first : last;
+  } else if (!band.shift && !band.ctrl) {
+    cursor = anchor = -1;
+  }
+  bandEl.style.display = "block";
+  bandEl.style.left = `${Math.min(band.x, x)}px`;
+  bandEl.style.top = `${lo - top}px`;
+  bandEl.style.width = `${Math.abs(x - band.x)}px`;
+  bandEl.style.height = `${hi - lo}px`;
+  renderList();
+  renderStatus();
+}
+
+// ポインタが一覧の上下に出ている間は送る
+function scrollBand(): void {
+  if (!band) return;
+  const box = rowsBox.getBoundingClientRect();
+  const over = band.py < box.top ? band.py - box.top : Math.max(0, band.py - box.bottom);
+  if (over === 0) return;
+  scrollTo(top + Math.sign(over) * Math.min(ROW * 3, Math.ceil(Math.abs(over) / 2)));
+  updateBand();
+}
+
+function endBand(): void {
+  if (band?.on) lastClick = { name: "", time: 0 };
+  band = null;
+  clearInterval(bandTimer);
+  bandEl.style.display = "none";
+}
+
+// ---- ドラッグ&ドロップ ----
+// 名前か選択中の行から引くと運び、ほかの場所から引くと範囲選択
+interface Carry { index: number; wasSelected: boolean; startX: number; startY: number; px: number; py: number; ctrl: boolean; shift: boolean; on: boolean; sources: Source[]; to: string | null }
+let carry: Carry | null = null;
+let carryTimer = 0;
+const ghost = $("ghost");
+
+// ポインタの下の、移し先にできるフォルダー
+function dropTarget(c: Carry): string | null {
+  const to = document.elementFromPoint(c.px, c.py)?.closest("[data-dir]")?.getAttribute("data-dir") ?? null;
+  if (to === null || c.sources.some(s => (s.dir && inside(to, s.path)) || split(s.path)[0] === to)) return null;
+  return to;
+}
+
+// Ctrl でコピー、Shift で移動。どちらもなければ、別のドライブへはコピー
+function copying(c: Carry): boolean {
+  return c.ctrl || (!c.shift && c.to !== null && rootOf(c.to) !== rootOf(path));
+}
+
+function updateCarry(): void {
+  if (!carry?.on) return;
+  const to = dropTarget(carry);
+  const changed = to !== carry.to;
+  carry.to = to;
+  ghost.className = copying(carry) ? "copy" : "";
+  ghost.style.left = `${carry.px + 12}px`;
+  ghost.style.top = `${carry.py + 12}px`;
+  if (!changed) return;
+  renderTree();
+  renderList();
+}
+
+function startCarry(c: Carry): void {
+  const entries = selectedEntries();
+  if (!entries.length) return;
+  c.on = true;
+  c.sources = entries.map(e => ({ path: join(path, e.name), dir: e.dir }));
+  const label = entries.length === 1 ? shown(entries[0].name, entries[0].dir) : t("items", { n: entries.length });
+  ghost.replaceChildren(entryIcon(entries[0]), label);
+  ghost.style.display = "flex";
+  lastClick = { name: "", time: 0 };
+  carryTimer = setInterval(scrollCarry, 50);
+}
+
+// ポインタが一覧や木の上下に出ている間は送る
+function scrollCarry(): void {
+  if (!carry) return;
+  const { px, py } = carry;
+  const over = (box: DOMRect): number => (px < box.left || px >= box.right ? 0 : py < box.top ? -1 : py >= box.bottom ? 1 : 0);
+  const list = over(rowsBox.getBoundingClientRect());
+  const tree = over(treeBox.getBoundingClientRect());
+  if (list) scrollTo(top + list * ROW);
+  if (tree) {
+    treeTop += tree * ROW;
+    renderTree();
+  }
+  if (list || tree) updateCarry();
+}
+
+function endCarry(): void {
+  const shown = carry !== null && carry.to !== null;
+  carry = null;
+  clearInterval(carryTimer);
+  ghost.style.display = "none";
+  if (!shown) return;
+  renderTree();
+  renderList();
+}
+
+function drop(e: MouseEvent): void {
+  const c = carry;
+  if (!c || e.button !== 0) return;
+  const copy = copying(c);
+  endCarry();
+  if (!c.on) {
+    if (c.wasSelected && !c.shift) select(c.index, { shift: false, ctrl: c.ctrl });
+    return;
+  }
+  if (c.to === null) return;
+  const error = transfer(c.sources, c.to, !copy);
+  clip = clip.filter(x => exists(x.path));
+  reload(selected);
+  renderAll();
+  if (error !== null) void alertBox(t(error));
+}
+
+document.addEventListener("mousemove", (e: MouseEvent) => {
+  if (!carry) return;
+  if (!(e.buttons & 1)) return endCarry();
+  carry.px = e.clientX;
+  carry.py = e.clientY;
+  carry.ctrl = e.ctrlKey;
+  carry.shift = e.shiftKey;
+  if (!carry.on) {
+    if (Math.abs(e.clientX - carry.startX) < 4 && Math.abs(e.clientY - carry.startY) < 4) return;
+    startCarry(carry);
+  }
+  updateCarry();
+});
+document.addEventListener("mouseup", drop);
+
+// 行の mousedown が選択を変える前の状態を残すため、捕獲の段階で受ける
+rowsBox.addEventListener("mousedown", (e: MouseEvent) => {
+  if (busy || e.button !== 0) return;
+  endBand();
+  endCarry();
+  const target = e.target as HTMLElement;
+  const row = target.closest(".row");
+  if (row && (target.closest(".label") || row.classList.contains("sel"))) {
+    const index = Number(row.getAttribute("data-index"));
+    carry = { index, wasSelected: row.classList.contains("sel"), startX: e.clientX, startY: e.clientY, px: e.clientX, py: e.clientY, ctrl: e.ctrlKey, shift: e.shiftKey, on: false, sources: [], to: null };
+    return;
+  }
+  const box = rowsBox.getBoundingClientRect();
+  band = { x: e.clientX - box.left, y: e.clientY - box.top + top, startX: e.clientX, startY: e.clientY, px: e.clientX, py: e.clientY, ctrl: e.ctrlKey, shift: e.shiftKey, base: selected.slice(), on: false };
+}, true);
+document.addEventListener("mousemove", (e: MouseEvent) => {
+  if (!band) return;
+  if (!(e.buttons & 1)) return endBand();
+  band.px = e.clientX;
+  band.py = e.clientY;
+  if (!band.on) {
+    if (Math.abs(e.clientX - band.startX) < 4 && Math.abs(e.clientY - band.startY) < 4) return;
+    band.on = true;
+    // Shift は mousedown で伸ばした範囲に足す
+    if (band.shift) band.base = selected.slice();
+    bandTimer = setInterval(scrollBand, 50);
+  }
+  updateBand();
+});
+document.addEventListener("mouseup", endBand);
+
+// ---- お気に入り ----
+// 1 行に 1 フォルダー
+const FAVORITES = "system/config/favorites.txt";
+
+let favorites = (kingy.readFile(FAVORITES) ?? "").split("\n").filter(Boolean);
+
+function setFavorites(next: string[]): void {
+  const text = next.join("\n");
+  if (text === favorites.join("\n")) return;
+  favorites = next;
+  if (kingy.writeFile(FAVORITES, text)) return;
+  kingy.createDir("system");
+  kingy.createDir("system/config");
+  kingy.writeFile(FAVORITES, text);
+}
+
+// ---- フォルダの木 ----
+// header は「お気に入り」の見出し、favorite はその中のフォルダー
+interface Node { path: string; name: string; depth: number; kind?: "header" | "favorite" }
+
+// 道すじの根（"" はユーザー領域、"usb1:" は外部の USB メモリ）
+function rootOf(p: string): string {
+  return /^usb\d+:/.exec(p)?.[0] ?? "";
+}
+
+function rootName(root: string): string {
+  if (root === "") return t("userSpace");
+  return drives.find(d => d.path === root)?.label || t("usbDrive");
+}
+
+function rootIcon(root: string): string {
+  return root === "" ? "user-space" : "usb-drive";
+}
+
+function treeNodes(): Node[] {
+  const nodes: Node[] = [];
+  const walk = (dir: string, depth: number): void => {
+    for (const entry of list(dir) ?? []) {
+      if (!entry.dir) continue;
+      const p = join(dir, entry.name);
+      nodes.push({ path: p, name: entry.name, depth });
+      if (expanded.includes(p)) walk(p, depth + 1);
+    }
+  };
+  nodes.push({ path: "", name: t("favorites"), depth: 0, kind: "header" });
+  // ないフォルダー（USB メモリを抜いたなど）は出さない
+  for (const p of favorites) {
+    if (list(p) !== null) nodes.push({ path: p, name: split(p)[1], depth: 1, kind: "favorite" });
+  }
+  for (const root of ["", ...drives.map(d => d.path)]) {
+    nodes.push({ path: root, name: rootName(root), depth: 0 });
+    walk(root, 1);
+  }
+  return nodes;
+}
+
+// USB メモリの抜き差しを見る
+function watchDrives(): void {
+  const now = kingy.drives();
+  if (JSON.stringify(now) === JSON.stringify(drives)) return;
+  drives = now;
+  if (rootOf(path) !== "" && !drives.some(d => d.path === rootOf(path))) {
+    past = past.filter(p => rootOf(p) === "" || drives.some(d => d.path === rootOf(p)));
+    future = [];
+    path = "";
+    reload();
+  }
+  renderAll();
+}
+
+function renderTree(): void {
+  const nodes = treeNodes();
+  const rows = nodes.map((node: Node): HTMLElement => {
+    const row = make("div", !node.kind && node.path === path ? "node sel" : "node");
+    row.style.paddingLeft = `${8 + node.depth * 14}px`;
+    const label = make("span", "t", node.name);
+    if (node.kind === "header") {
+      const blank = make("span", "tw");
+      blank.style.visibility = "hidden";
+      row.append(blank, icon("favorite"), label);
+      row.addEventListener("mousedown", () => closeMenu());
+      return row;
+    }
+    row.setAttribute("data-dir", node.path);
+    if (carry?.to === node.path) row.classList.add("drop");
+    const tw = make("span", expanded.includes(node.path) ? "tw open" : "tw");
+    if (node.depth === 0 || node.kind === "favorite") tw.style.visibility = "hidden";
+    tw.addEventListener("mousedown", (e: MouseEvent) => {
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      toggle(node.path);
+    });
+    row.append(tw, icon(node.depth === 0 ? rootIcon(node.path) : "folder"), label);
+    row.addEventListener("mousedown", (e: MouseEvent) => {
+      closeMenu();
+      if (e.button === 0) go(node.path);
+    });
+    row.addEventListener("contextmenu", (e: MouseEvent) => {
+      e.preventDefault();
+      showMenu(e.clientX, e.clientY, node.kind === "favorite" ? favoriteMenu(node.path) : nodeMenu(node));
+      row.classList.add("target");
+    });
+    return row;
+  });
+  const max = Math.max(0, nodes.length * ROW - treeBox.clientHeight);
+  treeTop = Math.max(0, Math.min(treeTop, max));
+  treeIn.style.marginTop = `${-treeTop}px`;
+  treeIn.replaceChildren(...rows);
+}
+
+function toggle(p: string): void {
+  expanded = expanded.includes(p) ? expanded.filter(x => x !== p) : expanded.concat(p);
+  renderTree();
+}
+
+// ---- 移動 ----
+function reload(keep?: string[]): boolean {
+  appIcons.clear();
+  const entries = list(path);
+  if (entries === null) return false;
+  items = entries;
+  sizes = {};
+  targets = {};
+  selected = (keep ?? []).filter(n => items.some(e => e.name === n));
+  cursor = selected.length ? items.findIndex(e => e.name === selected[0]) : -1;
+  anchor = cursor;
+  if (keep === undefined) top = 0;
+  if (cursor >= 0) revealCursor();
+  return true;
+}
+
+// 押せないときは白黒の絵にする
+function tool(id: string, on: boolean): void {
+  const button = $(id);
+  button.className = on ? "tool" : "tool off";
+  (button.firstElementChild as HTMLElement).setAttribute("src", `icons/${id}${on ? "" : "-off"}-16.png`);
+}
+
+function renderAll(): void {
+  const root = rootOf(path);
+  renderCrumbs();
+  ($("path-icon") as HTMLImageElement).src = `icons/${path === root ? rootIcon(root) : "folder"}-16.png`;
+  tool("back", past.length > 0);
+  tool("forward", future.length > 0);
+  tool("up", path !== rootOf(path));
+  renderTree();
+  renderList();
+  renderStatus();
+}
+
+// ---- 道すじ ----
+// 名前を押すとそのフォルダーへ移り、▸ を押すと中のフォルダーを選べる
+function folderMenu(dir: string): MenuItem[] {
+  return (list(dir) ?? []).filter(e => e.dir).map((e): MenuItem => {
+    const p = join(dir, e.name);
+    return { label: e.name, icon: "folder", now: inside(path, p), run: () => go(p) };
+  });
+}
+
+function driveMenu(): MenuItem[] {
+  const root = rootOf(path);
+  return ["", ...drives.map(d => d.path)].map(p => ({ label: rootName(p), icon: rootIcon(p), now: p === root, run: () => go(p) }));
+}
+
+function moreButton(crumb: HTMLElement, owner: string, text: string, entries: () => MenuItem[]): HTMLElement {
+  const more = make("span", "more", text);
+  const tw = make("span", "tw");
+  if (!text) more.append(tw);
+  const open = (): void => {
+    const bottom = $("address").getBoundingClientRect().bottom;
+    showMenu(more.getBoundingClientRect().left, bottom, entries(), owner);
+    // 長い一覧は、パス欄に重ねずに下へ収めて送る
+    popup.style.maxHeight = `${window.innerHeight - bottom}px`;
+    popup.style.top = `${bottom}px`;
+    crumb.classList.add("open");
+    tw.className = "tw open";
+  };
+  more.addEventListener("mousedown", (e: MouseEvent) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    if (menuOpen === owner) closeMenu();
+    else open();
+  });
+  more.addEventListener("mouseover", () => {
+    if (menuOpen.startsWith("crumb") && menuOpen !== owner) open();
+  });
+  return more;
+}
+
+function renderCrumbs(): void {
+  const root = rootOf(path);
+  const steps = [{ path: root, name: rootName(root) }];
+  for (const name of path.slice(root.length).split("/").filter(Boolean)) {
+    steps.push({ path: join(steps[steps.length - 1].path, name), name });
+  }
+  const crumbs = steps.map((step, i): HTMLElement => {
+    const last = i === steps.length - 1;
+    const crumb = make("div", "crumb");
+    const name = make("span", "t", step.name);
+    name.addEventListener("click", () => go(step.path));
+    crumb.append(name);
+    if (!last || folderMenu(step.path).length) crumb.append(moreButton(crumb, `crumb${i}`, "", () => folderMenu(step.path)));
+    return crumb;
+  });
+  // 入りきらない親は « の中に入れる
+  const box = $("crumbs");
+  for (let hidden = 0; hidden < steps.length; hidden++) {
+    const first = make("div", "crumb");
+    const parents = (): MenuItem[] => steps.slice(1, hidden).reverse().map((s): MenuItem => ({ label: s.name, icon: "folder", run: () => go(s.path) }));
+    first.append(moreButton(first, "crumbs", hidden ? "«" : "", () => [...parents(), ...driveMenu()]));
+    box.replaceChildren(first, ...crumbs.slice(hidden));
+    if (box.scrollWidth <= box.clientWidth) return;
+  }
+  crumbs[crumbs.length - 1].classList.add("last");
+}
+
+// target が木に見えるように、親を開く
+function expandTo(target: string): void {
+  const parts = target.split("/");
+  for (let i = 1; i < parts.length; i++) {
+    const p = parts.slice(0, i).join("/");
+    if (!expanded.includes(p)) expanded.push(p);
+  }
+}
+
+function go(target: string, history = true): void {
+  if (target === path) return;
+  const before = path;
+  path = target;
+  if (!reload()) {
+    path = before;
+    void alertBox(t("loadFailed"));
+    return;
+  }
+  if (history) {
+    past.push(before);
+    future = [];
+  }
+  expandTo(target);
+  renderAll();
+}
+
+function goUp(): void {
+  if (path === rootOf(path)) return;
+  const [parent, name] = split(path);
+  go(parent);
+  const index = items.findIndex(e => e.name === name);
+  if (index >= 0) select(index, { shift: false, ctrl: false });
+}
+
+function goBack(): void {
+  const to = past.pop();
+  if (to === undefined) return;
+  future.push(path);
+  go(to, false);
+}
+
+function goForward(): void {
+  const to = future.pop();
+  if (to === undefined) return;
+  past.push(path);
+  go(to, false);
+}
+
+function refresh(): void {
+  if (reload(selected)) renderAll();
+}
+
+// ---- 操作 ----
+function openSelected(): void {
+  const entry = selectedEntries()[0];
+  if (!entry) return;
+  const full = join(path, entry.name);
+  // フォルダーを指すショートカットは、この窓で移る
+  const target = isLink(entry.name, entry.dir) ? linkTarget(full) : null;
+  if (entry.dir) {
+    go(full);
+  } else if (target !== null && kingy.readDir(target) !== null) {
+    go(target);
+  } else {
+    const result = kingy.open(full);
+    if (result !== 0) void alertBox(t(result === 1 ? "noApp" : "openFailed"));
+  }
+}
+
+interface Source { path: string; dir: boolean }
+
+function selectedSources(): Source[] {
+  return selectedEntries().map(e => ({ path: join(path, e.name), dir: e.dir }));
+}
+
+function pick(cut: boolean, sources = selectedSources()): void {
+  clip = sources.map(c => ({ ...c, cut }));
+}
+
+function inside(child: string, parent: string): boolean {
+  return `${child}/`.startsWith(`${parent}/`);
+}
+
+// from が to へ移った（null なら消えた）ので、中を指している道すじを直す
+function relocate(from: string, to: string | null): void {
+  const follow = (p: string): string | null => (!inside(p, from) ? p : to === null ? null : to + p.slice(from.length));
+  const keep = (paths: string[]): string[] => paths.map(follow).filter((p): p is string => p !== null);
+  past = keep(past);
+  future = keep(future);
+  expanded = keep(expanded);
+  clip = clip.filter(c => !inside(c.path, from));
+  setFavorites(keep(favorites));
+  path = follow(path) ?? split(from)[0];
+}
+
+// 操作のあとの描き直し。表示中のフォルダーが同じなら keep を選ぶ
+function update(before: string, keep = selected): void {
+  if (path !== before) expandTo(path);
+  reload(path === before ? keep : undefined);
+  renderAll();
+}
+
+// sources を dest に写す（cut なら移す）。できなければ理由の文字列のキー
+function transfer(sources: Source[], dest: string, cut: boolean): string | null {
+  for (const c of sources) {
+    if (c.dir && inside(dest, c.path)) return "pasteSelf";
+    if (exists(join(dest, split(c.path)[1]))) return "nameUsed";
+  }
+  for (const c of sources) {
+    const target = join(dest, split(c.path)[1]);
+    if (!copyAll(c.path, target, c.dir)) {
+      deleteAll(target, c.dir); // 途中まで写した分を片付ける
+      return cut ? "moveFailed" : "copyFailed";
+    }
+    if (!cut) continue;
+    if (!deleteAll(c.path, c.dir)) return "moveFailed";
+    relocate(c.path, target);
+  }
+  return null;
+}
+
+function paste(dest = path): void {
+  if (!clip.length) return;
+  const before = path;
+  const names = clip.map(c => split(c.path)[1]);
+  const cut = clip[0].cut;
+  const error = transfer(clip, dest, cut);
+  if (error === null && cut) clip = [];
+  update(before, error === null && dest === path ? names : selected);
+  if (error !== null) void alertBox(t(error === "pasteSelf" || error === "nameUsed" ? error : "pasteFailed"));
+}
+
+async function remove(sources = selectedSources()): Promise<void> {
+  if (!sources.length) return;
+  const name = split(sources[0].path)[1];
+  const text = sources.length > 1 ? t("deleteMany", { n: sources.length }) : t(isLink(name, sources[0].dir) ? "deleteLink" : "deleteOne", { name: shown(name, sources[0].dir) });
+  const answer = await dialog({ text, warn: true, buttons: [{ label: t("delete"), value: "ok" }, { label: t("cancel"), value: "" }], focus: 1 });
+  if (answer.button !== "ok") return;
+  const before = path;
+  let failed = false;
+  for (const c of sources) {
+    if (deleteAll(c.path, c.dir)) relocate(c.path, null);
+    else failed = true;
+  }
+  update(before);
+  if (failed) void alertBox(t("deleteFailed"));
+}
+
+async function askName(title: string, initial: string, max = NAME_MAX): Promise<string | null> {
+  for (;;) {
+    const answer = await dialog({ text: title, field: initial, buttons: [{ label: t("ok"), value: "ok" }, { label: t("cancel"), value: "" }] });
+    if (answer.button !== "ok") return null;
+    const name = answer.text.trim();
+    if (name === "") continue;
+    if (name.includes("/") || name.includes("\\") || name === "." || name === ".." || name.length > max) {
+      await alertBox(t("badName"));
+      initial = name;
+      continue;
+    }
+    return name;
+  }
+}
+
+async function newFolder(): Promise<void> {
+  const name = await askName(t("newFolderName"), "");
+  if (name === null) return;
+  if (exists(join(path, name))) return alertBox(t("nameUsed"));
+  if (!kingy.createDir(join(path, name))) return alertBox(t("createFailed"));
+  reload([name]);
+  renderAll();
+}
+
+async function renameEntry(source = selectedSources()[0]): Promise<void> {
+  if (!source) return;
+  const [parent, old] = split(source.path);
+  // ショートカットは拡張子を出さない
+  const suffix = isLink(old, source.dir) ? old.slice(-LINK.length) : "";
+  const base = await askName(t("renameTo"), shown(old, source.dir), NAME_MAX - suffix.length);
+  if (base === null) return;
+  const name = base + suffix;
+  if (name === old) return;
+  const to = join(parent, name);
+  if (exists(to)) return alertBox(t("nameUsed"));
+  if (!copyAll(source.path, to, source.dir) || !deleteAll(source.path, source.dir)) {
+    deleteAll(to, source.dir);
+    return alertBox(t("renameFailed"));
+  }
+  const before = path;
+  relocate(source.path, to);
+  update(before, parent === path ? [name] : selected);
+}
+
+function selectAll(): void {
+  selected = items.map(e => e.name);
+  renderList();
+  renderStatus();
+}
+
+// ---- メニュー ----
+const popup = $("popup");
+let menuOpen = "";
+
+function closeMenu(): void {
+  popup.className = "";
+  menuOpen = "";
+  for (const m of Array.from(document.querySelectorAll(".menu"))) m.className = "menu";
+  for (const c of Array.from(document.querySelectorAll(".crumb.open"))) {
+    c.classList.remove("open");
+    (c.querySelector(".tw") as HTMLElement | null)?.classList.remove("open");
+  }
+  for (const n of Array.from(document.querySelectorAll(".node.target"))) n.classList.remove("target");
+}
+
+function showMenu(x: number, y: number, entries: MenuItem[], owner = ""): void {
+  closeMenu();
+  menuOpen = owner;
+  const nodes = entries.map((entry: MenuItem): HTMLElement => {
+    if (entry === "-") return make("div", "line");
+    const item = make("div", entry.off ? "item off" : "item");
+    if (entry.icon) item.append(icon(entry.icon));
+    if (entry.now) item.classList.add("now");
+    item.append(entry.label);
+    if (entry.key) item.append(make("kbd", "", entry.key));
+    item.addEventListener("click", () => {
+      if (entry.off) return;
+      closeMenu();
+      entry.run?.();
+    });
+    return item;
+  });
+  popup.replaceChildren(...nodes);
+  popup.className = "open";
+  popup.scrollTop = 0;
+  popup.style.maxHeight = "";
+  popup.style.left = "0px";
+  popup.style.top = "0px";
+  const w = popup.offsetWidth;
+  const h = popup.offsetHeight;
+  popup.style.left = `${Math.max(0, Math.min(x, window.innerWidth - w))}px`;
+  popup.style.top = `${Math.max(0, Math.min(y, window.innerHeight - h))}px`;
+}
+
+const hasSel = (): boolean => selected.length > 0;
+const one = (): boolean => selected.length === 1;
+
+function menuItems(name: string): MenuItem[] {
+  const open = { label: t("open"), key: "Enter", off: !one(), run: openSelected };
+  const rename = { label: t("rename"), key: "F2", off: !one(), run: () => void renameEntry() };
+  const del = { label: t("delete"), key: "Del", off: !hasSel(), run: () => void remove() };
+  const cut = { label: t("cut"), key: "Ctrl+X", off: !hasSel(), run: () => pick(true) };
+  const copy = { label: t("copy"), key: "Ctrl+C", off: !hasSel(), run: () => pick(false) };
+  const pasteItem = { label: t("paste"), key: "Ctrl+V", off: !clip.length, run: () => paste() };
+  if (name === "file") {
+    return [open, { label: t("newFolder"), key: "Ctrl+Shift+N", run: () => void newFolder() }, "-", rename, del, "-", { label: t("close"), run: () => kingy.exit() }];
+  }
+  if (name === "edit") return [cut, copy, pasteItem, "-", { label: t("selectAll"), key: "Ctrl+A", off: !items.length, run: selectAll }];
+  return [{ label: t("refresh"), key: "F5", run: refresh }];
+}
+
+function itemMenu(item: Entry): MenuItem[] {
+  const m = menuItems("file").concat(menuItems("edit"));
+  const by = (label: string): MenuItem => m.find(x => x !== "-" && x.label === label) as MenuItem;
+  const menu: MenuItem[] = [by(t("open")), "-", by(t("cut")), by(t("copy")), by(t("paste")), "-", ...linkMenu(selectedSources()), "-", by(t("rename")), by(t("delete"))];
+  if (item.dir) menu.push("-", addFavorite());
+  return menu;
+}
+
+function backgroundMenu(): MenuItem[] {
+  const m = menuItems("file").concat(menuItems("edit"));
+  const by = (label: string): MenuItem => m.find(x => x !== "-" && x.label === label) as MenuItem;
+  return [by(t("paste")), by(t("newFolder")), "-", { label: t("refresh"), run: refresh }];
+}
+
+// apps/ にはアプリのほかを置かない
+function linkMenu(sources: Source[], off = false): MenuItem[] {
+  const inApps = sources.some(c => split(c.path)[0] === "apps");
+  return [
+    { label: t("createLink"), off: off || inApps, run: () => createLinks(sources, split(sources[0].path)[0]) },
+    { label: t("createDesktopLink"), off, run: () => createLinks(sources, DESKTOP) },
+  ];
+}
+
+// 選択中のフォルダーを足す
+function addFavorite(): MenuItem {
+  const added = selectedEntries().filter(e => e.dir).map(e => join(path, e.name)).filter(p => !favorites.includes(p));
+  const run = (): void => {
+    setFavorites(favorites.concat(added));
+    renderTree();
+  };
+  return { label: t("addFavorite"), off: !added.length, run };
+}
+
+function favoriteMenu(target: string): MenuItem[] {
+  const remove = (): void => {
+    setFavorites(favorites.filter(p => p !== target));
+    renderTree();
+  };
+  return [{ label: t("open"), run: () => go(target) }, { label: t("removeFavorite"), run: remove }];
+}
+
+// 木のフォルダー。ドライブの根は切り取りも名前の変更も削除もできない
+function nodeMenu(node: Node): MenuItem[] {
+  const off = node.depth === 0;
+  const source = { path: node.path, dir: true };
+  return [
+    { label: t("open"), run: () => go(node.path) },
+    "-",
+    { label: t("cut"), off, run: () => pick(true, [source]) },
+    { label: t("copy"), off, run: () => pick(false, [source]) },
+    { label: t("paste"), off: !clip.length, run: () => paste(node.path) },
+    "-",
+    ...linkMenu([source], off),
+    "-",
+    { label: t("rename"), off, run: () => void renameEntry(source) },
+    { label: t("delete"), off, run: () => void remove([source]) },
+  ];
+}
+
+const menubar = $("menubar");
+for (const name of ["file", "edit", "view"]) {
+  const menu = make("div", "menu", t(name));
+  const open = (): void => {
+    const rect = menu.getBoundingClientRect();
+    showMenu(rect.left, rect.bottom, menuItems(name), name);
+    menu.className = "menu open";
+  };
+  menu.addEventListener("mousedown", (e: MouseEvent) => {
+    e.stopPropagation();
+    if (menuOpen === name) closeMenu();
+    else open();
+  });
+  menu.addEventListener("mouseover", () => {
+    if (menuOpen && menuOpen !== name) open();
+  });
+  menubar.append(menu);
+}
+
+// ---- ダイアログ ----
+interface DialogOptions { text: string; warn?: boolean; field?: string; buttons: Choice[]; focus?: number }
+interface Answer { button: string; text: string }
+
+async function dialog(options: DialogOptions): Promise<Answer> {
+  closeMenu();
+  busy = true;
+  const answer = await kingy.dialog({ title: t("title"), text: options.text, icon: options.warn ? "warning" : undefined, field: options.field, buttons: options.buttons, default: options.focus });
+  busy = false;
+  return answer;
+}
+
+function alertBox(text: string): Promise<void> {
+  return dialog({ text, warn: true, buttons: [{ label: t("ok"), value: "" }] }).then(() => undefined);
+}
+
+// ---- 入力 ----
+$("back").addEventListener("click", goBack);
+$("forward").addEventListener("click", goForward);
+$("up").addEventListener("click", goUp);
+
+document.addEventListener("mousedown", (e: MouseEvent) => {
+  if (busy) return;
+  if (!popup.contains(e.target as Node)) closeMenu();
+});
+
+$("files").addEventListener("mousedown", (e: MouseEvent) => {
+  const target = e.target as HTMLElement;
+  if (busy || !target.closest("#rows") && !target.closest("#head")) return;
+  if (target.closest("#rows") && !target.closest(".row")) {
+    closeMenu();
+    selected = [];
+    cursor = -1;
+    renderList();
+    renderStatus();
+  }
+});
+$("rows").addEventListener("contextmenu", (e: MouseEvent) => {
+  e.preventDefault();
+  if (!(e.target as HTMLElement).closest(".row")) showMenu(e.clientX, e.clientY, backgroundMenu());
+});
+
+rowsBox.addEventListener("wheel", (e: WheelEvent) => {
+  e.preventDefault();
+  scrollTo(top + e.deltaY);
+  updateBand();
+  updateCarry();
+});
+treeBox.addEventListener("wheel", (e: WheelEvent) => {
+  e.preventDefault();
+  treeTop += e.deltaY;
+  renderTree();
+});
+$("s-up").addEventListener("click", () => scrollTo(top - ROW));
+$("s-down").addEventListener("click", () => scrollTo(top + ROW));
+
+// つまみのドラッグ
+let drag: { y: number; top: number } | null = null;
+$("thumb").addEventListener("mousedown", (e: MouseEvent) => {
+  e.stopPropagation();
+  drag = { y: e.clientY, top };
+});
+document.addEventListener("mousemove", (e: MouseEvent) => {
+  if (!drag) return;
+  const space = $("track").clientHeight - $("thumb").offsetHeight;
+  if (space > 0) scrollTo(drag.top + ((e.clientY - drag.y) * maxTop()) / space);
+});
+document.addEventListener("mouseup", () => {
+  drag = null;
+});
+
+function carryKey(e: KeyboardEvent): void {
+  if (!carry) return;
+  carry.ctrl = e.ctrlKey;
+  carry.shift = e.shiftKey;
+  updateCarry();
+}
+document.addEventListener("keyup", carryKey);
+
+document.addEventListener("keydown", (e: KeyboardEvent) => {
+  if (busy) return;
+  if (carry?.on) {
+    e.preventDefault();
+    if (e.key === "Escape") endCarry();
+    else carryKey(e);
+    return;
+  }
+  if (e.key === "Escape") return closeMenu();
+  const mods = { shift: e.shiftKey, ctrl: e.ctrlKey };
+  const rows = Math.max(1, Math.floor(rowsBox.clientHeight / ROW));
+  const move = (to: number): void => {
+    e.preventDefault();
+    select(Math.max(0, Math.min(items.length - 1, to)), { shift: mods.shift, ctrl: false });
+  };
+  if (e.ctrlKey) {
+    const key = e.key.toLowerCase();
+    if (key === "a") selectAll();
+    else if (key === "c") pick(false);
+    else if (key === "x") pick(true);
+    else if (key === "v") paste();
+    else if (key === "n" && e.shiftKey) void newFolder();
+    else return;
+    e.preventDefault();
+    return;
+  }
+  switch (e.key) {
+    case "ArrowUp": return move(cursor < 0 ? 0 : cursor - 1);
+    case "ArrowDown": return move(cursor + 1);
+    case "PageUp": return move(cursor - rows);
+    case "PageDown": return move(cursor + rows);
+    case "Home": return move(0);
+    case "End": return move(items.length - 1);
+    case "Enter": return openSelected();
+    case "Backspace": return goUp();
+    case "Delete": return void remove();
+    case "F2": e.preventDefault(); return void (one() && renameEntry());
+    case "F5": e.preventDefault(); return refresh();
+  }
+});
+
+window.addEventListener("resize", () => {
+  closeMenu();
+  renderAll();
+});
+
+// 引数のフォルダーから開く。開けなければユーザー領域のルート
+path = kingy.argument ?? "";
+if (!reload()) {
+  path = "";
+  if (!reload()) items = [];
+}
+expandTo(path);
+renderAll();
+setInterval(watchDrives, 2000);

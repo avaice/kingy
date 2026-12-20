@@ -1,0 +1,20 @@
+# カーネルの中で動くので、カーネルと同じターゲットでビルドする。
+# 置かれる番地は読み込むまで決まらないので、どこに置いても動く形（PIE）にして、番地を直す場所の表を付けてもらう
+[build]
+target = "x86_64-unknown-none"
+
+[target.x86_64-unknown-none]
+rustflags = [
+    "-C", "relocation-model=pic",
+    "-C", "link-arg=-pie", "-C", "link-arg=--no-dynamic-linker",
+    "-C", "link-arg=-Tdriver.ld",
+]
+
+[target.i586-unknown-linux-musl]
+rustflags = [
+    "-C", "linker=rust-lld", "-C", "linker-flavor=ld.lld",
+    "-C", "link-self-contained=no", "-C", "link-arg=-nostdlib",
+    "-C", "relocation-model=pic",
+    "-C", "link-arg=-pie", "-C", "link-arg=--no-dynamic-linker",
+    "-C", "link-arg=-Tdriver.ld",
+]

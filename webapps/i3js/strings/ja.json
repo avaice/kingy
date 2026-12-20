@@ -1,0 +1,5 @@
+{
+  "title": "I3JS",
+  "help": ".clear    画面を消す\n.exit     終了する\n.help     この一覧を出す",
+  "unknown": "そのコマンドはありません"
+}

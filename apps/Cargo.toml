@@ -1,0 +1,33 @@
+# Kingy のアプリをまとめたワークスペース
+[workspace]
+resolver = "3"
+members = ["kingy", "browser", "ttt", "tls", "taskmgr", "kingygm", "ai", "ime", "ic", "webview", "webapp"]
+
+[profile.dev]
+panic = "abort" # no_std のアプリはパニック時に巻き戻さない
+opt-level = "z" # デバッグ情報を残しつつ、アプリを 4MiB 以内に収める
+
+[profile.release]
+panic = "abort" # パニックしたらその場で止まる
+opt-level = "z" # 速度よりサイズ圧縮を優先
+lto = true       # アプリ全体をまとめて最適化する（小さくなる。暗号のクレートはこれがないとコンパイラが落ちる）
+codegen-units = 1
+
+# ./dev.sh が使う。変更後の再ビルドが短い
+[profile.fast]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+
+# 暗号と、それを使うアプリは速さを優先する（"z" だと小さな関数が展開されず、復号が遅い）
+[profile.release.package."*"]
+opt-level = 3
+
+[profile.release.package.tls]
+opt-level = 3
+
+[profile.release.package.kingygm]
+opt-level = 3
+
+[profile.release.package.bench]
+opt-level = 3

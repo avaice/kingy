@@ -1,0 +1,26 @@
+var name = uiField("")
+var colors = uiList(["Red", "Green", "Blue"], 3)
+var loud = uiCheckbox("Loud", false)
+var ok = uiButton("OK")
+var msg = ""
+uiFocus(name)
+while (true) {
+  var e = uiEvent()
+  if (e != void) {
+    if (e.key == "Escape") { break }
+    if (e.type == "press" && e.id == ok) {
+      msg = "Hello " + uiGet(name) + ", " + ["Red", "Green", "Blue"][uiGet(colors)]
+      if (uiGet(loud)) { msg = upper(msg) + "!" }
+    }
+  }
+  clear(BLACK)
+  var y = 20
+  text(20, y, "Name", WHITE)
+  y += 34
+  y += uiDraw(name, 20, y, 300) + 12
+  y += uiDraw(colors, 20, y, 300) + 12
+  y += uiDraw(loud, 20, y, 300) + 12
+  y += uiDraw(ok, 20, y, 120) + 12
+  text(20, y, msg, LIGHT_GREEN)
+  frame()
+}

@@ -1,0 +1,666 @@
+// アプリの文書を画面いっぱいに出して動かす。文書の中の <k-webview> には、Web のページを出して動かす。
+// ページは子のタスク（page::run）で動かす。子を作れなければ（apprun など）、同じプロセスで動かす
+use crate::api::{self, WebviewOp};
+use crate::frame::{Frame, Viewport, inside, union};
+use crate::net::{self, Url};
+use crate::page::{self, Page, State, message};
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec;
+use alloc::vec::Vec;
+use engine::{NodeId, NodeKind, names};
+use kingy::ui::{Key, Keyboard};
+use kingy::{PointerKind, Received, Surface};
+use ui::Point;
+
+const HEAP: usize = 16 << 20; // アプリの JS のヒープ
+
+// 子のタスクで動いているページ
+struct Remote {
+    child: Option<u64>,    // None = 落ちた
+    placed: Vec<[u32; 4]>, // 最後に伝えた場所と、手前に出すもの
+    size: (i32, i32, u32), // 最後に伝えた大きさと倍率
+    state: State,          // 子から届いた状態
+    history: String,
+}
+
+enum Kind {
+    Local(Page),
+    Remote(Remote),
+}
+
+// <k-webview> 1 つ
+struct Embed {
+    node: NodeId,
+    src: Option<String>, // 最後に見た src 属性
+    rect: [i32; 4],      // アプリの画面の中（画素）
+    covers: Vec<[i32; 4]>, // アプリの文書のうち、このページより手前に出るもの（画素）
+    told: State,         // 属性に書いた状態
+    kind: Kind,
+}
+
+pub struct View {
+    surface: Surface,
+    size: (u64, u64), // surface を借りたときの画面の大きさ（論理）
+    outer: Option<(u64, u64)>,
+    keyboard: Keyboard,
+    app: Frame,
+    pages: Vec<Embed>,
+    focus: Option<usize>,        // キーを渡すページ（None ならアプリ）
+    app_focus: Option<NodeId>,   // 最後に見た、アプリの文書のフォーカス
+    hover: Option<usize>,        // ポインタの下のページ（同じプロセスのもの）
+    held: Option<Option<usize>>, // ボタンを押した所（離すまでそこへ渡す）
+    buf: Vec<u8>,                // 子からの知らせを受け取る所
+    focused: bool,               // 最後に見た、ウィンドウが前面かどうか
+    overlays: Vec<[u32; 4]>,     // 最後にカーネルに渡した、最前面の矩形
+}
+
+fn send(child: u64, kind: u8, body: &[u8]) -> bool {
+    let mut data = Vec::with_capacity(1 + body.len());
+    data.push(kind);
+    data.extend_from_slice(body);
+    kingy::send(child, &data)
+}
+
+impl Remote {
+    fn spawn() -> Option<Remote> {
+        let child = kingy::spawn_child("")?;
+        Some(Remote { child: Some(child), placed: Vec::new(), size: (0, 0, 0), state: State::default(), history: String::from("[]") })
+    }
+
+    fn send(&self, kind: u8, body: &[u8]) {
+        if let Some(child) = self.child {
+            send(child, kind, body);
+        }
+    }
+
+    // 落ちていたら起こし直す
+    fn revive(&mut self) {
+        if self.child.is_none() {
+            if let Some(fresh) = Remote::spawn() {
+                *self = Remote { state: core::mem::take(&mut self.state), ..fresh };
+            }
+        }
+    }
+
+    fn op(&mut self, op: WebviewOp) {
+        match op {
+            WebviewOp::Navigate(text) => {
+                let target = net::parse(&self.state.url).and_then(|base| net::join(&base, &text)).map_or(text, |url| String::from(url.as_str()));
+                self.revive();
+                self.send(message::NAVIGATE, target.as_bytes());
+            }
+            WebviewOp::Back => self.send(message::BACK, &[]),
+            WebviewOp::Forward => self.send(message::FORWARD, &[]),
+            WebviewOp::Reload if self.child.is_none() => {
+                let url = self.state.url.clone();
+                self.revive();
+                self.send(message::NAVIGATE, url.as_bytes());
+            }
+            WebviewOp::Reload => self.send(message::RELOAD, &[]),
+            WebviewOp::Stop => self.send(message::STOP, &[]),
+        }
+    }
+}
+
+impl Embed {
+    fn local(&mut self) -> Option<&mut Page> {
+        match &mut self.kind {
+            Kind::Local(page) => Some(page),
+            Kind::Remote(_) => None,
+        }
+    }
+
+    fn state(&self) -> State {
+        match &self.kind {
+            Kind::Local(page) => page.state(),
+            Kind::Remote(remote) => remote.state.clone(),
+        }
+    }
+
+    fn history(&self) -> String {
+        match &self.kind {
+            Kind::Local(page) => page.history_json(),
+            Kind::Remote(remote) => remote.history.clone(),
+        }
+    }
+
+    fn op(&mut self, op: WebviewOp) {
+        match &mut self.kind {
+            Kind::Local(page) => page.op(op),
+            Kind::Remote(remote) => remote.op(op),
+        }
+    }
+
+    fn navigate(&mut self, url: Url) {
+        match &mut self.kind {
+            Kind::Local(page) => page.navigate(url, None, false),
+            Kind::Remote(remote) => {
+                remote.revive();
+                remote.send(message::NAVIGATE, url.as_str().as_bytes());
+            }
+        }
+    }
+
+    // 子に場所と大きさを伝える
+    fn place(&mut self, scale: u32) {
+        let Kind::Remote(remote) = &mut self.kind else { return };
+        let Some(child) = remote.child else { return };
+        let rect = self.rect;
+        let size = (rect[2], rect[3], scale);
+        if size != remote.size && rect[2] > 0 && rect[3] > 0 {
+            remote.size = size;
+            send(child, message::SIZE, format!("{} {} {}", rect[2], rect[3], scale).as_bytes());
+        }
+        let clip = |r: [i32; 4]| -> Option<[u32; 4]> {
+            let (x0, y0) = (r[0].max(rect[0]).max(0), r[1].max(rect[1]).max(0));
+            let (x1, y1) = ((r[0] + r[2]).min(rect[0] + rect[2]), (r[1] + r[3]).min(rect[1] + rect[3]));
+            (x1 > x0 && y1 > y0).then_some([x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32])
+        };
+        let mut placed: Vec<[u32; 4]> = Vec::new();
+        if let Some(area) = clip(rect) {
+            placed.push(area);
+            placed.extend(self.covers.iter().filter_map(|&c| clip(c)).take(8));
+        }
+        if placed != remote.placed {
+            kingy::place_child(child, &placed);
+            remote.placed = placed;
+        }
+    }
+}
+
+impl View {
+    // path は USB メモリの中の HTML ファイル（net::mount したパッケージの中身も）。strings/ は同じフォルダから読む
+    pub fn open(path: &str) -> Result<View, String> {
+        let url = net::local_url(path).ok_or_else(|| format!("cannot open {path}"))?;
+        let path = path.trim().trim_start_matches('/');
+        let base = String::from(&path[..path.rfind('/').map_or(0, |i| i + 1)]);
+        let surface = kingy::surface().ok_or("no surface")?;
+        let rect = [0, 0, surface.width as i32, surface.height as i32];
+        let app = Frame::new(url.clone(), rect, surface.scale as u32, Some(base));
+        let mut view = View {
+            size: kingy::screen_size(),
+            outer: kingy::window_size(),
+            surface,
+            keyboard: Keyboard::new(),
+            app,
+            pages: Vec::new(),
+            focus: None,
+            app_focus: None,
+            hover: None,
+            held: None,
+            buf: vec![0; 64 << 10],
+            focused: kingy::focused(),
+            overlays: Vec::new(),
+        };
+        view.load(url)?;
+        Ok(view)
+    }
+
+    fn viewport(&self) -> Viewport {
+        Viewport { screen: (self.surface.width as u64, self.surface.height as u64), outer: self.outer }
+    }
+
+    fn load(&mut self, url: Url) -> Result<(), String> {
+        let response = net::fetch(url, |_| {})?;
+        self.pages.clear();
+        api::clear_overlays();
+        (self.focus, self.hover, self.held) = (None, None, None);
+        let view = self.viewport();
+        self.app.show(response.url, &response.body, HEAP, &view)
+    }
+
+    // ウィンドウの大きさが変わっていたら、新しい大きさで並べ直す
+    fn resize(&mut self) {
+        let size = kingy::screen_size();
+        if size == self.size {
+            return;
+        }
+        let Some(surface) = kingy::surface() else { return };
+        self.size = size;
+        self.outer = kingy::window_size();
+        self.surface = surface;
+        let view = self.viewport();
+        let rect = [0, 0, self.surface.width as i32, self.surface.height as i32];
+        self.app.place(rect, self.surface.scale as u32, &view);
+        for embed in &mut self.pages {
+            if let Some(page) = embed.local() {
+                page.frame.invalidate();
+            }
+        }
+    }
+
+    // JS・画像の読み込みを進め、変わっていれば描く。入力がない間、繰り返し呼ぶ
+    pub fn tick(&mut self) {
+        self.resize();
+        let focused = kingy::focused();
+        if focused != self.focused {
+            self.focused = focused;
+            if let Some(live) = self.app.live.as_mut() {
+                live.window_focus(focused);
+            }
+        }
+        let view = self.viewport();
+        if let Some(requests) = self.app.tick(&view) {
+            let ratio = self.app.ratio();
+            if let Some((width, height)) = requests.resize_to {
+                let logical = |v: f64| (v.max(0.0) * ratio * 100.0 / self.surface.scale as f64) as u64;
+                self.outer = kingy::resize_window(logical(width), logical(height)).or(self.outer);
+            }
+            let target = match requests.navigate {
+                Some((target, _)) => Url::parse(&target, None).ok(),
+                None if requests.reload => Some(self.app.url.clone()),
+                None => None,
+            };
+            if let Some(url) = target {
+                let _ = self.load(url);
+                return;
+            }
+        }
+        crate::audio::pump();
+        self.app.edits(api::take_edits());
+        self.app.dialogs(api::take_dialogs());
+        self.find_pages();
+        for (node, op) in api::take_webview_ops() {
+            if let Some(embed) = self.pages.iter_mut().find(|embed| embed.node == node) {
+                embed.op(op);
+            }
+        }
+        self.sync_focus();
+        for i in 0..self.pages.len() {
+            self.receive(i);
+            let Some(page) = self.pages[i].local() else {
+                self.tell(i);
+                continue;
+            };
+            // 待たずに進める。届くまでは前のページを動かし続ける
+            if page.loading_document() {
+                page.step(&view);
+            }
+            if let Some(requests) = page.frame.tick(&view) {
+                page.requests(requests);
+            }
+            page.follow();
+            self.tell(i);
+        }
+        let pages_draw = self.pages.iter_mut().any(|embed| embed.local().is_some_and(|page| page.frame.needs_draw()));
+        if self.app.needs_draw() || pages_draw {
+            self.draw();
+        }
+        self.sync_overlays();
+    }
+
+    // ダイアログと kingy.overlay の矩形をカーネルに伝える。画面に出した後で呼ぶ
+    fn sync_overlays(&mut self) {
+        let ratio = self.app.ratio();
+        let pixels = |v: f64| (v * ratio).max(0.0) as u32;
+        let mut areas: Vec<[u32; 4]> = api::overlays()
+            .iter()
+            .map(|&[x, y, w, h]| [pixels(x), pixels(y), pixels(x + w) - pixels(x), pixels(y + h) - pixels(y)])
+            .collect();
+        areas.truncate(3); // 4 つのうち 1 つはダイアログの分
+        if let Some(rect) = self.app.dialog_rect() {
+            areas.push(rect.map(|v| v.max(0) as u32));
+        }
+        if areas != self.overlays {
+            kingy::set_overlays(&areas);
+            self.overlays = areas;
+        }
+    }
+
+    // 子のタスクからの知らせを受け取る
+    fn receive(&mut self, index: usize) {
+        loop {
+            let Kind::Remote(remote) = &mut self.pages[index].kind else { return };
+            let Some(child) = remote.child else { return };
+            match kingy::receive(child, &mut self.buf) {
+                None => return,
+                Some(Received::Gone) => {
+                    remote.child = None;
+                    remote.placed.clear();
+                    remote.size = (0, 0, 0);
+                    remote.state.loading = false;
+                    let node = self.pages[index].node;
+                    if self.focus == Some(index) {
+                        self.focus = None;
+                    }
+                    self.app.invalidate();
+                    if let Some(live) = self.app.live.as_mut() {
+                        live.fire(node, "crash");
+                    }
+                    return;
+                }
+                Some(Received::Message(n)) => {
+                    let data = self.buf[..n.min(self.buf.len())].to_vec();
+                    let Some((&kind, body)) = data.split_first() else { continue };
+                    match kind {
+                        message::STATE => {
+                            if let Some(state) = State::decode(body) {
+                                remote.state = state;
+                            }
+                        }
+                        message::HISTORY => remote.history = String::from_utf8_lossy(body).into_owned(),
+                        message::KEY => {
+                            if let Some((key, mods)) = page::decode_key(body) {
+                                self.app.key(key, mods);
+                            }
+                        }
+                        message::PRESSED => self.set_focus(Some(index)),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    // アプリの文書のフォーカスが <k-webview> に移ったら、キーをそのページに渡す
+    fn sync_focus(&mut self) {
+        let now = self.app.focused();
+        if now == self.app_focus {
+            return;
+        }
+        self.app_focus = now;
+        let target = now.and_then(|node| self.pages.iter().position(|embed| embed.node == node));
+        if target.is_some() || self.focus.is_some_and(|i| Some(self.pages[i].node) != now) {
+            self.set_focus(target);
+        }
+    }
+
+    // アプリの文書の <k-webview> を探して、ページの場所を合わせる
+    fn find_pages(&mut self) {
+        let scale = self.surface.scale as u32;
+        let view = self.viewport();
+        let found: Vec<(NodeId, Option<[i32; 4]>, Option<String>, Vec<[i32; 4]>)> = {
+            let screen = self.app.screen.borrow();
+            let Some(doc) = screen.doc() else { return };
+            let scroll = self.app.scroll as i32;
+            let layers = screen.layers();
+            doc.descendants(doc.root())
+                .filter(|&n| doc.kind(n) == NodeKind::Element && doc.atoms().name(doc.tag(n)) == "k-webview")
+                .map(|n| {
+                    let rect = screen.rect(n).map(|r| [r.x, r.y - scroll, r.w, r.h]).filter(|r| r[2] > 0 && r[3] > 0);
+                    let src = doc.attr(n, names::SRC).map(String::from);
+                    // 祖先でない、z-index が正の要素は手前に出る
+                    let ancestor = |root: NodeId| core::iter::successors(doc.parent(n), |&a| doc.parent(a)).any(|a| a == root);
+                    let covers = layers
+                        .iter()
+                        .filter(|(root, ..)| !ancestor(*root))
+                        .flat_map(|(_, _, rects)| rects.iter().map(|r| [r.x, r.y - scroll, r.w, r.h]))
+                        .collect();
+                    (n, rect, src, covers)
+                })
+                .collect()
+        };
+        // なくなったものを捨てる（子のタスクは終わらせる）
+        let before = self.pages.len();
+        let focused = self.focus.map(|i| self.pages[i].node);
+        for embed in self.pages.iter().filter(|embed| !found.iter().any(|(n, ..)| *n == embed.node)) {
+            if let Kind::Remote(Remote { child: Some(child), .. }) = embed.kind {
+                kingy::kill(child as u8);
+            }
+        }
+        self.pages.retain(|embed| found.iter().any(|(n, ..)| *n == embed.node));
+        if self.pages.len() != before {
+            self.focus = focused.and_then(|node| self.pages.iter().position(|embed| embed.node == node));
+            (self.hover, self.held) = (None, None);
+            self.app.invalidate();
+        }
+        for (node, rect, src, covers) in found {
+            let index = match self.pages.iter().position(|embed| embed.node == node) {
+                Some(index) => index,
+                None => {
+                    let kind = match Remote::spawn() {
+                        Some(remote) => Kind::Remote(remote),
+                        None => Kind::Local(Page::new(scale)),
+                    };
+                    self.pages.push(Embed { node, src: None, rect: [0, 0, 0, 0], covers: Vec::new(), told: State::default(), kind });
+                    self.pages.len() - 1
+                }
+            };
+            let embed = &mut self.pages[index];
+            let rect = rect.unwrap_or([0, 0, 0, 0]);
+            let moved = covers != embed.covers || rect != embed.rect;
+            (embed.covers, embed.rect) = (covers, rect);
+            if let Kind::Local(page) = &mut embed.kind {
+                if moved {
+                    page.frame.invalidate();
+                }
+                page.frame.place(rect, scale, &view);
+            }
+            embed.place(scale);
+            if src != embed.src {
+                embed.src = src.clone();
+                if let Some(url) = src.as_deref().filter(|s| !s.is_empty()).and_then(net::parse) {
+                    embed.navigate(url);
+                }
+            }
+        }
+    }
+
+    // ページの状態を <k-webview> の属性に書き、変わったことを知らせる
+    fn tell(&mut self, index: usize) {
+        let page = &mut self.pages[index];
+        api::set_history(page.node, Some(page.history()));
+        let state = page.state();
+        if state == page.told {
+            return;
+        }
+        let node = page.node;
+        let link_changed = state.link != page.told.link;
+        let changed = State { link: String::new(), ..state.clone() } != State { link: String::new(), ..page.told.clone() };
+        page.told = state.clone();
+        let progress = state.progress.to_string();
+        let attrs: [(&str, Option<&str>); 8] = [
+            ("url", Some(&state.url)),
+            ("pagetitle", Some(&state.title)),
+            ("loading", state.loading.then_some("")),
+            ("progress", Some(&progress)),
+            ("cangoback", state.back.then_some("")),
+            ("cangoforward", state.forward.then_some("")),
+            ("secure", Some(state.secure.as_str())),
+            ("link", (!state.link.is_empty()).then_some(state.link.as_str())),
+        ];
+        self.app.screen.borrow_mut().edit(node, |doc| {
+            for (name, value) in attrs {
+                let atom = doc.atom(name);
+                match value {
+                    Some(value) if doc.attr(node, atom) != Some(value) => doc.set_attr(node, atom, value),
+                    None if doc.attr(node, atom).is_some() => {
+                        doc.remove_attr(node, atom);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        if let Some(live) = self.app.live.as_mut() {
+            if changed {
+                live.fire(node, "change");
+            }
+            if link_changed {
+                live.fire(node, "linkhover");
+            }
+        }
+    }
+
+    fn draw(&mut self) {
+        let (width, height, stride) = (self.surface.width, self.surface.height, self.surface.stride);
+        let pixels = self.surface.pixels();
+        let mut shown = self.app.draw_doc(pixels, stride);
+        for embed in &mut self.pages {
+            let covers = embed.covers.clone();
+            let Some(page) = embed.local() else { continue };
+            // アプリの文書が描き直した所は、ページも描き直す
+            if let Some(rect) = shown {
+                page.frame.repaint(pixels, rect);
+            }
+            if page.frame.rect[2] <= 0 || page.frame.rect[3] <= 0 {
+                continue;
+            }
+            let drawn = page.frame.draw(pixels, width, height, stride);
+            let touched = union(drawn, shown.and_then(|rect| intersect(rect, page.frame.rect)));
+            // 手前に出るアプリの文書を描き戻す
+            if let Some(touched) = touched {
+                for &cover in &covers {
+                    if let Some(rect) = intersect(cover, touched) {
+                        self.app.repaint(pixels, rect);
+                    }
+                }
+            }
+            shown = union(shown, drawn);
+        }
+        // 部品の下を描き直した所は、ページも描き直す（部品が変わった所をまとめて描き直すので、ページにかかることがある）
+        let pages = &mut self.pages;
+        let kit = self.app.draw_kit_over(pixels, width, height, stride, |pixels, rect| {
+            for page in pages.iter_mut().filter_map(Embed::local) {
+                page.frame.repaint(pixels, rect);
+            }
+        });
+        shown = union(shown, kit);
+        if let Some([x, y, w, h]) = shown {
+            let (x0, y0) = (x.max(0), y.max(0));
+            let (x1, y1) = ((x + w).min(width as i32), (y + h).min(height as i32));
+            if x1 > x0 && y1 > y0 {
+                self.surface.present(x0 as usize, y0 as usize, (x1 - x0) as usize, (y1 - y0) as usize);
+            }
+        }
+    }
+
+    // 画面の at にあるページ（手前にアプリの文書が出ていなければ）
+    fn page_at(&self, at: Point) -> Option<usize> {
+        self.pages.iter().position(|embed| matches!(embed.kind, Kind::Local(_)) && inside(embed.rect, at) && !embed.covers.iter().any(|&cover| inside(cover, at)))
+    }
+
+    fn mods(&self) -> (bool, bool) {
+        (self.keyboard.shift_pressed(), self.keyboard.ctrl_pressed())
+    }
+
+    // たまっているキーとマウスの入力を渡す
+    pub fn input(&mut self) {
+        while let Some(code) = kingy::get_key_code() {
+            if let Some(key) = self.keyboard.process(code) {
+                self.key(key);
+            }
+        }
+        let mut moved = None;
+        while let Some(pointer) = kingy::poll_pointer() {
+            let px = |v: i64| (v * self.surface.scale as i64 / 100) as i32;
+            let at = Point { x: px(pointer.x), y: px(pointer.y) };
+            let buttons = i32::from(pointer.left) | i32::from(pointer.right) << 1;
+            if pointer.kind == PointerKind::Move {
+                moved = Some((at, buttons)); // 続けて届いた動きは、最後のものだけ伝える
+                continue;
+            }
+            if let Some((at, buttons)) = moved.take() {
+                self.pointer_move(Some(at), buttons);
+            }
+            self.pointer(pointer.kind, at);
+        }
+        if let Some((at, buttons)) = moved {
+            self.pointer_move(Some(at), buttons);
+        }
+    }
+
+    fn frame(&mut self, target: Option<usize>) -> &mut Frame {
+        match target.and_then(|i| match &mut self.pages[i].kind {
+            Kind::Local(page) => Some(page),
+            Kind::Remote(_) => None,
+        }) {
+            Some(page) => &mut page.frame,
+            None => &mut self.app,
+        }
+    }
+
+    fn pointer_move(&mut self, at: Option<Point>, buttons: i32) {
+        let target = match (self.held, at) {
+            (Some(held), _) => held,
+            (None, Some(at)) => self.page_at(at),
+            (None, None) => None,
+        };
+        if at.is_none() || target != self.hover {
+            // 前にいた所からは出たことにする
+            let before = self.hover;
+            self.frame(before).pointer_move(None, 0);
+        }
+        self.hover = target;
+        if at.is_some() {
+            self.frame(target).pointer_move(at, buttons);
+        }
+    }
+
+    fn pointer(&mut self, kind: PointerKind, at: Point) {
+        let mods = self.mods();
+        match kind {
+            PointerKind::Down(_) => {
+                let target = self.held.unwrap_or_else(|| self.page_at(at));
+                self.held = Some(target);
+                self.set_focus(target);
+                self.frame(target).pointer(kind, at, mods);
+            }
+            PointerKind::Up(_) => {
+                let target = self.held.unwrap_or_else(|| self.page_at(at));
+                self.frame(target).pointer(kind, at, mods);
+                if !self.frame(target).holding() {
+                    self.held = None;
+                }
+            }
+            PointerKind::Wheel(_) => {
+                let target = self.page_at(at);
+                self.frame(target).pointer(kind, at, mods);
+            }
+            PointerKind::Leave => self.pointer_move(None, 0),
+            PointerKind::Move => {}
+        }
+    }
+
+    // キーを渡す先を決める。ページなら、アプリの文書ではその <k-webview> にフォーカスを置く
+    fn set_focus(&mut self, target: Option<usize>) {
+        if target == self.focus {
+            return;
+        }
+        if let Some(before) = self.focus {
+            match &mut self.pages[before].kind {
+                Kind::Local(page) => page.frame.blur(),
+                Kind::Remote(remote) => remote.send(message::BLUR, &[]),
+            }
+        }
+        self.focus = target;
+        let child = target.and_then(|i| match &self.pages[i].kind {
+            Kind::Remote(remote) => remote.child,
+            Kind::Local(_) => None,
+        });
+        kingy::focus_child(child.unwrap_or(0));
+        if let Some(i) = target {
+            let node = self.pages[i].node;
+            self.app.focus_node(Some(node));
+            self.app_focus = Some(node);
+        }
+    }
+
+    fn key(&mut self, key: Key) {
+        let mods = (self.keyboard.shift_pressed(), self.keyboard.ctrl_pressed(), self.keyboard.alt_pressed());
+        if let Some(page) = self.focus.and_then(|i| self.pages[i].local()) {
+            if !page::reserved(key, mods) && page.frame.key(key, mods) {
+                return;
+            }
+        }
+        self.app.key(key, mods);
+    }
+
+    // 閉じられるまで動かす
+    pub fn run(mut self) -> ! {
+        loop {
+            if kingy::poll_close_request() && self.app.live.as_mut().is_none_or(crate::live::Live::before_unload) {
+                drop(self);
+                kingy::exit(0);
+            }
+            self.input();
+            self.tick();
+        }
+    }
+}
+
+fn intersect(a: [i32; 4], b: [i32; 4]) -> Option<[i32; 4]> {
+    let (x0, y0) = (a[0].max(b[0]), a[1].max(b[1]));
+    let (x1, y1) = ((a[0] + a[2]).min(b[0] + b[2]), (a[1] + a[3]).min(b[1] + b[3]));
+    (x1 > x0 && y1 > y0).then_some([x0, y0, x1 - x0, y1 - y0])
+}

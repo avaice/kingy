@@ -1,0 +1,15 @@
+<style>
+html, body { margin: 0; width: 100%; height: 100%; background: #080a0f }
+video { display: block; width: 100%; height: 100vh }
+[hidden] { display: none }
+#error { margin: 0; padding: 40vh 20px 0; text-align: center; color: #dbe4f5; font: 14px sans-serif }
+</style>
+<video controls></video>
+<script>
+const video = document.querySelector('video');
+video.addEventListener('error', () => {
+  video.hidden = true;
+  document.getElementById('error').hidden = false;
+});
+video.src = location.href;
+</script>

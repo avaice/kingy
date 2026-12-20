@@ -1,0 +1,9 @@
+{
+  "name": { "en": "Chat", "ja": "チャット" },
+  "icon": "icon.kbmp",
+  "small_icon": "small_icon.kbmp",
+  "permissions": ["Read", "Write", "External"],
+  "connectors": {
+    "ask": { "permissions": ["Read", "External"] }
+  }
+}

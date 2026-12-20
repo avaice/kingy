@@ -1,0 +1,5 @@
+{
+  "title": "I3JS",
+  "help": ".clear    Clear the screen\n.exit     Exit\n.help     Show this list",
+  "unknown": "Invalid REPL keyword"
+}

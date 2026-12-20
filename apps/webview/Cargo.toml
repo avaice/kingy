@@ -1,0 +1,21 @@
+[package]
+name = "webview"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+kingy = { path = "../kingy", features = ["heap"] }
+kingygm = { path = "../kingygm" }
+tls = { path = "../tls" }
+engine = { path = "../../i3engine/crates/engine" }
+fetch = { path = "../../i3engine/crates/fetch" }
+layout = { path = "../../i3engine/crates/layout" }
+paint = { path = "../../i3engine/crates/paint" }
+image = { path = "../../i3engine/crates/image" }
+svg = { path = "../../i3engine/crates/svg" }
+i3engine-js = { path = "../../i3engine/crates/i3engine-js" }
+web = { path = "../../i3engine/crates/web" }
+ui = { path = "../../crates/ui" }
+font = { path = "../../i3engine/crates/font" }
+package = { path = "../../crates/package" }
+ai = { path = "../ai" }

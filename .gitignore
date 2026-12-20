@@ -1,0 +1,8 @@
+/build
+/kernel/target
+/apps/target
+/drivers/target
+.DS_Store
+/custom_user_space/*
+!/custom_user_space/.gitkeep
+__pycache__/

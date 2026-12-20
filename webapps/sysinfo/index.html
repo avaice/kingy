@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>System</title>
+<link rel="stylesheet" href="style.css">
+<div id="app">
+  <div id="tabs">
+    <div class="tab on" data-tab="system" tabindex="0"></div><div class="tab" data-tab="update" tabindex="-1"></div>
+  </div>
+  <div id="panels">
+    <div class="panel on" data-panel="system">
+      <div id="about">
+        <img id="kingy" src="icons/kingy.png" width="144" height="108" alt="">
+        <div id="name">KingyOS</div>
+        <div>(C)2026 avaice</div>
+        <div id="build"></div>
+      </div>
+      <div class="row"><label data-t="arch"></label><span id="arch"></span></div>
+      <div class="row"><label data-t="cpu"></label><span id="cpu"></span></div>
+      <div class="row"><label data-t="memory"></label><span id="memory"></span></div>
+      <div class="row"><label data-t="storage"></label><span id="storage"></span></div>
+      <div class="row"><label data-t="usb"></label><span id="usb"></span></div>
+      <div class="row"><label data-t="sound"></label><span id="sound"></span></div>
+      <div class="row"><label data-t="network"></label><span id="network"></span></div>
+      <div class="row" id="ip-row"><label data-t="ip"></label><span id="ip"></span></div>
+    </div>
+    <div class="panel" data-panel="update">
+      <div class="row"><label data-t="server"></label><k-field id="server"></k-field></div>
+      <div class="row" id="download"><k-progress id="progress"></k-progress><span id="received"></span></div>
+      <div id="actions"><k-button id="update"></k-button></div>
+    </div>
+  </div>
+  <div id="foot"><k-button id="ok"></k-button></div>
+</div>
+<script type="module" src="main.ts"></script>

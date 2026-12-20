@@ -1,0 +1,663 @@
+// <k-webview> の中のページ。アプリと同じプロセスで動かすか（view.rs）、子のタスクとして動かす（run）
+use crate::api::WebviewOp;
+use crate::form;
+use crate::frame::{Frame, Viewport};
+use crate::live::{HEAP_LIMIT, Requests};
+use crate::net::{self, Opened, Url};
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec;
+use alloc::vec::Vec;
+use engine::{Document, NodeId, NodeKind, names};
+use kingy::ui::{Key, Keyboard};
+use kingy::{PointerKind, Received, Surface};
+use ui::Point;
+
+// 戻る・進むの 1 つ分
+#[derive(Clone)]
+struct Entry {
+    url: Url,
+    title: String,
+    scroll: u32,
+}
+
+// ページの状態のうち、<k-webview> の属性に書くもの
+#[derive(Clone, PartialEq, Default)]
+pub struct State {
+    pub url: String,
+    pub title: String,
+    pub loading: bool,
+    pub progress: u32,
+    pub back: bool,
+    pub forward: bool,
+    pub secure: String,
+    pub link: String,
+}
+
+impl State {
+    // 子のタスクから親へ送る形（\0 で区切る）
+    fn encode(&self) -> Vec<u8> {
+        let flag = |b: bool| if b { "1" } else { "0" };
+        let progress = self.progress.to_string();
+        let fields = [self.url.as_str(), &self.title, flag(self.loading), &progress, flag(self.back), flag(self.forward), &self.secure, &self.link];
+        fields.join("\0").into_bytes()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Option<State> {
+        let text = core::str::from_utf8(bytes).ok()?;
+        let f: Vec<&str> = text.split('\0').collect();
+        let [url, title, loading, progress, back, forward, secure, link] = f[..] else { return None };
+        Some(State {
+            url: url.into(),
+            title: title.into(),
+            loading: loading == "1",
+            progress: progress.parse().unwrap_or(0),
+            back: back == "1",
+            forward: forward == "1",
+            secure: secure.into(),
+            link: link.into(),
+        })
+    }
+}
+
+// 読み込みの途中
+enum Load {
+    Waiting(Url, Option<String>, Option<u32>), // 次に描いてから取ってくる（POST の中身、戻したときのスクロール）
+    Fetching(net::Visit, Url, Option<u32>),    // 待たずに取っている。前のページは出したまま動かす
+    Images,                                    // 文書は出した。画像を読んでいる
+}
+
+// 読み込みを始める前の履歴（読み込みをやめたら戻す）
+type History = (Option<Entry>, Vec<Entry>, Vec<Entry>);
+
+// <k-webview> の中のページ。戻る・進むの履歴を持つ
+pub struct Page {
+    pub frame: Frame,
+    current: Option<Entry>,
+    past: Vec<Entry>,
+    future: Vec<Entry>,
+    load: Option<Load>,
+    before: Option<History>,
+}
+
+fn title(doc: &Document) -> String {
+    let Some(node) = doc.descendants(doc.root()).find(|&n| doc.is_html(n, names::TITLE)) else { return String::new() };
+    let text = doc.text_content(node).unwrap_or_default();
+    let mut out = String::new();
+    for word in text.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
+}
+
+// ポインタの下の要素から、いちばん近いリンクの URL
+fn link_under(frame: &Frame) -> Option<String> {
+    let screen = frame.screen.borrow();
+    let doc = screen.doc()?;
+    let mut at = frame.hover;
+    while let Some(n) = at {
+        if doc.kind(n) == NodeKind::Element && (doc.is_html(n, names::A) || doc.is_html(n, names::AREA)) {
+            let href = doc.attr(n, names::HREF)?;
+            return net::join(&frame.url, href).map(|url| String::from(url.as_str()));
+        }
+        at = doc.flat_parent(n);
+    }
+    None
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+fn local_preview(url: &Url) -> Option<(&'static str, String)> {
+    if url.scheme() != "file" {
+        return None;
+    }
+    let path = fetch::url::percent_decode(url.path().as_bytes());
+    let name = core::str::from_utf8(&path).ok()?.rsplit('/').next()?;
+    let kind = net::local_type(name);
+    (kind.starts_with("image/") || kind == "video/mp4").then(|| (kind, escape(name)))
+}
+
+pub(crate) fn image_page(url: &Url, name: &str, bytes: &[u8]) -> String {
+    let src = escape(url.as_str());
+    let size = if svg::is_svg(bytes) {
+        paint::vector::plan(bytes, url.fragment().unwrap_or(""), None, 64, u32::MAX).map(|plan| plan.asked)
+    } else {
+        image::size(bytes)
+    };
+    let sizing = size.filter(|&(w, h)| w > 0 && h > 0).map_or_else(String::new, |(w, h)| {
+        let fit_width = 100.0 * f64::from(w) / f64::from(h);
+        format!("width:min({w}px,{fit_width:.5}vh);aspect-ratio:{w}/{h}")
+    });
+    format!(
+        "<!doctype html><meta charset=utf-8><title>{name}</title>\
+<style>body{{margin:0;background:#27292c}}\
+img{{display:block;margin:0 auto;max-width:100%;color:white}}</style>\
+<img src=\"{src}\" alt=\"{name}\" style=\"{sizing}\">"
+    )
+}
+
+pub(crate) fn text_page(text: &str) -> String {
+    format!("<!doctype html><meta charset=utf-8><pre style=\"white-space:pre-wrap\">{}</pre>", escape(text))
+}
+
+fn video_page(name: &str) -> String {
+    let error = kingy::tr("This video cannot be played.", "この動画は再生できません。");
+    let viewer = include_str!("video_view.html");
+    format!(
+        "<!doctype html><meta charset=utf-8><title>{name}</title>\
+<body>{viewer}<p id=\"error\" role=\"status\" hidden>{error}</p>"
+    )
+}
+
+// つながらなかったときに出すページ
+fn error_page(url: &Url, message: &str) -> String {
+    let host = escape(url.host().unwrap_or(url.as_str()));
+    format!(
+        "<!doctype html><meta charset=utf-8><title>{host}</title>\
+<style>body{{margin:0;padding:64px 48px;font:14px/22px sans-serif;color:#1a1c20}}h1{{margin:0 0 12px;font-size:18px;line-height:26px}}p{{margin:0 0 12px;color:#454b57}}code{{color:#1a1c20}}</style>\
+<h1>{}</h1><p><code>{}</code></p><p>{}</p>",
+        kingy::tr("This site can't be reached", "このサイトに接続できません"),
+        escape(url.as_str()),
+        escape(message)
+    )
+}
+
+fn json_str(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+impl Page {
+    pub fn new(scale: u32) -> Page {
+        let blank = Url::parse("about:blank", None).expect("about:blank");
+        Page {
+            frame: Frame::new(blank, [0, 0, 0, 0], scale, None),
+            current: None,
+            past: Vec::new(),
+            future: Vec::new(),
+            load: None,
+            before: None,
+        }
+    }
+
+    fn url(&self) -> Option<&Url> {
+        match &self.load {
+            Some(Load::Waiting(url, ..) | Load::Fetching(_, url, _)) => Some(url),
+            _ => self.current.as_ref().map(|entry| &entry.url),
+        }
+    }
+
+    pub fn state(&self) -> State {
+        let url = self.url().map_or(String::new(), |url| String::from(url.as_str()));
+        let secure = String::from(if url.starts_with("https:") { "secure" } else { "none" });
+        let link = link_under(self.frame.innermost()).unwrap_or_default();
+        State {
+            title: self.current.as_ref().map_or(String::new(), |entry| entry.title.clone()),
+            loading: self.load.is_some(),
+            progress: match self.load {
+                Some(Load::Waiting(..)) => 0,
+                Some(Load::Fetching(..)) => 30,
+                Some(Load::Images) => 60,
+                None => 100,
+            },
+            back: !self.past.is_empty(),
+            forward: !self.future.is_empty(),
+            secure,
+            link,
+            url,
+        }
+    }
+
+    pub fn history_json(&self) -> String {
+        let entry = |e: &Entry, current: bool| format!("{{\"url\":{},\"title\":{},\"current\":{current}}}", json_str(e.url.as_str()), json_str(&e.title));
+        let mut items: Vec<String> = self.past.iter().map(|e| entry(e, false)).collect();
+        if let Some(e) = &self.current {
+            items.push(entry(e, true));
+        }
+        items.extend(self.future.iter().rev().map(|e| entry(e, false)));
+        format!("[{}]", items.join(","))
+    }
+
+    // 今のページを履歴に入れる形にする
+    fn leave(&mut self) -> Option<Entry> {
+        let mut entry = self.current.take()?;
+        entry.scroll = self.frame.scroll;
+        Some(entry)
+    }
+
+    // 履歴を変える前に呼ぶ。続けて移ったときは、最初の前を覚えておく
+    fn remember(&mut self) {
+        if self.before.is_none() {
+            self.before = Some((self.current.clone(), self.past.clone(), self.future.clone()));
+        }
+    }
+
+    pub fn navigate(&mut self, url: Url, body: Option<String>, replace: bool) {
+        self.remember();
+        if let Some(entry) = self.leave() {
+            if !replace {
+                self.past.push(entry);
+            }
+        }
+        self.future.clear();
+        self.load = Some(Load::Waiting(url, body, None));
+    }
+
+    fn back(&mut self) {
+        if self.past.is_empty() {
+            return;
+        }
+        self.remember();
+        let Some(entry) = self.past.pop() else { return };
+        if let Some(now) = self.leave() {
+            self.future.push(now);
+        }
+        self.load = Some(Load::Waiting(entry.url, None, Some(entry.scroll)));
+    }
+
+    fn forward(&mut self) {
+        if self.future.is_empty() {
+            return;
+        }
+        self.remember();
+        let Some(entry) = self.future.pop() else { return };
+        if let Some(now) = self.leave() {
+            self.past.push(now);
+        }
+        self.load = Some(Load::Waiting(entry.url, None, Some(entry.scroll)));
+    }
+
+    fn reload(&mut self) {
+        if self.current.is_none() {
+            return;
+        }
+        self.remember();
+        let Some(entry) = self.leave() else { return };
+        self.load = Some(Load::Waiting(entry.url, None, Some(entry.scroll)));
+    }
+
+    fn stop(&mut self) {
+        match self.load.take() {
+            Some(Load::Waiting(url, ..) | Load::Fetching(_, url, _)) => {
+                // 出ている前のページに、履歴を戻す
+                net::forget_ahead();
+                if let Some((current, past, future)) = self.before.take() {
+                    (self.current, self.past, self.future) = (current, past, future);
+                }
+                if self.current.is_none() {
+                    // まだ何も出していない。行き先だけ覚えておく
+                    self.current = Some(Entry { url, title: String::new(), scroll: 0 });
+                }
+            }
+            Some(Load::Images) => self.frame.screen.borrow_mut().stop_images(),
+            _ => {}
+        }
+    }
+
+    pub fn op(&mut self, op: WebviewOp) {
+        match op {
+            WebviewOp::Navigate(text) => {
+                let base = self.current.as_ref().map(|entry| entry.url.clone());
+                let url = match &base {
+                    Some(base) => net::join(base, &text),
+                    None => net::parse(&text),
+                };
+                if let Some(url) = url {
+                    self.navigate(url, None, false);
+                }
+            }
+            WebviewOp::Back => self.back(),
+            WebviewOp::Forward => self.forward(),
+            WebviewOp::Reload => self.reload(),
+            WebviewOp::Stop => self.stop(),
+        }
+    }
+
+    // 読み込みを待っている
+    pub fn waiting(&self) -> bool {
+        matches!(self.load, Some(Load::Waiting(..)))
+    }
+
+    // 文書を取ってくる途中（step で進める）
+    pub fn loading_document(&self) -> bool {
+        matches!(self.load, Some(Load::Waiting(..) | Load::Fetching(..)))
+    }
+
+    // 待っていた読み込みをする（終わるまで戻らない）
+    pub fn fetch(&mut self, view: &Viewport) {
+        self.fetch_with(view, |url, body| net::visit(url, body, |_| {}));
+    }
+
+    // 文書の読み込みを、待たずに少し進める。届いたら出す
+    pub fn step(&mut self, view: &Viewport) {
+        match self.load.take() {
+            Some(Load::Waiting(url, body, scroll)) if !matches!(local_preview(&url), Some(("video/mp4", _))) => {
+                self.load = Some(Load::Fetching(net::Visit::start(url.clone(), body), url, scroll));
+            }
+            Some(Load::Waiting(url, _, scroll)) => self.open(view, url, scroll, None),
+            Some(Load::Fetching(mut visit, url, scroll)) => match visit.poll() {
+                Some(result) => {
+                    // 先読みしているスクリプトと画像は、ページの JS が受け取る
+                    self.frame.early = visit.take_early();
+                    self.open(view, url, scroll, Some(result));
+                }
+                None => self.load = Some(Load::Fetching(visit, url, scroll)),
+            },
+            load => self.load = load,
+        }
+    }
+
+    // ホストが明示的に開いたファイルだけをトップレベルの文書として渡せるようにする。
+    pub fn fetch_with(&mut self, view: &Viewport, visit: impl FnOnce(Url, Option<String>) -> Result<Opened, String>) {
+        let Some(Load::Waiting(url, body, scroll)) = self.load.take() else { return };
+        let result = (!matches!(local_preview(&url), Some(("video/mp4", _)))).then(|| visit(url.clone(), body));
+        self.open(view, url, scroll, result);
+    }
+
+    // 取ってきた結果を出す。result が None なら動画の再生ページ
+    fn open(&mut self, view: &Viewport, url: Url, scroll: Option<u32>, result: Option<Result<Opened, String>>) {
+        let preview = local_preview(&url);
+        let (shown_url, html) = if let (Some((_, name)), None) = (&preview, &result) {
+            (url.clone(), video_page(name).into_bytes())
+        } else {
+            match result.unwrap_or_else(|| Err(String::new())) {
+                Ok(Opened::Page(response)) if response.html => (response.url, response.body),
+                Ok(Opened::Page(response)) => {
+                    let html = if let Some((_, name)) = &preview {
+                        image_page(&response.url, name, &response.body)
+                    } else {
+                        text_page(&String::from_utf8_lossy(&response.body))
+                    };
+                    (response.url, html.into_bytes())
+                }
+                Ok(Opened::File(file)) => (url.clone(), error_page(&url, &format!("{} ({})", file.name, kingy::tr("download is not supported yet", "ダウンロードにはまだ対応していません"))).into_bytes()),
+                Err(message) => (url.clone(), error_page(&url, &message).into_bytes()),
+            }
+        };
+        if let Err(message) = self.frame.show(shown_url.clone(), &html, HEAP_LIMIT, view) {
+            let _ = self.frame.show(shown_url.clone(), error_page(&url, &message).as_bytes(), HEAP_LIMIT, view);
+        }
+        if let Some(scroll) = scroll {
+            self.frame.scroll = scroll;
+        }
+        net::forget_ahead();
+        let title = self.frame.screen.borrow().doc().map(title).unwrap_or_default();
+        self.current = Some(Entry { url: shown_url, title, scroll: 0 });
+        self.before = None;
+        self.load = Some(Load::Images);
+    }
+
+    // ページに頼まれたこと
+    pub fn requests(&mut self, requests: Requests) {
+        if let Some(dialog) = requests.link_dialog {
+            self.frame.dialogs(vec![dialog]);
+        }
+        // 次の文書を取っている間は、前のページの履歴の書き換えは受けない
+        if let Some(url) = requests.pushed.filter(|_| !self.loading_document()).and_then(|url| Url::parse(&url, None).ok()) {
+            if let Some(entry) = self.leave() {
+                self.past.push(entry);
+            }
+            self.future.clear();
+            self.frame.url = url.clone();
+            self.current = Some(Entry { url, title: String::new(), scroll: 0 });
+        }
+        if let Some((url, body)) = requests.open {
+            return self.navigate(url, body, false);
+        }
+        if let Some((form_node, submitter)) = requests.submit {
+            let submission = {
+                let screen = self.frame.screen.borrow();
+                screen.doc().ok_or("no page").and_then(|doc| form::submission(doc, submitter.unwrap_or(form_node), &self.frame.url))
+            };
+            if let Ok(form::Submission { url, body }) = submission {
+                self.navigate(url, body, false);
+            }
+            return;
+        }
+        if let Some((target, replace)) = requests.navigate {
+            if let Ok(url) = Url::parse(&target, None) {
+                self.navigate(url, None, replace);
+            }
+            return;
+        }
+        if requests.reload {
+            return self.reload();
+        }
+        if requests.history < 0 {
+            self.back();
+        } else if requests.history > 0 {
+            self.forward();
+        }
+    }
+
+    // 題名と、読み込みの終わりを見る
+    pub fn follow(&mut self) {
+        if matches!(self.load, Some(Load::Images)) && !self.frame.busy() {
+            self.load = None;
+        }
+        let title = self.frame.screen.borrow().doc().map(title);
+        if let (Some(entry), Some(title)) = (self.current.as_mut(), title) {
+            entry.title = title;
+        }
+    }
+}
+
+
+// 親（アプリ）と子（ページ）の間の知らせ。1 byte 目が種類
+pub mod message {
+    // 親から子へ
+    pub const SIZE: u8 = b'g';     // 幅 高さ 倍率（画素、%）
+    pub const NAVIGATE: u8 = b'n'; // 行き先
+    pub const BACK: u8 = b'b';
+    pub const FORWARD: u8 = b'f';
+    pub const RELOAD: u8 = b'r';
+    pub const STOP: u8 = b's';
+    pub const FOCUS: u8 = b'F';
+    pub const BLUR: u8 = b'B';
+    // 子から親へ
+    pub const STATE: u8 = b'S';    // State::encode
+    pub const HISTORY: u8 = b'H';  // 履歴の JSON
+    pub const KEY: u8 = b'K';      // ページが使わなかったキー
+    pub const PRESSED: u8 = b'P';  // ページの中でボタンを押した（フォーカスを移す）
+}
+
+// キーと Shift・Ctrl・Alt を 3 byte にする（Click は送らない）
+pub fn encode_key(key: Key, mods: (bool, bool, bool)) -> Option<[u8; 3]> {
+    let (code, value) = match key {
+        Key::Character(c) => (0, c),
+        Key::Enter => (1, 0),
+        Key::Backspace => (2, 0),
+        Key::Delete => (3, 0),
+        Key::Tab => (4, 0),
+        Key::BackTab => (5, 0),
+        Key::Escape => (6, 0),
+        Key::Up => (7, 0),
+        Key::Down => (8, 0),
+        Key::Left => (9, 0),
+        Key::Right => (10, 0),
+        Key::Home => (11, 0),
+        Key::End => (12, 0),
+        Key::PageUp => (13, 0),
+        Key::PageDown => (14, 0),
+        Key::ShiftLeft => (15, 0),
+        Key::ShiftRight => (16, 0),
+        Key::F1 => (17, 0),
+        Key::F2 => (18, 0),
+        Key::F3 => (19, 0),
+        Key::F4 => (20, 0),
+        Key::F5 => (21, 0),
+        Key::F6 => (22, 0),
+        Key::F7 => (23, 0),
+        Key::F8 => (24, 0),
+        Key::F9 => (25, 0),
+        Key::F10 => (26, 0),
+        Key::F11 => (27, 0),
+        Key::F12 => (28, 0),
+        Key::Kana(None) => (29, 0),
+        Key::Kana(Some(on)) => (30, on as u8),
+        Key::Click { .. } => return None,
+    };
+    Some([code, value, mods.0 as u8 | (mods.1 as u8) << 1 | (mods.2 as u8) << 2])
+}
+
+pub fn decode_key(bytes: &[u8]) -> Option<(Key, (bool, bool, bool))> {
+    let [code, value, mods] = *bytes else { return None };
+    const KEYS: [Key; 29] = [
+        Key::Character(0), Key::Enter, Key::Backspace, Key::Delete, Key::Tab, Key::BackTab, Key::Escape, Key::Up, Key::Down,
+        Key::Left, Key::Right, Key::Home, Key::End, Key::PageUp, Key::PageDown, Key::ShiftLeft, Key::ShiftRight, Key::F1,
+        Key::F2, Key::F3, Key::F4, Key::F5, Key::F6, Key::F7, Key::F8, Key::F9, Key::F10, Key::F11, Key::F12,
+    ];
+    let key = match code {
+        0 => Key::Character(value),
+        29 => Key::Kana(None),
+        30 => Key::Kana(Some(value != 0)),
+        code => *KEYS.get(code as usize)?,
+    };
+    Some((key, (mods & 1 != 0, mods & 2 != 0, mods & 4 != 0)))
+}
+
+// アドレス欄・閉じる・新しいウィンドウ・戻る・進むは、アプリが先に受け取る
+pub fn reserved(key: Key, mods: (bool, bool, bool)) -> bool {
+    let (_, ctrl, alt) = mods;
+    ctrl && matches!(key, Key::Character(b'l' | b'w' | b'n' | b'L' | b'W' | b'N')) || alt && matches!(key, Key::Left | Key::Right)
+}
+
+fn send(kind: u8, body: &[u8]) {
+    let mut data = Vec::with_capacity(1 + body.len());
+    data.push(kind);
+    data.extend_from_slice(body);
+    // 親の受け取りが追いつくまで待つ
+    while !kingy::send(0, &data) {
+        if kingy::parent().is_none() {
+            kingy::exit(0);
+        }
+    }
+}
+
+// 子のタスクとして、親の <k-webview> の中のページを動かす（親が終われば、カーネルが終わらせる）
+pub fn run() -> ! {
+    let Some(mut surface) = kingy::surface() else { kingy::exit(1) };
+    let mut page = Page::new(surface.scale as u32);
+    let mut keyboard = Keyboard::new();
+    let mut buf = vec![0u8; 64 << 10];
+    let mut size = (0usize, 0usize);
+    let mut told = State::default();
+    let mut told_history = String::new();
+    let mut moved: Option<(Point, i32)> = None;
+    loop {
+        // 親からの知らせ
+        while let Some(Received::Message(n)) = kingy::receive(0, &mut buf) {
+            let data = &buf[..n.min(buf.len())];
+            let Some((&kind, body)) = data.split_first() else { continue };
+            let text = core::str::from_utf8(body).unwrap_or("");
+            match kind {
+                message::SIZE => {
+                    let v: Vec<usize> = text.split(' ').filter_map(|s| s.parse().ok()).collect();
+                    if let [w, h, scale] = v[..] {
+                        if surface.scale != scale {
+                            if let Some(s) = kingy::surface() {
+                                surface = s;
+                            }
+                        }
+                        size = (w.min(surface.width), h.min(surface.height));
+                        let view = Viewport { screen: (surface.width as u64, surface.height as u64), outer: None };
+                        page.frame.place([0, 0, size.0 as i32, size.1 as i32], scale as u32, &view);
+                        page.frame.invalidate();
+                    }
+                }
+                message::NAVIGATE => page.op(WebviewOp::Navigate(String::from(text))),
+                message::BACK => page.op(WebviewOp::Back),
+                message::FORWARD => page.op(WebviewOp::Forward),
+                message::RELOAD => page.op(WebviewOp::Reload),
+                message::STOP => page.op(WebviewOp::Stop),
+                message::BLUR => page.frame.blur(),
+                _ => {}
+            }
+        }
+        // キーとマウス（カーネルは、このページに向いたものだけを渡す）
+        while let Some(code) = kingy::get_key_code() {
+            let Some(key) = keyboard.process(code) else { continue };
+            let mods = (keyboard.shift_pressed(), keyboard.ctrl_pressed(), keyboard.alt_pressed());
+            if reserved(key, mods) || !page.frame.key(key, mods) {
+                if let Some(bytes) = encode_key(key, mods) {
+                    send(message::KEY, &bytes);
+                }
+            }
+        }
+        while let Some(pointer) = kingy::poll_pointer() {
+            let px = |v: i64| (v * surface.scale as i64 / 100) as i32;
+            let at = Point { x: px(pointer.x), y: px(pointer.y) };
+            let buttons = i32::from(pointer.left) | i32::from(pointer.right) << 1;
+            if pointer.kind == PointerKind::Move {
+                moved = Some((at, buttons));
+                continue;
+            }
+            if let Some((at, buttons)) = moved.take() {
+                page.frame.pointer_move(Some(at), buttons);
+            }
+            if matches!(pointer.kind, PointerKind::Down(_)) {
+                send(message::PRESSED, &[]);
+            }
+            let mods = (keyboard.shift_pressed(), keyboard.ctrl_pressed());
+            page.frame.pointer(pointer.kind, at, mods);
+        }
+        if let Some((at, buttons)) = moved.take() {
+            page.frame.pointer_move(Some(at), buttons);
+        }
+        if size.0 == 0 || size.1 == 0 {
+            continue; // 場所が決まるまで待つ
+        }
+        let view = Viewport { screen: (surface.width as u64, surface.height as u64), outer: None };
+        let draw = |page: &mut Page, surface: &mut Surface| {
+            // ダイアログはページの表示領域の中央に置く
+            let (width, height, stride) = (size.0.min(surface.width), size.1.min(surface.height), surface.stride);
+            if let Some([x, y, w, h]) = page.frame.draw(surface.pixels(), width, height, stride) {
+                let (x0, y0) = (x.max(0), y.max(0));
+                let (x1, y1) = ((x + w).min(width as i32), (y + h).min(height as i32));
+                if x1 > x0 && y1 > y0 && !surface.present(x0 as usize, y0 as usize, (x1 - x0) as usize, (y1 - y0) as usize) {
+                    return false;
+                }
+            }
+            true
+        };
+        if page.loading_document() {
+            // 待たずに進める。届くまでは前のページを動かし続ける
+            page.step(&view);
+        }
+        if let Some(requests) = page.frame.tick(&view) {
+            page.requests(requests);
+        }
+        page.follow();
+        let state = page.state();
+        if state != told {
+            send(message::STATE, &state.encode());
+            told = state;
+        }
+        let history = page.history_json();
+        if history != told_history {
+            send(message::HISTORY, history.as_bytes());
+            told_history = history;
+        }
+        if page.frame.needs_draw() && !draw(&mut page, &mut surface) {
+            // 画面の大きさが変わって、借り直す
+            if let Some(s) = kingy::surface() {
+                surface = s;
+                page.frame.invalidate();
+            }
+        }
+    }
+}

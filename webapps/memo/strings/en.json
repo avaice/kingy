@@ -1,0 +1,13 @@
+{
+  "title": "Notepad", "untitled": "Untitled", "file": "File", "edit": "Edit", "view": "View",
+  "new": "New", "open": "Open...", "save": "Save", "saveAs": "Save As...", "exit": "Exit",
+  "undo": "Undo", "cut": "Cut", "copy": "Copy", "paste": "Paste", "delete": "Delete",
+  "selectAll": "Select All", "dateTime": "Time/Date", "statusBar": "Status Bar",
+  "pos": "Ln {line}, Col {col}",
+  "openTitle": "Open", "saveTitle": "Save As", "fileName": "File name:", "openButton": "Open", "saveButton": "Save",
+  "ok": "OK", "cancel": "Cancel", "doSave": "Save", "dontSave": "Don't Save",
+  "askSave": "Save changes to \"{name}\"?", "overwrite": "\"{name}\" already exists. Replace it?",
+  "loadFailed": "Could not load", "notText": "Only text files can be opened", "saveFailed": "Could not save",
+  "badName": "This name cannot be used", "noFile": "The file was not found",
+  "userSpace": "User Space"
+}

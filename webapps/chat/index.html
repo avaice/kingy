@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Chat</title>
+<link rel="stylesheet" href="style.css">
+<div id="side">
+  <div id="side-head"><span id="brand"></span><span class="tool icon-btn" id="new-icon"><img src="icons/new.svg" width="20" height="20" alt=""></span></div>
+  <div id="history" tabindex="0"></div>
+</div>
+<div id="main">
+  <div id="top"><span id="chat-title"></span><div class="tool" id="secret"><img id="secret-icon" src="icons/secret.svg" width="18" height="18" alt=""><span id="secret-label"></span></div></div>
+  <div id="log"></div>
+  <div id="hello"><img src="icons/logo.svg" width="36" height="36" alt=""><div id="hello-text"></div></div>
+  <div id="composer">
+    <div id="box"><textarea id="input" spellcheck="false"></textarea><div class="btn default" id="send" tabindex="0"></div></div>
+  </div>
+</div>
+<div id="popup"></div>
+<div id="modal"><div id="card"><div class="dlg-in">
+  <div class="dlg-title"><span id="card-cap"></span><span class="dlg-x" id="card-x">×</span></div>
+  <div id="card-body"><img src="icons/warning-32.png" width="32" height="32" alt=""><div><div id="card-title"></div><div id="card-text"></div></div></div>
+  <div id="card-buttons"></div>
+</div></div></div>
+<script type="module" src="main.ts"></script>

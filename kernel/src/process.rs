@@ -1,0 +1,1082 @@
+use crate::table::Table;
+use crate::{exception::Fault, desktop, embed, reserve, gdt, graphics, keyboard, launcher, log_view, memory, net, paging, profile, syscall, system_ui, user};
+
+// アプリの数は決めない。空きメモリが LOW_MEMORY を切っていたら起動しない
+const LOW_MEMORY: usize = 16 * 1024 * 1024;
+const SERVICES: usize = 4;       // 同時に動かせるサービス（コネクタ経由で起動した、画面を持たないアプリ）の数
+pub const CHILDREN: usize = 4;   // 同時に動かせる子のタスク（親の窓の一部に絵を出す。embed.rs）の数
+const HOME: usize = 0;           // タスク0 = ホーム画面（カーネル）
+const STACK_SIZE: usize = 16384; // アプリごとのカーネルスタック（割り込みやシステムコールの処理に使う）
+const STACK_PAGES: usize = 1 + STACK_SIZE / memory::PAGE_SIZE; // 先頭の1ページは fxsave の 512 byte を置く
+const SLICE: u64 = 10;           // 1つのタスクを続けて動かす時間（ms）
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Home,
+    App,
+    Service, // コネクタ経由で起動した、画面を持たないアプリ
+    Child,   // 親の窓の一部に絵を出す（embed.rs）
+    Worker,  // カーネルの時間のかかる仕事（spawn_worker）
+}
+
+// 前面のタスクが出している確認の画面
+#[derive(Clone, Copy, PartialEq)]
+enum Confirmation {
+    Closed,
+    Asking { hold: bool }, // ユーザーの返事を待っている。hold なら、許されても閉じない
+    Holding,               // 許された更新を書き込んでいる
+}
+
+#[derive(Clone, Copy)]
+struct Task {
+    used: bool,
+    kind: Kind,
+    stack: usize,  // カーネルスタックと fxsave の場所（STACK_PAGES ページ）。タスクが終わっても、次に使うタスクのために残す
+    screen: usize, // 最後に表示した画面の控え（アプリだけ。0 = なし）
+    app: usize,    // launcher の何番目か
+    space: usize,  // アドレス空間
+    rsp: usize,    // 止めたときのカーネルスタックの位置
+    text_y: usize, // write で次に書く行
+    heap_end: usize, // アプリのヒープの終わり（ここから先はまだページがない）
+    frame_buffer: usize,
+    drawing_frame: bool,
+    surface: usize,       // アプリに写してあるバッファ（0 = なし）。frame_buffer と同じなら、アプリが直接描いている
+    surface_pages: usize, // その大きさ。写したページはアドレス空間のものなので、アプリが終わるときに一緒に返される
+    opener: usize,       // このアプリを起動したタスク。終わったら、そこが前に戻る
+    call: Option<Call>,  // サービスだけが持つ
+    waiting: bool,       // コネクタやユーザーの返事を待っている（その間は動かさない）
+    result: Option<u64>, // 返ってきた返事の大きさ
+    confirmed: bool,     // 確認を求めたシステムコールへの返事
+    close_requested: bool,
+    handles_close: bool,
+    killed: bool,        // ほかのタスクに終わらされた
+    permissions: u8,     // 使える権限（user::READ など）。サービスはコネクタに書いた分だけ
+    doomed: bool,        // カーネルの中でメモリが足りなくなった。システムコールから戻るときに終わらせる
+    scratch: usize,      // doomed のとき、書き込み先の代わりに写す使い捨てのページ（0 = まだない）
+    shared: usize,       // アプリの先頭から、ほかのタスクと共有している読み取り専用の大きさ（launcher::attach）
+}
+
+// コネクタの呼び出し
+#[derive(Clone, Copy)]
+struct Call {
+    caller: usize, // 返事を待っているタスク
+    buf: usize,    // 返事を書く場所（caller のアドレス空間の番地）
+    len: usize,
+}
+
+impl Task {
+    // アプリが画面のバッファに直接描いている
+    fn direct(&self) -> bool {
+        self.surface != 0 && self.surface == self.frame_buffer
+    }
+
+    const EMPTY: Task = Task {
+        used: false,
+        kind: Kind::Home,
+        stack: 0,
+        screen: 0,
+        app: 0,
+        space: 0,
+        rsp: 0,
+        text_y: 0,
+        heap_end: 0,
+        frame_buffer: 0,
+        drawing_frame: false,
+        surface: 0,
+        surface_pages: 0,
+        opener: HOME,
+        call: None,
+        waiting: false,
+        result: None,
+        confirmed: false,
+        close_requested: false,
+        handles_close: false,
+        killed: false,
+        permissions: user::ALL,
+        doomed: false,
+        scratch: 0,
+        shared: 0,
+    };
+}
+
+// タスクの番号で引く。足りなくなったら伸ばす（slot）
+static mut TASKS: Table<Task> = Table::new(&Task::EMPTY);
+
+static mut CURRENT: usize = HOME;    // 動いているタスク
+static mut FOREGROUND: usize = HOME; // キーボードを受け取るタスク
+static mut CONFIRMATION: Confirmation = Confirmation::Closed;
+static mut DESKTOP: usize = 0;       // デスクトップのアプリのタスク（0 = なし）
+static mut DESKTOP_CRASHES: usize = 0;
+const DESKTOP_LIMIT: usize = 3;      // この回数落ちたら、起動し直さない
+
+fn tasks() -> &'static mut Table<Task> {
+    unsafe { &mut *(&raw mut TASKS) }
+}
+
+// paging::init の後に呼ぶ
+pub fn init() {
+    let home = slot(Kind::Home).expect("no memory for the home task");
+    tasks()[home].used = true;
+}
+
+// 空いているタスクの番号を探す。なければ表を伸ばす。カーネルスタックも用意する。メモリが足りなければ None
+fn slot(kind: Kind) -> Option<usize> {
+    let count = tasks().len();
+    let task = match kind {
+        Kind::Home => HOME,
+        _ => (1..count).find(|&t| !tasks()[t].used && embed::free(t)).unwrap_or(count.max(1)),
+    };
+    if !(tasks().reach(task) && desktop::reach(task) && embed::reach(task) && reserve::reach(task)) {
+        return None;
+    }
+    if tasks()[task].stack == 0 {
+        tasks()[task].stack = memory::alloc_contiguous(STACK_PAGES)?;
+    }
+    tasks()[task].kind = kind;
+    Some(task)
+}
+
+fn kind(task: usize) -> Option<Kind> {
+    tasks().get(task).filter(|t| t.used).map(|t| t.kind)
+}
+
+// 動いているアプリ（窓を持つタスク）
+pub fn is_app(task: usize) -> bool {
+    kind(task) == Some(Kind::App)
+}
+
+fn stack_top(task: usize) -> usize {
+    tasks()[task].stack + STACK_PAGES * memory::PAGE_SIZE
+}
+
+fn fpu(task: usize) -> usize {
+    tasks()[task].stack
+}
+
+// アプリが最後に表示した画面
+pub fn screen(task: usize) -> Option<usize> {
+    let screen = tasks().get(task)?.screen;
+    (screen != 0).then_some(screen)
+}
+
+// アプリの画面のバッファのページ数
+pub fn frame_pages() -> usize {
+    graphics::app_size(graphics::pixel_width(), graphics::pixel_height(), graphics::scale()).div_ceil(memory::PAGE_SIZE)
+}
+
+fn free_pages(addr: usize, pages: usize) {
+    if addr == 0 {
+        return;
+    }
+    for page in 0..pages {
+        memory::free(addr + page * memory::PAGE_SIZE);
+    }
+}
+
+// ここから下は、割り込みを止めた状態で呼ぶ
+
+// アプリの画面1枚が bytes になっても、動いているアプリの控えが入りきるか
+pub fn screens_fit(bytes: usize) -> bool {
+    let apps = (1..tasks().len()).filter(|&t| is_app(t)).count();
+    let (used, total) = memory::usage();
+    (total - used + apps * frame_pages()) * memory::PAGE_SIZE >= apps * bytes.div_ceil(memory::PAGE_SIZE) * memory::PAGE_SIZE
+}
+
+// 画面の大きさを変える前に呼ぶ。描きかけのフレームは今の大きさで借りているので、返す。
+// アプリに写してあるバッファは、アプリが surface で借り直すまで残す（古い大きさのまま描かれても、他を壊さない）
+pub fn drop_frames() {
+    for task in tasks().iter_mut() {
+        if task.frame_buffer != 0 && !task.direct() {
+            free_pages(task.frame_buffer, frame_pages());
+        }
+        task.frame_buffer = 0;
+        task.drawing_frame = false;
+    }
+}
+
+// 画面の大きさを変えた後に呼ぶ。old_pages は前の frame_pages。
+// 控えてあった画面は大きさが違うので、借り直して黒にする。借りられなかったアプリは終わらせる
+pub fn reset_screens(old_pages: usize) {
+    for task in (1..tasks().len()).filter(|&t| is_app(t)) {
+        free_pages(core::mem::take(&mut tasks()[task].screen), old_pages);
+    }
+    for task in (1..tasks().len()).filter(|&t| is_app(t)) {
+        match memory::alloc_contiguous(frame_pages()) {
+            Some(screen) => tasks()[task].screen = screen,
+            None => {
+                desktop::remove(task);
+                tasks()[task].killed = true; // 控えがない間は描かない（canvas が None）
+            }
+        }
+    }
+    if system_ui::booting() {
+        graphics::clear(graphics::color::BLACK);
+        return;
+    }
+    desktop::reset_layout();
+    redraw();
+}
+
+// task が次に選ばれたら、space の entry から args を引数にして動き出すようにする
+fn start(task: usize, app: usize, space: usize, entry: usize, args: [usize; 2]) {
+    start_at(task, app, space, entry, args, user::enter as *const ());
+}
+
+fn start_at(task: usize, app: usize, space: usize, entry: usize, args: [usize; 2], enter: *const ()) {
+    // switch_stack が保存レジスタを取り出して、enter に ret するように積んでおく
+    let top = stack_top(task);
+    #[cfg(target_arch = "x86")]
+    let frame = [args[1], args[0], entry, 0, enter as usize]; // edi, esi, ebx, ebp, eip
+    #[cfg(target_arch = "x86_64")]
+    let frame = [0, args[1], args[0], entry, 0, 0, enter as usize];
+    let rsp = top - size_of_val(&frame);
+    unsafe { (rsp as *mut usize).copy_from_nonoverlapping(frame.as_ptr(), frame.len()) };
+    tasks()[task] = Task {
+        used: true,
+        kind: tasks()[task].kind,
+        stack: tasks()[task].stack,
+        screen: tasks()[task].screen,
+        app,
+        space,
+        rsp,
+        text_y: syscall::TEXT_TOP,
+        heap_end: user::HEAP_BASE,
+        ..Task::EMPTY
+    };
+    reserve::reset(task);
+}
+
+// アプリを起動して、前に出す。permissions は持たせる権限（user::permissions）。argument は、アプリに渡す引数（開くファイルの道すじ。なければ空）
+pub fn spawn(app: usize, binary: &[u8], entry: usize, permissions: u8, argument: &[u8]) -> bool {
+    let Some(task) = create(app, binary, entry, permissions, argument) else {
+        return false;
+    };
+    desktop::open(task);
+    focus(task);
+    true
+}
+
+// デスクトップのアプリを起動する。前に出すのは、最初の画面を描いてから（settle）
+pub fn spawn_desktop(app: usize, binary: &[u8], entry: usize, permissions: u8) -> bool {
+    let Some(task) = create(app, binary, entry, permissions, b"") else {
+        return false;
+    };
+    desktop::open_background(task);
+    unsafe { DESKTOP = task };
+    true
+}
+
+// ホーム画面に出すものがなくなったら、デスクトップを前に出す。デスクトップがなければ起動する。ホームのタスクから呼ぶ
+pub fn settle() {
+    if unsafe { DESKTOP } == 0 {
+        if unsafe { DESKTOP_CRASHES } < DESKTOP_LIMIT && !system_ui::is_crushed() && !launcher::open_desktop() {
+            unsafe { DESKTOP_CRASHES = DESKTOP_LIMIT };
+            system_ui::draw_home();
+        }
+        return;
+    }
+    let task = unsafe { DESKTOP };
+    if at_home() && !system_ui::is_crushed() && !launcher::has_error() && !log_view::is_open() && desktop::drawn(task) {
+        system_ui::finish_boot();
+        focus(task);
+    }
+}
+
+// ホーム画面（カーネル）を前に出す
+pub fn is_desktop(task: usize) -> bool {
+    task != 0 && task == unsafe { DESKTOP }
+}
+
+pub fn show_home() {
+    focus(HOME);
+}
+
+fn create(app: usize, binary: &[u8], entry: usize, permissions: u8, argument: &[u8]) -> Option<usize> {
+    let (used, total) = memory::usage();
+    let screen = ((total - used) * memory::PAGE_SIZE >= LOW_MEMORY).then(|| memory::alloc_contiguous(frame_pages())).flatten();
+    let Some((task, screen)) = screen.and_then(|screen| match slot(Kind::App) {
+        Some(task) => Some((task, screen)),
+        None => {
+            free_pages(screen, frame_pages());
+            None
+        }
+    }) else {
+        launcher::out_of_memory();
+        return None;
+    };
+    let shared = launcher::attach(binary);
+    let space = user::load(binary, shared);
+    if !user::map_request(space, &[argument]) {
+        release(space, shared);
+        free_pages(screen, frame_pages());
+        return None;
+    }
+    tasks()[task].screen = screen; // 借りたページは 0 で埋まっている（黒）
+    start(task, app, space, entry, [user::REQUEST_BASE, argument.len()]);
+    tasks()[task].permissions = permissions;
+    tasks()[task].shared = shared;
+    tasks()[task].opener = unsafe { CURRENT };
+    Some(task)
+}
+
+// binary（launcher の app 番目）を画面のないサービスとして起動して、entry に request を渡す。
+// サービスが使える権限は permissions だけ。
+// 動いているタスクは、返事が来るまで待つ。返事は buf に入るだけ写して、その大きさを返す
+// request は parts をつないだもの
+pub fn call(app: usize, binary: &[u8], entry: usize, permissions: u8, parts: &[&[u8]], buf: usize, len: usize) -> Option<u64> {
+    if count(Kind::Service) >= SERVICES {
+        return None;
+    }
+    let task = slot(Kind::Service)?;
+    let shared = launcher::attach(binary);
+    let space = user::load(binary, shared);
+    if !user::map_request(space, parts) {
+        release(space, shared);
+        return None;
+    }
+    start(task, app, space, entry, [user::REQUEST_BASE, parts.iter().map(|p| p.len()).sum()]);
+    tasks()[task].permissions = permissions;
+    tasks()[task].shared = shared;
+
+    let caller = unsafe { CURRENT };
+    tasks()[task].call = Some(Call { caller, buf, len });
+    tasks()[caller].result = None;
+    tasks()[caller].waiting = true;
+    schedule(); // サービスが終わるまで、ここには戻ってこない
+    tasks()[caller].result
+}
+
+// 動いているアプリと同じものを、子のタスクとして起動する（embed.rs）。子のタスクの番号を返す
+pub fn spawn_child(argument: &[u8]) -> Option<usize> {
+    let parent = current();
+    if !is_app(parent) || count(Kind::Child) >= CHILDREN {
+        return None;
+    }
+    let task = slot(Kind::Child)?;
+    let app = tasks()[parent].app;
+    let (binary, _) = launcher::load(launcher::name(app))?;
+    let entry = user::entry(binary)?;
+    if !embed::open(task, parent) {
+        return None;
+    }
+    let shared = launcher::attach(binary);
+    let space = user::load(binary, shared);
+    if !user::map_request(space, &[argument]) {
+        release(space, shared);
+        embed::exited(task);
+        return None;
+    }
+    start(task, app, space, entry, [user::REQUEST_BASE, argument.len()]);
+    tasks()[task].permissions = tasks()[parent].permissions; // TBD: ページに渡す権限を絞る
+    tasks()[task].shared = shared;
+    crate::log::line(&[crate::log::Part::Text(b"child "), crate::log::Part::Text(launcher::name(app))]);
+    Some(task)
+}
+
+// カーネルの時間のかかる仕事を、専用のタスクで動かす。work は割り込みを止めた状態で始まり、待つ間は rest で順番を譲る
+pub fn spawn_worker(work: extern "C" fn()) -> bool {
+    let Some(task) = slot(Kind::Worker) else {
+        return false;
+    };
+    start_at(task, 0, paging::kernel_space(), work as usize, [0; 2], enter_worker as *const ());
+    true
+}
+
+// 新しい仕事が初めて動くときに来る場所。指定された仕事をして、終わる
+#[unsafe(naked)]
+extern "C" fn enter_worker() -> ! {
+    #[cfg(target_arch = "x86")]
+    core::arch::naked_asm!("call ebx", "call {finish}", finish = sym finish_worker);
+    #[cfg(target_arch = "x86_64")]
+    core::arch::naked_asm!("call r12", "call {finish}", finish = sym finish_worker)
+}
+
+extern "C" fn finish_worker() -> ! {
+    tasks()[current()].used = false;
+    schedule(); // 終わったタスクは二度と選ばれないので、ここには戻ってこない
+    unreachable!()
+}
+
+// 他のタスクに順番を譲る。どこにもやることがなければ、次の割り込みまで CPU を止める（割り込みを止めた状態で呼ぶ）
+pub fn rest() {
+    let now = crate::timer::ticks();
+    schedule();
+    if crate::timer::ticks() == now {
+        unsafe { core::arch::asm!("sti", "hlt", "cli") };
+    }
+}
+
+fn count(kind: Kind) -> usize {
+    tasks().iter().filter(|t| t.used && t.kind == kind).count()
+}
+
+// 子のタスクの親（子でなければ None）
+pub fn parent_of(task: usize) -> Option<usize> {
+    (kind(task) == Some(Kind::Child)).then(|| embed::parent(task)).flatten()
+}
+
+// アドレス空間を解放して、共有していたアプリを使い終わったことを知らせる
+fn release(space: usize, shared: usize) {
+    paging::free_address_space(space);
+    if shared > 0 {
+        launcher::detach();
+    }
+}
+
+// サービスが返事をして終わる。コネクタ経由で起動されていなければ、何もせずに戻る
+pub fn reply(data: &[u8]) {
+    let Some(call) = tasks()[unsafe { CURRENT }].call else {
+        return;
+    };
+    let caller = &mut tasks()[call.caller];
+    if paging::copy_to_user(caller.space, call.buf, &data[..data.len().min(call.len)]) {
+        caller.result = Some(data.len() as u64);
+    }
+    exit(0, None)
+}
+
+// 動いているアプリを終わらせて、次のタスクに切り替える（exit システムコールや、アプリのエラーから呼ばれる）
+pub fn exit(code: u64, fault: Option<Fault>) -> ! {
+    let current = unsafe { CURRENT };
+    net::socket::release(current); // 閉じ忘れた接続を切る
+    profile::release(current);
+    paging::switch(paging::kernel_space()); // 解放するアドレス空間を使ったままにしない
+    release(tasks()[current].space, tasks()[current].shared);
+    let buffer = tasks()[current].frame_buffer;
+    if buffer != 0 && !tasks()[current].direct() {
+        free_pages(buffer, frame_pages());
+    }
+    free_pages(core::mem::take(&mut tasks()[current].screen), frame_pages());
+    let kind = tasks()[current].kind;
+    tasks()[current].used = false;
+    memory::refill_pool();
+    let opener = core::mem::replace(&mut tasks()[current].opener, HOME);
+    for task in tasks().iter_mut() {
+        if task.opener == current {
+            task.opener = HOME; // 戻る先がなくなった
+        }
+    }
+
+    let crashed = code == user::KILLED || code == user::PANIC; // 落ちたときは、ホームで知らせる
+    if crashed {
+        use crate::log::Part;
+        let rip = fault.map_or(0, |fault| fault.rip);
+        crate::log::line(&[Part::Text(b"crash "), Part::Text(crate::launcher::name(tasks()[current].app)), Part::Text(b" code "), Part::Number(code), Part::Text(b" rip "), Part::Number(rip)]);
+    }
+    if !crashed {
+        use crate::log::Part;
+        crate::log::line(&[Part::Text(b"exit "), Part::Text(crate::launcher::name(tasks()[current].app)), Part::Text(b" code "), Part::Number(code)]);
+    }
+    if kind == Kind::App {
+        let mut children = [0; CHILDREN];
+        for (i, child) in embed::parent_exiting(current).enumerate() {
+            children[i] = child;
+        }
+        for child in children.into_iter().filter(|&child| child != 0) {
+            kill(child);
+        }
+    }
+    if kind == Kind::Child {
+        embed::exited(current); // 親は RECV で知る
+    } else if let Some(call) = tasks()[current].call {
+        tasks()[call.caller].waiting = false; // 返事なしで終わったら、呼び出しは失敗になる
+    } else {
+        desktop::remove(current);
+        // デスクトップから起動したアプリが終わったら、次に手前の窓を前に出す
+        let opener = if opener == unsafe { DESKTOP } { HOME } else { opener };
+        if current == unsafe { DESKTOP } {
+            unsafe { DESKTOP = 0 };
+            if crashed {
+                unsafe { DESKTOP_CRASHES += 1 };
+            }
+        }
+        if foreground() == current {
+            if crashed {
+                system_ui::finished(code, fault);
+                focus(HOME);
+            } else if opener != HOME {
+                focus(opener);
+            } else {
+                focus(desktop::front().unwrap_or(HOME));
+            }
+        } else {
+            redraw();
+        }
+    }
+
+    schedule(); // 終わったタスクは二度と選ばれないので、ここには戻ってこない
+    unreachable!()
+}
+
+// 次のタスクに切り替える
+pub fn schedule() {
+    let current = unsafe { CURRENT };
+    let mut next = current;
+    loop {
+        next = (next + 1) % tasks().len();
+        if tasks()[next].used && !tasks()[next].waiting {
+            break; // ホームはいつもいるので、必ず見つかる
+        }
+    }
+    switch_to(next);
+}
+
+// マウスが動いたら、アプリの順番を待たずにホームで処理する（割り込みから呼ぶ）
+pub fn run_home() {
+    if !tasks()[HOME].waiting {
+        switch_to(HOME);
+    }
+}
+
+fn switch_to(next: usize) {
+    let current = unsafe { CURRENT };
+    if next == current {
+        return;
+    }
+
+    unsafe { CURRENT = next };
+    if next == HOME {
+        paging::switch(paging::kernel_space());
+    } else {
+        paging::switch(tasks()[next].space);
+        gdt::set_kernel_stack(stack_top(next));
+    }
+    // 小数と SSE のレジスタは、タスクごとに退避しておく（カーネルは使わないので、切り替えるときだけでいい）
+    unsafe {
+        #[cfg(target_arch = "x86")]
+        core::arch::asm!("fxsave [{}]", in(reg) fpu(current), options(nostack));
+        #[cfg(target_arch = "x86_64")]
+        core::arch::asm!("fxsave64 [{}]", in(reg) fpu(current), options(nostack));
+        switch_stack(&raw mut tasks()[current].rsp, tasks()[next].rsp);
+        #[cfg(target_arch = "x86")]
+        core::arch::asm!("fxrstor [{}]", in(reg) fpu(current), options(nostack));
+        #[cfg(target_arch = "x86_64")]
+        core::arch::asm!("fxrstor64 [{}]", in(reg) fpu(current), options(nostack)); // 順番が戻ってきた
+    }
+}
+
+// タイマー割り込みから呼ばれる
+pub fn tick(ticks: u64) {
+    if ticks % SLICE == 0 {
+        schedule();
+    }
+}
+
+// ホームにやることがないとき：アプリがいれば順番を譲り、いなければ割り込みが来るまで止まる
+pub fn idle() {
+    if (1..tasks().len()).any(|t| tasks()[t].used) {
+        schedule();
+        unsafe { core::arch::asm!("sti") };
+    } else {
+        unsafe { core::arch::asm!("sti", "hlt") };
+    }
+}
+
+// Super+D。すべての窓を最小化して、デスクトップを出す
+pub fn home() {
+    let task = unsafe { DESKTOP };
+    if task == 0 {
+        return focus(HOME);
+    }
+    for window in (1..tasks().len()).filter(|&t| is_app(t) && t != task) {
+        desktop::hide(window);
+    }
+    if foreground() == task {
+        redraw();
+    } else {
+        focus(task);
+    }
+}
+
+// ホーム画面が前に出ている
+pub fn at_home() -> bool {
+    unsafe { FOREGROUND == HOME }
+}
+
+// Alt+Tab
+pub fn next() {
+    let count = tasks().len();
+    let mut task = unsafe { FOREGROUND };
+    for _ in 0..count {
+        task = (task + 1) % count;
+        if is_app(task) && task != unsafe { DESKTOP } {
+            focus(task);
+            return;
+        }
+    }
+}
+
+pub fn foreground() -> usize {
+    unsafe { FOREGROUND }
+}
+
+pub fn focus(task: usize) {
+    if foreground() == task || holding() {
+        return;
+    }
+    finish_confirmation(false);
+    desktop::end_fullscreen();
+    crate::start_menu::close();
+    desktop::clear_clicks();
+    unsafe { FOREGROUND = task };
+    if task != HOME {
+        log_view::forget();
+        desktop::raise(task);
+    }
+    keyboard::clear();
+    redraw();
+}
+
+pub fn minimize(task: usize) {
+    desktop::hide(task);
+    let next = desktop::front().unwrap_or(HOME);
+    if foreground() == next {
+        redraw();
+    } else {
+        focus(next);
+    }
+}
+
+pub fn request_close(task: usize) {
+    tasks()[task].close_requested = true;
+    if tasks()[task].handles_close {
+        focus(task);
+    }
+}
+
+pub fn poll_close_request() -> bool {
+    let current = current();
+    if !is_app(current) {
+        return false;
+    }
+    let task = &mut tasks()[current];
+    // 保留中の終了を、後から届いた最初の登録で取り消さない。
+    if !task.close_requested {
+        task.handles_close = true;
+    }
+    task.handles_close && core::mem::take(&mut task.close_requested)
+}
+
+// ほかのタスクを終わらせる。ユーザー空間との境界で終わる
+pub fn kill(task: usize) -> bool {
+    if task == HOME || matches!(kind(task), None | Some(Kind::Worker)) {
+        return false;
+    }
+    if task == current() {
+        exit(0, None);
+    }
+    tasks()[task].killed = true;
+    // このタスクが返事を待っているサービスも終わらせる。サービスが終われば待つのをやめる
+    for service in 0..tasks().len() {
+        if kind(service) == Some(Kind::Service) && tasks()[service].call.is_some_and(|call| call.caller == task) {
+            kill(service);
+        }
+    }
+    if confirming() && foreground() == task {
+        answer_confirmation(false);
+    }
+    true
+}
+
+// ディスクやネットワークの処理を中断しないよう、ユーザー空間との境界で終了する。
+pub fn finish_close_request() {
+    let task = &tasks()[current()];
+    if task.killed || task.close_requested && !task.handles_close {
+        exit(0, None);
+    }
+}
+
+pub fn redraw() {
+    if at_home() {
+        system_ui::draw_home();
+    } else if confirming() {
+        system_ui::draw_status_bar();
+    } else {
+        desktop::draw(true);
+    }
+}
+
+// 動いているタスクの番号
+pub fn current() -> usize {
+    unsafe { CURRENT }
+}
+
+// 動いているタスクのアプリ（launcher の何番目か）
+pub fn current_app() -> usize {
+    tasks()[unsafe { CURRENT }].app
+}
+
+pub fn app(task: usize) -> usize {
+    tasks()[task].app
+}
+
+// デスクトップの上に確認を出し、ユーザーが答えるまで呼び出し元を休ませる。
+pub fn confirm(question: &[u8]) -> bool {
+    ask(question, false)
+}
+
+// 許されたら、release_screen まで画面を占めたまま、更新の進み具合を出す
+pub fn confirm_and_hold(question: &[u8]) -> bool {
+    ask(question, true)
+}
+
+pub fn release_screen() {
+    unsafe { CONFIRMATION = Confirmation::Closed };
+    keyboard::clear();
+    desktop::clear_clicks();
+    redraw();
+}
+
+fn ask(question: &[u8], hold: bool) -> bool {
+    let task = current();
+    if task == HOME || task != unsafe { FOREGROUND } || tasks()[task].close_requested {
+        return false;
+    }
+    let app = current_app();
+    if app == usize::MAX {
+        return false;
+    }
+    keyboard::clear();
+    desktop::clear_clicks();
+    if desktop::end_fullscreen() {
+        redraw();
+    }
+    crate::start_menu::close();
+    crate::app_menu::close();
+    system_ui::draw_confirmation(crate::launcher::name(app), question);
+    unsafe { CONFIRMATION = Confirmation::Asking { hold } };
+    tasks()[task].waiting = true;
+    schedule();
+    tasks()[task].confirmed
+}
+
+// 確認の画面が出ている
+pub fn confirming() -> bool {
+    unsafe { CONFIRMATION != Confirmation::Closed }
+}
+
+fn holding() -> bool {
+    unsafe { CONFIRMATION == Confirmation::Holding }
+}
+
+pub fn answer_confirmation(allowed: bool) {
+    if !confirming() || holding() {
+        return;
+    }
+    finish_confirmation(allowed);
+    if holding() {
+        system_ui::draw_update(crate::launcher::name(tasks()[foreground()].app));
+    } else {
+        desktop::draw(false);
+    }
+}
+
+fn finish_confirmation(allowed: bool) {
+    let Confirmation::Asking { hold } = (unsafe { CONFIRMATION }) else { return };
+    let task = unsafe { FOREGROUND };
+    unsafe { CONFIRMATION = if allowed && hold { Confirmation::Holding } else { Confirmation::Closed } };
+    keyboard::clear();
+    desktop::clear_clicks();
+    tasks()[task].confirmed = allowed;
+    tasks()[task].waiting = false;
+}
+
+// ログビューアを開く。開いていれば閉じる。ホームのタスクから呼ぶ
+pub fn toggle_log() {
+    if log_view::is_open() {
+        return close_log();
+    }
+    let from = unsafe { FOREGROUND };
+    log_view::open(from);
+    if from == HOME {
+        system_ui::draw_home();
+    } else {
+        focus(HOME);
+    }
+}
+
+// ログビューアを閉じて、開く前に前にいたタスクへ戻る
+pub fn close_log() {
+    let back = log_view::close();
+    if back != HOME && tasks()[back].used {
+        focus(back);
+    } else {
+        system_ui::draw_home();
+    }
+}
+
+// 動いているタスクが使える権限
+pub fn permissions() -> u8 {
+    tasks()[unsafe { CURRENT }].permissions
+}
+
+// 持っていない権限を使おうとしたタスクを止める。呼んだタスクには、呼び出しの失敗として返る
+pub fn deny() -> ! {
+    exit(user::KILLED, None)
+}
+
+// 前にいるタスクだけがキーを受け取れる。スタートメニューか右クリックのメニューを開いている間は、ホーム（カーネル）が受け取る
+pub fn pop_key() -> Option<u8> {
+    let reader = if crate::start_menu::is_open() || crate::app_menu::is_open() { HOME } else { embed::key_reader(unsafe { FOREGROUND }) };
+    if unsafe { CURRENT } == reader { keyboard::pop() } else { None }
+}
+
+// サービスは画面を持たない
+pub fn has_screen() -> bool {
+    matches!(tasks()[unsafe { CURRENT }].kind, Kind::Home | Kind::App)
+}
+
+// 完成前のフレームは、切り替え時に保存する画面とは別のバッファに描く。
+pub fn canvas() -> Option<usize> {
+    let current = unsafe { CURRENT };
+    let task = &tasks()[current];
+    if task.drawing_frame {
+        Some(task.frame_buffer)
+    } else {
+        screen(current)
+    }
+}
+
+pub fn canvas_changed() {
+    let task = current();
+    if task != HOME && !tasks()[task].drawing_frame {
+        desktop::invalidate(task, desktop::app_pixels());
+    }
+}
+
+pub fn begin_frame() -> bool {
+    let task = &mut tasks()[unsafe { CURRENT }];
+    if (task.drawing_frame && !task.direct()) || !is_app(current()) {
+        return false;
+    }
+    if task.frame_buffer == 0 {
+        let Some(buffer) = memory::alloc_contiguous(frame_pages()) else {
+            return false;
+        };
+        task.frame_buffer = buffer;
+    }
+    graphics::clear_buffer(task.frame_buffer, system_ui::BAR_HEIGHT);
+    task.text_y = syscall::TEXT_TOP;
+    task.drawing_frame = true;
+    true
+}
+
+pub fn present_frame() -> bool {
+    let current = unsafe { CURRENT };
+    let task = &mut tasks()[current];
+    if !task.drawing_frame {
+        return false;
+    }
+    let Some(screen) = screen(current) else { return false };
+    graphics::copy_buffer(task.frame_buffer, screen, system_ui::BAR_HEIGHT);
+    desktop::invalidate(current, desktop::app_pixels());
+    task.drawing_frame = task.direct();
+    true
+}
+
+// フレームのバッファをアプリの番地 user::SURFACE_BASE に写して、アプリが画素を直接書けるようにする。
+// これ以降は描画のシステムコールもこのバッファに描き、present するまで画面には出ない
+pub fn surface() -> bool {
+    if !is_app(current()) && parent_of(current()).is_none() {
+        return false;
+    }
+    let task = &mut tasks()[unsafe { CURRENT }];
+    if task.direct() {
+        return true;
+    }
+    if task.surface != 0 {
+        user::unmap_surface(task.space, task.surface_pages); // 画面の大きさが変わる前のバッファ
+        task.surface = 0;
+    }
+    if task.frame_buffer == 0 {
+        let Some(buffer) = memory::alloc_contiguous(frame_pages()) else {
+            return false;
+        };
+        task.frame_buffer = buffer;
+    }
+    graphics::clear_buffer(task.frame_buffer, 0);
+    user::map_surface(task.space, task.frame_buffer, frame_pages());
+    task.surface = task.frame_buffer;
+    task.surface_pages = frame_pages();
+    task.drawing_frame = true;
+    true
+}
+
+// アプリが描ける範囲の (x, y) から w × h 画素を画面に出す。数は画素数（倍率を掛けない）。
+// surface で借りていないか、借りた後に画面の大きさが変わっていたら false
+pub fn present(x: usize, y: usize, w: usize, h: usize) -> bool {
+    let current = unsafe { CURRENT };
+    let task = &tasks()[current];
+    if !task.direct() {
+        return false;
+    }
+    if let Some(parent) = parent_of(current) {
+        embed::present_child(current, task.frame_buffer, graphics::Rect::new(x, y, w, h));
+        desktop::present(parent);
+        return true;
+    }
+    embed::present_parent(current, task.frame_buffer, graphics::Rect::new(x, y, w, h));
+    desktop::invalidate(current, graphics::Rect::new(x, y.saturating_add(graphics::px(system_ui::BAR_HEIGHT)), w, h));
+    desktop::present(current);
+    true
+}
+
+// アプリが直接描いているバッファ（surface で借りていなければ None）
+pub fn direct_buffer(task: usize) -> Option<usize> {
+    let task = &tasks()[task];
+    (task.used && task.direct()).then_some(task.frame_buffer)
+}
+
+pub fn space() -> usize {
+    tasks()[unsafe { CURRENT }].space
+}
+
+// 動いているアプリの先頭から、ほかのタスクと共有している読み取り専用の大きさ
+pub fn shared() -> usize {
+    tasks()[unsafe { CURRENT }].shared
+}
+
+pub fn heap_end() -> &'static mut usize {
+    &mut tasks()[unsafe { CURRENT }].heap_end
+}
+
+pub fn space_of(task: usize) -> usize {
+    tasks()[task].space
+}
+
+// 動いているタスクが持っているページ（ヒープ + 予約のうちさわったもの）の数
+pub fn resident_pages() -> usize {
+    let current = unsafe { CURRENT };
+    (tasks()[current].heap_end - user::HEAP_BASE) / memory::PAGE_SIZE + reserve::resident(current)
+}
+
+// task の予約のメモリの addr に、カーネルが書くためのページを渡す。上限や物理メモリで渡せなければ、
+// 使い捨てのページを写して task を doomed にする（システムコールを終わらせてから終わらせる）。どうしても写せなければ false
+fn fill_for_kernel(task: usize, addr: usize) -> bool {
+    let heap = (tasks()[task].heap_end - user::HEAP_BASE) / memory::PAGE_SIZE;
+    if !tasks()[task].doomed {
+        if let reserve::Fill::Mapped = reserve::fill(task, addr, heap, user::RESIDENT_MAX / memory::PAGE_SIZE) {
+            return true;
+        }
+    }
+    memory::urgent(|| {
+        if tasks()[task].scratch == 0 {
+            tasks()[task].scratch = memory::alloc().unwrap_or(0);
+        }
+        let scratch = tasks()[task].scratch;
+        if scratch == 0 || !reserve::fill_scratch(task, addr, scratch) {
+            return false;
+        }
+        tasks()[task].doomed = true;
+        true
+    })
+}
+
+// space のアプリの予約のメモリの virt に、まだページがなければ渡す（別のアプリの返事を書き込むとき用）。渡せなければ false
+pub fn fill_reserved(space: usize, virt: usize) -> bool {
+    let Some(task) = (1..tasks().len()).find(|&t| tasks()[t].used && tasks()[t].space == space) else { return false };
+    reserve::contains(task, virt) && fill_for_kernel(task, virt)
+}
+
+// space の virt が、予約のメモリの中にある（さわれば、ページが渡される）
+pub fn in_reservation(space: usize, virt: usize) -> bool {
+    (1..tasks().len()).find(|&t| tasks()[t].used && tasks()[t].space == space).is_some_and(|task| reserve::contains(task, virt))
+}
+
+// 予約のメモリへのページフォルトを受ける。予約の外なら None、ページを渡せたら Some(true)、渡せなければ Some(false)（アプリは終わらせる）
+// kernel: システムコールの中（Ring 0）で起きた。システムコールが持っているものを置き去りにしないよう、終わらせずに続けさせる
+pub fn demand_page(addr: usize, kernel: bool) -> Option<bool> {
+    let current = unsafe { CURRENT };
+    let task = &tasks()[current];
+    let cr3: usize;
+    unsafe { core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags)) };
+    if current == HOME || !task.used || cr3 != task.space || !reserve::contains(current, addr) {
+        return None;
+    }
+    if kernel {
+        return fill_for_kernel(current, addr).then_some(true);
+    }
+    let heap = (task.heap_end - user::HEAP_BASE) / memory::PAGE_SIZE;
+    match reserve::fill(current, addr, heap, user::RESIDENT_MAX / memory::PAGE_SIZE) {
+        reserve::Fill::Mapped => Some(true),
+        reserve::Fill::OutOfMemory => {
+            log_out_of_memory(task.app);
+            Some(false)
+        }
+    }
+}
+
+fn log_out_of_memory(app: usize) {
+    use crate::log::Part;
+    crate::log::line(&[Part::Text(b"out of memory "), Part::Text(crate::launcher::name(app))]);
+}
+
+// システムコールから戻る前に呼ぶ。メモリが足りなくなったタスクは、ここで終わらせる
+pub fn exit_if_doomed() {
+    let current = unsafe { CURRENT };
+    if tasks()[current].doomed {
+        log_out_of_memory(tasks()[current].app);
+        exit(user::KILLED, None);
+    }
+}
+
+pub fn text_y() -> &'static mut usize {
+    &mut tasks()[unsafe { CURRENT }].text_y
+}
+
+// タスクマネージャーに見せる、動いているタスクの様子
+pub struct Info {
+    pub task: usize,
+    pub app: usize,               // launcher の何番目か
+    pub service: bool,
+    pub foreground: bool,
+    pub waiting: bool,            // 呼んだコネクタの返事を待っている
+    pub caller: Option<usize>,    // サービスを呼んだタスク
+    pub heap: usize,              // ヒープの大きさ（byte）
+    pub permissions: u8,          // アプリが宣言した権限（user::DECLARED の分）
+}
+
+// 動いているアプリとサービス（ホームとカーネルの仕事は除く）
+pub fn list() -> impl Iterator<Item = Info> {
+    (1..tasks().len()).filter(|&t| tasks()[t].used && tasks()[t].kind != Kind::Worker).map(|t| {
+        let task = &tasks()[t];
+        Info {
+            task: t,
+            app: task.app,
+            service: task.kind == Kind::Service,
+            foreground: t == unsafe { FOREGROUND },
+            waiting: task.waiting,
+            caller: task.call.map(|call| call.caller).or_else(|| parent_of(t)),
+            heap: task.heap_end - user::HEAP_BASE + reserve::resident(t) * memory::PAGE_SIZE,
+            permissions: task.permissions & user::DECLARED,
+        }
+    })
+}
+
+// 動いているアプリ（タスク番号、launcher の番号、前にいるか）
+pub fn apps() -> impl Iterator<Item = (usize, usize, bool)> {
+    (1..tasks().len())
+        .filter(|&t| is_app(t) && t != unsafe { DESKTOP }) // タスクバーには出さない
+        .map(|t| (t, tasks()[t].app, t == foreground()))
+}
+
+// 今のスタックの位置を old に保存して、new のスタックに乗り換える。
+// new のタスクが前に switch_stack を呼んだところから続きが動く
+#[unsafe(naked)]
+extern "C" fn switch_stack(old: *mut usize, new: usize) {
+    #[cfg(target_arch = "x86")]
+    core::arch::naked_asm!(
+        "mov eax, [esp+4]", "mov edx, [esp+8]",
+        "push ebp", "push ebx", "push esi", "push edi",
+        "mov [eax], esp", "mov esp, edx",
+        "pop edi", "pop esi", "pop ebx", "pop ebp", "ret",
+    );
+    #[cfg(target_arch = "x86_64")]
+    core::arch::naked_asm!(
+        "push rbp", "push rbx", "push r12", "push r13", "push r14", "push r15",
+        "mov [rdi], rsp",
+        "mov rsp, rsi",
+        "pop r15", "pop r14", "pop r13", "pop r12", "pop rbx", "pop rbp",
+        "ret",
+    )
+}
