@@ -1171,3 +1171,17 @@ function updateAppearance(): void {
 }
 updateAppearance();
 setInterval(updateAppearance, 500);
+
+// ほかのアプリ（AI のコネクタなど）が変えたファイルとお気に入りを映す
+let filesRevision = kingy.revision();
+setInterval(() => {
+  const revision = kingy.revision();
+  if (filesRevision === revision) return;
+  filesRevision = revision;
+  favorites = (kingy.readFile(FAVORITES) ?? "").split("\n").filter(Boolean);
+  if (!reload(selected)) {
+    path = "";
+    reload();
+  }
+  renderAll();
+}, 1000);

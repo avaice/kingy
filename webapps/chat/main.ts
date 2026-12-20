@@ -27,6 +27,7 @@ const SYSTEM = "You are the assistant built into Kingy, a small operating system
   "Reply in plain text without Markdown and keep it short. " +
   "The user's files are on a USB drive. Paths start from its root, like memo/todo.txt.";
 const DIR = "chat"; // 会話の保存先。会話ごとに 1 つのファイルで、1 行目が題、2 行目が messages の JSON
+const MEMORY = `${DIR}/memory.txt`; // remember のコネクタで AI が覚えたこと（connectors.ts）
 const MAX_ROUNDS = 24; // 1 回の質問で、ツールの結果を送り返せる回数
 const MAX_HISTORY = 64;
 const TITLE_BYTES = 96;
@@ -281,7 +282,9 @@ function render(): void {
 }
 
 function system(): string {
-  return kingy.language === "ja" ? `${SYSTEM} Reply in Japanese.` : SYSTEM;
+  const text = kingy.language === "ja" ? `${SYSTEM} Reply in Japanese.` : SYSTEM;
+  const memory = (kingy.readFile(MEMORY) ?? "").trim();
+  return memory ? `${text}\n\nWhat you remember about the user:\n${memory}` : text;
 }
 
 // 題（最初の質問）を UTF-8 で TITLE_BYTES バイトまでにする
@@ -406,7 +409,7 @@ async function runCalls(turn: Turn, calls: Call[]): Promise<string> {
     const result = await runCall(turn, list.find(x => x.name === call.name), call);
     messages.push({ role: "tool", content: result, tool_call_id: call.id });
     const shot = result.split("\n").find(line => line.startsWith("image: "));
-    if (shot) image = shot.slice(7).split(" ")[0];
+    if (shot) image = shot.slice(7).trim();
   }
   return image;
 }

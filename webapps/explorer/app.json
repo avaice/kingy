@@ -21,6 +21,90 @@
       "description": "Write a text file. Creates it or replaces its content.",
       "parameters": { "type": "object", "properties": { "path": { "type": "string", "description": "Path from the root of the USB drive." }, "content": { "type": "string" } }, "required": ["path", "content"] },
       "label": { "en": "Write file: {path}|Wrote file: {path}|Could not write file: {path}", "ja": "ファイルに書き込みます: {path}|ファイルに書き込みました: {path}|ファイルに書き込めませんでした: {path}" }
+    },
+    "edit_text": {
+      "permissions": ["Read", "Write"],
+      "description": "Edit a text file by replacing old with new. old must appear in the file exactly once.",
+      "parameters": { "type": "object", "properties": { "path": { "type": "string", "description": "Path from the root of the USB drive." }, "old": { "type": "string" }, "new": { "type": "string" } }, "required": ["path", "old", "new"] },
+      "label": { "en": "Edit file: {path}|Edited file: {path}|Could not edit file: {path}", "ja": "ファイルを編集します: {path}|ファイルを編集しました: {path}|ファイルを編集できませんでした: {path}" }
+    },
+    "create_dir": {
+      "permissions": ["Write"],
+      "description": "Create a folder, and its parent folders if they are missing.",
+      "parameters": { "type": "object", "properties": { "path": { "type": "string", "description": "Path from the root of the USB drive." } }, "required": ["path"] },
+      "label": { "en": "Create folder: {path}|Created folder: {path}|Could not create folder: {path}", "ja": "フォルダを作ります: {path}|フォルダを作りました: {path}|フォルダを作れませんでした: {path}" }
+    },
+    "delete": {
+      "permissions": ["Write"],
+      "description": "Delete a file, or a folder with everything in it.",
+      "parameters": { "type": "object", "properties": { "path": { "type": "string", "description": "Path from the root of the USB drive." } }, "required": ["path"] },
+      "label": { "en": "Delete: {path}|Deleted: {path}|Could not delete: {path}", "ja": "削除します: {path}|削除しました: {path}|削除できませんでした: {path}" }
+    },
+    "move": {
+      "permissions": ["Read", "Write"],
+      "description": "Move or rename a file or folder. to is the new full path.",
+      "parameters": { "type": "object", "properties": { "from": { "type": "string", "description": "Path from the root of the USB drive." }, "to": { "type": "string", "description": "Path from the root of the USB drive." } }, "required": ["from", "to"] },
+      "label": { "en": "Move: {from} → {to}|Moved: {from} → {to}|Could not move: {from}", "ja": "移動します: {from} → {to}|移動しました: {from} → {to}|移動できませんでした: {from}" }
+    },
+    "copy": {
+      "permissions": ["Read", "Write"],
+      "description": "Copy a file or folder. to is the full path of the copy.",
+      "parameters": { "type": "object", "properties": { "from": { "type": "string", "description": "Path from the root of the USB drive." }, "to": { "type": "string", "description": "Path from the root of the USB drive." } }, "required": ["from", "to"] },
+      "label": { "en": "Copy: {from} → {to}|Copied: {from} → {to}|Could not copy: {from}", "ja": "コピーします: {from} → {to}|コピーしました: {from} → {to}|コピーできませんでした: {from}" }
+    },
+    "file_info": {
+      "permissions": ["Read"],
+      "description": "Tell whether a path is a file or a folder, and its size.",
+      "parameters": { "type": "object", "properties": { "path": { "type": "string", "description": "Path from the root of the USB drive." } }, "required": ["path"] },
+      "label": { "en": "Check: {path}|Checked: {path}|Could not check: {path}", "ja": "調べます: {path}|調べました: {path}|調べられませんでした: {path}" }
+    },
+    "list_drives": {
+      "permissions": ["Read"],
+      "description": "List the drives. Paths on a USB stick start with its path, like usb1:/notes.txt.",
+      "parameters": { "type": "object", "properties": {} },
+      "label": { "en": "List drives|Listed drives|Could not list drives", "ja": "ドライブを調べます|ドライブを調べました|ドライブを調べられませんでした" }
+    },
+    "find_files": {
+      "permissions": ["Read"],
+      "description": "Find files and folders in a folder and its subfolders by name. name may use * and ?.",
+      "parameters": { "type": "object", "properties": { "path": { "type": "string", "description": "Folder to search. Empty for the root." }, "name": { "type": "string" } }, "required": ["path", "name"] },
+      "label": { "en": "Find: {name}|Found: {name}|Could not find: {name}", "ja": "探します: {name}|探しました: {name}|探せませんでした: {name}" }
+    },
+    "grep": {
+      "permissions": ["Read"],
+      "description": "Find lines containing text in the text files of a folder and its subfolders. Case is ignored.",
+      "parameters": { "type": "object", "properties": { "path": { "type": "string", "description": "Folder to search. Empty for the root." }, "text": { "type": "string" } }, "required": ["path", "text"] },
+      "label": { "en": "Search for: {text}|Searched for: {text}|Could not search for: {text}", "ja": "検索します: {text}|検索しました: {text}|検索できませんでした: {text}" }
+    },
+    "view_image": {
+      "permissions": ["Read"],
+      "description": "Look at an image file (PNG, JPEG, GIF or WebP, up to 256 KB).",
+      "parameters": { "type": "object", "properties": { "path": { "type": "string", "description": "Path from the root of the USB drive." } }, "required": ["path"] },
+      "label": { "en": "View image: {path}|Viewed image: {path}|Could not view image: {path}", "ja": "画像を見ます: {path}|画像を見ました: {path}|画像を見られませんでした: {path}" }
+    },
+    "list_favorites": {
+      "permissions": ["Read"],
+      "description": "List the favorite folders shown in Explorer.",
+      "parameters": { "type": "object", "properties": {} },
+      "label": { "en": "List favorites|Listed favorites|Could not list favorites", "ja": "お気に入りを調べます|お気に入りを調べました|お気に入りを調べられませんでした" }
+    },
+    "add_favorite": {
+      "permissions": ["Write"],
+      "description": "Add a folder to the favorites in Explorer.",
+      "parameters": { "type": "object", "properties": { "path": { "type": "string", "description": "Path from the root of the USB drive." } }, "required": ["path"] },
+      "label": { "en": "Add to favorites: {path}|Added to favorites: {path}|Could not add to favorites: {path}", "ja": "お気に入りに追加します: {path}|お気に入りに追加しました: {path}|お気に入りに追加できませんでした: {path}" }
+    },
+    "remove_favorite": {
+      "permissions": ["Write"],
+      "description": "Remove a folder from the favorites in Explorer.",
+      "parameters": { "type": "object", "properties": { "path": { "type": "string", "description": "Path from the root of the USB drive." } }, "required": ["path"] },
+      "label": { "en": "Remove from favorites: {path}|Removed from favorites: {path}|Could not remove: {path}", "ja": "お気に入りから外します: {path}|お気に入りから外しました: {path}|お気に入りから外せませんでした: {path}" }
+    },
+    "create_link": {
+      "permissions": ["Read", "Write"],
+      "description": "Create a shortcut to a file, folder or app (like apps/memo) in a folder. The folder desktop is the desktop.",
+      "parameters": { "type": "object", "properties": { "target": { "type": "string", "description": "Path from the root of the USB drive." }, "folder": { "type": "string", "description": "Folder to put the shortcut in." } }, "required": ["target", "folder"] },
+      "label": { "en": "Create shortcut: {target}|Created shortcut: {target}|Could not create shortcut: {target}", "ja": "ショートカットを作ります: {target}|ショートカットを作りました: {target}|ショートカットを作れませんでした: {target}" }
     }
   }
 }

@@ -3,5 +3,13 @@
   "icon": "icon.png",
   "small_icon": "small_icon.png",
   "permissions": ["Read", "Write", "External"],
-  "resizable": false
+  "resizable": false,
+  "connectors": {
+    "get_info": {
+      "permissions": ["Read"],
+      "description": "Get the Kingy version, CPU, memory, storage, display, USB, sound and network of this computer.",
+      "parameters": { "type": "object", "properties": {} },
+      "label": { "en": "Check the system|Checked the system|Could not check the system", "ja": "システムを調べます|システムを調べました|システムを調べられませんでした" }
+    }
+  }
 }

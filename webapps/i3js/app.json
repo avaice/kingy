@@ -2,5 +2,12 @@
   "name": { "en": "I3JS", "ja": "I3JS" },
   "icon": "icon.png",
   "small_icon": "small_icon.png",
-  "permissions": ["Read", "Write"]
+  "permissions": ["Read", "Write"],
+  "connectors": {
+    "run_js": {
+      "description": "Run JavaScript to calculate or test code. Returns console output and the last value. No files or network.",
+      "parameters": { "type": "object", "properties": { "code": { "type": "string" } }, "required": ["code"] },
+      "label": { "en": "Run JavaScript|Ran JavaScript|Could not run JavaScript", "ja": "JavaScript を実行します|JavaScript を実行しました|JavaScript を実行できませんでした" }
+    }
+  }
 }

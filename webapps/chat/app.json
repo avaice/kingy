@@ -4,6 +4,28 @@
   "small_icon": "small_icon.png",
   "permissions": ["Read", "Write", "External"],
   "connectors": {
-    "ask": { "permissions": ["Read", "External"] }
+    "ask": { "permissions": ["Read", "External"] },
+    "get_datetime": {
+      "description": "Get the current date, time, weekday and time zone.",
+      "parameters": { "type": "object", "properties": {} },
+      "label": { "en": "Check the time|Checked the time|Could not check the time", "ja": "日時を調べます|日時を調べました|日時を調べられませんでした" }
+    },
+    "remember": {
+      "permissions": ["Read", "Write"],
+      "description": "Remember a short fact about the user for future chats, like their name or a preference.",
+      "parameters": { "type": "object", "properties": { "text": { "type": "string" } }, "required": ["text"] },
+      "label": { "en": "Remember: {text}|Remembered: {text}|Could not remember: {text}", "ja": "覚えます: {text}|覚えました: {text}|覚えられませんでした: {text}" }
+    },
+    "forget": {
+      "permissions": ["Read", "Write"],
+      "description": "Forget the remembered facts that contain the text.",
+      "parameters": { "type": "object", "properties": { "text": { "type": "string" } }, "required": ["text"] },
+      "label": { "en": "Forget: {text}|Forgot: {text}|Could not forget: {text}", "ja": "忘れます: {text}|忘れました: {text}|忘れられませんでした: {text}" }
+    },
+    "set_todos": {
+      "description": "Write the to-do list for a task with several steps. Give the whole list each time.",
+      "parameters": { "type": "object", "properties": { "todos": { "type": "array", "items": { "type": "object", "properties": { "text": { "type": "string" }, "status": { "enum": ["todo", "doing", "done"] } }, "required": ["text", "status"] } } }, "required": ["todos"] },
+      "label": { "en": "Update to-dos|Updated to-dos|Could not update to-dos", "ja": "やることを書きます|やることを書きました|やることを書けませんでした" }
+    }
   }
 }
