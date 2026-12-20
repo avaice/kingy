@@ -200,8 +200,63 @@ pub fn compose(draw: impl FnOnce() -> Rect) {
     unsafe { (CANVAS, CANVAS_IS_APP) = (buffer.unwrap_or(0), false) };
     let area = draw();
     set_canvas(None);
-    if let Some(buffer) = buffer {
+    if let Some(buffer) = buffer.filter(|_| !fading()) {
         copy_rect(buffer, None, area.x, area.y, area.w, area.h);
+    }
+}
+
+// フェードの前の絵と、混ぜた1行。合成した絵は画面に写さず、fade で少しずつ出す
+static mut FADE: Option<(usize, usize, usize)> = None; // 番地・ページ数・画面のバイト数
+
+pub fn fading() -> bool {
+    unsafe { (*(&raw const FADE)).is_some() }
+}
+
+// 画面の今の絵を控えて、フェードを始める。メモリがなければ false
+pub fn begin_fade() -> bool {
+    use crate::memory::{self, PAGE_SIZE};
+    let size = screen_size();
+    let line = pixel_width() * BYTES_PER_PIXEL;
+    let pages = (size + line).div_ceil(PAGE_SIZE);
+    if composition_buffer().is_none() {
+        return false;
+    }
+    let Some(addr) = memory::alloc_contiguous(pages) else { return false };
+    for row in 0..pixel_height() {
+        unsafe { core::ptr::copy_nonoverlapping((vram() + row * pitch()) as *const u8, (addr + row * line) as *mut u8, line) };
+    }
+    unsafe { FADE = Some((addr, pages, size)) };
+    true
+}
+
+// 前の絵と合成した絵を level（0〜256）の割合で混ぜて画面に出す。画面の大きさが変わっていたら false
+pub fn fade(level: u32) -> bool {
+    let (Some((old, _, size)), Some((new, _))) = (unsafe { FADE }, unsafe { COMPOSITION }) else { return false };
+    if size != screen_size() {
+        return false;
+    }
+    let (width, line) = (pixel_width(), pixel_width() * BYTES_PER_PIXEL);
+    let mixed = old + size;
+    let keep = 256 - level;
+    for row in 0..pixel_height() {
+        for x in 0..width {
+            let offset = row * line + x * BYTES_PER_PIXEL;
+            let (a, b) = unsafe { (((old + offset) as *const u32).read(), ((new + offset) as *const u32).read()) };
+            let rb = ((a & 0xFF00FF) * keep + (b & 0xFF00FF) * level) >> 8 & 0xFF00FF;
+            let g = ((a & 0xFF00) * keep + (b & 0xFF00) * level) >> 8 & 0xFF00;
+            unsafe { ((mixed + x * BYTES_PER_PIXEL) as *mut u32).write(rb | g) };
+        }
+        put_row(mixed, row, 0, width);
+    }
+    true
+}
+
+// フェードをやめる。画面は、次に compose したときに合成した絵になる
+pub fn end_fade() {
+    if let Some((addr, pages, _)) = unsafe { (*(&raw mut FADE)).take() } {
+        for page in 0..pages {
+            crate::memory::free(addr + page * crate::memory::PAGE_SIZE);
+        }
     }
 }
 

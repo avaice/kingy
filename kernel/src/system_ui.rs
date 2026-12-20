@@ -16,8 +16,11 @@ static mut NOTICE: Notice = Notice::None;
 #[derive(Clone, Copy, PartialEq)]
 enum BootScreen {
     Splash,
+    Fading(u64), // 始めたときの TSC
     Finished,
 }
+
+const FADE: u64 = 400; // ミリ秒
 
 static mut BOOT_SCREEN: BootScreen = BootScreen::Splash;
 
@@ -173,7 +176,31 @@ pub fn draw_home() {
 
 // 起動画面を終える。ここからマウスを受け付ける
 pub fn finish_boot() {
+    graphics::end_fade();
     unsafe { BOOT_SCREEN = BootScreen::Finished };
+}
+
+// 起動画面から、show が合成する画面へフェードを始める。フェードできなければすぐに出す
+pub fn fade_out(show: impl FnOnce()) {
+    if booting() && graphics::begin_fade() {
+        unsafe { BOOT_SCREEN = BootScreen::Fading(crate::entropy::rdtsc()) };
+        show();
+    } else {
+        finish_boot();
+        show();
+    }
+}
+
+// フェードを進める。終わったら true。ホームのタスクから呼ぶ
+pub fn fade_step() -> bool {
+    let BootScreen::Fading(start) = (unsafe { BOOT_SCREEN }) else { return true };
+    // 混ぜる間は割り込みを止めていてタイマーが進まないので、TSC で測る
+    let elapsed = crate::entropy::rdtsc().wrapping_sub(start) / (crate::timer::tsc_hz() / 1000).max(1);
+    if elapsed < FADE && graphics::fade((elapsed * 256 / FADE) as u32) {
+        return false;
+    }
+    finish_boot();
+    true
 }
 
 fn paint_home() {

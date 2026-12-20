@@ -277,9 +277,14 @@ pub fn settle() {
         return;
     }
     let task = unsafe { DESKTOP };
+    if graphics::fading() {
+        if system_ui::fade_step() {
+            redraw();
+        }
+        return;
+    }
     if at_home() && !system_ui::is_crushed() && !launcher::has_error() && desktop::drawn(task) && system_ui::ready_to_show() {
-        system_ui::finish_boot();
-        focus(task);
+        system_ui::fade_out(|| focus(task));
     }
 }
 
