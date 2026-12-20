@@ -18,7 +18,7 @@ const CHANGE_MODE: usize = 0x8004;
 const VBE_OK: u64 = 0x004F;
 
 // 選べる倍率（%）
-const SCALES: [usize; 3] = [100, 150, 200];
+const SCALES: [usize; 4] = [100, 125, 150, 200];
 
 // 拡大するのは、アプリから見た画面がこの大きさ以上になるときだけ
 const MIN_WIDTH: usize = 640;
