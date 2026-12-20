@@ -601,7 +601,6 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             EXIT if h.setup.browser => std::process::exit(a[0] as i32),
             EXIT => finish(&format!("exit {}", a[0]), if a[0] == 0 { 0 } else { 1 }),
             26 => unsupported(format!("call {}", String::from_utf8_lossy(bytes(a[0], a[1])))),
-            43 => unsupported(format!("open {}", String::from_utf8_lossy(bytes(a[0], a[1])))),
             _ => unsupported(format!("syscall {number}")),
         }
     }

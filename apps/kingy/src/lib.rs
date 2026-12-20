@@ -78,7 +78,6 @@ const PRESENT: u64 = 39;
 const AUDIO_WRITE: u64 = 40;
 const AUDIO_QUEUED: u64 = 41;
 const AUDIO_STOP: u64 = 42;
-const OPEN: u64 = 43;
 const VOLUME: u64 = 44;
 const SET_VOLUME: u64 = 45;
 const DISK_USAGE: u64 = 46;
@@ -918,13 +917,58 @@ pub enum OpenError {
 }
 
 // path のファイルを、拡張子に関連付けられたアプリ（system/config/associations.ini）で開く。
+// apps/ のアプリなら、そのアプリを起動する。フォルダはエクスプローラーで開く。
+// ショートカット（○○.link）は、1 行目に書いた指し先を開く。
 // 開いたアプリが前に出て、終わるとこのアプリが前に戻る
 pub fn open(path: &str) -> Result<(), OpenError> {
-    match syscall(OPEN, [path.as_ptr() as u64, path.len() as u64, 0, 0, 0, 0]) {
-        0 => Ok(()),
-        1 => Err(OpenError::NoApp),
-        2 => Err(OpenError::Denied),
-        _ => Err(OpenError::Failed),
+    let mut link = [0; 512];
+    let path = if is_link(path) {
+        let len = read_file(path, &mut link).ok_or(OpenError::Failed)?.min(link.len());
+        let target = core::str::from_utf8(&link[..len]).ok().and_then(|text| text.lines().next()).map(str::trim);
+        target.filter(|target| !target.is_empty() && !is_link(target)).ok_or(OpenError::Failed)?
+    } else {
+        path
+    };
+    if is_dir(path) {
+        return launch("explorer", path);
+    }
+    if let Some(name) = path.strip_prefix("apps/").filter(|name| !name.contains('/')) {
+        return launch(name, "");
+    }
+    let mut buf = [0; 512];
+    let app = association(path, &mut buf).ok_or(OpenError::NoApp)?;
+    launch(app, path)
+}
+
+fn is_link(path: &str) -> bool {
+    path.len() > 5 && path.as_bytes()[path.len() - 5..].eq_ignore_ascii_case(b".link")
+}
+
+fn is_dir(path: &str) -> bool {
+    with_path(READ_DIR, path, 0, 0).is_some()
+}
+
+// path の拡張子に関連付けられたアプリの名前。buf は associations.ini を読む場所
+fn association<'a>(path: &str, buf: &'a mut [u8]) -> Option<&'a str> {
+    let name = path.rsplit('/').next()?;
+    let extension = &name[name.rfind('.')? + 1..];
+    let mut key = [0; 16];
+    let key = key.get_mut(..extension.len()).filter(|key| !key.is_empty())?;
+    key.copy_from_slice(extension.as_bytes());
+    key.make_ascii_lowercase();
+    let key = core::str::from_utf8(key).ok()?;
+    let len = read_file("system/config/associations.ini", buf).unwrap_or(0).min(buf.len());
+    if let Some(app) = core::str::from_utf8(&buf[..len]).ok().and_then(|text| config_value(text, key)) {
+        return (!app.is_empty()).then_some(app);
+    }
+    // 既存の USB メモリでは設定ファイルが引き継がれる。
+    match key {
+        "mid" | "midi" => Some("player"),
+        "ic" => Some("ic"),
+        "txt" | "ini" | "json" => Some("memo"),
+        "html" | "htm" => Some("webtraveler"),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "mp4" | "m4v" => Some("webtraveler"),
+        _ => None,
     }
 }
 

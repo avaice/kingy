@@ -72,7 +72,6 @@ mod timezone;
 mod profile;
 mod audio;
 mod log;
-mod association;
 mod dictionary;
 mod update;
 mod power;

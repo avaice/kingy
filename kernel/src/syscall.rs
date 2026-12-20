@@ -1,4 +1,4 @@
-use crate::{association, audio, dictionary, disk, display, drives, entropy, fat32::Fat32, font, graphics, kbmp, keyboard, language, launcher, log, memory, net, paging, process, profile, rtc, system_ui, timer, timezone, user};
+use crate::{audio, dictionary, disk, display, drives, entropy, fat32::Fat32, font, graphics, kbmp, keyboard, language, launcher, log, memory, net, paging, process, profile, rtc, system_ui, timer, timezone, user};
 
 // アプリからの「int 0x80」の入口
 #[cfg(target_arch = "x86")]
@@ -94,7 +94,7 @@ const PRESENT: u64 = 39;
 const AUDIO_WRITE: u64 = 40;
 const AUDIO_QUEUED: u64 = 41;
 const AUDIO_STOP: u64 = 42;
-const OPEN: u64 = 43;
+// 43 は使わない（前の OPEN。関連付けはアプリの側で引く）
 const VOLUME: u64 = 44;
 const SET_VOLUME: u64 = 45;
 const DISK_USAGE: u64 = 46;
@@ -163,7 +163,7 @@ fn needs(number: u64) -> u8 {
         DNS_RESOLVE | TCP_CONNECT | TCP_SEND | TCP_RECV | TCP_CLOSE => user::EXTERNAL,
         APPLY_UPDATE => user::UPDATE,
         PROFILE_STOP => user::WRITE,
-        OPEN | LAUNCH | AUDIO_WRITE | AUDIO_STOP | KILL | CLIPBOARD_WRITE | CLIPBOARD_READ => user::INTERACTIVE,
+        LAUNCH | AUDIO_WRITE | AUDIO_STOP | KILL | CLIPBOARD_WRITE | CLIPBOARD_READ => user::INTERACTIVE,
         POWER => user::SYSTEM,
         _ => 0,
     }
@@ -182,7 +182,7 @@ pub fn name(number: u64) -> &'static [u8] {
         APPLY_DISPLAY => b"APPLY_DISPLAY", PROCESSES => b"PROCESSES", MEMORY => b"MEMORY", LANGUAGE => b"LANGUAGE",
         APPLY_LANGUAGE => b"APPLY_LANGUAGE", TICKS_PER_SECOND => b"TICKS_PER_SECOND", PROFILE_START => b"PROFILE_START",
         PROFILE_STOP => b"PROFILE_STOP", SURFACE => b"SURFACE", PRESENT => b"PRESENT", AUDIO_WRITE => b"AUDIO_WRITE",
-        AUDIO_QUEUED => b"AUDIO_QUEUED", AUDIO_STOP => b"AUDIO_STOP", OPEN => b"OPEN", VOLUME => b"VOLUME",
+        AUDIO_QUEUED => b"AUDIO_QUEUED", AUDIO_STOP => b"AUDIO_STOP", VOLUME => b"VOLUME",
         SET_VOLUME => b"SET_VOLUME", DISK_USAGE => b"DISK_USAGE", DICTIONARY => b"DICTIONARY", APPLY_IME => b"APPLY_IME",
         PANIC => b"PANIC", CONNECTORS => b"CONNECTORS", READ_SYSTEM_LOG => b"READ_SYSTEM_LOG",
         READ_SYSCALL_LOG => b"READ_SYSCALL_LOG", APPLY_UPDATE => b"APPLY_UPDATE",
@@ -343,7 +343,6 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         AUDIO_WRITE => user_slice(args[0], args[1]).and_then(audio::write).map_or(ERROR, |bytes| bytes as u64),
         AUDIO_QUEUED => audio::queued().map_or(ERROR, |bytes| bytes as u64),
         AUDIO_STOP => audio::stop().map_or(ERROR, |bytes| bytes as u64),
-        OPEN => open(args[0], args[1]),
         VOLUME => ((audio::volume().max as u64) << 8) | audio::volume().level as u64,
         SET_VOLUME => {
             audio::set_volume(args[0] as usize);
@@ -1127,45 +1126,6 @@ fn connectors(addr: u64, len: u64) -> u64 {
         slot.copy_from_slice(tool);
     }
     count as u64
-}
-
-// path のファイルを、拡張子に関連付けられたアプリで開く。フォルダはエクスプローラーで開く。アプリは前に出て、path を引数として受け取る。
-// ショートカットは指し先を開き、apps/ のアプリを指すものはそのアプリを起動する。
-// apps/ にあるアプリのファイルは、そのアプリを起動する。関連付けがなければ NO_APP、開くアプリが呼んだタスクの持たない権限を持つなら DENIED を返す
-fn open(addr: u64, len: u64) -> u64 {
-    const NO_APP: u64 = 1;
-    let (Some(path), Some(fs)) = (user_slice(addr, len).filter(|_| len <= MAX_PATH), launcher::fs()) else {
-        return ERROR;
-    };
-    let mut link = [0; MAX_PATH as usize];
-    let path = if association::is_link(path) {
-        let buf = &mut link[..];
-        let Some((target, dir)) = disk::locked(move || association::link_target(path, buf)) else {
-            return ERROR;
-        };
-        if let Some(name) = target.strip_prefix(b"apps/").filter(|name| !dir && !name.contains(&b'/')) {
-            return start_app(name, b"");
-        }
-        target
-    } else {
-        path
-    };
-    launcher::refresh();
-    if let Some(app) = disk::locked(|| launcher::app_at(fs, path)) {
-        return start_app(app, b""); // apps/ のアプリは、開くとそのアプリが起動する
-    }
-    let mut config = [0; 512];
-    let app = disk::locked(|| {
-        if drives::resolve(path).and_then(|(fs, path)| fs.open(path)).is_some_and(|entry| entry.dir) {
-            Some(&b"explorer"[..])
-        } else {
-            association::app(fs, path, &mut config)
-        }
-    });
-    let Some(app) = app else {
-        return NO_APP;
-    };
-    start_app(app, path)
 }
 
 // デスクトップの画面の矩形（x, y, 幅, 高さ の u32 × count。画素）を、最前面に表示する
