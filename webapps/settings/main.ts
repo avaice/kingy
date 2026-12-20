@@ -380,6 +380,13 @@ let busy = false;
 async function run(): Promise<boolean> {
   if (apply.disabled) return true;
   busy = true;
+  if (lang.value !== saved.language || Number(scale.value) !== saved.display.scale) {
+    const answer = await message(t("restartWarning"), [{ label: t("apply"), value: "apply" }, { label: t("cancel"), value: "" }]);
+    if (answer !== "apply") {
+      busy = false;
+      return false;
+    }
+  }
   const errors: (string | null)[] = [];
   const scaleBefore = kingy.display().scale;
   const language = lang.value !== saved.language ? applyLanguage() : undefined;

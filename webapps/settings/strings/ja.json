@@ -9,6 +9,7 @@
   "tools": "ツールの権限", "read": "ファイルを読む:", "write": "ファイルや設定を書く:", "external": "ネットワークを使う:",
   "always": "常に許可", "ask": "確認する", "restrict": "禁止",
   "apply": "適用", "ok": "OK", "cancel": "キャンセル", "keep": "使う", "revert": "元に戻す",
+  "restartWarning": "適用すると、すべてのアプリが終了します。",
   "keepDisplay": "この表示のまま使いますか？",
   "saveFailed": "保存できませんでした", "applyFailed": "反映できませんでした", "scaleUnavailable": "この解像度ではこの拡大率にできません"
 }

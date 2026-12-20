@@ -9,6 +9,7 @@
   "tools": "Tool permissions", "read": "Read files:", "write": "Write files:", "external": "Network:",
   "always": "Always", "ask": "Ask", "restrict": "Restrict",
   "apply": "Apply", "ok": "OK", "cancel": "Cancel", "keep": "Keep", "revert": "Revert",
+  "restartWarning": "All apps will close when the changes are applied.",
   "keepDisplay": "Keep this display?",
   "saveFailed": "Could not save", "applyFailed": "Could not apply", "scaleUnavailable": "This scale is not available at this resolution"
 }
