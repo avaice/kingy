@@ -150,7 +150,6 @@ class Turn {
 
   constructor() {
     const row = make("div", "bot");
-    row.append(icon("avatar", 24));
     this.body = make("div", "body");
     row.append(this.body);
     follow(() => log.append(row));
@@ -261,10 +260,15 @@ let reply: AsyncIterableIterator<AiEvent> | null = null;
 
 function renderChrome(): void {
   const first = messages.find(m => m.role === "user");
-  $("chat-title").textContent = first ? titleOf(first.content) : t("new");
+  $("chat-title").textContent = first ? titleOf(first.content) : t("title");
   $("hello").className = messages.length === 0 ? "on" : "";
+  $("secret").style.display = messages.length === 0 ? "flex" : "none";
   $("secret").className = secret ? "tool on" : "tool";
-  send.textContent = t(busy ? "stop" : "send");
+  const action = busy ? "stop" : "send";
+  $("action").setAttribute("src", "icons/" + action + ".svg");
+  send.setAttribute("aria-label", t(action));
+  send.title = t(action);
+  placeComposer();
   send.classList.toggle("off", !busy && input.value.trim() === "");
 }
 
@@ -596,15 +600,81 @@ $("card-x").addEventListener("click", () => answerModal?.(""));
 // ---- 入力 ----
 const box = $("box");
 
-// textarea は高さの % が効かないので、入れ物に合わせる
+// Kingy の textarea は内側の行の高さを取得できないため、同じ幅と書式で測る。
+const measure = $("measure");
+let composerHeight = 56;
+let panelHeight = 0;
+
+function drawComposer(height: number): void {
+  composerHeight = height;
+  const center = Math.max(96, Math.floor((panelHeight - height) / 2) + 16);
+  $("hello").style.top = `${center - 46}px`;
+  $("composer").style.top = `${messages.length ? panelHeight - height - 16 : center}px`;
+  $("composer").style.height = box.style.height = `${height}px`;
+  input.style.height = `${height - 26}px`;
+  $("log").style.bottom = `${height + 20}px`;
+  if (messages.length && logBox.atEnd()) logBox.end();
+  else logBox.render();
+}
+
+function placeComposer(typing = false): void {
+  const value = input.value;
+  measure.textContent = value.endsWith("\n") ? value + " " : value;
+  const limit = Math.max(1, Math.min(8, Math.floor((panelHeight - 150) / 22)));
+  const target = Math.max(56, Math.min(measure.offsetHeight, limit * 22) + 30);
+  if (!typing || target !== composerHeight) drawComposer(target);
+}
+
+const sidebarWidth = $("side").offsetWidth;
+let sidebarOpen = document.body.clientWidth >= 540;
+let sidebarOffset = sidebarOpen ? sidebarWidth : 0;
+let sidebarFrame = 0;
+
+function positionSidebar(offset: number): void {
+  sidebarOffset = offset;
+  $("side").style.left = `${offset - sidebarWidth}px`;
+  $("main").style.left = `${offset}px`;
+}
+
 function fit(): void {
-  input.style.width = `${box.clientWidth - send.offsetWidth - 6}px`;
-  input.style.height = `${box.clientHeight}px`;
-  logBox.render();
+  positionSidebar(sidebarOffset);
+  $("side").style.display = sidebarOpen || sidebarOffset ? "block" : "none";
+  $("toggle").setAttribute("aria-expanded", String(sidebarOpen));
+  panelHeight = $("main").clientHeight;
+  measure.style.width = input.style.width = `${box.clientWidth - send.offsetWidth - 28}px`;
+  placeComposer();
   historyBox.render();
 }
 
-$("brand").textContent = t("title");
+function toggleSidebar(): void {
+  if (sidebarFrame) cancelAnimationFrame(sidebarFrame);
+  sidebarOpen = !sidebarOpen;
+  $("side").style.display = "block";
+  $("toggle").setAttribute("aria-expanded", String(sidebarOpen));
+  const from = sidebarOffset;
+  const target = sidebarOpen ? sidebarWidth : 0;
+  const start = performance.now();
+  function tick(): void {
+    const t = Math.min(1, (performance.now() - start) / 180);
+    positionSidebar(Math.round(target + (from - target) * (1 - t) ** 3));
+    if (t < 1) sidebarFrame = requestAnimationFrame(tick);
+    else {
+      sidebarFrame = 0;
+      fit();
+    }
+  }
+  sidebarFrame = requestAnimationFrame(tick);
+}
+
+$("toggle").title = t("sidebar");
+$("toggle").setAttribute("aria-label", t("sidebar"));
+$("toggle").addEventListener("click", toggleSidebar);
+$("toggle").addEventListener("keydown", (e: KeyboardEvent) => {
+  if (e.key !== "Enter" && e.key !== " ") return;
+  e.preventDefault();
+  toggleSidebar();
+});
+$("brand").textContent = t("new");
 $("secret-label").textContent = t("secret");
 $("secret").addEventListener("click", () => {
   if (!busy) reset(!secret);
@@ -620,7 +690,10 @@ send.addEventListener("keydown", (e: KeyboardEvent) => {
   if (busy) stop();
   else void submit();
 });
-input.addEventListener("input", renderChrome);
+input.addEventListener("input", () => {
+  send.classList.toggle("off", !busy && !input.value.trim());
+  placeComposer(true);
+});
 input.addEventListener("keydown", (e: KeyboardEvent) => {
   if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
   e.preventDefault();

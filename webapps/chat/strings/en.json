@@ -1,4 +1,5 @@
 {
+  "sidebar": "Toggle sidebar",
   "secret": "Secret", "send": "Send", "stop": "Stop", "title": "Chat", "new": "New chat", "hello": "What can I help with?",
   "connecting": "Connecting...", "thinking": "Thinking...",
   "today": "Today", "yesterday": "Yesterday", "week": "Previous 7 days", "older": "Older",

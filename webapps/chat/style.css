@@ -1,47 +1,42 @@
 /* チャット。左に会話の一覧、右に会話。色は crates/ui/src/skin.rs */
 html, body { margin: 0; height: 100%; overflow: hidden; }
-body { font: 12px/18px sans-serif; color: #222222; background: #f2f2f2; cursor: default; user-select: none; }
+body { font: 12px/18px sans-serif; color: #222222; background: #fff; cursor: default; user-select: none; }
 #log, #card-body { user-select: text; }
 * { box-sizing: border-box; }
 
 /* ---- 一覧 ---- */
-#side { position: absolute; left: 0; top: 0; bottom: 0; width: 200px; }
-#side-head { position: absolute; left: 0; top: 0; right: 0; height: 28px; display: flex; align-items: center; padding: 0 4px 0 8px; }
-#brand { flex: 1; font-weight: 600; }
-.tool { display: flex; align-items: center; height: 24px; border: 1px solid transparent; }
-.tool:hover { background: #f5f6f8; border-color: #bcbcbc; }
-.tool:active, .tool.on { background: #cfd4dc; border-color: #bcbcbc; }
-.icon-btn { padding: 0 3px; }
-#history { position: absolute; left: 4px; right: 4px; top: 30px; bottom: 4px; overflow: hidden; background: #fff; border: 1px solid #bcbcbc; }
+#side { position: absolute; left: 0; top: 0; bottom: 0; width: 184px; background: #f7f7f8; }
+#side-head { padding: 8px; }
+.tool { display: flex; align-items: center; gap: 8px; padding: 0 10px; height: 34px; border-radius: 9px; cursor: pointer; }
+.tool:hover, .item:hover { background: #ededee; }
+.tool:active, .item.sel, .item.sel:hover { background: #e4e4e7; }
+#history { position: absolute; left: 8px; right: 8px; top: 52px; bottom: 8px; overflow: hidden; }
 #history .in { padding-bottom: 4px; }
 #history.bar-on .in { padding-right: 16px; }
-.group { display: flex; align-items: center; gap: 6px; height: 20px; margin-top: 4px; padding: 0 6px; font-weight: 600; color: #2460b9; }
-.group::after { content: ""; flex: 1; height: 0; border-top: 1px solid #d4d4d4; }
-.item { position: relative; height: 20px; line-height: 20px; padding: 0 22px 0 8px; }
+.group { margin: 12px 10px 4px; color: #717178; }
+.item { position: relative; height: 32px; line-height: 32px; padding: 0 30px 0 10px; border-radius: 8px; cursor: pointer; }
 .item .name { display: block; white-space: nowrap; overflow: hidden; }
-.item:hover { background: #e2ebf8; }
-.item.sel, .item.sel:hover { background: #2460b9; color: #fff; }
-.item .del { display: none; position: absolute; right: 2px; top: 1px; width: 18px; height: 18px; padding: 1px; background: #f5f6f8; border: 1px solid #bcbcbc; }
+.item .del { display: none; position: absolute; right: 5px; top: 6px; width: 20px; height: 20px; padding: 2px; border-radius: 5px; }
 .item:hover .del, .item.sel .del { display: block; }
-.item .del:hover { background: #fff; border-color: #2460b9; }
+.item .del:hover { background: #fff; }
 
 /* ---- 会話 ---- */
-#main { position: absolute; left: 200px; top: 0; right: 0; bottom: 0; }
-#top { position: absolute; left: 0; top: 0; right: 0; height: 28px; display: flex; align-items: center; padding: 0 4px 0 4px; }
-#chat-title { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; }
-#secret { flex: none; gap: 4px; margin-left: 8px; padding: 0 6px 0 4px; }
-#log { position: absolute; left: 0; top: 30px; right: 4px; bottom: 72px; overflow: hidden; background: #fff; border: 1px solid #bcbcbc; }
-#log .in { max-width: 760px; margin: 0 auto; padding: 6px 12px; }
-#log.bar-on .in { padding-right: 28px; }
-#hello { display: none; position: absolute; left: 0; right: 0; top: 30%; text-align: center; }
+#main { position: absolute; left: 0; top: 0; right: 0; bottom: 0; }
+#top { display: flex; align-items: center; height: 50px; padding: 0 12px; }
+#toggle { padding: 0 8px; margin-right: 6px; }
+#chat-title { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; }
+#secret { flex: none; margin-left: 8px; border-radius: 17px; }
+#secret.on { background: #e7e8ee; font-weight: 600; }
+#log { position: absolute; left: 0; top: 50px; right: 0; bottom: 96px; overflow: hidden; font: 14px/24px sans-serif; }
+#log .in { max-width: 720px; margin: 0 auto; padding: 4px 20px; }
+#log.bar-on .in { padding-right: 36px; }
+#hello { display: none; position: absolute; left: 0; right: 0; text-align: center; }
 #hello.on { display: block; }
-#hello-text { margin-top: 6px; font-size: 16px; line-height: 24px; font-weight: 600; color: #1c4a93; }
+#hello-text { font-size: 20px; line-height: 30px; font-weight: 600; }
 
-.user { display: flex; justify-content: flex-end; margin: 8px 0; }
-.user .bubble { max-width: 75%; padding: 3px 8px; background: #e2ebf8; border: 1px solid #b9c8e0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.bot { display: flex; gap: 8px; margin: 8px 0; }
-.bot > img { flex: none; }
-.bot .body { flex: 1; min-width: 0; padding-top: 3px; }
+.user { display: flex; justify-content: flex-end; margin: 16px 0; }
+.user .bubble { max-width: 80%; padding: 8px 15px; background: #f2f2f3; border-radius: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bot { margin: 16px 0 26px; }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .text + .steps, .steps + .text, .text + .text { margin-top: 4px; }
 .step { display: flex; align-items: center; gap: 6px; min-height: 20px; color: #666c78; }
@@ -65,10 +60,14 @@ body { font: 12px/18px sans-serif; color: #222222; background: #f2f2f2; cursor: 
 .btn.off { color: #9aa0aa; background: #e7e9ed; border-color: #bcc1c9; }
 
 /* 入力欄 */
-#composer { position: absolute; left: 0; right: 4px; bottom: 0; height: 72px; padding: 6px 0 4px; }
-#box { display: flex; align-items: flex-end; gap: 6px; height: 62px; }
-#input { flex: 1; margin: 0; }
-#send { flex: none; }
+#composer { position: absolute; left: 0; right: 0; height: 56px; padding: 0 20px; }
+#box { display: flex; align-items: center; gap: 8px; max-width: 680px; margin: 0 auto; height: 56px; padding: 10px; border-radius: 22px; border: 1px solid #d6d6da; background: #fff; }
+#input, #measure { margin: 0; padding: 0 2px; border: 0; font: 14px/22px sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; }
+#input { flex: 1; min-width: 0; background: #fff; }
+#measure { position: absolute; right: 100%; visibility: hidden; }
+#send { flex: none; display: flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 17px; background: #202022; cursor: pointer; }
+#send:hover { background: #464649; }
+#send.off { background: #ceced2; cursor: default; }
 
 /* ---- スクロールバー ---- */
 .bar { position: absolute; right: 0; top: 0; bottom: 0; width: 16px; display: none; flex-direction: column; background: #ededed; }
