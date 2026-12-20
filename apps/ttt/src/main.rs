@@ -7,8 +7,8 @@ kingy::app! {
     type: app,
     resizable: false,
     name: { en: "Tic Tac Toe", ja: "三目並べ" },
-    icon: "assets/icon.kbmp",
-    small_icon: "assets/small_icon.kbmp",
+    icon: "assets/icon.png",
+    small_icon: "assets/small_icon.png",
 }
 
 static MARU_BMP: &[u8] = include_bytes!("../assets/maru.kbmp");

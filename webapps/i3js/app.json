@@ -1,6 +1,6 @@
 {
   "name": { "en": "I3JS", "ja": "I3JS" },
-  "icon": "icon.kbmp",
-  "small_icon": "small_icon.kbmp",
+  "icon": "icon.png",
+  "small_icon": "small_icon.png",
   "permissions": ["Read", "Write"]
 }

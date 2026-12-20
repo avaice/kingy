@@ -12,8 +12,8 @@ kingy::app! {
     type: app,
     visible: false,
     name: { en: "HTML app", ja: "HTML アプリ" },
-    icon: "assets/icon.kbmp",
-    small_icon: "assets/small_icon.kbmp",
+    icon: "assets/icon.png",
+    small_icon: "assets/small_icon.png",
     connectors: [web],
 }
 

@@ -1363,8 +1363,9 @@ pub fn tools(buf: &mut [u8]) -> impl Iterator<Item = ToolInfo<'_>> {
 }
 
 // アプリの先頭に置くヘッダ（app! が作って、カーネルの user.rs が読む）
+// S・L はタスクバー用のアイコンとアイコン（PNG）の大きさ。コネクタの表のあとに置く
 #[repr(C)]
-pub struct Header<const N: usize> {
+pub struct Header<const N: usize, const S: usize, const L: usize> {
     magic: [u8; 4],
     version: u8,
     kind: u8,
@@ -1377,21 +1378,18 @@ pub struct Header<const N: usize> {
     fixed_size: u8,  // ユーザーがウィンドウの大きさを変えられない
     reserved: [u8; 6],
     names: [[u8; NAME_LEN]; 2],           // Language の順
-    small_icon: [u8; icon_len(SMALL_ICON)],
-    icon: [u8; icon_len(ICON)],
+    small_icon_at: [u32; 2], // タスクバー用のアイコンの (位置, 大きさ)。位置はヘッダの先頭から。大きさ 0 はなし
+    icon_at: [u32; 2],
     min_size: [u16; 2], // ウィンドウの中身の最小の (幅, 高さ)。0 は決めない
     max_size: [u16; 2], // ウィンドウの中身の最大の (幅, 高さ)。0 は決めない
     table: [Connector; N],
+    small_icon: [u8; S],
+    icon: [u8; L],
 }
 
 const NAME_LEN: usize = 32;
-const SMALL_ICON: u8 = 16; // タスクバー用のアイコンの幅と高さ
-const ICON: u8 = 32;
-
-// size × size の kbmp（1画素 4bit）の大きさ
-const fn icon_len(size: u8) -> usize {
-    8 + size as usize * size as usize / 2
-}
+const SMALL_ICON: u32 = 16; // タスクバー用のアイコンの幅と高さ
+const ICON: u32 = 32;
 
 // bytes の後ろを 0 で埋めて、M byte にする
 const fn padded<const M: usize>(bytes: &[u8]) -> [u8; M] {
@@ -1421,12 +1419,12 @@ pub struct Connector {
     labels: [[u8; LABEL_LEN]; 2],       // チャットに出す文。Language の順
 }
 
-impl<const N: usize> Header<N> {
+impl<const N: usize, const S: usize, const L: usize> Header<N, S, L> {
     pub const fn new(kind: u8, table: [Connector; N]) -> Self {
         assert!(N <= u8::MAX as usize, "too many connectors");
         Header {
             magic: *b"KNGY",
-            version: 5,
+            version: 6,
             kind,
             connectors: N as u8,
             hidden: 0,
@@ -1437,11 +1435,13 @@ impl<const N: usize> Header<N> {
             fixed_size: 0,
             reserved: [0; 6],
             names: [[0; NAME_LEN]; 2],
-            small_icon: [0; icon_len(SMALL_ICON)],
-            icon: [0; icon_len(ICON)],
+            small_icon_at: [core::mem::offset_of!(Self, small_icon) as u32, 0],
+            icon_at: [core::mem::offset_of!(Self, icon) as u32, 0],
             min_size: [0; 2],
             max_size: [0; 2],
             table,
+            small_icon: [0; S],
+            icon: [0; L],
         }
     }
 
@@ -1487,22 +1487,35 @@ impl<const N: usize> Header<N> {
         self
     }
 
-    pub const fn small_icon(mut self, kbmp: &[u8]) -> Self {
-        assert!(is_icon(kbmp, SMALL_ICON), "small_icon must be a 16x16, 16-color kbmp");
-        self.small_icon = padded(kbmp);
+    pub const fn small_icon(mut self, png: &[u8]) -> Self {
+        assert!(png.len() == S && is_icon(png, SMALL_ICON), "small_icon must be a 16x16 PNG");
+        self.small_icon = padded(png);
+        self.small_icon_at[1] = S as u32;
         self
     }
 
-    pub const fn icon(mut self, kbmp: &[u8]) -> Self {
-        assert!(is_icon(kbmp, ICON), "icon must be a 32x32, 16-color kbmp");
-        self.icon = padded(kbmp);
+    pub const fn icon(mut self, png: &[u8]) -> Self {
+        assert!(png.len() == L && is_icon(png, ICON), "icon must be a 32x32 PNG");
+        self.icon = padded(png);
+        self.icon_at[1] = L as u32;
         self
     }
 }
 
-// size × size で 16色の kbmp か（1: 幅, 2: 高さ）
-const fn is_icon(kbmp: &[u8], size: u8) -> bool {
-    kbmp.len() == icon_len(size) && kbmp[1] == size && kbmp[2] == size
+// size × size の PNG か（16: 幅, 20: 高さ。ビッグエンディアン）
+const fn is_icon(png: &[u8], size: u32) -> bool {
+    const SIGNATURE: &[u8; 16] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR";
+    if png.len() < 24 {
+        return false;
+    }
+    let mut i = 0;
+    while i < SIGNATURE.len() {
+        if png[i] != SIGNATURE[i] {
+            return false;
+        }
+        i += 1;
+    }
+    u32::from_be_bytes([png[16], png[17], png[18], png[19]]) == size && u32::from_be_bytes([png[20], png[21], png[22], png[23]]) == size
 }
 
 impl Connector {
@@ -1562,8 +1575,8 @@ pub fn serve<R: AsRef<[u8]>>(connector: impl FnOnce(&[u8]) -> R, request: *const
 //   max_size: (800, 600) のように、ウィンドウの中身の最大の (幅, 高さ)
 //   name: { en: "Memo", ja: "メモ" } のように、言語ごとの名前（32byte まで）。
 //         設定言語の名前がなければ en、en もなければファイルの名前で表示される
-//   icon: 32×32 の kbmp のパス（Cargo.toml のある場所から）。16色で、白は透明
-//   small_icon: タスクバー用の、16×16 の kbmp のパス
+//   icon: 32×32 の PNG のパス（Cargo.toml のある場所から）
+//   small_icon: タスクバー用の、16×16 の PNG のパス
 //   connectors: ほかのアプリから呼べる関数（fn(&[u8]) -> Vec<u8> など）。
 //               呼ばれたときは画面を持たないサービスとして起動し、main は動かない。
 //               名前だけなら権限なし。使う権限は permissions に書く（Read, Write, External）。
@@ -1591,7 +1604,11 @@ macro_rules! app {
         const _: () = {
             #[used]
             #[unsafe(link_section = ".header")]
-            static HEADER: $crate::Header<{ <[&str]>::len(&[$($(stringify!($name)),*)?]) }> = $crate::Header::new(
+            static HEADER: $crate::Header<
+                { <[&str]>::len(&[$($(stringify!($name)),*)?]) },
+                { $crate::app!(@len $($small_icon)?) },
+                { $crate::app!(@len $($icon)?) },
+            > = $crate::Header::new(
                 $crate::app!(@type $kind),
                 [$($($crate::Connector::new(stringify!($name), {
                     extern "C" fn entry(request: *const u8, len: usize) -> ! {
@@ -1610,6 +1627,8 @@ macro_rules! app {
             $(.small_icon(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/", $small_icon))))?;
         };
     };
+    (@len) => { 0 };
+    (@len $path:literal) => { include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/", $path)).len() };
     (@type app) => { 0 };
     (@type service) => { 1 };
 }

@@ -44,22 +44,23 @@ pub const SHARED_END: usize = SHARED_BASE + SHARED_SLOTS * SHARED_SLOT;
 //   8: 起動する番地   16: 画面として動くときの権限（READ などを足したもの）
 //   17: ユーザーがウィンドウの大きさを変えられない（0 = 変えられる。残りの 6byte は 0）
 //   24: 名前（32byte。残りは 0）× 言語の数（language::Language の順）
-//   88: タスクバー用のアイコン（16×16 の kbmp）   224: アイコン（32×32 の kbmp）
-//   744: ウィンドウの中身の最小の幅・高さ、最大の幅・高さ（論理。u16 × 4。0 は決めない）
-//   752〜: コネクタ × 数。1つは 736byte
+//   88: タスクバー用のアイコン（16×16 の PNG）の位置・大きさ（アプリの先頭から。u32 × 2。大きさ 0 はなし）
+//   96: アイコン（32×32 の PNG）の位置・大きさ
+//   104: ウィンドウの中身の最小の幅・高さ、最大の幅・高さ（論理。u16 × 4。0 は決めない）
+//   112〜: コネクタ × 数。1つは 736byte
 //     0: 名前（16byte）   16: 呼ばれる番地（8byte）   24: 権限（READ などを足したもの）
 //     32: 英語の説明（128byte。空なら AI のツールにしない）   160: 引数の JSON Schema（256byte）
 //     416: チャットに出す文（160byte × 言語の数。language::Language の順）。「する|した|できなかった」を | で区切る
 const MAGIC: &[u8] = b"KNGY";
-const VERSION: u8 = 5;
+const VERSION: u8 = 6;
 const HIDDEN: usize = 7;
 const ENTRY: core::ops::Range<usize> = 8..16;
 const APP_PERMISSIONS: usize = 16;
 const FIXED_SIZE: usize = 17;
 const TITLES: usize = 24;
 const TITLE_SIZE: usize = 32;
-const SIZE_LIMITS: usize = 744;
-pub const HEADER_SIZE: usize = 752;
+const SIZE_LIMITS: usize = 104;
+pub const HEADER_SIZE: usize = 112;
 const NAME_SIZE: usize = 16;
 const PERMISSIONS: usize = 24;
 const DESCRIPTION: core::ops::Range<usize> = 32..160;

@@ -112,9 +112,6 @@ export function setStyle(): void {
 
 // ---- 枠 ----
 export function desktopIcon(app: string, size: number): string | null {
-  if ((size === 16 || size === 32) && ["explorer", "memo", "settings"].includes(app)) {
-    return `icons/${app}-${size}.png`;
-  }
   return kingy.appIcon(`apps/${app}`, size);
 }
 

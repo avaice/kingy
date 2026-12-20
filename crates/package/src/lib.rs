@@ -1,10 +1,11 @@
 //! HTML アプリのパッケージ。apps/ に置く 1 ファイルで、旧アプリと同じヘッダ（種類は web）のあとに中身を並べる。
 //!
-//!   ヘッダ（752byte）＋ コネクタの表（736byte × 数）… kernel/src/user.rs と同じ並び。起動する番地は 0
+//!   ヘッダ（112byte）＋ コネクタの表（736byte × 数）… kernel/src/user.rs と同じ並び。起動する番地は 0
+//!   アイコン（PNG）は中身のファイルで、ヘッダにはその位置と大きさを書く
 //!   "KWEB" ＋ 数（u32）＋ [パスの長さ（u16）, パス, 位置（u32。"KWEB" から）, 大きさ（u32）] × 数 ＋ 中身
 //!
 //! ソースはフォルダで、app.json に名前・アイコン・コネクタを書く:
-//!   { "name": { "en": "Todo", "ja": "ToDo" }, "permissions": ["Read", "Write"], "visible": true, "resizable": true, "icon": "icon.kbmp", "small_icon": "small_icon.kbmp",
+//!   { "name": { "en": "Todo", "ja": "ToDo" }, "permissions": ["Read", "Write"], "visible": true, "resizable": true, "icon": "icon.png", "small_icon": "small_icon.png",
 //!     "min_width": 320, "min_height": 240, "max_width": 800, "max_height": 600,
 //!     "connectors": { "add": { "permissions": ["Write"], "description": "...", "parameters": { ... },
 //!                              "label": { "en": "...", "ja": "..." } } } }
@@ -19,15 +20,15 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use json::Json;
 
-pub const HEADER_SIZE: usize = 752;
+pub const HEADER_SIZE: usize = 112;
 pub const CONNECTOR_SIZE: usize = 736;
-pub const VERSION: u8 = 5;
+pub const VERSION: u8 = 6;
 const PERMISSIONS: usize = 16;
 const FIXED_SIZE: usize = 17;
 const NAMES: usize = 24;
 const SMALL_ICON: usize = 88;
-const ICON: usize = 224;
-const SIZE_LIMITS: usize = 744;
+const ICON: usize = 96;
+const SIZE_LIMITS: usize = 104;
 /// ヘッダの種類（0 app、1 service、2 web）
 pub const KIND_WEB: u8 = 2;
 /// カーネルが読み込める大きさ（kernel の user::APP_SIZE）
@@ -40,10 +41,6 @@ const DESCRIPTION_LEN: usize = 128;
 const PARAMETERS_LEN: usize = 256;
 const LABEL_LEN: usize = 160;
 const LANGUAGES: [&str; 2] = ["en", "ja"];
-
-fn icon_len(size: usize) -> usize {
-    8 + size * size / 2
-}
 
 fn put(out: &mut [u8], at: usize, len: usize, bytes: &[u8]) {
     out[at..at + bytes.len().min(len)].copy_from_slice(&bytes[..bytes.len().min(len)]);
@@ -142,14 +139,21 @@ fn find<'a>(files: &'a [(String, Vec<u8>)], path: &str) -> Option<&'a [u8]> {
     files.iter().find(|(p, _)| p == path).map(|(_, b)| b.as_slice())
 }
 
-fn icon(files: &[(String, Vec<u8>)], manifest: &Json, key: &str, size: usize) -> Result<Vec<u8>, String> {
-    let Some(path) = manifest.get(key) else { return Ok(Vec::new()) };
+/// size × size の PNG か
+pub fn is_icon(png: &[u8], size: usize) -> bool {
+    let be = |at: usize| png.get(at..at + 4).map(|b| u32::from_be_bytes(b.try_into().unwrap()) as usize);
+    png.starts_with(b"\x89PNG\r\n\x1a\n") && png.get(12..16) == Some(b"IHDR") && be(16) == Some(size) && be(20) == Some(size)
+}
+
+// アイコンのファイルのパス。なければ None
+fn icon<'a>(files: &[(String, Vec<u8>)], manifest: &'a Json, key: &str, size: usize) -> Result<Option<&'a str>, String> {
+    let Some(path) = manifest.get(key) else { return Ok(None) };
     let path = text(path, key)?;
-    let kbmp = find(files, path).ok_or_else(|| format!("{MANIFEST}: {key} '{path}' is not in the folder"))?;
-    if kbmp.len() != icon_len(size) || kbmp[1] as usize != size || kbmp[2] as usize != size {
-        return Err(format!("{path}: {key} must be a {size}x{size}, 16-color kbmp"));
+    let png = find(files, path).ok_or_else(|| format!("{MANIFEST}: {key} '{path}' is not in the folder"))?;
+    if !is_icon(png, size) {
+        return Err(format!("{path}: {key} must be a {size}x{size} PNG"));
     }
-    Ok(kbmp.to_vec())
+    Ok(Some(path))
 }
 
 /// スクリプトの構文を確かめる（.ts は型を消してから）。モジュールとして読めなければ、普通のスクリプトとしても試す
@@ -263,8 +267,6 @@ pub fn pack(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
     for (i, n) in names.iter().enumerate() {
         put(&mut out, NAMES + i * NAME_LEN, NAME_LEN, n.as_bytes());
     }
-    put(&mut out, SMALL_ICON, icon_len(16), &small_icon);
-    put(&mut out, ICON, icon_len(32), &big_icon);
     for (i, c) in connectors.iter().enumerate() {
         let at = HEADER_SIZE + i * CONNECTOR_SIZE;
         put(&mut out, at, CONNECTOR_NAME_LEN, c.name.as_bytes());
@@ -285,6 +287,13 @@ pub fn pack(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
     out.extend_from_slice(&(list.len() as u32).to_le_bytes());
     let mut offset = index_len;
     for (path, bytes) in list.iter() {
+        // アイコンは中身のファイルを指す（位置はパッケージの先頭から）
+        for (at, icon) in [(SMALL_ICON, small_icon), (ICON, big_icon)] {
+            if icon == Some(path.as_str()) {
+                put(&mut out, at, 4, &((start + offset) as u32).to_le_bytes());
+                put(&mut out, at + 4, 4, &(bytes.len() as u32).to_le_bytes());
+            }
+        }
         if path.len() > u16::MAX as usize {
             return Err(format!("{path}: path is too long"));
         }
@@ -310,6 +319,18 @@ pub fn pack(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
 pub struct Package<'a> {
     bytes: &'a [u8],
     archive: &'a [u8],
+}
+
+/// ヘッダ（HEADER_SIZE byte）に書かれた、size（16 か 32）のアイコンの (位置, 大きさ)。アイコンがなければ None
+pub fn icon_at(header: &[u8], size: usize) -> Option<(usize, usize)> {
+    let at = match size {
+        16 => SMALL_ICON,
+        32 => ICON,
+        _ => return None,
+    };
+    let offset = u32_at(header, at)?;
+    let len = u32_at(header, at + 4)?;
+    (len != 0).then_some((offset, len))
 }
 
 /// ヘッダが web の種類か（中身までは確かめない）

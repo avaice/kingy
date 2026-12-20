@@ -1,14 +1,14 @@
-use package::{HEADER_SIZE, Package, pack};
+use package::{HEADER_SIZE, Package, icon_at, pack};
 
 fn file(path: &str, text: &str) -> (String, Vec<u8>) {
     (path.to_string(), text.as_bytes().to_vec())
 }
 
-fn kbmp(size: u8) -> Vec<u8> {
-    let mut b = vec![0u8; 8 + size as usize * size as usize / 2];
-    b[0] = b'K';
-    b[1] = size;
-    b[2] = size;
+// 中身は IHDR まで（pack は大きさしか見ない）
+fn png(size: u32) -> Vec<u8> {
+    let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    b.extend_from_slice(&size.to_be_bytes());
+    b.extend_from_slice(&size.to_be_bytes());
     b
 }
 
@@ -18,8 +18,8 @@ const MANIFEST: &str = r#"{
   "resizable": false,
   "min_width": 320,
   "max_height": 600,
-  "icon": "icon.kbmp",
-  "small_icon": "small.kbmp",
+  "icon": "icon.png",
+  "small_icon": "small.png",
   "connectors": {
     "add": {
       "permissions": ["Write"],
@@ -39,8 +39,8 @@ fn files() -> Vec<(String, Vec<u8>)> {
         file("lib.ts", "export function add(a: number, b: number): number { return a + b; }"),
         file("connectors.ts", "kingy.connector('add', (r: string) => r);"),
         file("strings/ja.json", "{}"),
-        ("icon.kbmp".to_string(), kbmp(32)),
-        ("small.kbmp".to_string(), kbmp(16)),
+        ("icon.png".to_string(), png(32)),
+        ("small.png".to_string(), png(16)),
     ]
 }
 
@@ -64,9 +64,11 @@ fn round_trip() {
     assert!(add[160..416].starts_with(br#"{"type":"object","properties":{"text":{"type":"string"}}}"#));
     assert_eq!(bytes[16], 5);
     assert_eq!(bytes[17], 1);
-    assert_eq!(&bytes[744..752], &[64, 1, 0, 0, 0, 0, 88, 2]);
-    assert_eq!(bytes[88 + 1], 16);
-    assert_eq!(bytes[224 + 1], 32);
+    assert_eq!(&bytes[104..112], &[64, 1, 0, 0, 0, 0, 88, 2]);
+    for (size, path) in [(16, "small.png"), (32, "icon.png")] {
+        let (at, len) = icon_at(&bytes, size).unwrap();
+        assert_eq!(&bytes[at..at + len], p.file(path).unwrap());
+    }
 }
 
 #[test]

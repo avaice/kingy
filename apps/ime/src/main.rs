@@ -14,8 +14,8 @@ kingy::app! {
     type: app,
     permissions: [Read, Write],
     name: { en: "Japanese Input", ja: "日本語入力" },
-    icon: "assets/icon.kbmp",
-    small_icon: "assets/small_icon.kbmp",
+    icon: "assets/icon.png",
+    small_icon: "assets/small_icon.png",
 }
 
 // 切り替えキーの (ime.ini に書く名前, 表示)。カーネルの keyboard.rs と合わせる

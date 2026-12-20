@@ -16,8 +16,8 @@ kingy::app! {
     permissions: [Read],
     min_size: (SIZE.0, SIZE.1),
     name: { en: "Task Manager", ja: "タスクマネージャー" },
-    icon: "assets/icon.kbmp",
-    small_icon: "assets/small_icon.kbmp",
+    icon: "assets/icon.png",
+    small_icon: "assets/small_icon.png",
 }
 
 const PROCESSES: usize = 0;

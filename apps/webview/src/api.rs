@@ -437,56 +437,23 @@ fn read_dir(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     Ok(vm.new_str(&list))
 }
 
-// アプリのファイル（先頭が KNGY のヘッダ）の小さいアイコンを、PNG の data URL にする。アプリでなければ null
+// アプリのファイル（先頭が KNGY のヘッダ）の size（16 か 32）のアイコンを、PNG の data URL にする。なければ null
 fn app_icon(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
-    const START: usize = 88; // 16 × 16
-    const LARGE: usize = 224; // 32 × 32
-    const PALETTE: [u32; 16] = [
-        0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
-        0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF,
-    ];
     require(vm, kingy::Permission::Read)?;
     let path = str_arg(vm, args, 0)?;
-    let (start, size) = match args.get(1) {
-        Some(&v) if !v.is_nullish() && vm.to_number(v)? == 32.0 => (LARGE, 32),
-        _ => (START, 16),
+    let size = match args.get(1) {
+        Some(&v) if !v.is_nullish() && vm.to_number(v)? == 32.0 => 32,
+        _ => 16,
     };
-    let mut head = vec![0u8; start + 8 + size * size / 2];
-    if kingy::read_file_at(&path, 0, &mut head) != Some(head.len()) || &head[..4] != b"KNGY" || head[4] != 5 {
+    let mut head = [0u8; package::HEADER_SIZE];
+    if kingy::read_file_at(&path, 0, &mut head) != Some(head.len()) || &head[..4] != b"KNGY" || head[4] != package::VERSION {
         return Ok(Value::NULL);
     }
-    let icon = &head[start..];
-    if icon[1] as usize != size || icon[2] as usize != size {
+    let Some((at, len)) = package::icon_at(&head, size).filter(|&(_, len)| len <= 64 << 10) else { return Ok(Value::NULL) };
+    let mut png = vec![0u8; len];
+    if kingy::read_file_at(&path, at, &mut png) != Some(len) || !package::is_icon(&png, size) {
         return Ok(Value::NULL);
     }
-    let mut raw = Vec::with_capacity((size * 4 + 1) * size);
-    for y in 0..size {
-        raw.push(0);
-        for x in 0..size {
-            let byte = icon[8 + y * size / 2 + x / 2];
-            let index = if x % 2 == 0 { byte >> 4 } else { byte & 0xF } as usize;
-            let rgb = PALETTE[index];
-            raw.extend_from_slice(&[(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, if index == 15 { 0 } else { 255 }]);
-        }
-    }
-    let mut z = vec![0x78, 0x01, 1];
-    z.extend_from_slice(&(raw.len() as u16).to_le_bytes());
-    z.extend_from_slice(&(!(raw.len() as u16)).to_le_bytes());
-    z.extend_from_slice(&raw);
-    let (mut a, mut b) = (1u32, 0u32);
-    for &v in &raw {
-        a = (a + u32::from(v)) % 65521;
-        b = (b + a) % 65521;
-    }
-    z.extend_from_slice(&(b << 16 | a).to_be_bytes());
-    let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-    let mut ihdr = Vec::new();
-    ihdr.extend_from_slice(&(size as u32).to_be_bytes());
-    ihdr.extend_from_slice(&(size as u32).to_be_bytes());
-    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
-    png_chunk(&mut png, b"IHDR", &ihdr);
-    png_chunk(&mut png, b"IDAT", &z);
-    png_chunk(&mut png, b"IEND", &[]);
     let mut url = String::from("data:image/png;base64,");
     const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     for chunk in png.chunks(3) {
@@ -500,20 +467,6 @@ fn app_icon(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
         }
     }
     Ok(vm.new_str(&url))
-}
-
-fn png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-    let mut crc = !0u32;
-    for &byte in kind.iter().chain(data) {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            crc = if crc & 1 != 0 { 0xEDB8_8320 ^ (crc >> 1) } else { crc >> 1 };
-        }
-    }
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    out.extend_from_slice(kind);
-    out.extend_from_slice(data);
-    out.extend_from_slice(&(!crc).to_be_bytes());
 }
 
 fn open(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
