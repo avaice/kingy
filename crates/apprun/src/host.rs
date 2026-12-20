@@ -40,6 +40,7 @@ pub struct Setup {
     pub window: bool,
     pub browser: bool,
     pub block: Vec<String>, // 名前を引かないホスト（サブドメインも）
+    pub disk_size: u64,     // ユーザー領域の大きさ（バイト）。使っている分は <out>/disk の中身
 }
 
 struct Host {
@@ -201,6 +202,15 @@ pub fn finish(status: &str, code: i32) -> ! {
     });
     print!("{report}");
     std::process::exit(code);
+}
+
+// dir の中のファイルの大きさの合計
+fn used(dir: &Path) -> u64 {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| match e.metadata() {
+        Ok(m) if m.is_dir() => used(&e.path()),
+        Ok(m) => m.len(),
+        Err(_) => 0,
+    }).sum()
 }
 
 fn unsupported(name: String) -> u64 {
@@ -671,7 +681,7 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 VOLUME.store(a[0].min(16), Relaxed);
                 0
             }
-            46 => 1 << 32 | 128, // DISK_USAGE
+            46 => (used(&h.setup.disk) / 512) << 32 | h.setup.disk_size / 512, // DISK_USAGE
             54 => h.view.as_ref().is_some_and(|v| !v.is_open()) as u64, // POLL_CLOSE_REQUEST
             55 => 0, // POLL_CLICK
             56 => h.pointers.pop_front().unwrap_or(0),

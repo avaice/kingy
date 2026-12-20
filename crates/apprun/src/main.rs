@@ -1,6 +1,7 @@
 //! HTML アプリを Mac の上で動かし、手順どおりに操作して、画面を PNG に書く
-//!   cargo run --profile fast -- <webapps/名前> [手順...] [--size 800x600] [--lang ja] [--out build/apprun] [--timeout 60] [--usb dir] [--seed dir] [--arg path] [--wifi none|no-firmware|ready] [--block host,host] [--window]
+//!   cargo run --profile fast -- <webapps/名前> [手順...] [--size 800x600] [--lang ja] [--out build/apprun] [--timeout 60] [--usb dir] [--seed dir] [--arg path] [--disk-size MB] [--wifi none|no-firmware|ready] [--block host,host] [--window]
 //! --arg: 開くファイル（kingy.argument）
+//! --disk-size: ユーザー領域の大きさ（MB。既定は 256）。空き容量は、これから <out>/disk の中身を引いたもの
 //!   手順: "wait 500" "key Tab" "key Ctrl+s" "key Down 3" "text abc" "hold Ctrl" "release Ctrl" "click 120 80" "shot 名前"
 //! --window: Mac の窓に出して手で操作する（手順・時間切れはない。時刻は実際のもの）
 //! 時刻は仮のもの（アプリが入力を待つたびに進む）。ファイルは <out>/disk（毎回 default_user_space から作り直す）
@@ -8,7 +9,7 @@ use apprun::{host, script};
 use std::path::{Path, PathBuf};
 
 fn usage() -> ! {
-    eprintln!("usage: apprun <webapps/name> [steps...] [--size WxH] [--lang en|ja] [--out dir] [--timeout s] [--usb dir] [--seed dir] [--arg path] [--wifi none|no-firmware|ready] [--block host,host] [--window]");
+    eprintln!("usage: apprun <webapps/name> [steps...] [--size WxH] [--lang en|ja] [--out dir] [--timeout s] [--usb dir] [--seed dir] [--arg path] [--disk-size MB] [--wifi none|no-firmware|ready] [--block host,host] [--window]");
     std::process::exit(2);
 }
 
@@ -66,6 +67,7 @@ fn main() {
     let mut usb = None; // 外部の USB メモリ（usb1:）にするフォルダ
     let mut seed: Option<PathBuf> = None; // ファイルに足すフォルダ
     let mut argument = None;
+    let mut disk_size: u64 = 256;
     while let Some(arg) = args.next() {
         let mut value = || args.next().unwrap_or_else(|| usage());
         match arg.as_str() {
@@ -80,6 +82,7 @@ fn main() {
             "--usb" => usb = Some(PathBuf::from(value())),
             "--seed" => seed = Some(PathBuf::from(value())),
             "--arg" => argument = Some(value()),
+            "--disk-size" => disk_size = value().parse().unwrap_or_else(|_| usage()),
             "--wifi" => wifi = match value().as_str() {
                 "none" => host::Wifi::None,
                 "no-firmware" => host::Wifi::NoFirmware,
@@ -116,7 +119,7 @@ fn main() {
     }
     std::fs::create_dir_all(disk.join("apps")).unwrap();
 
-    host::start(host::Setup { root, out, disk, usb, name: name.clone(), package: bytes.clone(), size, lang, steps, timeout, window, browser: false, wifi, block });
+    host::start(host::Setup { root, out, disk, usb, name: name.clone(), package: bytes.clone(), size, lang, steps, timeout, window, browser: false, wifi, block, disk_size: disk_size << 20 });
     if name == "desktop" {
         kingy::apply_settings(); // apps/webapp と同じく、シェルは画面を作る前に設定を渡す
     }
