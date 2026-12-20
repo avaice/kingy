@@ -43,8 +43,9 @@
 //!   power(restart) → 電源を切るか、再起動する
 //! tools() → AI が呼べるコネクタ [{ app, name, description, parameters, label, permissions: ["Read", …] }]
 //! access(permission) → AI にその権限を使わせるか（設定アプリで決める）。"always"・"ask"・"restrict"（Read がなければ例外）
+//! readPage(url) → { url, title, text }。http・https のページを取ってきて、読める文字にする（コネクタだけ。reader.rs。External がなければ例外）
 //! ai.send({ system, messages, tools, image }) → 返事を少しずつ返す async iterator（ai.rs。Read・External がなければ例外）
-//!   messages は API の messages と同じ形。tools は [{ name, description, parameters }]。image はツールの結果に付ける PNG のパス
+//!   messages は API の messages と同じ形。tools は [{ name, description, parameters }]。image はツールの結果に付ける画像（PNG・JPEG・GIF・WebP）のパス
 //!   届くもの: { type: "text", text } / { type: "thinking", on } / { type: "tool", id, name, arguments }。失敗すると例外
 use alloc::string::String;
 use alloc::vec;
@@ -206,6 +207,7 @@ const PRELUDE: &str = r#"(() => {
         system() {
             return JSON.parse(n.system());
         },
+        readPage: n.readPage && (url => JSON.parse(n.readPage(String(url)))),
         get language() {
             return language;
         },
@@ -1191,6 +1193,8 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
         crate::audio::install(vm, natives);
         crate::update::install(vm, natives);
         crate::unpack::install(vm, natives);
+    } else {
+        crate::reader::install(vm, natives);
     }
     builtins::method(vm, natives, "strings", 1, strings);
     builtins::method(vm, natives, "connector", 2, connector);

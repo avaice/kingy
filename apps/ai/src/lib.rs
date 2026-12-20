@@ -80,7 +80,7 @@ enum Message {
     User(String),
     Assistant { text: String, calls: Vec<ToolCall> },
     Tool { id: String, result: String },
-    Image(Vec<u8>), // PNG。ツールの結果に付ける画像。保存しない
+    Image(Vec<u8>), // ツールの結果に付ける画像（PNG・JPEG・GIF・WebP）。保存しない
 }
 
 // 会話。これまでのやりとりを覚えていて、send のたびに全部送る
@@ -112,10 +112,10 @@ impl Chat {
         self.messages.push(Message::Tool { id: id.to_string(), result: result.to_string() });
     }
 
-    // ツールの結果に付ける画像（PNG）。直前の画像は捨てる（送る量を増やさないため）
-    pub fn image(&mut self, png: Vec<u8>) {
+    // ツールの結果に付ける画像（PNG・JPEG・GIF・WebP）。直前の画像は捨てる（送る量を増やさないため）
+    pub fn image(&mut self, bytes: Vec<u8>) {
         self.messages.retain(|message| !matches!(message, Message::Image(_)));
-        self.messages.push(Message::Image(png));
+        self.messages.push(Message::Image(bytes));
     }
 
     // これまでのやりとりを送る。返事は Reply の poll で少しずつ受け取る
@@ -231,12 +231,25 @@ impl Chat {
     }
 }
 
+// 画像の種類（先頭のバイトで見分ける）
+fn image_type(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        "image/jpeg"
+    } else if bytes.starts_with(b"GIF8") {
+        "image/gif"
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        "image/png"
+    }
+}
+
 impl Message {
     // API の messages に入れる形の JSON
     fn json(&self) -> String {
-        if let Message::Image(png) = self {
-            let mut json = String::from("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"The screenshot from the tool result above.\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,");
-            base64(&mut json, png);
+        if let Message::Image(bytes) = self {
+            let mut json = format!("{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"The image from the tool result above.\"}},{{\"type\":\"image_url\",\"image_url\":{{\"url\":\"data:{};base64,", image_type(bytes));
+            base64(&mut json, bytes);
             json += "\"}}]}";
             return json;
         }

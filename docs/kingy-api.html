@@ -160,10 +160,11 @@ if (result.button === &quot;save&quot;) console.log(result.text);</code></pre>
 <tr><td><code>tools()</code></td><td>AI から使えるコネクタ定義 <code>[{app, name, description, parameters, label, permissions}]</code>。<code>parameters</code> は JSON が入った文字列、<code>permissions</code> は権限名の配列。</td><td>—</td></tr>
 <tr><td><code>access(permission)</code></td><td>指定権限の AI 利用設定。<code>&quot;always&quot;</code>、<code>&quot;ask&quot;</code>、<code>&quot;restrict&quot;</code>。引数は <code>Read</code>・<code>Write</code>・<code>External</code> のいずれか（表記どおり）。</td><td>Read</td></tr>
 <tr><td><code>ai.send(options?)</code></td><td>AI の応答を async iterator として得る。接続先は Kingy の AI 設定。</td><td>Read + External</td></tr>
+<tr><td><code>readPage(url)</code></td><td>http・https のページを取得し、<code>{url, title, text}</code> を返す。<code>url</code> はリダイレクト後のもの。HTML は本文を読める文字にし、リンクは「文字 (URL)」、見出しは <code>#</code>、項目は <code>-</code> で表す。取得できなければ例外。コネクタ（画面なし）でだけ使える。</td><td>External</td></tr>
 </tbody>
 </table>
 
-<p><code>send</code> のオプションは <code>system</code>（文字列）、<code>messages</code>（<code>{role, content}</code> の会話など）、<code>tools</code>（<code>{name, description, parameters}</code> の配列）、<code>image</code>（任意の PNG パス、最大 256 KiB）。<code>parameters</code> は JSON Schema オブジェクトまたは JSON 文字列。イベントは <code>{type:&quot;text&quot;, text}</code>、<code>{type:&quot;thinking&quot;, on}</code>、<code>{type:&quot;tool&quot;, id, name, arguments}</code>。<code>tool</code> イベントは実行要求で、自動実行ではありません。処理失敗は例外、ループを途中で抜けるとイテレーターが要求を中止します。</p>
+<p><code>send</code> のオプションは <code>system</code>（文字列）、<code>messages</code>（<code>{role, content}</code> の会話など）、<code>tools</code>（<code>{name, description, parameters}</code> の配列）、<code>image</code>（任意の PNG・JPEG・GIF・WebP のパス、最大 256 KiB）。<code>parameters</code> は JSON Schema オブジェクトまたは JSON 文字列。イベントは <code>{type:&quot;text&quot;, text}</code>、<code>{type:&quot;thinking&quot;, on}</code>、<code>{type:&quot;tool&quot;, id, name, arguments}</code>。<code>tool</code> イベントは実行要求で、自動実行ではありません。処理失敗は例外、ループを途中で抜けるとイテレーターが要求を中止します。</p>
 
 <pre><code class="language-js">// connectors.js
 kingy.connector(&quot;echo&quot;, request =&gt; ({ request }));

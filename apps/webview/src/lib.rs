@@ -22,6 +22,7 @@ pub mod live;
 mod midi_link;
 pub mod select;
 pub mod net;
+pub mod reader;
 pub mod style;
 pub mod styled;
 pub mod unpack;

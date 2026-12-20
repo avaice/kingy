@@ -1,6 +1,6 @@
 // kingy.ai: 設定アプリで決めた AI（system/config/ai.ini）と話す。中身は ai クレート
 //
-// aiSend(system, messages, tools, image, onEvent) → 番号。messages・tools は JSON、image は PNG のパス（なければ空）
+// aiSend(system, messages, tools, image, onEvent) → 番号。messages・tools は JSON、image は画像（PNG・JPEG・GIF・WebP）のパス（なければ空）
 // 返事は pump のたびに onEvent に JSON の文字列で渡す: text・thinking・tool・done・error
 use crate::api::{Static, require};
 use ai::json::{self, Value as Json};
@@ -46,9 +46,9 @@ fn chat(system: &str, messages: &str, tools: &str, image: &str) -> Result<Chat, 
         if size > MAX_IMAGE {
             return Err(format!("{image} is too large"));
         }
-        let mut png = alloc::vec![0; size];
-        kingy::read_file(image, &mut png).ok_or_else(|| format!("cannot read {image}"))?;
-        chat.image(png);
+        let mut bytes = alloc::vec![0; size];
+        kingy::read_file(image, &mut bytes).ok_or_else(|| format!("cannot read {image}"))?;
+        chat.image(bytes);
     }
     Ok(chat)
 }
