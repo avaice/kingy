@@ -93,6 +93,7 @@ const READ_SYSCALL_LOG: u64 = 52;
 const APPLY_UPDATE: u64 = 53;
 const INSTALL_APP: u64 = 102;
 const REMOVE_APP: u64 = 103;
+const RESTART_SHELL: u64 = 104;
 const POLL_CLOSE_REQUEST: u64 = 54;
 const POLL_CLICK: u64 = 55;
 const POLL_POINTER: u64 = 56;
@@ -614,6 +615,11 @@ pub fn apply_language() -> Option<()> {
         _ => return None,
     };
     ok(syscall(SET_LANGUAGE, [language as u64, 0, 0, 0, 0, 0])).map(|_| ())
+}
+
+// アプリをすべて終わらせて、シェルを起動し直す（このアプリも終わる）。言語や画面の倍率を変えたあとに呼ぶ
+pub fn restart_shell() {
+    syscall(RESTART_SHELL, [0; 6]);
 }
 
 // 今のタイムゾーンの名前（Asia/Tokyo など。設定がなければ空）。buf に書いて返す

@@ -20,6 +20,7 @@ declare const kingy: {
   resolutions(): Size[];
   applyDisplay(): boolean;
   applyLanguage(): boolean;
+  restartShell(): void;
   timeZone: string;
   timeZones(): Zone[];
   setTimeZone(id: string): boolean;
@@ -380,7 +381,9 @@ async function run(): Promise<boolean> {
   if (apply.disabled) return true;
   busy = true;
   const errors: (string | null)[] = [];
-  if (lang.value !== saved.language) errors.push(applyLanguage());
+  const scaleBefore = kingy.display().scale;
+  const language = lang.value !== saved.language ? applyLanguage() : undefined;
+  if (language !== undefined) errors.push(language);
   if (timeZoneChanged()) errors.push(applyTimeZone());
   if (wifiChanged()) errors.push(applyWifi());
   if (aiChanged()) errors.push(applyAi());
@@ -391,6 +394,8 @@ async function run(): Promise<boolean> {
   if (wallpaperChanged()) errors.push(applyWallpaper());
   const error = errors.find((e: string | null): boolean => e !== null);
   if (error) await message(error);
+  // 言語と倍率は、アプリをすべて終わらせてシェルを起動し直して反映する
+  if (language === null || kingy.display().scale !== scaleBefore) kingy.restartShell();
   const done = errors.every((e: string | null): boolean => e === null);
   saved = load();
   show();

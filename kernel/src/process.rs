@@ -694,6 +694,17 @@ pub fn kill(task: usize) -> bool {
     true
 }
 
+// アプリをすべて終わらせて、デスクトップ（シェル）を起動し直す（settle が起動する）。呼んだアプリも終わる
+pub fn restart_shell() -> ! {
+    let current = current();
+    for task in (1..tasks().len()).filter(|&task| task != current) {
+        if matches!(kind(task), Some(Kind::App | Kind::Service | Kind::Child)) {
+            kill(task);
+        }
+    }
+    exit(0, None)
+}
+
 // ディスクやネットワークの処理を中断しないよう、ユーザー空間との境界で終了する。
 pub fn finish_close_request() {
     let task = &tasks()[current()];

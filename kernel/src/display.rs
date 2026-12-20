@@ -11,6 +11,7 @@ const VIDEO_MEMORY: *const u16 = 0x9112 as *const u16; // 画面に使えるメ�
 const PANEL: u16 = 0xFFFF;
 const QEMU_NATIVE: u16 = 0xFFFE; // dev.sh で起動した QEMU のネイティブモード
 static mut ENABLE_PANEL: Option<extern "C" fn() -> bool> = None;
+static mut BOOTED: bool = false; // 起動したときの設定はもう渡された（シェルを起動し直しても、解像度を戻さない）
 
 // stage2 の change_mode の入口。BIOS を呼んで、画面のモードを切り替える
 const CHANGE_MODE: usize = 0x8004;
@@ -71,9 +72,10 @@ pub fn load_fonts(fs: &Fat32) {
 }
 
 // 解像度と倍率（%）のとおりの画面にする。選べない解像度なら None。倍率が選べなければ 100%。
-// boot（起動したときの設定）なら、QEMU のネイティブモードがあれば、解像度はそちらにする。
+// boot（起動したときの設定。最初の1回だけ）なら、QEMU のネイティブモードがあれば、解像度はそちらにする。
 // ディスクを読むので、割り込みを受け付けている状態で呼ぶ
 pub fn set(width: usize, height: usize, scale: usize, boot: bool) -> Option<()> {
+    let boot = boot && !unsafe { core::mem::replace(&mut *(&raw mut BOOTED), true) };
     let native_mode = modes().iter().find(|mode| mode.number == QEMU_NATIVE);
     let mode = match (boot, native_mode) {
         (true, Some(mode)) => *mode,

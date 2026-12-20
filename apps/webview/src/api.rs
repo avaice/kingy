@@ -8,6 +8,7 @@
 //! apps/ に書けるのは copy・remove・pack だけで、カーネルがユーザーに確かめる（画面のあるときだけ）
 //! display() → { width, height, scale } / resolutions() → [{ width, height }] / applyDisplay() → system/config/display.ini のとおりの画面にする。真偽
 //! applyLanguage() → system/config/language.ini の言語にする。真偽（applyDisplay・applyLanguage は Write がなければ例外）
+//! restartShell() → アプリをすべて終わらせて、シェルを起動し直す（Write がなければ例外）
 //! timeZone（今のタイムゾーンの識別子） / timeZones() → [{ id, offset }]（IANA の識別子と、今の UTC からのオフセット（分）） / setTimeZone(id) → system/config/timezone.ini に書いてそのタイムゾーンにする。真偽（Write がなければ例外）
 //! revision() → ファイルや背景、音量が変わるたびに変わる文字列
 //! launch(app, argument) → apps/ の app を起動する。真偽（画面のあるときだけ）
@@ -157,6 +158,7 @@ const PRELUDE: &str = r#"(() => {
             });
         },
         setTimeZone: n.setTimeZone,
+        restartShell: n.restartShell,
         revision: n.revision,
         shell: n.shellWindows && Object.freeze({
             windows() {
@@ -600,6 +602,12 @@ fn apply_display(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
 fn apply_language(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     require(vm, kingy::Permission::Write)?;
     Ok(Value::bool(kingy::apply_language().is_some()))
+}
+
+fn restart_shell(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Write)?;
+    kingy::restart_shell();
+    Ok(Value::FALSE) // 戻るのは失敗したとき
 }
 
 // Date の Local をカーネルのタイムゾーンにする
@@ -1160,6 +1168,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
     builtins::method(vm, natives, "resolutions", 0, resolutions);
     builtins::method(vm, natives, "applyDisplay", 0, apply_display);
     builtins::method(vm, natives, "applyLanguage", 0, apply_language);
+    builtins::method(vm, natives, "restartShell", 0, restart_shell);
     builtins::method(vm, natives, "timeZone", 0, time_zone);
     builtins::method(vm, natives, "timeZones", 0, time_zones);
     builtins::method(vm, natives, "setTimeZone", 1, set_time_zone);
