@@ -34,6 +34,7 @@ pub struct Setup {
     pub name: String,
     pub package: Vec<u8>,
     pub size: (usize, usize),
+    pub scale: u64, // 倍率（%）
     pub lang: u64,
     pub steps: Vec<Step>,
     pub timeout: u64,
@@ -639,14 +640,14 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 None => ERROR,
             },
             25 => path(a[0], a[1]).and_then(|p| std::fs::create_dir(h.on_disk(p)).ok()).map_or(ERROR, |()| 0),
-            28 => 100 << 32 | (width as u64) << 16 | height as u64,
+            28 => h.setup.scale << 32 | (width as u64) << 16 | height as u64,
             32 => (crate::resident() as u64).min(TOTAL_MEMORY) << 32 | TOTAL_MEMORY,
             72 => if crate::discard(a[0] as usize, a[1] as usize) { 0 } else { ERROR },
             33 => h.setup.lang,
             35 => 1_000_000_000,
             38 => {
                 let info = bytes_mut(a[0], 40);
-                let values = [h.pixels.as_mut_ptr() as u64, width as u64, height as u64, 100, width as u64];
+                let values = [h.pixels.as_mut_ptr() as u64, width as u64, height as u64, h.setup.scale, width as u64];
                 for (slot, v) in info.chunks_exact_mut(8).zip(values) {
                     slot.copy_from_slice(&v.to_le_bytes());
                 }
