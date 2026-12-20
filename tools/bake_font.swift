@@ -3,6 +3,9 @@
 //   swiftc -O tools/bake_font.swift -o build/bake_font
 //   build/bake_font <出力フォルダ> <サイズ（16,24 など）> <フォント名かパス> [半角用のフォント名かパス]
 //
+// 既定のフォント（assets/fonts/）を作り直すとき
+//   build/bake_font assets/fonts 16,18,24 tools/fonts/NotoSansJP.ttf tools/fonts/NotoSansMono.ttf
+//
 // ファイルの形（すべてリトルエンディアン）
 //   0   "KFB1"
 //   4   u16 サイズ(px)

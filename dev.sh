@@ -76,9 +76,16 @@ for f in "$FONT" "$LATIN"; do
     fi
 done
 # カーネルが描く字。18 は 150% に拡大したとき用（2倍にして 36 にする）
-if [ ! -f build/font18.bin ] || [ "$FONT" -nt build/font18.bin ] || [ "$LATIN" -nt build/font18.bin ] || [ tools/bake_font.swift -nt build/font18.bin ]; then
+# 既定のフォントは焼いたもの（assets/fonts/）を使う。フォントを指定したときだけ焼く（macOS のみ）
+if [ -z "${KINGY_FONT:-}${KINGY_LATIN_FONT:-}" ]; then
+    for n in 16 18 24; do
+        cmp -s assets/fonts/font$n.bin build/font$n.bin || cp assets/fonts/font$n.bin build/font$n.bin
+    done
+    rm -f build/font.src
+elif [ "$(cat build/font.src 2>/dev/null)" != "$FONT $LATIN" ] || [ "$FONT" -nt build/font18.bin ] || [ "$LATIN" -nt build/font18.bin ] || [ tools/bake_font.swift -nt build/font18.bin ]; then
     swiftc -O tools/bake_font.swift -o build/bake_font
     build/bake_font build 16,18,24 "$FONT" "$LATIN"
+    echo "$FONT $LATIN" > build/font.src
 fi
 # ブラウザ用のフォント
 mkdir -p build/fonts
