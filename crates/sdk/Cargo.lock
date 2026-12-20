@@ -5,3 +5,10 @@ version = 4
 [[package]]
 name = "kingy-sdk"
 version = "0.1.0"
+dependencies = [
+ "kpkg",
+]
+
+[[package]]
+name = "kpkg"
+version = "0.1.0"
