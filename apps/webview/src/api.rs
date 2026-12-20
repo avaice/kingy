@@ -12,6 +12,7 @@
 //! timeZone（今のタイムゾーンの識別子） / timeZones() → [{ id, offset }]（IANA の識別子と、今の UTC からのオフセット（分）） / setTimeZone(id) → system/config/timezone.ini に書いてそのタイムゾーンにする。真偽（Write がなければ例外）
 //! revision() → ファイルや背景、音量が変わるたびに変わる文字列
 //! launch(app, argument) → apps/ の app を起動する。真偽（画面のあるときだけ）
+//! runFolder(dir) → フォルダ（app.json のあるところ）のアプリを、パッケージにせず app.json の権限で動かす。初めてなら確認が出る。うまくいけば null、だめならその理由（画面のあるときだけ）
 //! overlay(rects) → rects（{ x, y, width, height, glass? }。7 つまで）を、ほかのウィンドウより前に表示する（デスクトップだけ。前面でなくても出し、その上のポインターはデスクトップに届く）。glass が真なら後ろをぼかして透かす
 //! wallpaper() → デスクトップの背景の画像のパスか null / applyWallpaper(path) → その画像（PNG・JPEG・GIF・WebP）を背景にする。null なら単色。真偽（Write がなければ例外）
 //! wifi → { status() → { state, error, ssid, scanning, scanError, networks: [{ ssid, signal, security }] }, scan(), connect(ssid, password), disconnect() }
@@ -137,6 +138,7 @@ const PRELUDE: &str = r#"(() => {
         appIcon: n.appIcon,
         appTitle: n.appTitle,
         launch: n.launch,
+        runFolder: n.runFolder,
         overlay: (rects) => n.overlay(Array.from(rects, (r) => [r.x, r.y, r.width, r.height, r.glass ? 1 : 0].join(" ")).join("\n")),
         display() {
             return JSON.parse(n.display());
@@ -783,6 +785,22 @@ fn pack(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     })
 }
 
+// フォルダーのまま、app.json の権限で動かす（作っている途中の確認）。パッケージにできなければ、その理由を返す
+fn run_folder(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Read)?;
+    let dir = str_arg(vm, args, 0)?;
+    let dir = dir.trim().trim_end_matches('/');
+    let mut files = Vec::new();
+    let checked = collect(dir, "", &mut files).and_then(|()| package::pack(&files));
+    Ok(match checked {
+        Ok(app) => match kingy::run_folder(&alloc::format!("{dir}/index.html"), package::app_permissions(&app)) {
+            Ok(()) => Value::NULL,
+            Err(()) => vm.new_str("not started"),
+        },
+        Err(e) => vm.new_str(&e),
+    })
+}
+
 // kingy.edit で頼まれた編集
 pub enum Command {
     Undo,
@@ -1153,6 +1171,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
     if page {
         builtins::method(vm, natives, "exit", 0, exit);
         builtins::method(vm, natives, "launch", 2, launch);
+        builtins::method(vm, natives, "runFolder", 1, run_folder);
         builtins::method(vm, natives, "overlay", 1, overlay);
         builtins::method(vm, natives, "edit", 3, edit);
         builtins::method(vm, natives, "dialog", 8, dialog);

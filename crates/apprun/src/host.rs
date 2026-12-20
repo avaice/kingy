@@ -473,6 +473,11 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 h.windows.push(Window { task, app: name, minimized: false });
                 0
             }
+            // RUN_FOLDER: LAUNCH と同じく、起動はしないで報告に残す
+            107 => {
+                unsupported(format!("run-folder {} permissions={}", String::from_utf8_lossy(bytes(a[0], a[1])), a[2]));
+                0
+            }
             93 => {
                 // WINDOWS: いちばん手前の最小化していない窓が前面
                 let top = h.windows.iter().rev().find(|w| !w.minimized).map(|w| w.task);

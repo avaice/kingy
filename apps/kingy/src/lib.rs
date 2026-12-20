@@ -129,6 +129,7 @@ const FRAME: u64 = 100;
 const FRAME_STYLE: u64 = 101;
 const APPEARANCE: u64 = 105;
 const APPEND_FILE: u64 = 106;
+const RUN_FOLDER: u64 = 107;
 const RESERVE: u64 = 70;
 const RELEASE: u64 = 71;
 const DISCARD: u64 = 72;
@@ -1170,6 +1171,12 @@ pub fn launch(name: &str, argument: &str) -> Result<(), OpenError> {
         2 => Err(OpenError::Denied),
         _ => Err(OpenError::Failed),
     }
+}
+
+// フォルダーのままの HTML アプリ（path はその index.html）を、permissions（Permission を足したもの）で動かす。
+// 初めての組み合わせなら、カーネルがユーザーに確認する。断られたら Err
+pub fn run_folder(path: &str, permissions: u8) -> Result<(), ()> {
+    (syscall(RUN_FOLDER, [path.as_ptr() as u64, path.len() as u64, permissions as u64, 0, 0, 0]) == 0).then_some(()).ok_or(())
 }
 
 // ファイルを開くために起動されたときの、そのファイルの道すじ。ランチャーから起動されたときは None

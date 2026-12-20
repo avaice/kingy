@@ -140,6 +140,7 @@ const FRAME: u64 = 100;
 const FRAME_STYLE: u64 = 101;
 const APPEARANCE: u64 = 105;
 const APPEND_FILE: u64 = 106;
+const RUN_FOLDER: u64 = 107;
 const INSTALL_APP: u64 = 102;
 const REMOVE_APP: u64 = 103;
 const RESTART_SHELL: u64 = 104;
@@ -179,7 +180,7 @@ fn needs(number: u64) -> u8 {
         DNS_RESOLVE | TCP_CONNECT | TCP_SEND | TCP_RECV | TCP_CLOSE => user::EXTERNAL,
         APPLY_UPDATE => user::UPDATE,
         PROFILE_STOP => user::WRITE,
-        LAUNCH | AUDIO_WRITE | AUDIO_STOP | KILL | CLIPBOARD_WRITE | CLIPBOARD_READ => user::INTERACTIVE,
+        LAUNCH | RUN_FOLDER | AUDIO_WRITE | AUDIO_STOP | KILL | CLIPBOARD_WRITE | CLIPBOARD_READ => user::INTERACTIVE,
         POWER => user::SYSTEM,
         _ => 0,
     }
@@ -213,7 +214,7 @@ pub fn name(number: u64) -> &'static [u8] {
         SPAWN_CHILD => b"SPAWN_CHILD", PLACE_CHILD => b"PLACE_CHILD", SEND => b"SEND", RECEIVE => b"RECEIVE",
         CHILD_FOCUS => b"CHILD_FOCUS", PARENT => b"PARENT", TIMEZONE => b"TIMEZONE", SET_TIMEZONE => b"SET_TIMEZONE",
         WIFI_STATUS => b"WIFI_STATUS", WIFI_SCAN => b"WIFI_SCAN", SET_WIFI => b"SET_WIFI",
-        INSTALL_APP => b"INSTALL_APP", REMOVE_APP => b"REMOVE_APP", RESTART_SHELL => b"RESTART_SHELL",
+        INSTALL_APP => b"INSTALL_APP", REMOVE_APP => b"REMOVE_APP", RESTART_SHELL => b"RESTART_SHELL", RUN_FOLDER => b"RUN_FOLDER",
         EXIT => b"EXIT",
         _ => b"?",
     }
@@ -342,6 +343,7 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         APPLY_WALLPAPER => 0, // 背景はデスクトップのアプリが描く。REVISION で知る
         REVISION => unsafe { CHANGES },
         LAUNCH => launch_app(args[0], args[1], args[2], args[3]),
+        RUN_FOLDER => run_folder(args[0], args[1], args[2]),
         OVERLAY => overlay(args[0], args[1], args[2]),
         WINDOWS if process::is_desktop(process::current()) => windows(args[0], args[1]),
         WINDOW if process::is_desktop(process::current()) => window(args[0] as usize, args[1]),
@@ -1379,6 +1381,59 @@ fn start_app(app: &[u8], argument: &[u8]) -> u64 {
     };
     let app = launcher::index(app).unwrap_or(usize::MAX);
     if process::spawn(app, binary, entry, permissions, argument) { 0 } else { ERROR }
+}
+
+// フォルダーのままの HTML アプリ（path はその index.html）を、ランタイムで動かす（作っている途中の確認）。
+// 権限は app.json のもの。自分のファイルを読むので、読む権限は必ず付く。
+// 初めての組み合わせなら、ユーザーが許したときだけ動かし、許した組み合わせは電源を切るまで覚えておく
+fn run_folder(addr: u64, len: u64, permissions: u64) -> u64 {
+    const KEEP: usize = 16;
+    static mut ALLOWED: [(u64, u8); KEEP] = [(0, 0); KEEP];
+    let Some(path) = user_slice(addr, len).filter(|path| len <= MAX_PATH && path.ends_with(b".html") && !path.starts_with(b"apps/")) else {
+        return ERROR;
+    };
+    let permissions = permissions as u8 & user::DECLARED | user::READ;
+    // 道すじの FNV-1a と権限の組で覚える
+    let key = path.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    let allowed = unsafe { &mut *(&raw mut ALLOWED) };
+    if !allowed.contains(&(key, permissions)) {
+        let folder = path[..path.iter().rposition(|&b| b == b'/').unwrap_or(0)].rsplit(|&b| b == b'/').next().unwrap_or(b"");
+        let mut question = [0u8; 160];
+        let mut used = 0;
+        let mut put = |part: &[u8]| {
+            let n = part.len().min(question.len() - used);
+            question[used..used + n].copy_from_slice(&part[..n]);
+            used += n;
+        };
+        // 確認は 1 行に出るので短く: 「demo」を実行しますか？ 権限: 読み取り・書き込み・通信
+        put(language::text(b"Run \"", "「".as_bytes()));
+        put(folder);
+        put(language::text(b"\"? Permissions: ", "」を実行しますか？ 権限: ".as_bytes()));
+        let names: [(u8, &[u8]); 3] = [
+            (user::READ, language::text(b"read", "読み取り".as_bytes())),
+            (user::WRITE, language::text(b"write", "書き込み".as_bytes())),
+            (user::EXTERNAL, language::text(b"network", "通信".as_bytes())),
+        ];
+        for (i, (_, name)) in names.iter().filter(|(bit, _)| permissions & bit != 0).enumerate() {
+            if i > 0 {
+                put(language::text(b", ", "・".as_bytes()));
+            }
+            put(name);
+        }
+        if !process::confirm(&question[..used]) {
+            return ERROR;
+        }
+        allowed.rotate_right(1);
+        allowed[0] = (key, permissions);
+    }
+    let Some(runtime) = launcher::runtime() else {
+        return ERROR;
+    };
+    let Some(entry) = user::entry(runtime) else {
+        return ERROR;
+    };
+    let app = launcher::index(user::WEB_RUNTIME).unwrap_or(usize::MAX);
+    if process::spawn(app, runtime, entry, permissions | user::INTERACTIVE, path) { 0 } else { ERROR }
 }
 
 // コネクタの返事をして終わる

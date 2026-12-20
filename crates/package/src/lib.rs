@@ -340,6 +340,11 @@ pub fn icon_at(header: &[u8], size: usize) -> Option<(usize, usize)> {
 }
 
 /// ヘッダが web の種類か（中身までは確かめない）
+/// pack が作ったパッケージの、アプリの権限（app.json の permissions。Read=1, Write=2, External=4）
+pub fn app_permissions(bytes: &[u8]) -> u8 {
+    bytes.get(PERMISSIONS).copied().unwrap_or(0)
+}
+
 pub fn is_package(bytes: &[u8]) -> bool {
     bytes.len() >= HEADER_SIZE && &bytes[..4] == b"KNGY" && bytes[4] == VERSION && bytes[5] == KIND_WEB
 }
