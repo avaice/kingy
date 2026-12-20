@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+# コミットメッセージの検査（docs/commit.html）
+import re
+import subprocess
+import sys
+import tempfile
+import unicodedata
+
+TYPES = "feat|fix|refactor|perf|test|docs|build|ci|chore|revert"
+HEAD = re.compile(rf"^({TYPES})(\([a-z0-9-]+\))?: \S")
+JAPANESE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
+PROMPT = """コミットメッセージの日本語を読み、英語を直訳した不自然な言葉
+（日本の開発者が普段言わない言い方。例: window を「窓」、branch を「枝」）を探す。
+識別子・英単語・カタカナ語はそのままでよい。
+あれば1行に1つ「言葉 → 普通の言い方」とだけ書く。なければ OK とだけ書く。"""
+
+
+def unnatural(message):
+    try:
+        out = subprocess.run(
+            ["claude", "-p", "--model", "haiku", "--tools", "", "--strict-mcp-config",
+             "--setting-sources", "", "--no-session-persistence", "--system-prompt", PROMPT],
+            input=message, capture_output=True, text=True, timeout=60,
+            cwd=tempfile.gettempdir(),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    text = out.stdout.strip()
+    if out.returncode != 0 or text == "OK":
+        return []
+    return [line.strip() for line in text.splitlines() if "→" in line]
+
+lines = []
+for line in open(sys.argv[1], encoding="utf-8").read().split("\n"):
+    if line.startswith("# ------------------------ >8 ------------------------"):
+        break
+    if not line.startswith("#"):
+        lines.append(line.rstrip())
+while lines and not lines[0]:
+    lines.pop(0)
+if not lines:
+    sys.exit(0)
+
+subject = lines[0]
+if re.match(r"^(Merge |(fixup|squash|amend)! )", subject):
+    sys.exit(0)
+
+width = sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in subject)
+errors = []
+if not HEAD.match(subject):
+    errors.append(f"1行目は「<種類>(<範囲>): <概要>」。種類: {TYPES.replace('|', ' ')}")
+elif not JAPANESE.search(subject.split(":", 1)[1]):
+    errors.append("概要は日本語で書く")
+if subject.endswith("。"):
+    errors.append("概要の末尾に「。」を付けない")
+if width > 72:
+    errors.append(f"1行目が {width} 桁（72桁まで）")
+if len(lines) > 1 and lines[1]:
+    errors.append("1行目と本文の間に空行を入れる")
+
+if not errors:
+    errors += unnatural("\n".join(l for l in lines if not l.startswith("Co-Authored-By:")))
+
+if errors:
+    print(f"コミットメッセージ: {subject}", file=sys.stderr)
+    for e in errors:
+        print(f"  {e}", file=sys.stderr)
+    print("  docs/commit.html", file=sys.stderr)
+    sys.exit(1)

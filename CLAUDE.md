@@ -9,6 +9,9 @@
 - JavaScript・DOM に関する実装は標準仕様に従い、仕様から外れた独自の挙動を追加しない
 - ユーザーの明示的な指示なしに Kingy の UI ライブラリを拡張しない
 
+## コミット
+- メッセージは docs/commit.html に従う（`.githooks/commit-msg` が検査する）
+
 ## 動作確認
 - HTML アプリ（webapps/）は、まず Mac 上で `crates/apprun` を使って確かめる。QEMU は最後の確認だけにする
   - `cd crates/apprun && cargo build --profile fast`

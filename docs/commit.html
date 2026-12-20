@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Kingy: コミットメッセージ</title>
+</head>
+<body>
+
+<h1>コミットメッセージ</h1>
+
+<pre>
+&lt;種類&gt;(&lt;範囲&gt;): &lt;概要&gt;
+
+&lt;本文&gt;
+</pre>
+
+<h2>1行目</h2>
+<ul>
+  <li>種類は次のどれか
+    <table border="1">
+      <tr><td><code>feat</code></td><td>機能の追加・変更</td></tr>
+      <tr><td><code>fix</code></td><td>不具合の修正</td></tr>
+      <tr><td><code>refactor</code></td><td>動作を変えない書き換え</td></tr>
+      <tr><td><code>perf</code></td><td>速度・メモリの改善</td></tr>
+      <tr><td><code>test</code></td><td>テスト</td></tr>
+      <tr><td><code>docs</code></td><td>ドキュメント</td></tr>
+      <tr><td><code>build</code></td><td>ビルド・依存関係</td></tr>
+      <tr><td><code>ci</code></td><td>CI・リリースのワークフロー</td></tr>
+      <tr><td><code>chore</code></td><td>その他</td></tr>
+      <tr><td><code>revert</code></td><td>コミットの取り消し</td></tr>
+    </table>
+  </li>
+  <li>範囲は省略できる。英小文字・数字・<code>-</code> で、アプリ名やクレート名などを書く（例: <code>browser</code>、<code>kernel</code>、<code>varm</code>）</li>
+  <li>概要は日本語で書き、末尾に「。」を付けない</li>
+  <li>72桁（全角は2桁）以内</li>
+</ul>
+
+<h2>本文</h2>
+<ul>
+  <li>省略できる。書くときは1行目との間に空行を入れる</li>
+  <li><code>Co-Authored-By:</code> を付けてよい</li>
+</ul>
+
+<h2>言葉</h2>
+<p>英語を直訳した言葉（ウィンドウを「窓」、ブランチを「枝」など）は使わない。</p>
+
+<h2>例</h2>
+<pre>
+feat(browser): video 要素の再生に対応する
+fix(kernel): USB の切断で固まる問題を直す
+ci: リリースに x86 のイメージを添付する
+</pre>
+
+<h2>検査</h2>
+<p><code>.githooks/commit-msg</code> が検査する。言葉は <code>claude</code>（Haiku）が判定する。クローンしたら次を実行する。</p>
+<pre>git config core.hooksPath .githooks</pre>
+
+</body>
+</html>
