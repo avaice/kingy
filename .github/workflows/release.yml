@@ -1,5 +1,5 @@
-# リリースを公開したら、kingy_<バージョン>_<アーキテクチャ>.img を作って添付する
-# タグ v1.0 ならバージョンは 1.0
+# Build kingy_<version>_<arch>.img and attach it to each published release.
+# Tag v1.0 becomes version 1.0.
 name: release
 
 on:
@@ -22,32 +22,32 @@ jobs:
         with:
           submodules: true
 
-      - name: ツールを入れる
+      - name: Install tools
         run: |
           sudo apt-get update
           sudo apt-get install -y nasm mtools
           rustup toolchain install stable --profile minimal --component llvm-tools
           rustup target add x86_64-unknown-linux-musl x86_64-unknown-none i586-unknown-linux-musl
 
-      # 配信サーバーの更新を受け取れるよう、手元と同じ署名鍵でビルドする
-      - name: 署名鍵を置く
+      # Sign with the same key as local builds so images accept updates from the update server
+      - name: Set up signing key
         env:
           KEY: ${{ secrets.KINGY_UPDATE_KEY }}
         run: |
           if [ -z "$KEY" ]; then
-            echo "::error::secret KINGY_UPDATE_KEY がありません"
+            echo "::error::secret KINGY_UPDATE_KEY is not set"
             exit 1
           fi
           mkdir -p ~/.config/kingy
           printf '%s\n' "$KEY" > ~/.config/kingy/update-key.pem
           chmod 600 ~/.config/kingy/update-key.pem
 
-      - name: ビルドする
+      - name: Build
         env:
           KINGY_VERSION: ${{ github.event.release.tag_name }}
         run: KINGY_VERSION="${KINGY_VERSION#v}" ./dev.sh build --release --arch ${{ matrix.arch }}
 
-      - name: リリースに添付する
+      - name: Upload to release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
