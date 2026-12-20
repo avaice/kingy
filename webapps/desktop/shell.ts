@@ -273,6 +273,7 @@ function closeAppMenu(restore = true): void {
 let showAll = false;
 let rows: string[] = []; // 左の列のアプリ（"" は区切り）
 let hot = -1; // キーで選んでいる行
+let powerHot = 0; // キーで選んでいる電源のボタン（1 がシャットダウン、2 が再起動）
 
 export function isStartOpen(): boolean {
   return startMenu.classList.contains("open");
@@ -291,6 +292,7 @@ function openStart(): void {
   showAll = false;
   search.value = "";
   restart.classList.remove("open");
+  more.classList.remove("on");
   fillRows();
   fillPlaces();
   startMenu.classList.add("open");
@@ -350,11 +352,22 @@ function fillRows(): void {
 }
 
 function setHot(i: number): void {
+  setPowerHot(0);
   hot = i;
   Array.from(listBox.children).forEach((node, n) => node.classList.toggle("hot", n === i));
   const name = rows[i];
   showPicture(name === undefined || name === "" ? null : name);
   if (i >= 0) (listBox.children[i] as HTMLElement | undefined)?.scrollIntoView({ block: "nearest" });
+}
+
+function setPowerHot(n: number): void {
+  powerHot = n;
+  if (n === 2) {
+    restart.classList.add("open");
+    more.classList.add("on");
+  }
+  shutdown.classList.toggle("hot", n === 1);
+  restart.classList.toggle("hot", n === 2);
 }
 
 function showPicture(name: string | null): void {
@@ -438,9 +451,24 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
     case "Escape": return closeStart();
     case "ArrowDown": return step(1);
     case "ArrowUp": return step(-1);
+    case "ArrowRight":
+      // 検索の欄で文字の間を動けるうちは、欄に任せる
+      if (powerHot === 0 && (search.selectionStart !== search.value.length || search.selectionEnd !== search.value.length)) return;
+      e.preventDefault();
+      if (powerHot === 0) {
+        hot = -1;
+        Array.from(listBox.children).forEach(node => node.classList.remove("hot"));
+        showPicture(null);
+      }
+      return setPowerHot(Math.min(2, powerHot + 1));
+    case "ArrowLeft":
+      if (powerHot === 0) return;
+      e.preventDefault();
+      return setPowerHot(powerHot - 1);
     case "Enter":
       e.preventDefault();
-      if (rows[hot]) launch(rows[hot], "", true);
+      if (powerHot) kingy.shell.power(powerHot === 2);
+      else if (rows[hot]) launch(rows[hot], "", true);
       return;
   }
 }, true);
