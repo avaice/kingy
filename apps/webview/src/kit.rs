@@ -854,6 +854,18 @@ impl Kit {
         self.effect(result, doc, out);
     }
 
+    // 日本語入力が使うキーなら Some（変換中なら true）。フォーカスのある入力欄で、日本語を打っているときの記号・英数字と、変換中のキー
+    pub fn ime_key(&self, key: Key, ctrl: bool) -> Option<bool> {
+        let composing = self.panel.composing()?;
+        if ctrl {
+            return None;
+        }
+        if composing {
+            return Some(true);
+        }
+        (kingy::ime::on() && matches!(key, Key::Character(0x21..=0x7E))).then_some(false)
+    }
+
     // キー。フォーカスのある入力欄では、日本語入力を先に通す
     pub fn key(&mut self, key: Key, shift: bool, ctrl: bool, doc: &Document) -> Vec<Effect> {
         let mut out = Vec::new();

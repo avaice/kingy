@@ -828,7 +828,8 @@ impl Live {
     }
 
     // キーを押して離した。キャンセルされなければ true（アプリの操作に使ってよい）
-    pub fn key(&mut self, key: Key, shift: bool) -> bool {
+    // ime は、日本語入力が使うキーのとき Some（変換中なら true）。key を "Process" にして送る（UI Events）
+    pub fn key(&mut self, key: Key, shift: bool, ime: Option<bool>) -> bool {
         let (name, code, key_code): (String, String, i32) = match key {
             Key::Character(c) => {
                 let ch = c as char;
@@ -863,10 +864,12 @@ impl Live {
         };
         let shift = shift || matches!(key, Key::BackTab | Key::ShiftLeft | Key::ShiftRight);
         let target = Target::Node(self.focus_target());
-        let init = KeyInit { key: &name, code: &code, key_code, shift, ctrl: self.mods.1, alt: self.alt, ..KeyInit::default() };
+        let (name, key_code) = if ime.is_some() { (String::from("Process"), 229) } else { (name, key_code) };
+        let composing = ime == Some(true);
+        let init = KeyInit { key: &name, code: &code, key_code, composing, shift, ctrl: self.mods.1, alt: self.alt, ..KeyInit::default() };
         let vm = &mut *self.vm;
         let ok = events::fire_key(vm, target, "keydown", &init);
-        if ok && matches!(key, Key::Character(_) | Key::Enter) {
+        if ok && ime.is_none() && matches!(key, Key::Character(_) | Key::Enter) {
             events::fire_key(vm, target, "keypress", &init);
         }
         let closed = ok && key == Key::Escape && web::host::escape(vm);

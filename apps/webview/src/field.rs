@@ -3,7 +3,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::Range;
-use engine::css::{Styles, TextAlign};
+use engine::css::{Styles, TabSize, TextAlign};
 use engine::{Document, NodeId, names};
 use layout::{DisplayList, FontSpec, Item, Measure};
 use ui::{Canvas, Edit, Event, Key, Look, Message, Mods, Mouse, Point, Rect, Reply, Size, Widget};
@@ -92,14 +92,25 @@ pub fn places(list: &DisplayList, m: &mut dyn Measure, doc: &Document, styles: &
             }
         }
         let mut lines: Vec<Line> = Vec::new();
+        let tab_size = styles.get(node).map(|s| s.text.tab_size);
         let stops = |m: &mut dyn Measure, x: i32, text: &str, font: Option<FontSpec>| {
             let mut stops = alloc::vec![x];
             match font {
                 Some(font) if !text.contains('\t') => stops.extend(m.stops(font, text).iter().map(|w| (x * 64 + w + 32) >> 6)),
                 _ => {
-                    let mut pen = x * 64;
+                    // タブは、ページのレイアウトと同じく、行頭からの字の数で次のタブ位置まで空白を並べる
+                    let advance = |m: &mut dyn Measure, c: char| font.map_or(pitch * 4, |font| m.advance(font, c));
+                    let space = advance(m, ' ').max(1);
+                    let tab = match tab_size {
+                        Some(TabSize::Spaces(n)) => (n >> 16).max(0),
+                        Some(TabSize::Length(v)) => (v / space).max(0),
+                        None => 8,
+                    };
+                    let (mut pen, mut col) = (x * 64, 0);
                     for c in text.chars() {
-                        pen += font.map_or(pitch * 4, |font| m.advance(font, if c == '\t' { ' ' } else { c }));
+                        let n = if c != '\t' { 1 } else if tab == 0 { 0 } else { tab - col % tab };
+                        pen += if c == '\t' { n * space } else { advance(m, c) };
+                        col += n;
                         stops.push((pen + 32) >> 6);
                     }
                 }

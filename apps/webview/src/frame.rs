@@ -359,6 +359,11 @@ impl Frame {
             return;
         }
         for (node, command) in edits {
+            // 編集は宛先の欄の選択範囲にする（宛先へフォーカスを移してから、その欄の選択を合わせる）
+            if let Some(kit) = self.kit.as_mut() {
+                kit.focus(node);
+            }
+            self.follow_field();
             let effects = {
                 let Some(kit) = self.kit.as_mut() else { break };
                 let screen = self.screen.borrow();
@@ -404,13 +409,19 @@ impl Frame {
         kit.sync(doc, |node| screen.seen(node).map(|rect| [rect.x + dx, rect.y + dy, rect.w, rect.h]), &layers, clip, places);
     }
 
-    // ページの入力欄の選択を、ページと画面に合わせる。カーソルが欄の外へ出ていたら、中をスクロールする
-    fn sync_field(&mut self) {
-        let ratio = self.ratio();
+    // JS が動かした入力欄の選択を、部品に合わせる
+    fn follow_field(&mut self) {
         let Some(kit) = self.kit.as_mut() else { return };
         if let (Some(node), Some(live)) = (kit.focused_field(), self.live.as_ref()) {
             kit.follow_selection(live.field_selection(node));
         }
+    }
+
+    // ページの入力欄の選択を、ページと画面に合わせる。カーソルが欄の外へ出ていたら、中をスクロールする
+    fn sync_field(&mut self) {
+        let ratio = self.ratio();
+        self.follow_field();
+        let Some(kit) = self.kit.as_mut() else { return };
         let scrolls = {
             let mut screen = self.screen.borrow_mut();
             screen.set_field_selection(kit.field_selection());
@@ -1068,7 +1079,9 @@ impl Frame {
         }
         self.dirty = true;
         // ダイアログが出ている間は、キーはダイアログだけに届く
-        if !modal && self.live.as_mut().is_some_and(|live| !live.key(key, shift)) {
+        // 日本語入力が使うキーは、キャンセルされても日本語入力に渡す
+        let ime = if modal { None } else { self.kit.as_ref().and_then(|kit| kit.ime_key(key, ctrl)) };
+        if !modal && self.live.as_mut().is_some_and(|live| !live.key(key, shift, ime)) && ime.is_none() {
             return true;
         }
         if !modal && !ctrl && !alt {
@@ -1098,6 +1111,7 @@ impl Frame {
             }
             return !alt && !ctrl && self.scroll_key(key);
         }
+        self.follow_field();
         let effects = {
             let Some(kit) = self.kit.as_mut() else { return false };
             let screen = self.screen.borrow();

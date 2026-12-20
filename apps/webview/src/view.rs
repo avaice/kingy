@@ -659,6 +659,8 @@ impl View {
             }
         }
         self.app.key(key, mods);
+        // キーで頼まれた編集は、次のキーより先にする
+        self.app.edits(api::take_edits());
     }
 
     // 閉じられるまで動かす
