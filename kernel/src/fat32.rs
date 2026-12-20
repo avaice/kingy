@@ -82,9 +82,18 @@ struct Volume {
     next_free: u32,             // 空いているクラスタを探し始める場所
     free_count_reset: bool,     // FSInfo の空きの数を「分からない」にしたか
     free_clusters: Option<u32>, // 空いているクラスタの数（数えるまで None）
+    tail: Option<Tail>,         // 最後に書き足したファイルの終わり（クラスタを放すと忘れる）
 }
 
-const FRESH: Volume = Volume { next_free: 2, free_count_reset: false, free_clusters: None };
+// 書き足したファイルの (先頭クラスタ, 大きさ) と、最後のクラスタ。続けて書き足すときに、つながりをたどらないため
+#[derive(Clone, Copy)]
+struct Tail {
+    first: u32,
+    size: u32,
+    last: u32,
+}
+
+const FRESH: Volume = Volume { next_free: 2, free_count_reset: false, free_clusters: None, tail: None };
 static mut VOLUMES: [Volume; disk::EXTERNALS + 1] = [FRESH; disk::EXTERNALS + 1];
 
 fn volume(dev: usize) -> &'static mut Volume {
@@ -567,6 +576,91 @@ impl Fat32 {
         self.replace_file(path, data, true, true, wrote)
     }
 
+    // path のファイルの後ろに data を書き足す。ファイルはあること
+    // 新しいクラスタに書いてから、つないで大きさを変える（途中で抜かれても、前の中身は残る）
+    pub fn append_file(&self, path: &[u8], data: &[u8]) -> Option<()> {
+        let (dir, name) = self.split(path)?;
+        let entry = self.find(&dir, name).filter(|entry| !entry.dir)?;
+        let size = entry.size as usize;
+        let total = u32::try_from(size.checked_add(data.len())?).ok()?;
+        if data.is_empty() {
+            return Some(());
+        }
+        let cluster_bytes = self.cluster_bytes();
+        let mut cache = FatCache::new();
+        let last = if size == 0 { 0 } else { self.last_cluster(&entry, &mut cache)? };
+
+        // 最後のクラスタの空き（大きさより後ろは、どのファイルも使っていない）
+        let used = if size == 0 { 0 } else { size - (size - 1) / cluster_bytes * cluster_bytes };
+        let room = if last == 0 { 0 } else { (cluster_bytes - used).min(data.len()) };
+        if room > 0 {
+            let io = self.io_buffer()?;
+            let mut lba = self.cluster_lba(last) + (used / SECTOR) as u64;
+            let mut head = used % SECTOR;
+            let mut done = 0;
+            while done < room {
+                let sectors = (head + room - done).div_ceil(SECTOR).min(io.len() / SECTOR);
+                let bytes = sectors * SECTOR;
+                if head > 0 {
+                    disk::read_on(self.dev, lba, &mut io[..SECTOR])?; // 前の中身があるセクタ
+                }
+                let n = (bytes - head).min(room - done);
+                io[head..head + n].copy_from_slice(&data[done..done + n]);
+                io[head + n..bytes].fill(0);
+                disk::write_on(self.dev, lba, &io[..bytes])?;
+                done += n;
+                lba += sectors as u64;
+                head = 0;
+            }
+        }
+
+        let rest = &data[room..];
+        let mut end = last;
+        let mut first = entry.cluster;
+        if !rest.is_empty() {
+            let count = rest.len().div_ceil(cluster_bytes);
+            let added = self.alloc_chain(count, &mut cache)?;
+            if self.flush(&mut cache).and_then(|()| self.write_data(added, rest, &mut |_| {})).is_none() {
+                self.free_chain(added, &mut cache).and_then(|()| self.flush(&mut cache));
+                return None;
+            }
+            if last == 0 {
+                first = added;
+            } else {
+                self.set_fat(last, added, &mut cache)?;
+                self.flush(&mut cache)?;
+            }
+            end = added;
+            while let Some(next) = self.next_cluster(end, &mut cache) {
+                end = next;
+            }
+        }
+        self.update_entry(&entry, first, total)?;
+        volume(self.dev).tail = Some(Tail { first, size: total, last: end });
+        Some(())
+    }
+
+    // ファイルの最後のクラスタ。つながりの長さが大きさと合わなければ None
+    fn last_cluster(&self, entry: &Entry, cache: &mut FatCache) -> Option<u32> {
+        let want = (entry.size as usize).div_ceil(self.cluster_bytes());
+        if let Some(tail) = volume(self.dev).tail.filter(|tail| tail.first == entry.cluster && tail.size == entry.size) {
+            return Some(tail.last);
+        }
+        let mut cluster = entry.cluster;
+        let mut count = 1;
+        if !self.is_cluster(cluster) {
+            return None;
+        }
+        while let Some(next) = self.next_cluster(cluster, cache) {
+            cluster = next;
+            count += 1;
+            if count > want {
+                return None;
+            }
+        }
+        (count == want).then_some(cluster)
+    }
+
     fn replace_file(&self, path: &[u8], data: &[u8], durable: bool, seed: bool, wrote: &mut dyn FnMut(usize)) -> Option<()> {
         let (dir, name) = self.split(path)?;
         let size = u32::try_from(data.len()).ok()?;
@@ -685,6 +779,7 @@ impl Fat32 {
     }
 
     fn free_chain(&self, first: u32, cache: &mut FatCache) -> Option<()> {
+        volume(self.dev).tail = None; // 放したクラスタが、ほかのファイルに使われるかもしれない
         self.reset_free_count()?;
         let mut cluster = first;
         while self.is_cluster(cluster) {

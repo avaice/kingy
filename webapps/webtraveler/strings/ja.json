@@ -22,5 +22,6 @@
  "newWindow": "新しいウィンドウ",
  "saveFailed": "ブックマークを保存できませんでした",
  "crashed": "ページが止まりました",
- "cancel": "キャンセル"
+ "cancel": "キャンセル",
+ "cancelDownload": "ダウンロードを中止"
 }

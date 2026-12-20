@@ -4,7 +4,8 @@ interface Progress extends HTMLElement { value: number }
 interface Webview extends HTMLElement {
   src: string; url: string; pageTitle: string; loading: boolean; progress: number;
   canGoBack: boolean; canGoForward: boolean; secure: string; link: string;
-  navigate(url: string): void; back(): void; forward(): void; reload(): void; stop(): void;
+  download: string; downloaded: number; downloadSize: number; downloadRate: number;
+  navigate(url: string): void; back(): void; forward(): void; reload(): void; stop(): void; cancelDownload(): void;
   history(): { url: string; title: string; current: boolean }[];
 }
 type MenuItem = { label: string; key?: string; off?: boolean; on?: boolean; icon?: string; run?: () => void } | "-";
@@ -136,10 +137,34 @@ function renderStatus(): void {
   progress.value = page.progress;
 }
 
+// 1.2 MB のような大きさ
+function bytes(n: number): string {
+  const units = ["B", "KB", "MB", "GB"];
+  let unit = 0;
+  while (n >= 1024 && unit < units.length - 1) {
+    n /= 1024;
+    unit++;
+  }
+  return `${unit < 2 ? Math.floor(n) : n.toFixed(1)} ${units[unit]}`;
+}
+
+function renderDownload(): void {
+  const shown = page.download !== "";
+  $("download").className = shown ? "" : "hide";
+  if (!shown) return;
+  const size = page.downloadSize;
+  const amount = size > 0 ? `${bytes(page.downloaded)} / ${bytes(size)}` : bytes(page.downloaded);
+  $("d-text").textContent = `${page.download}  ${amount}  ${bytes(page.downloadRate)}/s`;
+  const bar = $("d-progress") as Progress;
+  bar.className = size > 0 ? "" : "hide";
+  bar.value = size > 0 ? Math.floor(page.downloaded * 100 / size) : 0;
+}
+
 function renderAll(): void {
   renderToolbar();
   renderBookmarks();
   renderStatus();
+  renderDownload();
 }
 
 // ---- 操作 ----
@@ -270,7 +295,9 @@ $("forward").addEventListener("click", () => page.forward());
 $("reload").addEventListener("click", reloadOrStop);
 $("home").addEventListener("click", () => go(HOME));
 $("star").addEventListener("click", toggleBookmark);
+$("d-cancel").addEventListener("click", () => page.cancelDownload());
 for (const id of ["back", "forward", "home"]) $(id).setAttribute("title", t(id));
+$("d-cancel").setAttribute("title", t("cancelDownload"));
 urlField.addEventListener("submit", () => go(toUrl(urlField.value)));
 
 page.addEventListener("change", renderAll);

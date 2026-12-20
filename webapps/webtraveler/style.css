@@ -46,3 +46,8 @@ body { font: 12px/16px sans-serif; color: #222222; background: #f2f2f2; cursor: 
 #s-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #s-progress { width: 120px; height: 14px; }
 #s-progress.hide { display: none; }
+#download { display: flex; align-items: center; gap: 8px; flex: none; max-width: 60%; }
+#download.hide, #d-progress.hide { display: none; }
+#d-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#d-progress { width: 120px; height: 14px; flex: none; }
+#d-cancel { width: 20px; height: 18px; }

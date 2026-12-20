@@ -437,7 +437,7 @@ static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
     let h = host();
     let (width, height) = h.setup.size;
-    if matches!(number, 22 | 23 | 25 | 69) {
+    if matches!(number, 22 | 23 | 25 | 69 | 106) {
         REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     unsafe {
@@ -619,6 +619,16 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                     return ERROR;
                 }
                 std::fs::write(target, bytes(a[2], a[3])).map_or(ERROR, |()| 0)
+            }
+            // ファイルの後ろに書き足す。ファイルはあること
+            106 if h.bare() => ERROR,
+            106 => {
+                let Some(p) = path(a[0], a[1]) else { return ERROR };
+                let target = h.on_disk(p);
+                if !target.is_file() {
+                    return ERROR;
+                }
+                std::fs::OpenOptions::new().append(true).open(target).and_then(|mut f| std::io::Write::write_all(&mut f, bytes(a[2], a[3]))).map_or(ERROR, |()| 0)
             }
             // ファイルか、空のディレクトリを消す
             23 => path(a[0], a[1]).map(|p| h.on_disk(p)).and_then(|p| std::fs::remove_file(&p).or_else(|_| std::fs::remove_dir(&p)).ok()).map_or(ERROR, |()| 0),

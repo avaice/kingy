@@ -139,6 +139,7 @@ const USER_DICTIONARY: u64 = 99;
 const FRAME: u64 = 100;
 const FRAME_STYLE: u64 = 101;
 const APPEARANCE: u64 = 105;
+const APPEND_FILE: u64 = 106;
 const INSTALL_APP: u64 = 102;
 const REMOVE_APP: u64 = 103;
 const RESTART_SHELL: u64 = 104;
@@ -174,7 +175,7 @@ const IMAGE_MAX: u64 = 8 << 20; // シェルが渡す枠の絵の大きさの上
 fn needs(number: u64) -> u8 {
     match number {
         READ_FILE | READ_FILE_AT | READ_DIR | DISK_USAGE | READ_SYSTEM_LOG | READ_SYSCALL_LOG | DRIVES | WIFI_STATUS | WIFI_SCAN => user::READ,
-        WRITE_FILE | DELETE_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | SET_DISPLAY | SET_LANGUAGE | SET_IME | SET_VOLUME | APPLY_WALLPAPER | SET_TIMEZONE | SET_WIFI | RESTART_SHELL => user::WRITE,
+        WRITE_FILE | APPEND_FILE | DELETE_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | SET_DISPLAY | SET_LANGUAGE | SET_IME | SET_VOLUME | APPLY_WALLPAPER | SET_TIMEZONE | SET_WIFI | RESTART_SHELL => user::WRITE,
         DNS_RESOLVE | TCP_CONNECT | TCP_SEND | TCP_RECV | TCP_CLOSE => user::EXTERNAL,
         APPLY_UPDATE => user::UPDATE,
         PROFILE_STOP => user::WRITE,
@@ -192,7 +193,7 @@ pub fn name(number: u64) -> &'static [u8] {
         TCP_CONNECT => b"TCP_CONNECT", TCP_SEND => b"TCP_SEND", TCP_RECV => b"TCP_RECV", TCP_CLOSE => b"TCP_CLOSE",
         SCREEN_SIZE => b"SCREEN_SIZE", TIME => b"TIME", ENTROPY => b"ENTROPY", GROW => b"GROW", FIT_TEXT => b"FIT_TEXT",
         BEGIN_FRAME => b"BEGIN_FRAME", PRESENT_FRAME => b"PRESENT_FRAME", READ_FILE => b"READ_FILE", READ_FILE_AT => b"READ_FILE_AT",
-        WRITE_FILE => b"WRITE_FILE", DELETE_FILE => b"DELETE_FILE", READ_DIR => b"READ_DIR", CREATE_DIR => b"CREATE_DIR",
+        WRITE_FILE => b"WRITE_FILE", APPEND_FILE => b"APPEND_FILE", DELETE_FILE => b"DELETE_FILE", READ_DIR => b"READ_DIR", CREATE_DIR => b"CREATE_DIR",
         CALL => b"CALL", REPLY => b"REPLY", DISPLAY => b"DISPLAY", RESOLUTIONS => b"RESOLUTIONS",
         SET_DISPLAY => b"SET_DISPLAY", PROCESSES => b"PROCESSES", MEMORY => b"MEMORY", LANGUAGE => b"LANGUAGE",
         SET_LANGUAGE => b"SET_LANGUAGE", TICKS_PER_SECOND => b"TICKS_PER_SECOND", PROFILE_START => b"PROFILE_START",
@@ -267,7 +268,7 @@ pub fn changed() {
 }
 
 fn handle(number: u64, args: [u64; 6]) -> u64 {
-    if matches!(number, WRITE_FILE | DELETE_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | APPLY_WALLPAPER) {
+    if matches!(number, WRITE_FILE | APPEND_FILE | DELETE_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | APPLY_WALLPAPER) {
         unsafe { CHANGES += 1 };
     }
     let needed = needs(number);
@@ -316,6 +317,7 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         READ_FILE => read_file(args[0], args[1], args[2], args[3]),
         READ_FILE_AT => read_file_at(args[0], args[1], args[2], args[3], args[4]),
         WRITE_FILE => write_file(args[0], args[1], args[2], args[3]),
+        APPEND_FILE => append_file(args[0], args[1], args[2], args[3]),
         DELETE_FILE => with_path(args[0], args[1], |fs, path| {
             writable(fs, path)?;
             launcher::written(fs, path);
@@ -952,6 +954,18 @@ fn write_file(path: u64, path_len: u64, addr: u64, len: u64) -> u64 {
         writable(fs, path)?;
         launcher::written(fs, path);
         fs.write_file(path, data).map(|()| 0)
+    })
+}
+
+// ファイルの後ろに書き足す。ファイルはあること
+fn append_file(path: u64, path_len: u64, addr: u64, len: u64) -> u64 {
+    let Some(data) = user_slice(addr, len) else {
+        return ERROR;
+    };
+    with_path(path, path_len, |fs, path| {
+        writable(fs, path)?;
+        launcher::written(fs, path);
+        fs.append_file(path, data).map(|()| 0)
     })
 }
 

@@ -22,5 +22,6 @@
  "newWindow": "New Window",
  "saveFailed": "Could not save the bookmarks",
  "crashed": "The page stopped working",
- "cancel": "Cancel"
+ "cancel": "Cancel",
+ "cancelDownload": "Cancel download"
 }

@@ -99,6 +99,7 @@ impl Remote {
             }
             WebviewOp::Reload => self.send(message::RELOAD, &[]),
             WebviewOp::Stop => self.send(message::STOP, &[]),
+            WebviewOp::CancelDownload => self.send(message::CANCEL_DOWNLOAD, &[]),
         }
     }
 }
@@ -277,6 +278,7 @@ impl View {
             if page.loading_document() {
                 page.step(&view);
             }
+            page.pump_download();
             if let Some(requests) = page.frame.tick(&view) {
                 page.requests(requests);
             }
@@ -457,7 +459,9 @@ impl View {
         let changed = State { link: String::new(), ..state.clone() } != State { link: String::new(), ..page.told.clone() };
         page.told = state.clone();
         let progress = state.progress.to_string();
-        let attrs: [(&str, Option<&str>); 8] = [
+        let downloading = !state.download.is_empty();
+        let (downloaded, size, rate) = (state.downloaded.to_string(), state.download_size.to_string(), state.download_rate.to_string());
+        let attrs: [(&str, Option<&str>); 12] = [
             ("url", Some(&state.url)),
             ("pagetitle", Some(&state.title)),
             ("loading", state.loading.then_some("")),
@@ -466,6 +470,10 @@ impl View {
             ("cangoforward", state.forward.then_some("")),
             ("secure", Some(state.secure.as_str())),
             ("link", (!state.link.is_empty()).then_some(state.link.as_str())),
+            ("download", downloading.then_some(state.download.as_str())),
+            ("downloaded", downloading.then_some(downloaded.as_str())),
+            ("downloadsize", downloading.then_some(size.as_str())),
+            ("downloadrate", downloading.then_some(rate.as_str())),
         ];
         self.app.screen.borrow_mut().edit(node, |doc| {
             for (name, value) in attrs {

@@ -178,13 +178,23 @@ pub struct Download {
 }
 
 impl Download {
-    // 続きを最後まで読んで、中身を返す
-    pub fn receive(mut self, mut progress: impl FnMut(&str)) -> Result<Vec<u8>, String> {
+    // 続きを、待たずに少し受け取る（溜めすぎないように、届いた分ずつ返る）。take で取り出す。読み終えたら Some
+    pub fn poll(&mut self, buf: &mut [u8]) -> Option<Result<(), String>> {
         self.job.hold = false;
-        let result = self.job.advance(true, &mut vec![0u8; 64 * 1024], &mut progress).unwrap_or(Err("stopped".into()));
+        self.job.stream = true;
+        self.job.advance(false, buf, &mut |_| {})
+    }
+
+    // 届いた分を取り出す
+    pub fn take(&mut self) -> Vec<u8> {
+        core::mem::take(&mut self.job.body)
+    }
+
+    // 読み終えた。接続を返して、応答が失敗でなかったかを見る
+    pub fn finish(self, result: Result<(), String>) -> Result<(), String> {
         let (loaded, _) = self.job.finish(result);
-        let (_, body, _, _, status) = loaded?;
-        if status >= 400 { Err(format!("HTTP {status}")) } else { Ok(body) }
+        let (_, _, _, _, status) = loaded?;
+        if status >= 400 { Err(format!("HTTP {status}")) } else { Ok(()) }
     }
 }
 

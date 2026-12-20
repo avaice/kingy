@@ -128,6 +128,7 @@ const USER_DICTIONARY: u64 = 99;
 const FRAME: u64 = 100;
 const FRAME_STYLE: u64 = 101;
 const APPEARANCE: u64 = 105;
+const APPEND_FILE: u64 = 106;
 const RESERVE: u64 = 70;
 const RELEASE: u64 = 71;
 const DISCARD: u64 = 72;
@@ -499,6 +500,11 @@ pub fn read_file_at(path: &str, offset: usize, buf: &mut [u8]) -> Option<usize> 
 // ファイルの中身を data にする。なければ作る
 pub fn write_file(path: &str, data: &[u8]) -> Option<()> {
     with_path(WRITE_FILE, path, data.as_ptr() as u64, data.len()).map(|_| ())
+}
+
+// ファイルの後ろに data を書き足す。ファイルがなければ None
+pub fn append_file(path: &str, data: &[u8]) -> Option<()> {
+    with_path(APPEND_FILE, path, data.as_ptr() as u64, data.len()).map(|_| ())
 }
 
 // ファイルか、空のディレクトリを消す

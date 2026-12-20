@@ -1,9 +1,13 @@
 // <k-webview> の中のページ。アプリと同じプロセスで動かすか（view.rs）、子のタスクとして動かす（run）
-use crate::api::WebviewOp;
+use crate::api::{DialogRequest, WebviewOp};
+use crate::download;
 use crate::form;
 use crate::frame::{Frame, Viewport};
 use crate::live::{HEAP_LIMIT, Requests};
-use crate::net::{self, Opened, Url};
+use crate::net::{self, Download, Opened, Url};
+use alloc::boxed::Box;
+use alloc::rc::Rc;
+use core::cell::RefCell;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -32,6 +36,10 @@ pub struct State {
     pub forward: bool,
     pub secure: String,
     pub link: String,
+    pub download: String, // 受け取っているファイルの名前（なければ空）
+    pub downloaded: u64,
+    pub download_size: u64, // 分からなければ 0
+    pub download_rate: u64, // byte/秒
 }
 
 impl State {
@@ -39,14 +47,15 @@ impl State {
     fn encode(&self) -> Vec<u8> {
         let flag = |b: bool| if b { "1" } else { "0" };
         let progress = self.progress.to_string();
-        let fields = [self.url.as_str(), &self.title, flag(self.loading), &progress, flag(self.back), flag(self.forward), &self.secure, &self.link];
+        let (downloaded, size, rate) = (self.downloaded.to_string(), self.download_size.to_string(), self.download_rate.to_string());
+        let fields = [self.url.as_str(), &self.title, flag(self.loading), &progress, flag(self.back), flag(self.forward), &self.secure, &self.link, &self.download, &downloaded, &size, &rate];
         fields.join("\0").into_bytes()
     }
 
     pub fn decode(bytes: &[u8]) -> Option<State> {
         let text = core::str::from_utf8(bytes).ok()?;
         let f: Vec<&str> = text.split('\0').collect();
-        let [url, title, loading, progress, back, forward, secure, link] = f[..] else { return None };
+        let [url, title, loading, progress, back, forward, secure, link, download, downloaded, size, rate] = f[..] else { return None };
         Some(State {
             url: url.into(),
             title: title.into(),
@@ -56,6 +65,10 @@ impl State {
             forward: forward == "1",
             secure: secure.into(),
             link: link.into(),
+            download: download.into(),
+            downloaded: downloaded.parse().unwrap_or(0),
+            download_size: size.parse().unwrap_or(0),
+            download_rate: rate.parse().unwrap_or(0),
         })
     }
 }
@@ -78,6 +91,7 @@ pub struct Page {
     future: Vec<Entry>,
     load: Option<Load>,
     before: Option<History>,
+    saving: Rc<RefCell<Option<download::Saving>>>, // 受け取っているファイル（保存するか聞いたダイアログからも置く）
 }
 
 fn title(doc: &Document) -> String {
@@ -167,6 +181,42 @@ fn error_page(url: &Url, message: &str) -> String {
     )
 }
 
+// 開いたのがページではないファイルなら、downloads/ に保存するか聞く。保存するなら slot に置いて、受け取り始める
+fn save_dialog(file: Download, slot: Rc<RefCell<Option<download::Saving>>>) -> DialogRequest {
+    let size = file.size.map_or(String::new(), |size| format!(" ({})", download::size_text(size)));
+    let text = if kingy::language() == kingy::Language::Japanese {
+        format!("{}{size} を保存しますか？", file.name)
+    } else {
+        format!("Save {}{size}?", file.name)
+    };
+    DialogRequest {
+        title: "WebTraveler".into(),
+        text,
+        warning: false,
+        buttons: vec![kingy::tr("Save", "保存").into(), kingy::tr("Cancel", "キャンセル").into()],
+        default: 0, cancel: 1, field: None,
+        callback: Box::new(move |frame, button, _| {
+            if button != 0 {
+                return;
+            }
+            match download::Saving::start(file) {
+                Ok(saving) => *slot.borrow_mut() = Some(saving),
+                Err(message) => frame.dialogs(vec![save_failed(message)]),
+            }
+        }),
+    }
+}
+
+fn save_failed(message: String) -> DialogRequest {
+    let text = kingy::tr("Could not save the file.", "保存できませんでした");
+    DialogRequest {
+        title: "WebTraveler".into(),
+        text: if message.is_empty() { text.into() } else { format!("{text} ({message})") },
+        warning: true, buttons: vec!["OK".into()], default: 0, cancel: 0, field: None,
+        callback: Box::new(|_, _, _| {}),
+    }
+}
+
 fn json_str(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
@@ -191,6 +241,7 @@ impl Page {
             future: Vec::new(),
             load: None,
             before: None,
+            saving: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -219,6 +270,29 @@ impl Page {
             secure,
             link,
             url,
+            ..self.download_state()
+        }
+    }
+
+    fn download_state(&self) -> State {
+        let saving = self.saving.borrow();
+        let Some(saving) = saving.as_ref() else { return State::default() };
+        State {
+            download: saving.name.clone(),
+            downloaded: saving.shown.0,
+            download_size: saving.total.unwrap_or(0),
+            download_rate: saving.shown.1,
+            ..State::default()
+        }
+    }
+
+    // 受け取っているファイルを、待たずに少し進める
+    pub fn pump_download(&mut self) {
+        let Some(saving) = self.saving.borrow_mut().take() else { return };
+        match saving.pump() {
+            Ok(saving) => *self.saving.borrow_mut() = Some(saving),
+            Err(Ok(())) => {}
+            Err(Err(message)) => self.frame.dialogs(vec![save_failed(message)]),
         }
     }
 
@@ -293,18 +367,22 @@ impl Page {
     fn stop(&mut self) {
         match self.load.take() {
             Some(Load::Waiting(url, ..) | Load::Fetching(_, url, _)) => {
-                // 出ている前のページに、履歴を戻す
-                net::forget_ahead();
-                if let Some((current, past, future)) = self.before.take() {
-                    (self.current, self.past, self.future) = (current, past, future);
-                }
-                if self.current.is_none() {
-                    // まだ何も出していない。行き先だけ覚えておく
-                    self.current = Some(Entry { url, title: String::new(), scroll: 0 });
-                }
+                self.stop_document_at(url);
             }
             Some(Load::Images) => self.frame.screen.borrow_mut().stop_images(),
             _ => {}
+        }
+    }
+
+    // 文書の読み込みをやめて、出ている前のページに履歴を戻す
+    fn stop_document_at(&mut self, url: Url) {
+        net::forget_ahead();
+        if let Some((current, past, future)) = self.before.take() {
+            (self.current, self.past, self.future) = (current, past, future);
+        }
+        if self.current.is_none() {
+            // まだ何も出していない。行き先だけ覚えておく
+            self.current = Some(Entry { url, title: String::new(), scroll: 0 });
         }
     }
 
@@ -324,6 +402,11 @@ impl Page {
             WebviewOp::Forward => self.forward(),
             WebviewOp::Reload => self.reload(),
             WebviewOp::Stop => self.stop(),
+            WebviewOp::CancelDownload => {
+                if let Some(saving) = self.saving.borrow_mut().take() {
+                    saving.cancel();
+                }
+            }
         }
     }
 
@@ -384,7 +467,17 @@ impl Page {
                     };
                     (response.url, html.into_bytes())
                 }
-                Ok(Opened::File(file)) => (url.clone(), error_page(&url, &format!("{} ({})", file.name, kingy::tr("download is not supported yet", "ダウンロードにはまだ対応していません"))).into_bytes()),
+                Ok(Opened::File(file)) => {
+                    // ページは変えずに、保存するか聞く
+                    self.stop_document_at(url);
+                    let dialog = if self.saving.borrow().is_some() {
+                        save_failed(String::from(kingy::tr("Another file is being downloaded.", "ほかのファイルをダウンロードしています")))
+                    } else {
+                        save_dialog(file, self.saving.clone())
+                    };
+                    self.frame.dialogs(vec![dialog]);
+                    return;
+                }
                 Err(message) => (url.clone(), error_page(&url, &message).into_bytes()),
             }
         };
@@ -466,6 +559,7 @@ pub mod message {
     pub const FORWARD: u8 = b'f';
     pub const RELOAD: u8 = b'r';
     pub const STOP: u8 = b's';
+    pub const CANCEL_DOWNLOAD: u8 = b'x';
     pub const FOCUS: u8 = b'F';
     pub const BLUR: u8 = b'B';
     // 子から親へ
@@ -584,6 +678,7 @@ pub fn run() -> ! {
                 message::FORWARD => page.op(WebviewOp::Forward),
                 message::RELOAD => page.op(WebviewOp::Reload),
                 message::STOP => page.op(WebviewOp::Stop),
+                message::CANCEL_DOWNLOAD => page.op(WebviewOp::CancelDownload),
                 message::BLUR => page.frame.blur(),
                 _ => {}
             }
@@ -638,6 +733,7 @@ pub fn run() -> ! {
             // 待たずに進める。届くまでは前のページを動かし続ける
             page.step(&view);
         }
+        page.pump_download();
         if let Some(requests) = page.frame.tick(&view) {
             page.requests(requests);
         }
