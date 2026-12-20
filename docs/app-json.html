@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Web アプリの app.json 仕様</title>
+</head>
+<body>
+<nav aria-label="仕様書"><a href="specs.html">Kingy 仕様</a></nav>
+<main>
+<h1>Web アプリの app.json 仕様</h1>
+<nav aria-label="目次">
+<ul>
+<li><a href="#section-1">最小構成</a></li>
+<li><a href="#section-2">トップレベルの項目</a></li>
+<li><a href="#section-3">権限</a></li>
+<li><a href="#section-4">コネクタ</a></li>
+<li><a href="#section-5">検証とパッケージ化</a></li>
+</ul>
+</nav>
+
+<p><code>app.json</code> は、Kingy の Web アプリをパッケージ化するときに読むマニフェストです。アプリのフォルダ直下に UTF-8 の JSON オブジェクトとして保存します。同じ階層に起動文書 <code>index.html</code> を置きます。アイコンとコネクタのエントリーファイルもアプリのフォルダに含めます。</p>
+
+<h2 id="section-1">最小構成</h2>
+
+<pre><code class="language-json">{
+  &quot;name&quot;: { &quot;en&quot;: &quot;Notes&quot;, &quot;ja&quot;: &quot;メモ&quot; }
+}</code></pre>
+
+<h2 id="section-2">トップレベルの項目</h2>
+
+<table border="1">
+<thead><tr><th scope="col">キー</th><th scope="col">型</th><th scope="col">省略時</th><th scope="col">意味・制約</th></tr></thead>
+<tbody>
+<tr><td><code>name</code></td><td>オブジェクト</td><td>必須</td><td>表示名。言語キーは <code>en</code>（英語）と <code>ja</code>（日本語）のみ。値はそれぞれ UTF-8 で 32 バイト以下の文字列。現在の言語に名前がなければ英語へフォールバック。アプリを起動するときの識別名とは別。</td></tr>
+<tr><td><code>visible</code></td><td>真偽値</td><td><code>true</code></td><td>アプリ一覧に表示するか。<code>false</code> は一覧に載せないだけで、起動禁止ではない。</td></tr>
+<tr><td><code>resizable</code></td><td>真偽値</td><td><code>true</code></td><td>ウィンドウをリサイズできるか。</td></tr>
+<tr><td><code>min_width</code>、<code>min_height</code></td><td>整数</td><td>下限指定なし</td><td>内容領域の最小幅・高さ。1〜65535。</td></tr>
+<tr><td><code>max_width</code>、<code>max_height</code></td><td>整数</td><td>上限指定なし</td><td>内容領域の最大幅・高さ。1〜65535。</td></tr>
+<tr><td><code>permissions</code></td><td>文字列の配列</td><td><code>[]</code></td><td>通常のアプリ起動で要求する権限。</td></tr>
+<tr><td><code>icon</code></td><td>文字列</td><td>指定なし</td><td>アプリ内の相対パス。32×32 PNG。</td></tr>
+<tr><td><code>small_icon</code></td><td>文字列</td><td>指定なし</td><td>アプリ内の相対パス。16×16 PNG。</td></tr>
+<tr><td><code>connectors</code></td><td>オブジェクト</td><td><code>{}</code></td><td>コネクタ名をキー、設定を値とする表。最大 255 件。</td></tr>
+</tbody>
+</table>
+
+<ul>
+<li>ウィンドウの上下限は初期サイズではありません。整数表記が必要で、<code>0</code>、<code>320.0</code>、<code>3.2e2</code> は指定できません。同じ軸の下限と上限を両方指定する場合は、下限を上限以下にします。</li>
+<li>アイコンのパスはアプリのフォルダからの相対パスで <code>/</code> 区切りです。ファイルが存在しない場合や、PNG ヘッダーに書かれた寸法が合わない場合はパッケージ化に失敗します。</li>
+<li>未知のトップレベル項目は現行パッカーでは参照されません。<code>name</code> と <code>label</code> の未知の言語キーはエラーです。</li>
+</ul>
+
+<h2 id="section-3">権限</h2>
+
+<table border="1">
+<thead><tr><th scope="col">値</th><th scope="col">用途</th></tr></thead>
+<tbody>
+<tr><td><code>Read</code></td><td>ファイルやディレクトリの読み取りなど。</td></tr>
+<tr><td><code>Write</code></td><td>ファイルの作成・変更・削除など。</td></tr>
+<tr><td><code>External</code></td><td>外部アクセス。用途・対象・確認は実行時の権限仕様に従う。</td></tr>
+</tbody>
+</table>
+
+<p>大文字・小文字は区別しません。未知の値や文字列でない要素はエラーです。<code>Write</code> は <code>Read</code> を含まないので、両方使うアプリは両方を宣言します。宣言は実行時チェックや利用者の確認を省略するものではありません。コネクタは、通常起動の権限ではなく、その項目で宣言された権限だけで動作します。<a href="permissions.html">権限仕様</a>も参照してください。</p>
+
+<h2 id="section-4">コネクタ</h2>
+
+<p>名前は ASCII 英数字または <code>_</code> の 1〜16 文字。1 件以上宣言した場合、ルートに <code>connectors.ts</code> または <code>connectors.js</code> が必要です。両方があれば <code>.ts</code> が優先されます。ファイルは画面なしでモジュールとして実行され、<code>kingy.connector(name, handler)</code> で同名の関数を登録します。関数には要求が文字列で渡り、戻り値（または Promise の結果）が文字列でなければ JSON 化されます。</p>
+
+<table border="1">
+<thead><tr><th scope="col">キー</th><th scope="col">型</th><th scope="col">省略時</th><th scope="col">意味・制約</th></tr></thead>
+<tbody>
+<tr><td><code>permissions</code></td><td>文字列の配列</td><td><code>[]</code></td><td>このコネクタの権限。</td></tr>
+<tr><td><code>description</code></td><td>文字列</td><td>なし</td><td>AI ツールの英語説明。ASCII のみ、最大 128 バイト。</td></tr>
+<tr><td><code>parameters</code></td><td>JSON 値</td><td>なし</td><td>AI ツールの引数を記述する JSON Schema オブジェクトを指定。パッカーは JSON に再シリアライズした長さ（最大 256 バイト）を検証するが、スキーマの構造は検証しない。</td></tr>
+<tr><td><code>label</code></td><td>オブジェクト</td><td>なし</td><td>UI 用の説明。<code>en</code>・<code>ja</code> の値はそれぞれ UTF-8 で 160 バイト以下。</td></tr>
+</tbody>
+</table>
+
+<p>AI ツールとして公開するには空でない <code>description</code> と <code>parameters</code> の両方が必要です。通常のコネクタのみなら両方を省略できます。引数を受け取ったハンドラー側でも入力を検証してください。</p>
+
+<pre><code class="language-json">{
+  &quot;name&quot;: { &quot;en&quot;: &quot;Notes&quot;, &quot;ja&quot;: &quot;メモ&quot; },
+  &quot;permissions&quot;: [&quot;Read&quot;, &quot;Write&quot;],
+  &quot;min_width&quot;: 320,
+  &quot;min_height&quot;: 240,
+  &quot;connectors&quot;: {
+    &quot;count&quot;: {
+      &quot;permissions&quot;: [&quot;Read&quot;],
+      &quot;description&quot;: &quot;Count the saved notes.&quot;,
+      &quot;parameters&quot;: { &quot;type&quot;: &quot;object&quot;, &quot;properties&quot;: {} },
+      &quot;label&quot;: { &quot;en&quot;: &quot;Count notes&quot;, &quot;ja&quot;: &quot;メモの件数を数える&quot; }
+    }
+  }
+}</code></pre>
+
+<h2 id="section-5">検証とパッケージ化</h2>
+
+<ul>
+<li><code>kingy.pack(dir, out)</code> はフォルダ名を識別名とする <code>.kpkg</code> を作ります。呼び出し元には Read と Write が必要です。</li>
+<li>開発中は画面のあるアプリから <code>kingy.runFolder(dir)</code> を使うと、マニフェストの検証後、パッケージを保存せずに <code>index.html</code> を試せます。呼び出し元には Read が必要です。表示名・アイコン・ウィンドウ制約も確認するにはパッケージで起動してください。</li>
+<li>同梱される <code>.ts</code> と <code>.js</code> の UTF-8 と構文を検証します。TypeScript の型検査や実行時の動作を保証するものではありません。Web アプリパッケージの上限は 12 MiB です。JSON やスクリプトの構文エラーにはファイル名・行・桁が付きます。</li>
+</ul>
+
+<p>関連: <a href="kingy-api.html">Kingy API</a>、<a href="web-app-ui.html">カスタム UI 要素</a>。実装: <a href="https://github.com/avaice/kingy/blob/main/crates/package/src/lib.rs">パッカー</a>、<a href="https://github.com/avaice/kingy/blob/main/apps/webview/src/connector.rs">コネクタ実行</a>。<a href="https://github.com/avaice/kingy/blob/main/webapps/webtraveler/app.json">WebTraveler の例</a>。</p>
+</main>
+</body>
+</html>
