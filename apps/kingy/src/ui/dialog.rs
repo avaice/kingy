@@ -1,9 +1,8 @@
-use super::{Area, Button, Color, FontSize, GAP, HitArea, Key, PANEL, Style, TextField, TextView, activates};
+use super::{Area, Button, Color, FontSize, GAP, HitArea, Key, PANEL, Style, TextView, activates};
 
 const PADDING: u64 = 16; // ダイアログの端と中身の間
 const MARGIN: u64 = 4; // ダイアログと後ろの画面の間
 const MIN_BUTTON_WIDTH: u64 = 96;
-const LABEL_GAP: u64 = 6; // メッセージと入力欄の間
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DialogResult {
@@ -109,83 +108,5 @@ impl<'a> Dialog<'a> {
             _ => {}
         }
         None
-    }
-}
-
-/// 一行の入力を求めるダイアログです。
-pub struct Prompt<'a> {
-    message: &'a str,
-    field: TextField<'a>,
-    buttons: Dialog<'a>,
-    font_size: FontSize,
-}
-
-impl<'a> Prompt<'a> {
-    pub fn new(message: &'a str, buffer: &'a mut [u8]) -> Self {
-        Self {
-            message,
-            field: TextField::new(buffer),
-            buttons: Dialog { selected: DialogResult::Confirm, ..Dialog::new("") },
-            font_size: FontSize::Normal,
-        }
-    }
-
-    pub fn font_size(mut self, font_size: FontSize) -> Self {
-        self.field = self.field.font_size(font_size);
-        self.buttons = self.buttons.font_size(font_size);
-        self.font_size = font_size;
-        self
-    }
-
-    pub fn set_message(&mut self, message: &'a str) {
-        self.message = message;
-    }
-
-    pub fn value(&self) -> &str {
-        self.field.value()
-    }
-
-    pub fn clear(&mut self) {
-        self.field.set_value("");
-    }
-
-    /// 入っている文字を置き換える。入らなければ false
-    pub fn set_value(&mut self, value: &str) -> bool {
-        self.field.set_value(value)
-    }
-
-    pub const fn height(&self) -> u64 {
-        2 * PADDING + self.font_size.line_height() + LABEL_GAP + self.field.height()
-            + GAP + Button::new("").font_size(self.font_size).height()
-    }
-
-    /// areaの左上に、areaの幅で描きます。
-    pub fn draw(&self, area: Area) {
-        let area = Area { height: self.height(), ..area };
-        self.buttons.draw(area);
-
-        let mut inner = area.inset(PADDING);
-        TextView::new(self.message)
-            .style(Style::new().font_size(self.font_size))
-            .draw(inner.take_top(self.font_size.line_height()));
-        inner.skip(LABEL_GAP);
-        self.field.draw(inner, true);
-    }
-
-    /// Enterで確定し、Escでキャンセルします。ほかのキーは入力欄に渡します。
-    /// 日本語入力の未確定の文字列がある間は、EnterとEscも入力欄に渡します。
-    pub fn handle_key(&mut self, key: Key) -> Option<DialogResult> {
-        match key {
-            Key::Enter if !self.field.composing() => Some(DialogResult::Confirm),
-            Key::Escape if !self.field.composing() => Some(DialogResult::Cancel),
-            Key::Click { .. } if !self.field.composing() => {
-                self.field.handle_key(key, true);
-                self.buttons.handle_key(key)
-            }
-            key => {
-                self.field.handle_key(key, true);
-                None
-            }
-        }
     }
 }

@@ -105,7 +105,7 @@ function picture(e: Entry): HTMLElement {
 
 function iconOf(e: Entry): string {
   if (e.dir) return "folder";
-  return /\.(txt|ini|json|md|log|ic|html?)$/i.test(e.name) ? "text-file" : "file";
+  return /\.(txt|ini|json|md|log|html?)$/i.test(e.name) ? "text-file" : "file";
 }
 
 function render(): void {

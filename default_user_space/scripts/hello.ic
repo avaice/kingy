@@ -1,5 +1,0 @@
-var name = input("name? ")
-print("hello, " + name)
-var total = 0
-for (i in range(1, 6)) { total += i }
-print("1 to 5 =", total)

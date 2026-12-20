@@ -16,7 +16,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 pub use crate::keyboard::{Key, Keyboard};
 pub use area::Area;
 pub use controls::{Button, Checkbox, ListRows, SelectableList, Slider};
-pub use dialog::{Dialog, DialogResult, Prompt};
+pub use dialog::{Dialog, DialogResult};
 pub use input::{ControlEvent, FocusGroup, Focusable, UiEvent};
 pub use key_hints::KeyHints;
 pub use text_area::TextArea;

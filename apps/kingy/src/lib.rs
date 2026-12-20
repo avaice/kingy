@@ -183,52 +183,17 @@ pub fn write(text: &[u8]) -> u64 {
 }
 
 pub fn print(text: &[u8], x: u64, y: u64, color: u8) -> u64 {
-    if let Some(surface) = target() {
-        return surface.print(text, x, y, color, false);
-    }
     syscall(PRINT, [text.as_ptr() as u64, text.len() as u64, x, y, color as u64, 0])
-}
-
-// 描き先を、画面の代わりに差し替える（画面を持たない実行で、メモリの上に描くため）。
-// with_target の間、print・print_small・rect・clear・screen_size と、ui の部品の文字の測り方は、surface に向く
-pub trait DrawTarget {
-    fn rect(&mut self, x: u64, y: u64, width: u64, height: u64, color: u8);
-    fn print(&mut self, text: &[u8], x: u64, y: u64, color: u8, small: bool) -> u64;
-    /// width に入るバイト数と、その幅
-    fn fit(&self, text: &[u8], width: u64, small: bool) -> (usize, u64);
-    fn size(&self) -> (u64, u64);
-}
-
-static mut TARGET: Option<*mut dyn DrawTarget> = None;
-
-fn target() -> Option<&'static mut dyn DrawTarget> {
-    // アプリは1つの流れでしか動かない
-    unsafe { (*(&raw const TARGET)).map(|target| &mut *target) }
-}
-
-pub fn with_target<R>(target: &mut dyn DrawTarget, f: impl FnOnce() -> R) -> R {
-    let raw: *mut (dyn DrawTarget + '_) = target;
-    let raw: *mut (dyn DrawTarget + 'static) = unsafe { core::mem::transmute(raw) };
-    let previous = unsafe { core::mem::replace(&mut *(&raw mut TARGET), Some(raw)) };
-    let result = f();
-    unsafe { *(&raw mut TARGET) = previous };
-    result
 }
 
 // 小さい文字で書く（1回に256バイトまで）
 pub fn print_small(text: &[u8], x: u64, y: u64, color: u8) -> u64 {
-    if let Some(surface) = target() {
-        return surface.print(text, x, y, color, true);
-    }
     syscall(PRINT_SMALL, [text.as_ptr() as u64, text.len() as u64, x, y, color as u64, 0])
 }
 
 fn fit_text(text: &[u8], width: u64, small: bool) -> (usize, u64) {
     if text.is_empty() {
         return (0, 0);
-    }
-    if let Some(surface) = target() {
-        return surface.fit(text, width, small);
     }
     let len = text.len().min(259); // 256バイト目にかかるUTF-8文字も判定する
     let result = syscall(FIT_TEXT, [text.as_ptr() as u64, len as u64, width, small as u64, 0, 0]);
@@ -239,29 +204,11 @@ fn fit_text(text: &[u8], width: u64, small: bool) -> (usize, u64) {
 }
 
 pub fn rect(x: u64, y: u64, width: u64, height: u64, color: u8) -> u64 {
-    if let Some(surface) = target() {
-        surface.rect(x, y, width, height, color);
-        return 0;
-    }
     syscall(RECT, [x, y, width, height, color as u64, 0])
 }
 
 pub fn clear() -> u64 {
-    if let Some(surface) = target() {
-        let (width, height) = surface.size();
-        surface.rect(0, 0, width, height, 0);
-        return 0;
-    }
     syscall(CLEAR, [0; 6])
-}
-
-// 画面に出さずに描き始める。描いたものは present_frame でまとめて画面に出る
-pub fn begin_frame() -> bool {
-    syscall(BEGIN_FRAME, [0; 6]) == 0
-}
-
-pub fn present_frame() -> bool {
-    syscall(PRESENT_FRAME, [0; 6]) == 0
 }
 
 pub fn draw_kbmp(data: &[u8], x: u64, y: u64, scale: u64, transparent: bool) -> u64 {
@@ -442,9 +389,6 @@ pub fn tcp_close(handle: u64) {
 
 // アプリが描ける範囲の (幅, 高さ)
 pub fn screen_size() -> (u64, u64) {
-    if let Some(surface) = target() {
-        return surface.size();
-    }
     let size = syscall(SCREEN_SIZE, [0; 6]);
     (size >> 32, size & 0xFFFF_FFFF)
 }
@@ -1173,7 +1117,6 @@ fn association<'a>(path: &str, buf: &'a mut [u8]) -> Option<&'a str> {
     // 既存の USB メモリでは設定ファイルが引き継がれる。
     match key {
         "mid" | "midi" => Some("player"),
-        "ic" => Some("ic"),
         "txt" | "ini" | "json" => Some("memo"),
         "html" | "htm" => Some("webtraveler"),
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "mp4" | "m4v" => Some("webtraveler"),

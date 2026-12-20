@@ -1,7 +1,7 @@
 # Kingy のアプリをまとめたワークスペース
 [workspace]
 resolver = "3"
-members = ["kingy", "ttt", "tls", "taskmgr", "kingygm", "ai", "ime", "ic", "webview", "webapp"]
+members = ["kingy", "ttt", "tls", "taskmgr", "kingygm", "ai", "ime", "webview", "webapp"]
 
 [profile.dev]
 panic = "abort" # no_std のアプリはパニック時に巻き戻さない
