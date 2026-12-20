@@ -18,6 +18,7 @@ kingy::app! {
 }
 
 const SELF: &str = "webapp";
+const SHELL: &str = "desktop"; // カーネルがシェルとして起動するアプリ
 
 // 動いているパッケージの名前と中身
 fn package() -> Result<(String, Vec<u8>), String> {
@@ -55,6 +56,10 @@ fn open() -> Result<View, String> {
         return View::open(path);
     }
     let (name, bytes) = package()?;
+    if name == SHELL {
+        // 設定（言語・画面など）はシェルが読んでカーネルに渡す。画面を作る前に渡して、その言語と倍率で並べる
+        kingy::apply_settings();
+    }
     webview::net::mount(&name, bytes);
     View::open(&alloc::format!("apps/{name}/index.html"))
 }

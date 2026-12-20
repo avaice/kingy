@@ -727,7 +727,7 @@ fn read_config<'a>(path: &str, buf: &'a mut [u8]) -> Option<&'a str> {
     core::str::from_utf8(&buf[..len]).ok()
 }
 
-// system/config/ の設定を読んで、カーネルに渡す。シェルが起動したときに呼ぶ
+// system/config/ の設定を読んで、カーネルに渡す。シェルが画面を作る前に呼ぶ
 pub fn apply_settings() {
     let _ = apply_language();
     let _ = apply_timezone();
@@ -737,7 +737,9 @@ pub fn apply_settings() {
     if let Some(level) = read_config("system/config/audio.ini", &mut buf).and_then(|text| config_value(text, "volume")?.parse().ok()) {
         syscall(SET_VOLUME, [level, 0, 0, 0, 0, 0]);
     }
-    let _ = apply_wifi();
+    if read_config("system/config/wifi.ini", &mut buf).is_some_and(|text| !text.trim().is_empty()) {
+        let _ = apply_wifi(); // 機器がなければ失敗するので、設定のあるときだけ
+    }
 }
 
 // 動いているアプリとサービス

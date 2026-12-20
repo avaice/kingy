@@ -114,6 +114,9 @@ fn main() {
     std::fs::create_dir_all(disk.join("apps")).unwrap();
 
     host::start(host::Setup { root, out, disk, usb, name: name.clone(), package: bytes.clone(), size, lang, steps, timeout, window, browser: false, wifi, block });
+    if name == "desktop" {
+        kingy::apply_settings(); // apps/webapp と同じく、シェルは画面を作る前に設定を渡す
+    }
     webview::net::mount(&name, bytes);
     match webview::view::View::open(&format!("apps/{name}/index.html")) {
         Ok(view) => view.run(),
