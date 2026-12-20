@@ -1,0 +1,18 @@
+{
+  "title": "Code Editor", "untitled": "Untitled", "file": "File", "edit": "Edit",
+  "new": "New", "open": "Open...", "save": "Save", "saveAs": "Save As...", "exit": "Exit",
+  "undo": "Undo", "redo": "Redo", "cut": "Cut", "copy": "Copy", "paste": "Paste", "delete": "Delete",
+  "selectAll": "Select All", "formatOnSave": "Format on Save", "suggest": "Suggest",
+  "view": "View", "light": "Light", "dark": "Dark",
+  "openFolder": "Open Folder...", "closeTab": "Close Tab", "tree": "File Tree", "folderTitle": "Open Folder", "folderButton": "Select",
+  "dev": "Develop", "run": "Run", "pack": "Create Package...", "runFailed": "Could not run: {reason}", "packFailed": "Could not create the package: {reason}",
+  "newApp": "New Kingy App...", "appTitle": "New Kingy App", "appName": "Name:", "appButton": "Create", "badAppName": "Use up to 32 letters, digits, - or _", "appExists": "\"{name}\" already exists",
+  "pos": "Ln {line}, Col {col}",
+  "lang_js": "JavaScript", "lang_ts": "TypeScript", "lang_html": "HTML", "lang_css": "CSS", "lang_json": "JSON", "lang_text": "Plain Text",
+  "openTitle": "Open", "saveTitle": "Save As", "fileName": "File name:", "openButton": "Open", "saveButton": "Save",
+  "ok": "OK", "cancel": "Cancel", "doSave": "Save", "dontSave": "Don't Save",
+  "askSave": "Save changes to \"{name}\"?", "overwrite": "\"{name}\" already exists. Replace it?",
+  "loadFailed": "Could not load", "notText": "Only text files can be opened", "saveFailed": "Could not save",
+  "badName": "This name cannot be used", "noFile": "The file was not found",
+  "userSpace": "User Space"
+}

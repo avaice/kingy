@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Code Editor</title>
+<link rel="stylesheet" href="style.css">
+<div id="app">
+  <div id="menubar"></div>
+  <div id="body">
+    <div id="side"><div id="tree-head"></div><div id="tree"></div></div>
+    <div id="split"></div>
+    <div id="main">
+      <div id="tabs"></div>
+      <div id="editor">
+        <div id="gutter"><pre id="nums"></pre></div>
+        <div id="scroll"><div id="doc"><div id="hl"><pre id="rows"></pre></div></div></div>
+      </div>
+    </div>
+  </div>
+  <div id="status"><span id="s-name"></span><span id="s-lang"></span><span id="s-pos"></span></div>
+</div>
+<div id="suggest"></div>
+<span id="measure"></span>
+<div id="popup"></div>
+<div class="veil" id="file-veil"><div class="dialog" id="file-dlg"><div class="dlg-in">
+  <div class="dlg-title"><span id="file-cap"></span><span class="dlg-x" id="file-x">×</span></div>
+  <div id="file-where"><span id="file-path"></span><div class="tool" id="file-up"><img src="icons/up-16.png" width="16" height="16" alt=""></div></div>
+  <k-list id="file-list"></k-list>
+  <div id="file-name"><span id="file-label"></span><k-field id="file-field"></k-field></div>
+  <div class="dlg-buttons"><k-button id="file-ok"></k-button><k-button id="file-cancel"></k-button></div>
+</div></div></div>
+<script type="module" src="main.ts"></script>

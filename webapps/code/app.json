@@ -1,0 +1,6 @@
+{
+  "name": { "en": "Code Editor", "ja": "コードエディタ" },
+  "icon": "icon.png",
+  "small_icon": "small_icon.png",
+  "permissions": ["Read", "Write"]
+}

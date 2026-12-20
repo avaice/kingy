@@ -1,0 +1,18 @@
+{
+  "title": "コードエディタ", "untitled": "無題", "file": "ファイル", "edit": "編集",
+  "new": "新規", "open": "開く...", "save": "上書き保存", "saveAs": "名前を付けて保存...", "exit": "コードエディタの終了",
+  "undo": "元に戻す", "redo": "やり直し", "cut": "切り取り", "copy": "コピー", "paste": "貼り付け", "delete": "削除",
+  "selectAll": "すべて選択", "formatOnSave": "保存時に整形", "suggest": "候補を表示",
+  "view": "表示", "light": "ライト", "dark": "ダーク",
+  "openFolder": "フォルダーを開く...", "closeTab": "タブを閉じる", "tree": "ファイル ツリー", "folderTitle": "フォルダーを開く", "folderButton": "選択",
+  "dev": "開発", "run": "実行", "pack": "パッケージを作成...", "runFailed": "実行できませんでした: {reason}", "packFailed": "パッケージを作成できませんでした: {reason}",
+  "newApp": "新規 Kingy アプリ...", "appTitle": "新規 Kingy アプリ", "appName": "名前:", "appButton": "作成", "badAppName": "英数字・-・_ の 32 字までにしてください", "appExists": "「{name}」は既にあります",
+  "pos": "{line} 行、{col} 列",
+  "lang_js": "JavaScript", "lang_ts": "TypeScript", "lang_html": "HTML", "lang_css": "CSS", "lang_json": "JSON", "lang_text": "テキスト",
+  "openTitle": "開く", "saveTitle": "名前を付けて保存", "fileName": "ファイル名:", "openButton": "開く", "saveButton": "保存",
+  "ok": "OK", "cancel": "キャンセル", "doSave": "保存する", "dontSave": "保存しない",
+  "askSave": "「{name}」への変更を保存しますか？", "overwrite": "「{name}」は既にあります。上書きしますか？",
+  "loadFailed": "読み込めませんでした", "notText": "テキストのファイルだけ開けます", "saveFailed": "保存できませんでした",
+  "badName": "この名前は使えません", "noFile": "ファイルが見つかりません",
+  "userSpace": "ユーザー領域"
+}

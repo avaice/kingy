@@ -137,6 +137,11 @@ def webapp(g):
               'M9 20 Q11.5 19.5 12.5 22 Q12 24.5 10 24.5 Q8 23 9 20 Z'):
         g.shape(d, '#62dc6a', '#0a4a18', deep='#1a9a32')
 
+def code(g):
+    g.shadow(16, 29.5, 11)
+    g.shape(rrect(3, 4, 26, 24, 4), '#4a86e8', '#0a2a6a', sheen_to=13, deep='#1a48a8')
+    g.raw('<path d="M12 10.5 L6.8 16 L12 21.5 M20 10.5 L25.2 16 L20 21.5 M17.6 9.5 L14.4 22.5" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>')
+
 def explorer_(g):
     folder(g)
     g.raw(f'<path d="{HANDLE}" stroke="#24344d" stroke-opacity=".85" stroke-width="3" stroke-linecap="round"/>')
@@ -153,7 +158,7 @@ def web_(g):
           f'<path d="M{x} {y} L{x-3} {y+3}" stroke="#fff" stroke-opacity=".9" stroke-width="1.5" stroke-linecap="round"/>')
 
 APPS = dict(webtraveler=web_, explorer=explorer_, chat=chat, memo=memo, player=player, settings=settings,
-            sysinfo=sysinfo, taskmgr=taskmgr, i3js=i3js, webapp=webapp, desktop=folder)
+            sysinfo=sysinfo, taskmgr=taskmgr, i3js=i3js, webapp=webapp, desktop=folder, code=code)
 OUT = D
 for name, draw in APPS.items():
     open(os.path.join(OUT, f'{name}-32.svg'), 'w').write(make('aero', False, draw))
