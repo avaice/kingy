@@ -52,7 +52,7 @@ pub struct View {
     held: Option<Option<usize>>, // ボタンを押した所（離すまでそこへ渡す）
     buf: Vec<u8>,                // 子からの知らせを受け取る所
     focused: bool,               // 最後に見た、ウィンドウが前面かどうか
-    overlays: Vec<[u32; 4]>,     // 最後にカーネルに渡した、最前面の矩形
+    overlays: (Vec<[u32; 4]>, u8), // 最後にカーネルに渡した、最前面の矩形と透かすもの
 }
 
 fn send(child: u64, kind: u8, body: &[u8]) -> bool {
@@ -191,7 +191,7 @@ impl View {
             held: None,
             buf: vec![0; 64 << 10],
             focused: kingy::focused(),
-            overlays: Vec::new(),
+            overlays: (Vec::new(), 0),
         };
         view.load(url)?;
         Ok(view)
@@ -285,26 +285,33 @@ impl View {
         }
         let pages_draw = self.pages.iter_mut().any(|embed| embed.local().is_some_and(|page| page.frame.needs_draw()));
         if self.app.needs_draw() || pages_draw {
+            self.sync_overlays(true);
             self.draw();
         }
-        self.sync_overlays();
+        self.sync_overlays(false);
     }
 
-    // ダイアログと kingy.overlay の矩形をカーネルに伝える。画面に出した後で呼ぶ
-    fn sync_overlays(&mut self) {
+    // ダイアログと kingy.overlay の矩形をカーネルに伝える。画面に出した後で呼ぶ。
+    // early なら描く前で、新しく透かす矩形があるときだけ伝える（カーネルが、まだ描いていない後ろの絵を写せるように）
+    fn sync_overlays(&mut self, early: bool) {
         let ratio = self.app.ratio();
         let pixels = |v: f64| (v * ratio).max(0.0) as u32;
-        let mut areas: Vec<[u32; 4]> = api::overlays()
+        let list = &api::overlays()[..api::overlays().len().min(7)]; // 8 つのうち 1 つはダイアログの分
+        let mut areas: Vec<[u32; 4]> = list
             .iter()
-            .map(|&[x, y, w, h]| [pixels(x), pixels(y), pixels(x + w) - pixels(x), pixels(y + h) - pixels(y)])
+            .map(|&([x, y, w, h], _)| [pixels(x), pixels(y), pixels(x + w) - pixels(x), pixels(y + h) - pixels(y)])
             .collect();
-        areas.truncate(7); // 8 つのうち 1 つはダイアログの分
+        let glass = list.iter().enumerate().fold(0u8, |bits, (i, &(_, glass))| bits | (glass as u8) << i);
+        let fresh = |i: usize| glass >> i & 1 != 0 && !(0..self.overlays.0.len()).any(|j| self.overlays.1 >> j & 1 != 0 && self.overlays.0[j] == areas[i]);
+        if early && !(0..areas.len()).any(fresh) {
+            return;
+        }
         if let Some(rect) = self.app.dialog_rect() {
             areas.push(rect.map(|v| v.max(0) as u32));
         }
-        if areas != self.overlays {
-            kingy::set_overlays(&areas);
-            self.overlays = areas;
+        if (&areas, glass) != (&self.overlays.0, self.overlays.1) {
+            kingy::set_overlays(&areas, glass);
+            self.overlays = (areas, glass);
         }
     }
 

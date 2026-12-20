@@ -1148,8 +1148,8 @@ fn association<'a>(path: &str, buf: &'a mut [u8]) -> Option<&'a str> {
 }
 
 // デスクトップの画面の矩形 [x, y, 幅, 高さ]（画素。4 つまで）を、最前面に表示する
-pub fn set_overlays(areas: &[[u32; 4]]) {
-    syscall(OVERLAY, [areas.as_ptr() as u64, areas.len() as u64, 0, 0, 0, 0]);
+pub fn set_overlays(areas: &[[u32; 4]], glass: u8) {
+    syscall(OVERLAY, [areas.as_ptr() as u64, areas.len() as u64, glass as u64, 0, 0, 0]);
 }
 
 // このアプリのウィンドウが前面にある

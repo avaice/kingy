@@ -50,6 +50,7 @@ const batteryBox = $("battery");
 const batteryFill = $("battery-fill");
 const clock = $("clock");
 const startMenu = $("start");
+const startLeft = $("start-left");
 const listBox = $("start-list");
 const allRow = $("start-all");
 const search = $("start-search") as HTMLInputElement;
@@ -87,9 +88,16 @@ function img(src: string | null, size: number): HTMLImageElement {
 }
 
 // ---- 重ねる矩形 ----
+// スタートメニューは透かし、左の一覧だけ透かさずに上に重ねる
 function syncOverlay(): void {
-  const boxes = [bar, startMenu, appMenu, volumeBox].filter(box => box === bar || box.classList.contains("open"));
-  setOverlay("shell", boxes.map(box => box.getBoundingClientRect()));
+  const area = (box: HTMLElement, glass = false) => {
+    const { x, y, width, height } = box.getBoundingClientRect();
+    return { x, y, width, height, glass };
+  };
+  const areas = [area(bar)];
+  if (isStartOpen()) areas.push(area(startMenu, true), area(startLeft));
+  for (const box of [appMenu, volumeBox]) if (box.classList.contains("open")) areas.push(area(box));
+  setOverlay("shell", areas);
 }
 
 // ---- 固定したアプリと最近開いたアプリ ----

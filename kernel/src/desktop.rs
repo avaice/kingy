@@ -95,6 +95,7 @@ const MIN_HEIGHT: usize = 144;
 const CLICK_QUEUE_SIZE: usize = 32;
 const EVENT_QUEUE_SIZE: usize = 64;
 pub const OVERLAYS: usize = 8; // シェル（デスクトップ）が最前面に表示できる矩形の数
+const GLASS_ALPHA: u32 = 0xC0; // 透かす矩形で、シェルの絵を重ねる濃さ
 
 // マウスのボタン（PS/2 のパケットと同じビット）
 pub const LEFT: u8 = 1;
@@ -197,6 +198,8 @@ struct Desktop {
     layout_changed: bool,
     overlay_task: usize,       // overlays を指定したタスク（シェル）
     overlays: [Rect; OVERLAYS], // シェルの画面の中の矩形（画素）。全部の窓より前に表示する
+    overlay_glass: u8,          // overlays のうち、後ろをぼかして透かすもの（ビットの位置が番号）
+    backdrops: [Option<graphics::glass::Backdrop>; OVERLAYS], // 透かす矩形の後ろに置く、シェルが描く前の絵
     shell_events: [u64; EVENT_QUEUE_SIZE], // overlays の中のポインターの知らせ。前面かどうかに関わらずシェルに渡す
     shell_read: usize,
     shell_write: usize,
@@ -228,6 +231,8 @@ static mut DESKTOP: Desktop = Desktop {
     layout_changed: false,
     overlay_task: 0,
     overlays: [Rect::new(0, 0, 0, 0); OVERLAYS],
+    overlay_glass: 0,
+    backdrops: [const { None }; OVERLAYS],
     shell_events: [0; EVENT_QUEUE_SIZE],
     shell_read: 0,
     shell_write: 0,
@@ -450,28 +455,53 @@ pub fn end_fullscreen() -> bool {
     on
 }
 
-// task（シェル）の画面のうち areas（画素）を、全部の窓より前に表示する
-pub fn set_overlays(task: usize, areas: &[Rect]) {
+// task（シェル）の画面のうち areas（画素）を、全部の窓より前に表示する。glass のビットが立った矩形は、後ろをぼかして透かす
+pub fn set_overlays(task: usize, areas: &[Rect], glass: u8) {
     let desktop = desktop();
     let mut next = [Rect::new(0, 0, 0, 0); OVERLAYS];
     for (slot, area) in next.iter_mut().zip(areas) {
         *slot = *area;
     }
-    if desktop.overlay_task != task || desktop.overlays != next {
-        (desktop.overlay_task, desktop.overlays) = (task, next);
-        desktop.layout_changed = true;
+    if desktop.overlay_task == task && desktop.overlays == next && desktop.overlay_glass == glass {
+        return;
     }
+    // 新しく透かす矩形は、シェルがまだその中を描いていないうちに、今の絵を写しておく
+    let mut backdrops = [const { None }; OVERLAYS];
+    for (i, area) in next.iter().enumerate().filter(|&(i, _)| glass >> i & 1 != 0) {
+        let same = (0..OVERLAYS).find(|&j| desktop.overlay_task == task && desktop.overlay_glass >> j & 1 != 0 && desktop.overlays[j] == *area);
+        backdrops[i] = match same {
+            Some(j) => desktop.backdrops[j].take(),
+            None => process::screen(task).and_then(|screen| {
+                let (source, _) = view(desktop.windows[task]);
+                let part = area.intersect(Rect::new(0, 0, source.w, source.h))?;
+                graphics::glass::Backdrop::capture(screen, graphics::pixel_width(), source.x + part.x, source.y + part.y, part.w, part.h)
+            }),
+        };
+    }
+    (desktop.overlay_task, desktop.overlays, desktop.overlay_glass, desktop.backdrops) = (task, next, glass, backdrops);
+    desktop.layout_changed = true;
 }
 
 // 今、最前面に表示している矩形（窓の座標の画素）。全画面のアプリが前面にいる間と、確認の画面を出している間は出さない
 fn overlays(desktop: &Desktop) -> impl Iterator<Item = Rect> + '_ {
+    overlay_parts(desktop).map(|(area, _, _)| area)
+}
+
+// overlays と、それを透かすかどうか（ガラスの効果が切ってあれば透かさない）
+fn overlay_parts(desktop: &Desktop) -> impl Iterator<Item = (Rect, bool, usize)> + '_ {
     let task = desktop.overlay_task;
     let active = task != 0 && !process::confirming() && !fullscreen();
     let dest = active.then(|| view(desktop.windows[task]).1);
-    desktop.overlays.iter().filter_map(move |area| {
+    let glass = if effects::quality() > 1 { desktop.overlay_glass } else { 0 };
+    desktop.overlays.iter().enumerate().filter_map(move |(i, area)| {
         let dest = dest?;
-        Rect::new(dest.x + area.x, dest.y + area.y, area.w, area.h).intersect(dest)
+        let area = Rect::new(dest.x + area.x, dest.y + area.y, area.w, area.h).intersect(dest)?;
+        Some((area, glass >> i & 1 != 0, i))
     })
+}
+
+fn glass_overlays(desktop: &Desktop) -> impl Iterator<Item = Rect> + '_ {
+    overlay_parts(desktop).filter(|&(_, glass, _)| glass).map(|(area, _, _)| area)
 }
 
 fn in_overlay(px: usize, py: usize) -> bool {
@@ -490,6 +520,7 @@ pub fn remove(task: usize) {
     let desktop = desktop();
     if desktop.overlay_task == task {
         desktop.overlay_task = 0;
+        desktop.backdrops = [const { None }; OVERLAYS];
     }
     if process::is_desktop(task) {
         // シェルが終わった。次のシェルが描くまでは、枠の絵なしで窓を出す
@@ -594,21 +625,43 @@ fn scene(desktop: &Desktop, area: Rect, skip: Option<usize>) {
             if let Some(screen) = process::screen(task) {
                 graphics::blit(screen, source, dest, dest);
             }
+            if task == desktop.overlay_task {
+                for (area, glass, i) in overlay_parts(desktop) {
+                    if let (true, Some(backdrop)) = (glass, &desktop.backdrops[i]) {
+                        graphics::blend(area, area, |x, y| backdrop.at(x, y));
+                    }
+                }
+            }
         }
         if let Some(screen) = process::screen(desktop.overlay_task) {
             let (source, dest) = view(desktop.windows[desktop.overlay_task]);
-            for overlay in overlays(desktop) {
-                graphics::blit(screen, source, dest, overlay);
+            for (overlay, glass, _) in overlay_parts(desktop) {
+                if !glass {
+                    graphics::blit(screen, source, dest, overlay);
+                    continue;
+                }
+                graphics::glass::blur_overlay(overlay, effects::quality() == 3);
+                let stride = graphics::pixel_width();
+                graphics::blend(dest, overlay, |x, y| {
+                    let pixel = unsafe { *(screen as *const u32).add((source.y + y) * stride + source.x + x) };
+                    pixel & 0xFF_FFFF | GLASS_ALPHA << 24
+                });
             }
         }
     });
 }
 
-fn repaint(desktop: &Desktop, mut area: Rect) {
+// whole_glass: 透かす矩形の後ろが変わったので、矩形全体をぼかし直す
+fn repaint(desktop: &Desktop, mut area: Rect, whole_glass: bool) {
     if effects::quality() > 1 {
         // Include connected title strips, even when windows overlap.
         loop {
             let before = area;
+            for glass in glass_overlays(desktop).filter(|_| whole_glass) {
+                if glass.intersect(area).is_some() {
+                    area = area.union(glass);
+                }
+            }
             for task in desktop.visible() {
                 let win = desktop.windows[task];
                 if win.bare() {
@@ -697,7 +750,7 @@ fn hover_step() {
         }
         if old != win.light && win.shown() && !win.bare() {
             let r = win.bounds().pixels();
-            repaint(d, Rect::new(r.x, r.y, r.w, graphics::px(d.layout.title) + 1));
+            repaint(d, Rect::new(r.x, r.y, r.w, graphics::px(d.layout.title) + 1), true);
         }
     }
 }
@@ -942,6 +995,12 @@ fn redraw_app(desktop: &Desktop, index: usize, task: usize, damage: Rect, publis
     let Some(screen) = process::screen(task) else { return };
     let Some(damage) = damage.intersect(source) else { return };
     let clip = Rect::new(dest.x + damage.x - source.x, dest.y + damage.y - source.y, damage.w, damage.h);
+    // 透かした矩形の後ろか中が変わったら、ぼかし直す
+    // シェルの変化は透かす矩形の後ろではない（後ろは写しておいた絵）ので、変わった所だけ描き直す
+    if glass_overlays(desktop).any(|glass| glass.intersect(clip).is_some()) {
+        repaint(desktop, clip, task != desktop.overlay_task);
+        return;
+    }
     // Keep the fast client-only path unless an updated pixel is seen
     // through glass or a shadow. Opaque foreground clients still occlude.
     if desktop.layout.effects & 128 != 0 {
@@ -955,7 +1014,7 @@ fn redraw_app(desktop: &Desktop, index: usize, task: usize, damage: Rect, publis
             }
             if let Some(hit) = effects::expand(win.bounds().pixels(), effects::extent()).intersect(clip) {
                 if hit.intersect(content(win)) != Some(hit) {
-                    repaint(desktop, clip);
+                    repaint(desktop, clip, true);
                     return;
                 }
             }

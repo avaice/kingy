@@ -12,7 +12,7 @@
 //! timeZone（今のタイムゾーンの識別子） / timeZones() → [{ id, offset }]（IANA の識別子と、今の UTC からのオフセット（分）） / setTimeZone(id) → system/config/timezone.ini に書いてそのタイムゾーンにする。真偽（Write がなければ例外）
 //! revision() → ファイルや背景、音量が変わるたびに変わる文字列
 //! launch(app, argument) → apps/ の app を起動する。真偽（画面のあるときだけ）
-//! overlay(rects) → rects（{ x, y, width, height }。7 つまで）を、ほかのウィンドウより前に表示する（デスクトップだけ。前面でなくても出し、その上のポインターはデスクトップに届く）
+//! overlay(rects) → rects（{ x, y, width, height, glass? }。7 つまで）を、ほかのウィンドウより前に表示する（デスクトップだけ。前面でなくても出し、その上のポインターはデスクトップに届く）。glass が真なら後ろをぼかして透かす
 //! wallpaper() → デスクトップの背景の画像のパスか null / applyWallpaper(path) → その画像（PNG・JPEG・GIF・WebP）を背景にする。null なら単色。真偽（Write がなければ例外）
 //! wifi → { status() → { state, error, ssid, scanning, scanError, networks: [{ ssid, signal, security }] }, scan(), connect(ssid, password), disconnect() }
 //!   state は none（機器がない）・off・connecting・connected・failed。error と scanError は firmware・notFound・password・device か ""。security は open・password・unsupported。
@@ -135,7 +135,7 @@ const PRELUDE: &str = r#"(() => {
         open: n.open,
         appIcon: n.appIcon,
         launch: n.launch,
-        overlay: (rects) => n.overlay(Array.from(rects, (r) => [r.x, r.y, r.width, r.height].join(" ")).join("\n")),
+        overlay: (rects) => n.overlay(Array.from(rects, (r) => [r.x, r.y, r.width, r.height, r.glass ? 1 : 0].join(" ")).join("\n")),
         display() {
             return JSON.parse(n.display());
         },
@@ -526,7 +526,7 @@ fn open(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     }))
 }
 
-static OVERLAY: Static<Vec<[f64; 4]>> = Static(UnsafeCell::new(Vec::new()));
+static OVERLAY: Static<Vec<([f64; 4], bool)>> = Static(UnsafeCell::new(Vec::new()));
 
 fn overlay(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let text = str_arg(vm, args, 0)?;
@@ -534,14 +534,14 @@ fn overlay(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
         .lines()
         .filter_map(|line| {
             let mut values = line.split(' ').filter_map(|value| value.parse().ok());
-            Some([values.next()?, values.next()?, values.next()?, values.next()?])
+            Some(([values.next()?, values.next()?, values.next()?, values.next()?], values.next() == Some(1.0)))
         })
         .collect();
     Ok(Value::UNDEFINED)
 }
 
-// kingy.overlay で指定された矩形（CSS px）
-pub fn overlays() -> &'static [[f64; 4]] {
+// kingy.overlay で指定された矩形（CSS px）と、透かすかどうか
+pub fn overlays() -> &'static [([f64; 4], bool)] {
     OVERLAY.get()
 }
 
