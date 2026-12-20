@@ -134,6 +134,7 @@ const PRELUDE: &str = r#"(() => {
         },
         open: n.open,
         appIcon: n.appIcon,
+        appTitle: n.appTitle,
         launch: n.launch,
         overlay: (rects) => n.overlay(Array.from(rects, (r) => [r.x, r.y, r.width, r.height, r.glass ? 1 : 0].join(" ")).join("\n")),
         display() {
@@ -435,6 +436,19 @@ fn read_dir(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
         list.push('\n');
     }
     Ok(vm.new_str(&list))
+}
+
+// アプリのファイル（先頭が KNGY のヘッダ）の、今の言語の名前。なければ null
+fn app_title(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Read)?;
+    let path = str_arg(vm, args, 0)?;
+    let mut head = [0u8; package::HEADER_SIZE];
+    if kingy::read_file_at(&path, 0, &mut head) != Some(head.len()) || &head[..4] != b"KNGY" || head[4] != package::VERSION {
+        return Ok(Value::NULL);
+    }
+    let language = (kingy::language() == kingy::Language::Japanese) as usize;
+    let title = Some(package::name_in(&head, language)).filter(|t| !t.is_empty()).unwrap_or(package::name_in(&head, 0));
+    Ok(if title.is_empty() { Value::NULL } else { vm.new_str(title) })
 }
 
 // アプリのファイル（先頭が KNGY のヘッダ）の size（16 か 32）のアイコンを、PNG の data URL にする。なければ null
@@ -1119,6 +1133,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
     builtins::method(vm, natives, "drives", 0, drives);
     builtins::method(vm, natives, "open", 1, open);
     builtins::method(vm, natives, "appIcon", 1, app_icon);
+    builtins::method(vm, natives, "appTitle", 1, app_title);
     builtins::method(vm, natives, "memoryUsed", 0, memory_used);
     builtins::method(vm, natives, "memoryTotal", 0, memory_total);
     builtins::method(vm, natives, "system", 0, system);

@@ -16,6 +16,7 @@ declare const kingy: {
   writeFile(path: string, text: string): boolean;
   size(path: string): number | null;
   appIcon(path: string): string | null;
+  appTitle(path: string): string | null;
   argument: string | null;
   exit(): void;
   drives(): Drive[];
@@ -138,13 +139,15 @@ function createLinks(sources: Source[], dir: string): void {
   const names: string[] = [];
   let failed = false;
   for (const c of sources) {
-    const base = shown(split(c.path)[1], c.dir);
+    const target = (isLink(split(c.path)[1], c.dir) ? linkTarget(c.path) : null) ?? c.path;
+    // アプリへのショートカットは、アプリの名前にする
+    const app = c.path.startsWith("apps/") ? kingy.appTitle(c.path)?.replace(/[/\\]/g, " ") : null;
+    const base = app || shown(split(c.path)[1], c.dir);
     let name = "";
     for (let n = 1; name === "" || exists(join(dir, name)); n++) {
       const suffix = n === 1 ? "" : ` ${n}`;
       name = `${base.slice(0, NAME_MAX - LINK.length - suffix.length)}${suffix}${LINK}`;
     }
-    const target = (isLink(split(c.path)[1], c.dir) ? linkTarget(c.path) : null) ?? c.path;
     if (kingy.writeFile(join(dir, name), target)) names.push(name);
     else failed = true;
   }

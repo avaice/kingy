@@ -322,6 +322,12 @@ pub struct Package<'a> {
 }
 
 /// ヘッダ（HEADER_SIZE byte）に書かれた、size（16 か 32）のアイコンの (位置, 大きさ)。アイコンがなければ None
+/// ヘッダに書かれた、言語ごとの名前（en, ja の順）
+pub fn name_in(header: &[u8], language: usize) -> &str {
+    let n = &header[NAMES + language * NAME_LEN..][..NAME_LEN];
+    core::str::from_utf8(&n[..n.iter().position(|&b| b == 0).unwrap_or(NAME_LEN)]).unwrap_or("")
+}
+
 pub fn icon_at(header: &[u8], size: usize) -> Option<(usize, usize)> {
     let at = match size {
         16 => SMALL_ICON,
@@ -371,8 +377,7 @@ impl<'a> Package<'a> {
 
     /// 言語ごとの名前（en, ja の順）
     pub fn name(&self, language: usize) -> &'a str {
-        let n = &self.bytes[NAMES + language * NAME_LEN..][..NAME_LEN];
-        core::str::from_utf8(&n[..n.iter().position(|&b| b == 0).unwrap_or(NAME_LEN)]).unwrap_or("")
+        name_in(self.bytes, language)
     }
 
     /// コネクタの名前
