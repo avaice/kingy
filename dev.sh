@@ -84,7 +84,7 @@ elif [ "$(cat build/font.src 2>/dev/null)" != "$FONT $LATIN" ] || [ "$FONT" -nt 
 fi
 # ブラウザ用のフォント
 mkdir -p build/fonts
-cmp -s "$FONT" build/fonts/sans.ttf || cp "$FONT" build/fonts/sans.ttf
+python3 tools/balance_font.py "$FONT" build/fonts/sans.ttf
 cmp -s "$LATIN" build/fonts/mono.ttf || cp "$LATIN" build/fonts/mono.ttf
 
 # かな漢字変換の辞書を焼く（SKK-JISYO.L は、なければダウンロードする）
