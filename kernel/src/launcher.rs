@@ -9,12 +9,13 @@ type Headers = [[u8; user::HEADER_SIZE]; MAX_APPS];
 static mut HEADERS: usize = 0; // 名前とアイコンを出すために控えた、アプリの先頭（Headers の大きさ。カーネルに置くと大きすぎるので借りる）
 static mut COUNT: usize = 0;
 static mut DIRTY: bool = false; // apps/ のファイルが書き換えられた。次の refresh で一覧を読み直す
-const MAX_TOOLS: usize = 16; // AI のツールにできるコネクタの数
-const TABLE_CONNECTORS: usize = 8; // 1つのアプリから見るコネクタの数
+const MAX_TOOLS: usize = 64; // AI のツールにできるコネクタの数
+const TABLE_CONNECTORS: usize = 32; // 1つのアプリから見るコネクタの数
 type Tools = [[u8; user::TOOL_SIZE]; MAX_TOOLS];
 static mut TOOLS: usize = 0; // 説明のあるコネクタ（Tools の大きさ。カーネルに置くと大きすぎるので借りる）
 static mut TOOL_COUNT: usize = 0;
-static mut TABLE: [u8; user::HEADER_SIZE + TABLE_CONNECTORS * user::CONNECTOR_SIZE] = [0; user::HEADER_SIZE + TABLE_CONNECTORS * user::CONNECTOR_SIZE]; // アプリの先頭（ヘッダとコネクタの表）を読む場所
+type Table = [u8; user::HEADER_SIZE + TABLE_CONNECTORS * user::CONNECTOR_SIZE];
+static mut TABLE: usize = 0; // アプリの先頭（ヘッダとコネクタの表）を読む場所（Table の大きさ。カーネルに置くと大きすぎるので借りる）
 static mut ERROR: &[u8] = b""; // ダイアログに出しているエラー（空なら出していない）
 static mut BINARY: usize = 0; // 読み込んだアプリを置く場所（APP_SIZE の大きさ。カーネルに置くと大きすぎるので借りる）
 
@@ -32,11 +33,13 @@ static mut RUNTIME: Option<Runtime> = None;
 pub fn init() -> Option<Fat32> {
     let headers = size_of::<Headers>().div_ceil(memory::PAGE_SIZE);
     let tools = size_of::<Tools>().div_ceil(memory::PAGE_SIZE);
-    match (memory::alloc_contiguous(user::APP_SIZE / memory::PAGE_SIZE), memory::alloc_contiguous(headers), memory::alloc_contiguous(tools)) {
-        (Some(binary), Some(headers), Some(tools)) => unsafe {
+    let table = size_of::<Table>().div_ceil(memory::PAGE_SIZE);
+    match (memory::alloc_contiguous(user::APP_SIZE / memory::PAGE_SIZE), memory::alloc_contiguous(headers), memory::alloc_contiguous(tools), memory::alloc_contiguous(table)) {
+        (Some(binary), Some(headers), Some(tools), Some(table)) => unsafe {
             BINARY = binary;
             HEADERS = headers;
             TOOLS = tools;
+            TABLE = table;
         },
         _ => {
             unsafe { ERROR = b"out of memory" };
@@ -104,7 +107,7 @@ fn scan(fs: &Fat32) -> Result<(), &'static [u8]> {
         }
     }
     // 説明のあるコネクタを控える（AI のツールの一覧になる）
-    let (tools, table) = unsafe { (&mut *(TOOLS as *mut Tools), &mut *(&raw mut TABLE)) };
+    let (tools, table) = unsafe { (&mut *(TOOLS as *mut Tools), &mut *(TABLE as *mut Table)) };
     let mut tool_count = 0;
     for (entry, header) in apps[..count].iter().zip(headers()) {
         if header[6] == 0 || fs.read_into(entry, table).is_none() {
