@@ -41,10 +41,6 @@ if [ "$initialize" = "y" ] || [ "$initialize" = "Y" ]; then
 else
     echo "既存のKingyのユーザー領域を維持します。"
 fi
-if [ -n "${VARM_DIR:-}" ]; then
-    package="$VARM_DIR/build/kingy/$arch/package"
-    echo "VARM も更新します。"
-fi
 read -r -p "$label に書き込みます。よろしいですか？ [y/N] " answer
 if [ "$answer" != "y" ]; then
     echo "中止しました"
@@ -183,24 +179,20 @@ for manifest in webapps/*/app.json; do
     name="$(basename "$(dirname "$manifest")")"
     cp "$out/$name" "$tmpdir/apps/$name"
 done
-if [ -n "${VARM_DIR:-}" ]; then
-    cp "$package/bomb.bin" "$tmpdir/apps/bomb"
-elif run_mtools mdir -b -i "$fat" ::/apps/bomb > /dev/null 2>&1; then
-    run_mtools mcopy -i "$fat" ::/apps/bomb "$tmpdir/apps/bomb"
+# インストーラーで入れたアプリ（appdata/<名前>/.kpkg があるもの）は残す。Kingy に同じ名前のアプリがあれば、そちらにする
+if run_mtools mdir -b -i "$fat" ::/apps > /dev/null 2>&1; then
+    while IFS= read -r name; do
+        [ -e "$tmpdir/apps/$name" ] && continue
+        if run_mtools mdir -b -i "$fat" "::/appdata/$name/.kpkg" > /dev/null 2>&1; then
+            run_mtools mcopy -i "$fat" "::/apps/$name" "$tmpdir/apps/$name"
+        fi
+    done < <(run_mtools mdir -b -i "$fat" ::/apps/ | sed -n 's|^::/apps/||; s/[[:space:]]*$//; /./p')
 fi
 # apps/ は入れ直す
 if run_mtools mdir -b -i "$fat" ::/apps > /dev/null 2>&1; then
     run_mtools mdeltree -i "$fat" ::/apps
 fi
 run_mtools mcopy -s -i "$fat" "$tmpdir/apps" ::/
-if [ -n "${VARM_DIR:-}" ]; then
-    cp -R "$package/bomb" "$tmpdir/bomb"
-    # bomb/ も入れ直す
-    if run_mtools mdir -b -i "$fat" ::/bomb > /dev/null 2>&1; then
-        run_mtools mdeltree -i "$fat" ::/bomb
-    fi
-    run_mtools mcopy -s -i "$fat" "$tmpdir/bomb" ::/
-fi
 # はじめから入れておくファイルを入れる（すでにあるファイルは残す）
 run_mtools mcopy -s -D s -i "$fat" default_user_space/* ::/ || true
 if [ -n "$(ls -A custom_user_space 2>/dev/null)" ]; then

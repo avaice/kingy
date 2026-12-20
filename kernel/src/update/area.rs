@@ -50,8 +50,17 @@ fn app_name(path: &[u8]) -> Option<&[u8]> {
     (prefix.eq_ignore_ascii_case(b"apps/") && !name.contains(&b'/')).then_some(name)
 }
 
-// 中身をまるごと配るフォルダ（ゲームのマップとドライバ）。path がその中なら、フォルダの名前
-const OWNED: [&[u8]; 2] = [b"bomb/", b"system/drivers/"];
+// 中身をまるごと配るフォルダ（ドライバ）。path がその中なら、フォルダの名前
+const OWNED: [&[u8]; 1] = [b"system/drivers/"];
+
+// インストーラーで入れたアプリか。入れたアプリは appdata/<名前>/.kpkg に入れたファイルの一覧を残す（apps/webview/src/unpack.rs）
+fn installed(fs: &Fat32, name: &[u8]) -> bool {
+    let mut path = [0; 64];
+    let Some(end) = [b"appdata/".as_slice(), name, b"/.kpkg"].iter().try_fold(0, |at, part| append(&mut path, at, part)) else {
+        return false;
+    };
+    fs.open(&path[..end]).is_some_and(|entry| !entry.dir)
+}
 
 fn owned(path: &[u8]) -> Option<&'static [u8]> {
     OWNED.into_iter().find(|dir| path.split_at_checked(dir.len()).is_some_and(|(parent, _)| parent.eq_ignore_ascii_case(dir)))
@@ -175,18 +184,14 @@ pub(super) fn install(fs: &Fat32, bundle: &[u8]) -> Option<()> {
     let apps = fs.open(b"apps").filter(|entry| entry.dir)?;
     sweep(fs, b"apps/", &apps, |entry| {
         entry.dir
-            || !entry.name().eq_ignore_ascii_case(b"bomb") && !files(bundle).flatten().any(|file| {
+            || !installed(fs, entry.name()) && !files(bundle).flatten().any(|file| {
                 file.mode == REPLACE
                     && app_name(file.path)
                         .is_some_and(|name| name.eq_ignore_ascii_case(entry.name()))
             })
     })?;
-    // 載せなくなったマップとドライバを消す。マップは、新しいマップの場所を空けるために先に消す
+    // 載せなくなったドライバを消す
     for prefix in OWNED {
-        // VARM を含めない更新では、インストール済みのゲームを残す
-        if prefix == b"bomb/" && !files(bundle).flatten().any(|file| owned(file.path) == Some(prefix)) {
-            continue;
-        }
         if let Some(dir) = fs.open(&prefix[..prefix.len() - 1]).filter(|entry| entry.dir) {
             sweep(fs, prefix, &dir, |entry| {
                 !entry.dir

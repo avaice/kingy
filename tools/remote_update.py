@@ -26,9 +26,8 @@ FONTS = {
     "system/fonts/sans.ttf": "fonts/sans.ttf",
     "system/fonts/mono.ttf": "fonts/mono.ttf",
 }
-MAPS = "bomb/"
-VARM = (Path(os.environ["VARM_DIR"]) / "build/kingy" / ("x86" if X86 else "x86_64") / "package"
-        if os.environ.get("VARM_DIR") else None)
+# インストーラーが入れたアプリは、appdata/<名前>/ に入れたファイルの一覧を残す（apps/webview/src/unpack.rs）
+INSTALLED = "appdata/{}/.kpkg"
 # ドライバ（drivers/src/bin/）。前のカーネルが REPLACE を受け付けないので、SEED で送り、あれば上書きする
 DRIVERS = "system/drivers/"
 DRIVER_NAMES = sorted(
@@ -125,13 +124,6 @@ def user_area():
         yield REPLACE, f"system/{name}", (BUILD if name == "KNGYUPD.SIG" else COMMON) / name
     for name in ("KingyGM.kgm", "KingyGM-LICENSE.txt"):
         yield REPLACE, f"system/media/{name}", ROOT / "assets/kingygm" / name
-    if VARM:
-        if not (VARM / "bomb.bin").is_file() or not any((VARM / "bomb").glob("*.map")):
-            raise SystemExit(f"VARM package missing: {VARM}")
-        yield REPLACE, "apps/bomb", VARM / "bomb.bin"
-        yield DIRECTORY, "bomb", None
-        for source in sorted((VARM / "bomb").iterdir()):
-            yield SEED, MAPS + source.name, source
     for path, source in FONTS.items():
         yield SEED, path, COMMON / source
     yield DIRECTORY, DRIVERS.rstrip("/"), None
@@ -199,16 +191,18 @@ def install_area(image):
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, destination)
         mtools("mcopy", "-s", "-o", managed / "system", "::/")
-        if not VARM and exists("apps/bomb"):
-            mtools("mcopy", "::/apps/bomb", managed / "apps/bomb")
+        # インストーラーで入れたアプリは残す（Kingy に同じ名前のアプリがあれば、そちらにする）
+        if exists("apps/"):
+            names = subprocess.check_output(["mdir", "-b", "-i", image, "::/apps/"], text=True).split("::/apps/")[1:]
+            for name in (name.strip() for name in names):
+                if not (managed / "apps" / name).exists() and exists(INSTALLED.format(name)):
+                    mtools("mcopy", f"::/apps/{name}", managed / "apps" / name)
         if exists("apps"):
             mtools("mdeltree", "::/apps")
         mtools("mcopy", "-s", managed / "apps", "::/")
         for overlay in ("system/media/KNGYMIDI.UPD", "system/KNGYDICT.UPD"):
             if exists(overlay):
                 mtools("mdel", f"::/{overlay}")
-        if VARM and exists(MAPS):
-            mtools("mdeltree", "::/bomb")
         # ドライバは入れ直す
         if exists(DRIVERS):
             mtools("mdeltree", f"::/{DRIVERS.rstrip('/')}")
@@ -226,7 +220,7 @@ def install_area(image):
                     mtools("mmd", f"::/{path}")
                 elif not exists(path + "/"):
                     blocked.append(path)
-            elif path.startswith((MAPS, DRIVERS)) or path in FONTS or not exists(path):
+            elif path.startswith(DRIVERS) or path in FONTS or not exists(path):
                 mtools("mcopy", "-D", "o", source, f"::/{path}")
 
 
