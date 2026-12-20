@@ -147,13 +147,54 @@ for (const zone of zones) {
 }
 
 // ---- 保存してある設定 ----
-interface Saved { display: Display; wallpaper: string | null; language: string; timeZone: string; ai: string[]; prompt: string; access: string[] }
+const GLASS = CONFIG + "/glass.ini";
+const accent = $("accent") as Value;
+const flat = $("flat") as HTMLElement & { checked:boolean };
+const raised = $("raised") as HTMLElement & { checked:boolean };
+const quality = $("quality") as Value;
+const tint = $("tint") as Slider;
+const switches = ["shadow","gloss","motion"].map(id => $(id) as HTMLElement & { checked: boolean; disabled: boolean });
+function readGlass(text: string): string {
+  const q = configValue(text,"quality") ?? "auto";
+  const level = ["basic","standard","full"].includes(q) ? q : "auto";
+  const n = Number(configValue(text,"tint") ?? "62");
+  const density = Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : 62;
+  const color = configValue(text, "accent") ?? "blue";
+  return [level, String(density), ["green","violet","gray"].includes(color) ? color : "blue", configValue(text,"flat")==="1" ? "1" : "0", ...switches.map(s => configValue(text,s.id) === "0" ? "0" : "1")].join("/");
+}
+
+function showGlass(settings: string): void {
+  const values = settings.split("/");
+  quality.value = values[0];
+  tint.value = Number(values[1]);
+  accent.value = values[2];
+  flat.checked = values[3] === "1";
+  raised.checked = !flat.checked;
+  switches.forEach((s,i) => { s.checked = values[i+4] === "1"; });
+}
+
+function glassValues(): string {
+  return [quality.value, String(tint.value), accent.value, flat.checked ? "1" : "0", ...switches.map(s => s.checked ? "1" : "0")].join("/");
+}
+
+function applyGlass(): string | null {
+  const values = glassValues().split("/");
+  const text = ["quality","tint","accent","flat","shadow","gloss","motion"].map((key,i) => key + "=" + values[i]).join("\n");
+  return save(GLASS, text + "\n") ? null : t("saveFailed");
+}
+
+$("defaults").addEventListener("click", () => { showGlass(readGlass("")); update(); });
+for (const e of [quality,tint,accent,flat,raised,...switches]) e.addEventListener("change", update);
+tint.addEventListener("input", update);
+
+interface Saved { glass: string; display: Display; wallpaper: string | null; language: string; timeZone: string; ai: string[]; prompt: string; access: string[] }
 let saved: Saved;
 
 function load(): Saved {
   const ai = kingy.readFile(AI) ?? "";
   const tools = kingy.readFile(TOOLS) ?? "";
   return {
+    glass: readGlass(kingy.readFile(GLASS) ?? ""),
     display: kingy.display(),
     wallpaper: kingy.wallpaper(),
     language: kingy.language,
@@ -174,6 +215,7 @@ function chosenSize(): Size | null {
 
 // 部品を、保存してある設定に合わせる
 function show(): void {
+  showGlass(saved.glass);
   const d = saved.display;
   resolution.selected = sizes.findIndex((s: Size): boolean => s.width === d.width && s.height === d.height);
   scale.value = String(d.scale);
@@ -224,7 +266,10 @@ function toolsChanged(): boolean {
 }
 
 function update(): void {
-  apply.disabled = !(displayChanged() || wallpaperChanged() || lang.value !== saved.language || timeZoneChanged() || wifiChanged() || aiChanged() || toolsChanged());
+  $("tint-value").textContent = tint.value + "%";
+  switches[2].disabled = quality.value === "basic";
+  $("quality-note").textContent = switches[2].disabled ? t("basicNote") : "";
+  apply.disabled = !(glassValues() !== saved.glass || displayChanged() || wallpaperChanged() || lang.value !== saved.language || timeZoneChanged() || wifiChanged() || aiChanged() || toolsChanged());
 }
 
 for (const e of [resolution, scale, wallpaper, lang, timezone, ...access]) e.addEventListener("change", update);
@@ -412,6 +457,7 @@ async function run(): Promise<boolean> {
   if (displayChanged()) {
     errors.push(await applyDisplay());
   }
+  if (glassValues() !== saved.glass) errors.push(applyGlass());
   if (wallpaperChanged()) errors.push(applyWallpaper());
   const error = errors.find((e: string | null): boolean => e !== null);
   if (error) await message(error);

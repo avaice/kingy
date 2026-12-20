@@ -32,7 +32,14 @@ impl Widget for Progress {
             bar => inner.x + bar,
         };
         let clip = canvas.clip(Rect { w: split - rect.x, ..rect });
-        canvas.frame(rect, radius, line, skin::LINE, skin::ACCENT, skin::PROGRESS_TOP);
+        canvas.frame(
+            rect,
+            radius,
+            line,
+            skin::LINE,
+            canvas.accent,
+            if canvas.accent == skin::ACCENT { skin::PROGRESS_TOP } else { canvas.selection() },
+        );
         canvas.set_clip(clip);
         canvas.clip(Rect { x: split, w: rect.right() - split, ..rect });
         canvas.frame(rect, radius, line, skin::LINE, skin::CONTENT, skin::FIELD_TOP);

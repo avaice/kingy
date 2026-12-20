@@ -57,6 +57,10 @@ impl Select {
 }
 
 impl Widget for Select {
+    fn fade_hover(&self) -> bool {
+        true
+    }
+
     fn size(&self, fonts: &Fonts, look: Look) -> Size {
         let widest = self.items.iter().map(|item| text_width(fonts, look, &item.text)).max().unwrap_or(0);
         Size { w: (widest + look.px(6 + 24) + 2 * look.line()).max(look.px(110)), h: look.px(22) }
@@ -65,18 +69,18 @@ impl Widget for Select {
     fn paint(&self, canvas: &mut Canvas, rect: Rect) {
         let look = canvas.look;
         let (line, radius) = (look.line(), look.px(3));
-        let (edge, face, ink, button, arrow) = match (self.disabled, self.hover || self.open) {
-            (true, _) => (skin::BUTTON_OFF_LINE, skin::BUTTON_OFF, skin::OFF_INK, skin::BUTTON_OFF, skin::ARROW_OFF),
-            (false, true) => (skin::FIELD_HOT_LINE, skin::CONTENT, skin::INK, skin::BUTTON_HOT, skin::INK),
-            (false, false) => (skin::LINE, skin::CONTENT, skin::INK, skin::BUTTON, skin::INK),
+        let (edge, face, ink, arrow) = if self.disabled {
+            (skin::BUTTON_OFF_LINE, skin::BUTTON_OFF, skin::OFF_INK, skin::ARROW_OFF)
+        } else if self.open {
+            (canvas.accent, skin::BUTTON_DOWN, skin::INK, skin::INK)
+        } else {
+            (canvas.hot(self.hover, skin::LINE, canvas.accent), canvas.hot(self.hover, skin::BUTTON, canvas.selection()), skin::INK, skin::INK)
         };
-        canvas.frame(rect, radius, line, edge, face, if self.disabled { face } else { skin::FIELD_TOP });
-        // 右端の、下向きの矢印のボタン
+        canvas.frame(rect, radius, line, edge, face, skin::BUTTON_TOP);
+        if !self.disabled && !self.open {
+            canvas.bevel(rect, face);
+        }
         let drop = Rect::new(rect.right() - line - look.px(18), rect.y + line, look.px(18), rect.h - 2 * line);
-        canvas.keep_corners(rect, radius, |canvas| {
-            canvas.fill(drop, button);
-            canvas.fill(Rect { w: line, ..drop }, if self.disabled { edge } else { skin::LINE });
-        });
         canvas.arrow(Rect { x: drop.x + line, w: drop.w - line, ..drop }, Way::Down, arrow);
         let text = Rect {
             x: rect.x + line + look.px(6),

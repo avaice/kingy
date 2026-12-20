@@ -107,11 +107,11 @@ impl Scrollbar {
     fn piece(&self, canvas: &mut Canvas, rect: Rect, part: Part) {
         let pressed = self.held == part && (part == Part::Thumb || self.hover == part);
         let hot = self.hover == part && (self.held == Part::None || self.held == part);
-        let line = if hot { skin::ACCENT } else { skin::LINE };
+        let line = if hot { canvas.accent } else { skin::LINE };
         let (face, top) = if pressed {
             (skin::BUTTON_DOWN, skin::BUTTON_DOWN_TOP)
         } else if hot {
-            (skin::BUTTON_HOT, skin::BUTTON_TOP)
+            (canvas.selection(), skin::BUTTON_TOP)
         } else {
             (skin::BUTTON, skin::BUTTON_TOP)
         };

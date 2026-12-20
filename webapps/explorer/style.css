@@ -1,12 +1,12 @@
 /* 色は crates/ui/src/skin.rs（枠は二重、濃いタイトル）。ウィンドウの枠とタイトルバーは OS が描く */
 html, body { margin: 0; height: 100%; overflow: hidden; }
-body { font: 12px/16px sans-serif; color: #1a1c20; background: #e3e6eb; cursor: default; user-select: none; }
+body { font: 12px/16px sans-serif; color: #222222; background: #f2f2f2; cursor: default; user-select: none; }
 * { box-sizing: border-box; }
 .icon { width: 16px; height: 16px; flex: none; }
 
 #app { position: absolute; left: 0; top: 0; right: 0; bottom: 0; display: flex; flex-direction: column; }
 
-#menubar { display: flex; flex: none; height: 22px; padding: 1px 2px; background: #e3e6eb; }
+#menubar { display: flex; flex: none; height: 22px; padding: 1px 2px; background: #f2f2f2; }
 .menu { display: flex; align-items: center; padding: 0 8px; border-radius: 3px; }
 .menu:hover { background: #cdd2da; }
 .menu.open, .menu.open:hover { background: #2460b9; color: #fff; }
@@ -21,15 +21,15 @@ body { font: 12px/16px sans-serif; color: #1a1c20; background: #e3e6eb; cursor: 
 .item:hover kbd { color: #fff; }
 .item.off, .item.off:hover { color: #9aa0aa; background: none; }
 .item.off kbd { color: #9aa0aa; }
-.line { height: 0; margin: 3px 2px; border-top: 1px solid #b9bec7; border-bottom: 1px solid #fff; }
+.line { height: 0; margin: 3px 2px; border-top: 1px solid #d4d4d4; border-bottom: 1px solid #fff; }
 
-#toolbar { display: flex; align-items: center; gap: 2px; flex: none; height: 28px; padding: 0 4px; border-top: 1px solid #b9bec7; border-bottom: 1px solid #b9bec7; }
+#toolbar { display: flex; align-items: center; gap: 2px; flex: none; height: 28px; padding: 0 4px; border-top: 1px solid #d4d4d4; border-bottom: 1px solid #d4d4d4; }
 .tool { display: flex; align-items: center; justify-content: center; width: 24px; height: 22px; border: 1px solid transparent; border-radius: 3px; }
-.tool:hover { background: #f5f6f8; border-color: #8a909b; }
+.tool:hover { background: #f5f6f8; border-color: #bcbcbc; }
 .tool:active { background: #cfd4dc; }
 .tool.off:hover { background: none; border-color: transparent; }
-.sep { width: 0; height: 18px; margin: 0 3px; border-left: 1px solid #b9bec7; border-right: 1px solid #fff; }
-#address { display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0; height: 22px; padding: 0 0 0 6px; white-space: nowrap; overflow: hidden; background: #fff; border: 1px solid #8a909b; border-radius: 3px; }
+.sep { width: 0; height: 18px; margin: 0 3px; border-left: 1px solid #d4d4d4; border-right: 1px solid #fff; }
+#address { display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0; height: 22px; padding: 0 0 0 6px; white-space: nowrap; overflow: hidden; background: #fff; border: 1px solid #bcbcbc; border-radius: 3px; }
 #crumbs { display: flex; flex: 1; min-width: 0; height: 16px; overflow: hidden; }
 .crumb { display: flex; flex: none; height: 16px; overflow: hidden; border-radius: 2px; }
 .crumb.last { flex: 0 1 auto; min-width: 0; }
@@ -42,7 +42,7 @@ body { font: 12px/16px sans-serif; color: #1a1c20; background: #e3e6eb; cursor: 
 .more .tw { pointer-events: none; }
 
 #body { position: absolute; left: 0; right: 0; top: 50px; bottom: 22px; }
-#tree { position: absolute; left: 4px; top: 4px; bottom: 4px; width: 150px; overflow: hidden; background: #fff; border: 1px solid #8a909b; border-radius: 3px; }
+#tree { position: absolute; left: 4px; top: 4px; bottom: 4px; width: 150px; overflow: hidden; background: #fff; border: 1px solid #bcbcbc; border-radius: 3px; }
 .node { display: flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px 0 8px; white-space: nowrap; }
 .node:hover { background: #e2ebf8; }
 .node.sel, .node.sel:hover { background: #cdd2da; }
@@ -51,16 +51,16 @@ body { font: 12px/16px sans-serif; color: #1a1c20; background: #e3e6eb; cursor: 
 .tw.open { background-image: url(icons/tw-down.png); }
 .node span.t { overflow: hidden; text-overflow: ellipsis; }
 
-#files { position: absolute; left: 158px; top: 4px; right: 4px; bottom: 4px; overflow: hidden; background: #fff; border: 1px solid #8a909b; border-radius: 3px; }
+#files { position: absolute; left: 158px; top: 4px; right: 4px; bottom: 4px; overflow: hidden; background: #fff; border: 1px solid #bcbcbc; border-radius: 3px; }
 #main { position: absolute; left: 0; top: 0; bottom: 0; right: 16px; display: flex; flex-direction: column; }
 #head { display: flex; flex: none; height: 21px; }
-#head .c { display: flex; align-items: center; height: 21px; padding: 0 8px; background: #eceef1; border-right: 1px solid #b9bec7; border-bottom: 1px solid #b9bec7; }
+#head .c { display: flex; align-items: center; height: 21px; padding: 0 8px; background: #f6f6f6; border-right: 1px solid #d4d4d4; border-bottom: 1px solid #d4d4d4; }
 #head .c:hover { background: #f8f9fa; }
 .c.name { flex: 1; min-width: 0; }
 .c.size { flex: none; width: 88px; }
 #head .c.size, .row .c.size { justify-content: flex-end; }
 #rows { position: relative; flex: 1; min-height: 0; overflow: hidden; }
-#ghost { display: none; position: fixed; align-items: center; gap: 5px; height: 22px; padding: 0 8px; white-space: nowrap; background: #fff; border: 1px solid #8a909b; border-radius: 3px; }
+#ghost { display: none; position: fixed; align-items: center; gap: 5px; height: 22px; padding: 0 8px; white-space: nowrap; background: #fff; border: 1px solid #bcbcbc; border-radius: 3px; }
 #ghost.copy::after { content: "+"; }
 #band { display: none; position: absolute; background: rgba(36, 96, 185, 0.2); border: 1px solid #2460b9; }
 .row { display: flex; height: 20px; white-space: nowrap; }
@@ -71,8 +71,8 @@ body { font: 12px/16px sans-serif; color: #1a1c20; background: #e3e6eb; cursor: 
 .row:hover { background: #e2ebf8; }
 .row.sel, .row.sel:hover, .row.drop, .row.drop:hover { background: #2460b9; color: #fff; }
 
-#scroll { position: absolute; right: 0; top: 0; bottom: 0; width: 16px; display: flex; flex-direction: column; background: #d3d7dd; }
-.arrow { position: relative; background-repeat: no-repeat; background-position: center; flex: none; height: 16px; background-color: #f5f6f8; border: 1px solid #8a909b; }
+#scroll { position: absolute; right: 0; top: 0; bottom: 0; width: 16px; display: flex; flex-direction: column; background: #ededed; }
+.arrow { position: relative; background-repeat: no-repeat; background-position: center; flex: none; height: 16px; background-color: #f5f6f8; border: 1px solid #bcbcbc; }
 .arrow:hover { background-color: #fff; border-color: #2460b9; }
 #thumb:hover { background: #fff; border-color: #2460b9; }
 .arrow:active { background-color: #cfd4dc; }
@@ -80,9 +80,23 @@ body { font: 12px/16px sans-serif; color: #1a1c20; background: #e3e6eb; cursor: 
 .arrow.up { background-image: url(icons/arrow-up.png); }
 .arrow.down { background-image: url(icons/arrow-down.png); }
 #track { position: relative; flex: 1; min-height: 0; }
-#thumb { position: absolute; left: 0; right: 0; background: #f5f6f8; border: 1px solid #8a909b; }
+#thumb { position: absolute; left: 0; right: 0; background: #f5f6f8; border: 1px solid #bcbcbc; }
 
-#status { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 4px; flex: none; height: 22px; padding: 0 2px; border-top: 1px solid #b9bec7; }
+#status { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 4px; flex: none; height: 22px; padding: 0 2px; border-top: 1px solid #d4d4d4; }
 #status span { display: flex; align-items: center; height: 18px; padding: 0 8px; }
 #s-count { flex: 1; }
 
+
+#toolbar { background:linear-gradient(#fafafa,#ececec); }
+#head .c { background:linear-gradient(#fff,#f2f2f2); }
+.node.sel,.node.sel:hover,.row.sel,.row.sel:hover { background-color:#d3ebff; background-image:linear-gradient(#fff,#abe0ff); color:#222; }
+.row.sel { box-shadow:inset 0 0 0 1px #1375bf; }
+.tool,.crumb,.more { transition:background-color 150ms,border-color 150ms; }
+.tool:hover,.crumb:hover,.more:hover { transition-duration:100ms; }
+
+.menu { transition:background-color 150ms; }
+.menu:hover { background-color:#d9eeff; transition-duration:100ms; }
+
+.green .node.sel,.green .row.sel { background-image:linear-gradient(#fff,#b2e7d5); box-shadow:inset 0 0 0 1px #128365; }
+.violet .node.sel,.violet .row.sel { background-image:linear-gradient(#fff,#e1cdf9); box-shadow:inset 0 0 0 1px #7841b4; }
+.gray .node.sel,.gray .row.sel { background-image:linear-gradient(#fff,#d7d9db); box-shadow:inset 0 0 0 1px #686b70; }

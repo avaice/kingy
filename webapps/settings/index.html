@@ -4,9 +4,23 @@
 <link rel="stylesheet" href="style.css">
 <div id="app">
   <div id="tabs">
+    <div class="tab" data-tab="appearance" tabindex="-1"></div>
     <div class="tab" data-tab="display" tabindex="0"></div><div class="tab" data-tab="desktop" tabindex="-1"></div><div class="tab" data-tab="language" tabindex="-1"></div><div class="tab" data-tab="sound" tabindex="-1"></div><div class="tab" data-tab="wifi" tabindex="-1"></div><div class="tab" data-tab="ai" tabindex="-1"></div>
   </div>
   <div id="panels">
+    <div class="panel" data-panel="appearance">
+      <div class="group"><span data-t="window"></span><div class="line"></div></div>
+      <div class="row"><label data-t="quality"></label><k-select id="quality"><option value="auto" data-t="automatic"></option><option value="basic">Basic</option><option value="standard">Standard</option><option value="full">Full</option></k-select></div>
+      <div class="row"><label data-t="tint"></label><k-slider id="tint" min="0" max="100"></k-slider><span id="tint-value"></span></div>
+      <div class="row"><label data-t="effects"></label><k-checkbox id="shadow" data-t="shadow"></k-checkbox><k-checkbox id="gloss" data-t="gloss"></k-checkbox></div>
+      <div class="group"><span data-t="controls"></span><div class="line"></div></div>
+      <div class="row"><label data-t="accent"></label><k-select id="accent"><option value="blue" data-t="blue"></option><option value="green" data-t="green"></option><option value="violet" data-t="violet"></option><option value="gray" data-t="gray"></option></k-select></div>
+      <div class="row"><label data-t="surface"></label><k-radio name="finish" id="raised" data-t="raised"></k-radio><k-radio name="finish" id="flat" data-t="flat"></k-radio></div>
+      <div class="group"><span data-t="motion"></span><div class="line"></div></div>
+      <div class="row"><k-checkbox id="motion" data-t="animate"></k-checkbox></div>
+      <div id="quality-note"></div>
+      <div class="row"><k-button id="defaults" data-t="defaults"></k-button></div>
+    </div>
     <div class="panel" data-panel="display">
       <div class="row top"><label data-t="resolution"></label><k-list id="resolution"></k-list></div>
       <div class="row"><label data-t="scale"></label><k-select id="scale"><option value="100">100%</option><option value="125">125%</option><option value="150">150%</option><option value="200">200%</option></k-select></div>

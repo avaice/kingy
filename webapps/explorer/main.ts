@@ -12,6 +12,7 @@ declare const kingy: {
   createDir(path: string): boolean;
   readDir(path: string): Entry[] | null;
   readFile(path: string): string | null;
+  revision(): string;
   writeFile(path: string, text: string): boolean;
   size(path: string): number | null;
   appIcon(path: string): string | null;
@@ -1155,3 +1156,15 @@ if (!reload()) {
 expandTo(path);
 renderAll();
 setInterval(watchDrives, 2000);
+let appearanceRevision = "";
+function updateAppearance(): void {
+  const revision = kingy.revision();
+  if (appearanceRevision === revision) return;
+  appearanceRevision = revision;
+  const config = kingy.readFile("system/config/glass.ini") ?? "";
+  for (const color of ["green","violet","gray"]) {
+    document.body.classList.toggle(color, config.split("\n").includes("accent=" + color));
+  }
+}
+updateAppearance();
+setInterval(updateAppearance, 500);

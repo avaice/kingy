@@ -104,16 +104,20 @@ impl TextField {
 }
 
 impl Widget for TextField {
+    fn fade_hover(&self) -> bool {
+        true
+    }
+
     fn size(&self, _fonts: &Fonts, look: Look) -> Size {
         Size { w: look.px(110), h: look.px(22) }
     }
 
     fn paint(&self, canvas: &mut Canvas, rect: Rect) {
         let look = canvas.look;
-        let (line, face, ink) = match (self.disabled, self.hover) {
-            (true, _) => (skin::BUTTON_OFF_LINE, skin::BUTTON_OFF, skin::OFF_INK),
-            (false, true) => (skin::FIELD_HOT_LINE, skin::CONTENT, skin::INK),
-            (false, false) => (skin::LINE, skin::CONTENT, skin::INK),
+        let (line, face, ink) = if self.disabled {
+            (skin::BUTTON_OFF_LINE, skin::BUTTON_OFF, skin::OFF_INK)
+        } else {
+            (canvas.hot(self.hover, skin::LINE, canvas.accent), skin::CONTENT, skin::INK)
         };
         canvas.frame(rect, look.px(3), look.line(), line, face, if self.disabled { face } else { skin::FIELD_TOP });
         let inner = self.inner(look, rect);

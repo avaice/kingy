@@ -1,4 +1,5 @@
 {
+  "shortcut_explorer": "Files", "shortcut_memo": "Notepad", "shortcut_settings": "Settings",
   "title": "Desktop",
   "open": "Open", "newFolder": "New folder", "rename": "Rename", "delete": "Delete",
   "cut": "Cut", "copy": "Copy", "paste": "Paste", "refresh": "Refresh",

@@ -518,6 +518,7 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             96 | 97 => 0, // RESERVE_AREA, NET_LIGHTS
             98 => 0,      // BATTERY（バッテリーはない）
             59 => unsupported(format!("power {}", a[0])),
+            105 => 0,                                   // APPEARANCE: default theme without a running desktop
             104 => unsupported("restart shell".into()), // RESTART_SHELL
             1 => {
                 if !h.setup.browser {

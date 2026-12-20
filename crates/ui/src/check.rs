@@ -15,7 +15,7 @@ fn size(text: &str, fonts: &Fonts, look: Look) -> Size {
 fn paint(canvas: &mut Canvas, rect: Rect, text: &str, press: &Press, disabled: bool, radius: i32) -> Rect {
     let look = canvas.look;
     let mark = Rect::new(rect.x, rect.y + (rect.h - look.px(14)) / 2, look.px(14), look.px(14));
-    let line = if press.hover && !disabled { skin::ACCENT } else { skin::LINE };
+    let line = if disabled { skin::BUTTON_OFF_LINE } else { canvas.hot(press.hover, skin::LINE, canvas.accent) };
     if press.down() && !disabled {
         canvas.frame(mark, radius, look.line(), line, skin::BUTTON_DOWN, skin::BUTTON_DOWN);
     } else {
@@ -43,6 +43,10 @@ impl Checkbox {
 }
 
 impl Widget for Checkbox {
+    fn fade_hover(&self) -> bool {
+        true
+    }
+
     fn size(&self, fonts: &Fonts, look: Look) -> Size {
         size(&self.text, fonts, look)
     }
@@ -51,7 +55,10 @@ impl Widget for Checkbox {
         let look = canvas.look;
         let mark = paint(canvas, rect, &self.text, &self.press, self.disabled, look.px(2));
         if self.checked {
-            canvas.check(Point { x: mark.x + look.px(2), y: mark.y + look.px(2) }, skin::INK);
+            let color =
+                if self.disabled { skin::OFF_INK } else { canvas.hot(self.press.hover, canvas.accent, skin::mix(canvas.accent, 0xffffff, 42)) };
+            canvas.frame(mark, look.px(2), look.line(), color, color, canvas.selection());
+            canvas.check(Point { x: mark.x + look.px(2), y: mark.y + look.px(2) }, skin::CONTENT);
         }
     }
 
@@ -88,6 +95,10 @@ impl Radio {
 }
 
 impl Widget for Radio {
+    fn fade_hover(&self) -> bool {
+        true
+    }
+
     fn size(&self, fonts: &Fonts, look: Look) -> Size {
         size(&self.text, fonts, look)
     }
@@ -96,7 +107,7 @@ impl Widget for Radio {
         let look = canvas.look;
         let mark = paint(canvas, rect, &self.text, &self.press, self.disabled, look.px(7));
         if self.checked {
-            canvas.round(mark.inset(look.px(4)), look.px(3), skin::INK);
+            canvas.round(mark.inset(look.px(4)), look.px(3), if self.disabled { skin::OFF_INK } else { canvas.accent });
         }
     }
 

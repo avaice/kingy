@@ -4,8 +4,8 @@ export interface FrameWindow { task: number; app: string; fixed: boolean; maximi
 declare const kingy: {
   appIcon(path: string, size?: number): string | null;
   shell: {
-    frame(task: number, image: ImageData, top: number): boolean;
-    frameStyle(layout: { title: number; edge: number; button: number[]; gap: number; right: number; top: number }, image: ImageData): boolean;
+    frame(task: number, image: ImageData, top: number, left: number, span: number): boolean;
+    frameStyle(layout: { title: number; edge: number; button: number[]; gap: number; right: number; top: number; close: number; effects: number }, image: ImageData): boolean;
   };
 };
 
@@ -16,17 +16,31 @@ const BUTTON = [20, 18];
 const GAP = 2;
 const RIGHT = 4;
 const TOP = 4;
-const RADIUS = 4;
+const RADIUS = 7;
 const STATES = 7; // ボタンの絵の列（カーネルと同じ並び）
 
-const OUTLINE = "#14161a";
-const RING = "#eef1f5";
-const BODY = "#000000";
-const WHITE = "#ffffff";
-const FRONT = { bar: "#2460b9", ink: WHITE, text: WHITE, off: "#7a9cd3", hot: "#4f84d6", down: "#1b4c96", close: ["#cf3a2b", "#7d1a10", "#e2695c"] };
-const BACK = { bar: "#bcc1ca", ink: "#4a505b", text: "#555555", off: "#9298a3", hot: "#d0d4db", down: "#a3a9b3", close: ["#8a909b", "#666c78", "#a3a9b3"] };
-const CLOSE_HOT = ["#e04a3a", "#7d1a10", "#e2695c"];
-const CLOSE_DOWN = ["#a82a1e", "#7d1a10", "#8a2016"];
+const CLOSE = 40;
+let tint = 62;
+let gloss = true;
+let effects = 0;
+let last = "";
+
+export function appearance(config: string): void {
+  if (last === config && effects !== 0) return;
+  last = config;
+  const lines = config.split("\n");
+  const value = (key: string, fallback: string): string => lines.find(s => s.startsWith(key + "="))?.slice(key.length + 1).trim() ?? fallback;
+  const quality = value("quality", "auto");
+  const level = quality === "full" ? 3 : quality === "standard" ? 2 : quality === "basic" ? 1 : 0;
+  effects = 128 | level | (value("shadow", "1") === "1" ? 4 : 0) | (value("motion", "1") === "1" ? 8 : 0);
+  const accent = ["blue", "green", "violet", "gray"].indexOf(value("accent","blue"));
+  effects |= Math.max(0, accent) << 4;
+  if (value("flat","0") === "1") effects |= 64;
+  tint = Math.max(0, Math.min(100, Number(value("tint", "62")) || 0));
+  gloss = value("gloss", "1") === "1";
+  document.body.classList.toggle("still", !(effects & 8) || level === 1);
+  resetFrames();
+}
 
 const ratio = (): number => window.devicePixelRatio || 1;
 
@@ -47,42 +61,42 @@ function round(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h
 // ---- ボタン ----
 // which: 0 閉じる・1 最大化・2 最小化。state: 0 前面・1 背面・2 乗った（前面）・3 乗った（背面）・4 押した・5 使えない（前面）・6 使えない（背面）
 function drawButton(ctx: CanvasRenderingContext2D, which: number, state: number): void {
-  const front = state === 0 || state === 2 || state === 4 || state === 5;
-  const colors = front ? FRONT : BACK;
   const down = state === 4;
-  const [w, h] = BUTTON;
-  let ink = which === 0 ? WHITE : state >= 5 ? colors.off : colors.ink;
+  const hot = state === 2 || state === 3;
+  const w = which === 0 ? CLOSE : BUTTON[0];
+  const h = BUTTON[1];
   if (which === 0) {
-    const [face, edge, top] = down ? CLOSE_DOWN : state === 2 ? CLOSE_HOT : state === 3 ? FRONT.close : colors.close;
-    round(ctx, 0, 0, w, h, 3, edge);
-    round(ctx, 1, 1, w - 2, h - 2, 2, top);
-    round(ctx, 1, 2, w - 2, h - 3, [0, 0, 2, 2], face);
-  } else if (state === 2 || state === 3 || down) {
-    round(ctx, 0, 0, w, h, 3, down ? FRONT.down : colors.hot);
-    if (down) ink = FRONT.ink;
+    const red = state !== 1;
+    round(ctx, 0, 0, w, h, 3, "#10131a");
+    round(ctx, 1, 1, w-2, h-2, 2, red ? "#ffc3ae" : "#889099");
+    const bands = !red ? ["#53606c","#353b43","#22272e","#414850"] :
+      down ? ["#be3923","#8f261e","#841e16","#bb3524"] :
+      hot ? ["#ffb790","#ff8958","#ed3617","#ff8c4c"] : ["#ffac88","#ef7656","#b72b18","#ff623b"];
+    for (let i=0; i<4; i++) {
+      ctx.fillStyle = bands[i];
+      ctx.fillRect(2, 2 + [0,3,7,11][i], w-4, [3,4,4,3][i]);
+    }
+  } else if (hot || down) {
+    round(ctx,0,0,w,h,3,down ? "rgba(0,0,0,0.22)" : "rgba(255,255,255,0.10)");
   }
-  // 印（10×10）
-  const [x, y] = [5, 4 + (down ? 1 : 0)];
-  ctx.fillStyle = ink;
+  ctx.fillStyle = state >= 5 ? "#93989e" : "#ffffff";
+  const x = w/2-4, y = 5;
   if (which === 0) {
-    for (let row = 0; row < 10; row++) {
-      const from = Math.min(row, 9 - row);
-      ctx.fillRect(x + from, y + row, 2, 1);
-      ctx.fillRect(x + 8 - from, y + row, 2, 1);
+    for (let i=0;i<8;i++) {
+      ctx.fillRect(x+i,y+i,1.5,1);
+      ctx.fillRect(x+7-i,y+i,1.5,1);
     }
   } else if (which === 1) {
-    ctx.fillRect(x, y, 10, 2);
-    ctx.fillRect(x, y + 9, 10, 1);
-    ctx.fillRect(x, y + 2, 1, 7);
-    ctx.fillRect(x + 9, y + 2, 1, 7);
-  } else {
-    ctx.fillRect(x + 1, y + 7, 8, 2);
-  }
+    ctx.fillRect(x,y,8,2);
+    ctx.fillRect(x,y+7,8,1);
+    ctx.fillRect(x,y+2,1,5);
+    ctx.fillRect(x+7,y+2,1,5);
+  } else ctx.fillRect(x,8,8,2);
 }
 
 export function setStyle(): void {
   const r = ratio();
-  const [cw, ch] = [Math.round(BUTTON[0] * r), Math.round(BUTTON[1] * r)];
+  const [cw, ch] = [Math.round(CLOSE * r), Math.round(BUTTON[1] * r)];
   const ctx = canvas(cw * STATES, ch * 3);
   for (let which = 0; which < 3; which++) {
     for (let state = 0; state < STATES; state++) {
@@ -93,17 +107,24 @@ export function setStyle(): void {
       ctx.restore();
     }
   }
-  kingy.shell.frameStyle({ title: TITLE, edge: EDGE, button: BUTTON, gap: GAP, right: RIGHT, top: TOP }, ctx.getImageData(0, 0, cw * STATES, ch * 3));
+  kingy.shell.frameStyle({ title: TITLE, edge: EDGE, button: BUTTON, gap: GAP, right: RIGHT, top: TOP, close: CLOSE, effects }, ctx.getImageData(0, 0, cw * STATES, ch * 3));
 }
 
 // ---- 枠 ----
+export function desktopIcon(app: string, size: number): string | null {
+  if ((size === 16 || size === 32) && ["explorer", "memo", "settings"].includes(app)) {
+    return `icons/${app}-${size}.png`;
+  }
+  return kingy.appIcon(`apps/${app}`, size);
+}
+
 const icons = new Map<string, HTMLImageElement | null>();
 const sent = new Map<number, string>(); // 窓ごとに、最後に渡した枠の中身
 let redraw = (): void => {};
 
 function icon(app: string): HTMLImageElement | null {
   if (!icons.has(app)) {
-    const src = kingy.appIcon(`apps/${app}`, 16);
+    const src = desktopIcon(app, 16);
     if (src === null) {
       icons.set(app, null);
     } else {
@@ -122,24 +143,47 @@ function icon(app: string): HTMLImageElement | null {
 
 // 高さ TITLE + EDGE の窓として描く（論理）
 function drawFrame(ctx: CanvasRenderingContext2D, w: number, title: string, img: HTMLImageElement | null, front: boolean): void {
-  const colors = front ? FRONT : BACK;
   const h = TITLE + EDGE;
-  round(ctx, 0, 0, w, h, RADIUS, OUTLINE);
-  round(ctx, 1, 1, w - 2, h - 2, RADIUS - 1, RING);
-  round(ctx, EDGE, EDGE, w - 2 * EDGE, h - 2 * EDGE, RADIUS - EDGE, BODY);
-  round(ctx, EDGE, EDGE, w - 2 * EDGE, TITLE - EDGE, [RADIUS - EDGE, RADIUS - EDGE, 0, 0], colors.bar);
-  let x = 9;
+  // 中央を不透明な下塗りで塞がず、背面の色を透かす
+  round(ctx,0,0,w,h,RADIUS,"rgba(4,6,10," + (front ? tint/100 : tint*0.0042) + ")");
+  ctx.lineWidth = 1;
+  for (let i=0;i<2;i++) {
+    ctx.strokeStyle = i === 0 ? "rgba(0,0,0,0.8)" : front ? "rgba(255,255,255,0.46)" : "rgba(255,255,255,0.22)";
+    ctx.beginPath();
+    ctx.roundRect(i+.5,i+.5,w-1-i*2,h-1-i*2,RADIUS-i);
+    ctx.stroke();
+  }
+  if (gloss) {
+    for (let y=2;y<TITLE;y++) {
+      ctx.fillStyle = y < 12 ? "rgba(255,255,255," + (12-y)*.016 + ")" : "rgba(0,0,0," + (25-y)*.009 + ")";
+      ctx.fillRect(y<5?5:2,y,w-(y<5?10:4),1);
+      ctx.fillStyle = "rgba(255,255,255,0.055)";
+      ctx.fillRect(Math.floor(w*.36-y/2),y,Math.floor(w*.08),1);
+      ctx.fillRect(Math.floor(w*.70-y/2),y,Math.floor(w*.03),1);
+    }
+  }
+  // The kernel stretches the outer two pixels of the last title row
+  // down the sides. They must be straight, not the bottom corner arc.
+  for (const side of [0, w-EDGE]) {
+    ctx.fillStyle = "rgba(0,0,0,0.78)";
+    ctx.fillRect(side === 0 ? 0 : w-1, TITLE-1, 1, 1);
+    ctx.fillStyle = front ? "rgba(255,255,255,0.46)" : "rgba(255,255,255,0.22)";
+    ctx.fillRect(side === 0 ? 1 : w-2, TITLE-1, 1, 1);
+  }
+  let x = 6;
   if (img !== null) {
     ctx.drawImage(img, x, 5, 16, 16);
     x += 22;
   }
-  const room = w - RIGHT - 3 * BUTTON[0] - 2 * GAP - 6 - x;
-  ctx.font = "13px sans-serif";
+  const room = w - RIGHT - (CLOSE + 2 * BUTTON[0]) - 2 * GAP - 6 - x;
+  ctx.font = "12px sans-serif";
   ctx.textBaseline = "middle";
-  ctx.fillStyle = colors.text;
+  ctx.fillStyle = "rgba(0,0,0,0.75)";
   let text = title;
   while (text.length > 0 && ctx.measureText(text).width > room) text = text.slice(0, -1);
   ctx.fillText(text, x, 1 + TITLE / 2);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText(text, x, TITLE / 2);
 }
 
 // 窓の枠の絵を、変わったものだけ渡す
@@ -156,7 +200,10 @@ export function updateFrames(list: FrameWindow[], title: (app: string) => string
     if (win.width <= 0) continue;
     const img = icon(win.app);
     const name = title(win.app);
-    const key = `${win.width}/${name}/${img !== null}/${r}`;
+    const item = document.getElementById("task-" + win.task);
+    const left = item ? item.getBoundingClientRect().left | 0 : 0;
+    const span = item ? item.offsetWidth : 0;
+    const key = `${left}/${span}/${win.width}/${name}/${img !== null}/${r}`;
     if (sent.get(win.task) === key) continue;
     const ctx = canvas(win.width, 2 * half);
     const w = win.width / r;
@@ -173,7 +220,7 @@ export function updateFrames(list: FrameWindow[], title: (app: string) => string
         ctx.restore();
       }
     }
-    if (kingy.shell.frame(win.task, ctx.getImageData(0, 0, win.width, 2 * half), top)) sent.set(win.task, key);
+    if (kingy.shell.frame(win.task, ctx.getImageData(0, 0, win.width, 2 * half), top, left, span)) sent.set(win.task, key);
   }
 }
 

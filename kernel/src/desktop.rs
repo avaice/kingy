@@ -5,6 +5,8 @@ use crate::{
 use crate::table::Table;
 use crate::embed;
 use graphics::TOP_ROWS;
+mod effects;
+use effects::Action;
 
 pub const BACKGROUND: u32 = 0x3A6EA5;
 
@@ -30,12 +32,19 @@ pub struct Layout {
     pub title: usize,           // 枠の上端から、アプリの画面まで
     pub edge: usize,            // 左右と下の枠の太さ
     pub button: (usize, usize), // タイトルバーのボタンの幅と高さ
+    pub close: usize,           // 0 は従来の等幅ボタン
+    pub effects: u8,            // 0x80: glass, 0..1: quality, 2: shadow, 3: motion
     pub gap: usize,             // ボタンの間
     pub right: usize,           // 枠の右端から、いちばん右のボタンまで
     pub top: usize,             // 枠の上端から、ボタンまで
 }
 
-const DEFAULT_LAYOUT: Layout = Layout { title: 25, edge: 2, button: (20, 18), gap: 2, right: 4, top: 4 };
+const DEFAULT_LAYOUT: Layout = Layout { title: 25, edge: 2, button: (20, 18), close: 0, effects: 0, gap: 2, right: 4, top: 4 };
+
+// bits 4–5: selection palette, bit 6: flat controls. The shell alone writes.
+pub fn appearance() -> u8 {
+    layout().effects
+}
 
 fn layout() -> Layout {
     desktop().layout
@@ -111,6 +120,9 @@ struct Window {
     damage: Option<Rect>,
     client: (usize, usize), // アプリの画面の大きさ（論理）。大きさを変え終えたときに決まる
     seen: (usize, usize),   // アプリに伝えた大きさ。アプリが描いているのはこの大きさ
+    target: (usize, usize),
+    entering: Option<Action>,
+    light: [u16; 3],
     frame: Option<(Image, usize)>, // シェルが描いた枠の絵と、その上の枠の高さ（画素）
 }
 
@@ -129,6 +141,9 @@ impl Window {
         client: (0, 0),
         seen: (0, 0),
         frame: None,
+        target: (0, 0),
+        entering: None,
+        light: [0; 3],
     };
 
     fn shown(self) -> bool {
@@ -177,6 +192,7 @@ struct Desktop {
     button_hot: Option<(usize, usize)>,  // ポインターが乗っているタイトルバーのボタン（タスクと、右から何番目か）
     button_down: Option<(usize, usize)>, // 押し始めたボタン。同じボタンの上で離したら実行する
     title_click: Option<(usize, u64, usize, usize)>, // 直前にタイトルバーを押したタスク・時刻・場所
+    last_hover: u64,
     layout_changed: bool,
     overlay_task: usize,       // overlays を指定したタスク（シェル）
     overlays: [Rect; OVERLAYS], // シェルの画面の中の矩形（画素）。全部の窓より前に表示する
@@ -207,6 +223,7 @@ static mut DESKTOP: Desktop = Desktop {
     button_hot: None,
     button_down: None,
     title_click: None,
+    last_hover: 0,
     layout_changed: false,
     overlay_task: 0,
     overlays: [Rect::new(0, 0, 0, 0); OVERLAYS],
@@ -292,6 +309,8 @@ fn place(window: &mut Window, width: usize, height: usize) {
 }
 
 pub fn reset_layout() {
+    effects::cancel();
+    graphics::glass::discard_cache();
     clear_clicks();
     let desktop = desktop();
     for task in desktop.order.iter().copied().filter(|&task| task != 0) {
@@ -352,6 +371,7 @@ pub fn open(task: usize) {
     }
     *window = Window {
         bounds: default_bounds(task),
+        entering: Some(Action::Open),
         fixed: !launcher::resizable(app),
         min: outer(min, Window::EMPTY.min),
         max: outer(max, Window::EMPTY.max),
@@ -458,6 +478,14 @@ fn in_overlay(px: usize, py: usize) -> bool {
 }
 
 pub fn remove(task: usize) {
+    let old = desktop().windows[task];
+    if process::is_desktop(task) {
+        effects::cancel();
+        graphics::glass::discard_cache();
+    }
+    if old.shown() && old.entering.is_none() && !effects::active() {
+        effects::begin(task, old, Action::Close);
+    }
     let desktop = desktop();
     if desktop.overlay_task == task {
         desktop.overlay_task = 0;
@@ -488,13 +516,21 @@ pub fn raise(task: usize) {
         return stop_drag();
     }
     desktop.order[i..].rotate_left(1);
+    if desktop.windows[task].minimized {
+        desktop.windows[task].entering = Some(Action::Restore);
+    }
     desktop.windows[task].minimized = false;
     stop_drag();
 }
 
 pub fn hide(task: usize) {
+    let old = desktop().windows[task];
+    if !effects::active() {
+        effects::begin(task, old, Action::Minimize);
+    }
     let desktop = desktop();
     desktop.windows[task].minimized = true;
+    desktop.windows[task].entering = None;
     stop_drag();
 }
 
@@ -539,53 +575,151 @@ pub fn invalidate(task: usize, area: Rect) {
     }
 }
 
-pub fn draw() {
-    graphics::compose(|| {
-        let desktop = desktop();
-        system_ui::paint_background();
-        // 手前の窓の丸い角から奥の窓が見えるよう、奥から順に枠と中身を重ねる
-        on_desk(|| {
+// Rebuild a clipped region back to front. A translucent title samples the
+// pixels below it, so include the whole filter strip before painting.
+fn scene(desktop: &Desktop, area: Rect, skip: Option<usize>) {
+    graphics::view(area, || {
+        for task in desktop.visible() {
+            if skip == Some(task) {
+                continue;
+            }
+            let window = desktop.windows[task];
+            if window.fullscreen {
+                paint(window.bounds(), BODY);
+            } else if !window.background {
+                draw_frame(window, task);
+            }
+            let (source, dest) = view(window);
+            if let Some(screen) = process::screen(task) {
+                graphics::blit(screen, source, dest, dest);
+            }
+        }
+        if let Some(screen) = process::screen(desktop.overlay_task) {
+            let (source, dest) = view(desktop.windows[desktop.overlay_task]);
+            for overlay in overlays(desktop) {
+                graphics::blit(screen, source, dest, overlay);
+            }
+        }
+    });
+}
+
+fn repaint(desktop: &Desktop, mut area: Rect) {
+    if effects::quality() > 1 {
+        // Include connected title strips, even when windows overlap.
+        loop {
+            let before = area;
             for task in desktop.visible() {
-                let window = desktop.windows[task];
-                if window.fullscreen {
-                    paint(window.bounds(), BODY);
-                } else if !window.background {
-                    draw_frame(window, task);
+                let win = desktop.windows[task];
+                if win.bare() {
+                    continue;
                 }
-                let (source, dest) = view(window);
-                if let Some(screen) = process::screen(task) {
-                    graphics::blit(screen, source, dest, dest);
-                }
-            }
-            if let Some(screen) = process::screen(desktop.overlay_task) {
-                let (source, dest) = view(desktop.windows[desktop.overlay_task]);
-                for area in overlays(desktop) {
-                    graphics::blit(screen, source, dest, area);
+                let rect = win.bounds().pixels();
+                let title = Rect::new(rect.x, rect.y, rect.w, content(win).y - rect.y);
+                if title.intersect(area).is_some() {
+                    area = area.union(title);
                 }
             }
+            if area == before {
+                break;
+            }
+        }
+    }
+    if let Some(clip) = graphics::unshift(area) {
+        graphics::compose(|| {
+            scene(desktop, clip, None);
+            clip
         });
+    }
+}
+
+pub fn draw() {
+    let desktop = desktop();
+    let all = screen().pixels();
+    let front = process::foreground();
+    // Superseded transitions must never mask a replacement task.
+    if effects::skip().is_some_and(|id| id != front) {
+        effects::cancel()
+    }
+    graphics::compose(|| {
+        system_ui::paint_background();
+        scene(desktop, all, effects::skip());
+        if desktop.visible().last() == Some(front) {
+            let w = desktop.windows[front];
+            if let Some(action) = w.entering {
+                if effects::begin(front, w, action) {
+                    system_ui::paint_background();
+                    scene(desktop, all, Some(front));
+                }
+            }
+        }
         desktop.layout_changed = false;
         for window in desktop.windows.iter_mut() {
             window.damage = None;
         }
-        Rect::new(0, 0, graphics::pixel_width(), graphics::pixel_height())
+        for i in 0..desktop.order.len() {
+            let id = desktop.order[i];
+            if id != 0 && desktop.windows[id].shown() && desktop.framed(desktop.windows[id]) {
+                desktop.windows[id].entering = None;
+            }
+        }
+        all
     });
-    if let Some(area) = desktop().outline {
+    if effects::active() && !effects::tick() {
+        desktop.layout_changed = true
+    }
+    if let Some(area) = desktop.outline {
         paint_outline(area);
     }
 }
 
-// アプリのシステムコールごとには合成せず、同じ表示周期の変更をまとめる。
+fn hover_step() {
+    if !effects::motion() {
+        return;
+    }
+    let d = desktop();
+    let now = effects::now();
+    let elapsed = now.saturating_sub(d.last_hover).clamp(1, 32) as u16;
+    d.last_hover = now;
+    for i in 0..d.order.len() {
+        let task = d.order[i];
+        if task == 0 {
+            continue;
+        }
+        let win = &mut d.windows[task];
+        let old = win.light;
+        for (index, v) in win.light.iter_mut().enumerate() {
+            if d.button_hot == Some((task, index)) {
+                *v = (*v + elapsed * 256 / 100).min(256);
+            } else {
+                *v = v.saturating_sub(elapsed * 256 / 150);
+            }
+        }
+        if old != win.light && win.shown() && !win.bare() {
+            let r = win.bounds().pixels();
+            repaint(d, Rect::new(r.x, r.y, r.w, graphics::px(d.layout.title) + 1));
+        }
+    }
+}
+
 pub fn flush() {
     if process::at_home() {
+        effects::cancel();
         return;
     }
     if process::confirming() {
+        effects::cancel();
         return system_ui::update_progress();
+    }
+    if effects::active() {
+        if effects::tick() {
+            return;
+        }
+        return draw();
     }
     if desktop().layout_changed {
         return draw();
     }
+    hover_step();
     let desktop = desktop();
     let mut redrawn = false;
     for i in 0..desktop.order.len() {
@@ -599,7 +733,7 @@ pub fn flush() {
 
 // アプリが present した変更は、表示周期を待たずに画面に出す。システムコールの中（割り込みは止まっている）で呼ぶ
 pub fn present(task: usize) {
-    if system_ui::booting() || process::at_home() || process::confirming() || desktop().layout_changed {
+    if effects::active() || system_ui::booting() || process::at_home() || process::confirming() || desktop().layout_changed {
         return;
     }
     let desktop = desktop();
@@ -634,7 +768,13 @@ pub fn inset(area: Rect, by: usize) -> Rect {
 fn button(frame: Rect, which: usize) -> Rect {
     let layout = layout();
     let (w, h) = layout.button;
-    Rect::new(frame.right().saturating_sub(layout.right + w + which * (w + layout.gap)), frame.y + layout.top, w, h)
+    let close = if layout.close == 0 { w } else { layout.close };
+    Rect::new(
+        frame.right().saturating_sub(layout.right + close + which * (w + layout.gap)),
+        frame.y + layout.top,
+        if which == CLOSE { close } else { w },
+        h,
+    )
 }
 
 // 大きさを変えられない窓では、最大化のボタンは使えない
@@ -649,6 +789,12 @@ fn draw_frame(window: Window, task: usize) {
     let frame = window.bounds();
     let front = process::foreground() == task;
     let (outer, inner) = (frame.pixels(), content(window));
+    if window.frame.is_some() {
+        effects::shadow(outer, front);
+        if effects::quality() > 1 {
+            graphics::glass::blur(task, Rect::new(outer.x, outer.y, outer.w, inner.y - outer.y), effects::quality() == 3);
+        }
+    }
     match window.frame {
         Some((image, top)) => draw_image(image, top, front, outer, inner),
         None => paint(frame, NO_FRAME),
@@ -668,7 +814,18 @@ fn draw_frame(window: Window, task: usize) {
         };
         let (sx, sy) = (state * cell_w, which * cell_h);
         let dest = Rect { w: area.w.min(cell_w), h: area.h.min(cell_h), ..area };
-        graphics::blend(dest, dest, |x, y| sheet.at(sx + x, sy + y));
+        if effects::motion() && state < 4 {
+            let normal = (!front as usize) * cell_w;
+            let level = window.light[which] as u32;
+            graphics::blend(dest, dest, |x, y| {
+                let a = sheet.at(normal + x, sy + y);
+                let b = sheet.at(normal + 2 * cell_w + x, sy + y);
+                let alpha = ((a >> 24) * (256 - level) + (b >> 24) * level) >> 8;
+                graphics::glass::mix(a, b, level) | (alpha << 24)
+            });
+        } else {
+            graphics::blend(dest, dest, |x, y| sheet.at(sx + x, sy + y));
+        }
     }
 }
 
@@ -704,7 +861,7 @@ fn draw_image(image: Image, top: usize, front: bool, outer: Rect, inner: Rect) {
 }
 
 // シェルが描いた task の枠の絵（RGBA）。width は窓の幅（画素）、top は上の枠の高さ（画素）
-pub fn set_frame(task: usize, rgba: &[u8], width: usize, top: usize) -> bool {
+pub fn set_frame(task: usize, rgba: &[u8], width: usize, top: usize, target: u64) -> bool {
     let desktop = desktop();
     if task == 0 || !desktop.order.contains(&task) || desktop.windows[task].background || width > 8192 {
         return false;
@@ -715,6 +872,7 @@ pub fn set_frame(task: usize, rgba: &[u8], width: usize, top: usize) -> bool {
         image.free();
         return false;
     }
+    desktop.windows[task].target = (target as u32 as usize, (target >> 32) as usize);
     if let Some((old, _)) = desktop.windows[task].frame.replace((image, top)) {
         old.free();
     }
@@ -737,6 +895,7 @@ pub fn set_style(layout: Layout, rgba: &[u8], width: usize) -> bool {
         old.free();
     }
     if desktop.layout != layout {
+        graphics::glass::discard_cache();
         desktop.layout = layout;
         for task in desktop.order.iter().copied().filter(|&task| task != 0) {
             commit(task);
@@ -782,6 +941,25 @@ fn redraw_app(desktop: &Desktop, index: usize, task: usize, damage: Rect, publis
     let Some(screen) = process::screen(task) else { return };
     let Some(damage) = damage.intersect(source) else { return };
     let clip = Rect::new(dest.x + damage.x - source.x, dest.y + damage.y - source.y, damage.w, damage.h);
+    // Keep the fast client-only path unless an updated pixel is seen
+    // through glass or a shadow. Opaque foreground clients still occlude.
+    if desktop.layout.effects & 128 != 0 {
+        for &id in desktop.order.iter().skip(index + 1) {
+            if id == 0 {
+                continue;
+            }
+            let win = desktop.windows[id];
+            if !win.shown() || win.bare() || !desktop.framed(win) {
+                continue;
+            }
+            if let Some(hit) = effects::expand(win.bounds().pixels(), effects::extent()).intersect(clip) {
+                if hit.intersect(content(win)) != Some(hit) {
+                    repaint(desktop, clip);
+                    return;
+                }
+            }
+        }
+    }
     let draw = |area| {
         let paint = || on_desk(|| graphics::blit(screen, source, dest, area));
         if publish {
@@ -817,7 +995,7 @@ fn paint_visible(desktop: &Desktop, from: usize, area: Rect, draw: &impl Fn(Rect
         }
     }
     for (i, &task) in desktop.order.iter().enumerate().skip(from) {
-        if task == 0 || !desktop.windows[task].shown() {
+        if task == 0 || !desktop.windows[task].shown() || !desktop.framed(desktop.windows[task]) {
             continue;
         }
         if let Some(overlap) = area.intersect(desktop.windows[task].bounds().pixels()) {
@@ -1062,7 +1240,9 @@ fn title_buttons(x: usize, y: usize, held: bool) {
     let hot = over.filter(|&over| desktop.button_down.is_none_or(|down| down == over));
     if hot != desktop.button_hot {
         desktop.button_hot = hot;
-        desktop.layout_changed = true;
+        if !effects::motion() || desktop.button_down.is_some() {
+            desktop.layout_changed = true;
+        }
     }
     if held {
         return;

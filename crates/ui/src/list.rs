@@ -295,7 +295,11 @@ impl List {
             skin::INK
         };
         if row.selected {
-            canvas.fill(area, if self.focus { skin::SELECT } else { skin::SELECT_OFF });
+            if self.focus {
+                canvas.frame(area, 0, look.line(), canvas.accent, canvas.selection(), 0xeaf6ff);
+            } else {
+                canvas.fill(area, skin::SELECT_OFF);
+            }
         } else if self.over == Over::Row(index) {
             canvas.fill(area, skin::ROW_HOT);
         }

@@ -99,3 +99,24 @@ body { font: 12px/16px sans-serif; color: #1a1c20; cursor: default; user-select:
 #app-menu .entry { padding-left: 12px; }
 #volume { display: none; position: absolute; left: 50%; bottom: 60px; transform: translateX(-50%); padding: 8px 16px; background: #fff; color: #000; font-size: 16px; line-height: 24px; }
 #volume.open { display: block; }
+
+/* Black Aero: the shell paints into an opaque surface over the wallpaper. */
+#bar { background-color:#10151c; background-image:linear-gradient(#30363e,#171c22 47%,#080b10 51%,#171b20); border-color:#000; }
+#bar::before { background:#ffffff44; }
+#start-button { font-weight:bold; gap:4px; background-image:linear-gradient(#ffb490,#ef7856 44%,#bf311d 48%,#fa6c45); text-shadow:0 1px 2px #75230d; }
+#start-button:hover { background-image:linear-gradient(#ffcaaf,#ff855f 44%,#de391f 48%,#ff9361); }
+#start-button:active,#start-button.on { background-image:none; }
+.task { border-color:#454950; background-color:#20252b; background-image:linear-gradient(#323841,#272b31 48%,#0d1115 51%,#191c21); color:#d9dfe7; text-shadow:0 1px 2px #000; }
+.task:hover,.pin:hover { background-image:none; background-color:#394c5e; border-color:#89b4d4; }
+.task.front { padding-top:0; color:#fff; background-color:#23547d; background-image:linear-gradient(#46769b,#2c5274 48%,#173958 51%,#317aaa); border-color:#9cd8ff; border-bottom:2px solid #79e2ff; }
+.task.front:hover { background-color:#3075a4; border-color:#bceaff; }
+.divider { background:#070b0f; border-color:#ffffff44; }
+#mem { background:#14202c; border-color:#607180; }
+#mem-fill { background:#86d7cb; }
+#lights i { background:#445360; }
+#start { background-color:#151c25; border-color:#070a10; }
+#start-left { border-color:#333; }
+body:not(.still) .pin,body:not(.still) .task,body:not(.still) .entry { transition:background-color 150ms,border-color 150ms; }
+body:not(.still) .pin:hover,body:not(.still) .task:hover,body:not(.still) .entry:hover { transition-duration:100ms; }
+#start-picture-box,#shutdown,#more,#restart { background:linear-gradient(#526477,#29394a 48%,#192837 51%,#38495b); border-color:#111a22; border-top-color:#788797; }
+.place:hover,#shutdown:hover,#more:hover,#restart:hover,#shutdown.hot,#restart.hot { background:#305575; border-color:#71add2; }

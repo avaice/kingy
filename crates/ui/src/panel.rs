@@ -19,6 +19,7 @@ pub struct Id(usize);
 struct Slot {
     rect: Rect,
     widget: Box<dyn Widget>,
+    hover_level: u16,
     group: usize,                 // 同じ番号のラジオから1つだけ選ぶ（0 は組なし）
     page: Option<(usize, usize)>, // タブと、そのページの番号。そのページを選んでいる間だけ出る
     dirty: bool,
@@ -42,6 +43,7 @@ struct Tip {
 
 pub struct Panel {
     pub look: Look,
+    appearance: u8,
     pub face: u32,         // 部品の下の色
     touched: Rect,         // 下の絵が描き直された範囲（重なる部品を描き直す）
     pub clipboard: String, // コピーした文字。OS のクリップボードとつなぐなら、呼ぶ側が読み書きする
@@ -67,10 +69,21 @@ pub struct Panel {
 }
 
 impl Panel {
+    /// Apply the shell preference byte without fetching files from each app.
+    pub fn set_appearance(&mut self, flags: u8) {
+        if self.appearance != flags {
+            self.appearance = flags;
+            for item in &mut self.items {
+                item.dirty = true;
+            }
+        }
+    }
+
     pub fn new(look: Look, face: u32) -> Panel {
         Panel {
             look,
             face,
+            appearance: 0,
             touched: Rect::default(),
             clipboard: String::new(),
             items: Vec::new(),
@@ -97,7 +110,17 @@ impl Panel {
 
     /// 部品を置く。Tab は置いた順に回る
     pub fn add(&mut self, rect: Rect, widget: impl Widget) -> Id {
-        self.items.push(Slot { rect, widget: Box::new(widget), group: 0, page: None, dirty: true, tip: String::new(), hidden: false, covers: Vec::new() });
+        self.items.push(Slot {
+            rect,
+            hover_level: 0,
+            widget: Box::new(widget),
+            group: 0,
+            page: None,
+            dirty: true,
+            tip: String::new(),
+            hidden: false,
+            covers: Vec::new(),
+        });
         Id(self.items.len() - 1)
     }
 
@@ -728,9 +751,20 @@ impl Panel {
                 reply(focus, self.send(fonts, focus, event))
             }
             Event::Tick(now) => {
+                let dt = self.now.map_or(16, |last| now.wrapping_sub(last).min(150)) as u16;
                 self.now = Some(now);
                 let mut result = None;
                 for index in 0..self.items.len() {
+                    let slot = &mut self.items[index];
+                    if slot.widget.fade_hover() {
+                        let old = slot.hover_level;
+                        slot.hover_level = if self.hover == Some(index) && !slot.widget.disabled() {
+                            (old + dt * 256 / 100).min(256)
+                        } else {
+                            old.saturating_sub(dt * 256 / 150)
+                        };
+                        slot.dirty |= old != slot.hover_level;
+                    }
                     result = result.or(reply(index, self.send(fonts, index, event)));
                 }
                 result
@@ -797,6 +831,8 @@ impl Panel {
         self.settle(canvas.fonts);
         let touched = core::mem::take(&mut self.touched);
         canvas.keyboard = self.keyboard && self.modal.is_none();
+        canvas.accent = [crate::skin::ACCENT, 0x128365, 0x7841b4, 0x686b70][(self.appearance >> 4 & 3) as usize];
+        canvas.flat = self.appearance & 64 != 0;
         let look = canvas.look;
         let margin = 2 * look.line(); // フォーカスの枠が出る分
         let overlaps = |a: Rect, b: Rect| a.intersect(b).w > 0 && a.intersect(b).h > 0;
@@ -875,7 +911,9 @@ impl Panel {
                 for piece in uncovered(areas[index], &item.covers) {
                     let clip = canvas.clip(piece);
                     clear(canvas, piece, face);
+                    canvas.hover = self.now.filter(|_| item.widget.fade_hover()).map(|_| item.hover_level as u32);
                     item.widget.paint(canvas, item.rect);
+                    canvas.hover = None;
                     canvas.set_clip(clip);
                 }
                 painted = painted.union(areas[index]);

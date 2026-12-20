@@ -775,6 +775,9 @@ impl Kit {
         if matches!(event, Event::Down(..)) {
             self.finish_compose_into(doc, &mut out);
         }
+        if matches!(event, Event::Tick(_)) {
+            self.panel.set_appearance(kingy::appearance());
+        }
         let result = self.panel.event(&self.fonts, event);
         self.effect(result, doc, &mut out);
         if !matches!(event, Event::Tick(_)) {

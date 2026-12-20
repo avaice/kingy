@@ -236,6 +236,10 @@ impl Reply {
 }
 
 pub trait Widget: Any {
+    /// Opt in to timed hover feedback. Rows and trees change immediately.
+    fn fade_hover(&self) -> bool {
+        false
+    }
     /// 望む大きさ
     fn size(&self, fonts: &Fonts, look: Look) -> Size;
     /// rect に描く。フォーカスの枠だけは rect の外（2px まで）に出ることがある

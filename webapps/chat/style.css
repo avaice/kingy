@@ -1,6 +1,6 @@
 /* チャット。左に会話の一覧、右に会話。色は crates/ui/src/skin.rs */
 html, body { margin: 0; height: 100%; overflow: hidden; }
-body { font: 12px/18px sans-serif; color: #1a1c20; background: #e3e6eb; cursor: default; user-select: none; }
+body { font: 12px/18px sans-serif; color: #222222; background: #f2f2f2; cursor: default; user-select: none; }
 #log, #card-body { user-select: text; }
 * { box-sizing: border-box; }
 
@@ -9,19 +9,19 @@ body { font: 12px/18px sans-serif; color: #1a1c20; background: #e3e6eb; cursor: 
 #side-head { position: absolute; left: 0; top: 0; right: 0; height: 28px; display: flex; align-items: center; padding: 0 4px 0 8px; }
 #brand { flex: 1; font-weight: 600; }
 .tool { display: flex; align-items: center; height: 24px; border: 1px solid transparent; }
-.tool:hover { background: #f5f6f8; border-color: #8a909b; }
-.tool:active, .tool.on { background: #cfd4dc; border-color: #8a909b; }
+.tool:hover { background: #f5f6f8; border-color: #bcbcbc; }
+.tool:active, .tool.on { background: #cfd4dc; border-color: #bcbcbc; }
 .icon-btn { padding: 0 3px; }
-#history { position: absolute; left: 4px; right: 4px; top: 30px; bottom: 4px; overflow: hidden; background: #fff; border: 1px solid #8a909b; }
+#history { position: absolute; left: 4px; right: 4px; top: 30px; bottom: 4px; overflow: hidden; background: #fff; border: 1px solid #bcbcbc; }
 #history .in { padding-bottom: 4px; }
 #history.bar-on .in { padding-right: 16px; }
 .group { display: flex; align-items: center; gap: 6px; height: 20px; margin-top: 4px; padding: 0 6px; font-weight: 600; color: #2460b9; }
-.group::after { content: ""; flex: 1; height: 0; border-top: 1px solid #b9bec7; }
+.group::after { content: ""; flex: 1; height: 0; border-top: 1px solid #d4d4d4; }
 .item { position: relative; height: 20px; line-height: 20px; padding: 0 22px 0 8px; }
 .item .name { display: block; white-space: nowrap; overflow: hidden; }
 .item:hover { background: #e2ebf8; }
 .item.sel, .item.sel:hover { background: #2460b9; color: #fff; }
-.item .del { display: none; position: absolute; right: 2px; top: 1px; width: 18px; height: 18px; padding: 1px; background: #f5f6f8; border: 1px solid #8a909b; }
+.item .del { display: none; position: absolute; right: 2px; top: 1px; width: 18px; height: 18px; padding: 1px; background: #f5f6f8; border: 1px solid #bcbcbc; }
 .item:hover .del, .item.sel .del { display: block; }
 .item .del:hover { background: #fff; border-color: #2460b9; }
 
@@ -30,7 +30,7 @@ body { font: 12px/18px sans-serif; color: #1a1c20; background: #e3e6eb; cursor: 
 #top { position: absolute; left: 0; top: 0; right: 0; height: 28px; display: flex; align-items: center; padding: 0 4px 0 4px; }
 #chat-title { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; }
 #secret { flex: none; gap: 4px; margin-left: 8px; padding: 0 6px 0 4px; }
-#log { position: absolute; left: 0; top: 30px; right: 4px; bottom: 72px; overflow: hidden; background: #fff; border: 1px solid #8a909b; }
+#log { position: absolute; left: 0; top: 30px; right: 4px; bottom: 72px; overflow: hidden; background: #fff; border: 1px solid #bcbcbc; }
 #log .in { max-width: 760px; margin: 0 auto; padding: 6px 12px; }
 #log.bar-on .in { padding-right: 28px; }
 #hello { display: none; position: absolute; left: 0; right: 0; top: 30%; text-align: center; }
@@ -51,16 +51,16 @@ body { font: 12px/18px sans-serif; color: #1a1c20; background: #e3e6eb; cursor: 
 .error { display: flex; align-items: center; gap: 6px; margin-top: 4px; padding: 3px 8px; color: #c0392b; background: #fdf0ee; border: 1px solid #e6b4ad; white-space: pre-wrap; }
 
 /* 許可を聞く */
-.ask { margin-top: 4px; padding: 8px 10px; background: #eef0f3; border: 1px solid #a3a9b3; }
+.ask { margin-top: 4px; padding: 8px 10px; background: #ffffff; border: 1px solid #aaaaaa; }
 .ask-head { display: flex; align-items: center; gap: 6px; font-weight: 600; }
 .ask-what { margin: 2px 0 0 26px; }
-.ask-args { margin: 4px 0 0 26px; padding: 3px 6px; font: 12px/18px monospace; color: #1a1c20; background: #fff; border: 1px solid #8a909b; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask-args { margin: 4px 0 0 26px; padding: 3px 6px; font: 12px/18px monospace; color: #222222; background: #fff; border: 1px solid #bcbcbc; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ask-buttons { display: flex; gap: 8px; margin: 8px 0 0 26px; }
 
 /* ボタン（k-button と同じ見た目）。default は Enter で押される青い枠 */
-.btn { display: inline-flex; align-items: center; justify-content: center; min-width: 75px; height: 22px; padding: 0 12px; background: #f5f6f8; border: 1px solid #8a909b; border-top-color: #8a909b; }
+.btn { display: inline-flex; align-items: center; justify-content: center; min-width: 75px; height: 22px; padding: 0 12px; background: #f5f6f8; border: 1px solid #bcbcbc; border-top-color: #bcbcbc; }
 .btn:hover { background: #fff; border-color: #2460b9; }
-.btn:active { background: #cfd4dc; border-color: #8a909b; }
+.btn:active { background: #cfd4dc; border-color: #bcbcbc; }
 .btn.default, .btn:focus { border-color: #2460b9; }
 .btn.off { color: #9aa0aa; background: #e7e9ed; border-color: #bcc1c9; }
 
@@ -71,14 +71,14 @@ body { font: 12px/18px sans-serif; color: #1a1c20; background: #e3e6eb; cursor: 
 #send { flex: none; }
 
 /* ---- スクロールバー ---- */
-.bar { position: absolute; right: 0; top: 0; bottom: 0; width: 16px; display: none; flex-direction: column; background: #d3d7dd; }
-.arrow { flex: none; height: 16px; background-repeat: no-repeat; background-position: center; background-color: #f5f6f8; border: 1px solid #8a909b; }
+.bar { position: absolute; right: 0; top: 0; bottom: 0; width: 16px; display: none; flex-direction: column; background: #ededed; }
+.arrow { flex: none; height: 16px; background-repeat: no-repeat; background-position: center; background-color: #f5f6f8; border: 1px solid #bcbcbc; }
 .arrow:hover, .thumb:hover { background-color: #fff; border-color: #2460b9; }
 .arrow:active, .thumb:active { background-color: #cfd4dc; }
 .arrow.up { background-image: url(icons/arrow-up.png); }
 .arrow.down { background-image: url(icons/arrow-down.png); }
 .track { position: relative; flex: 1; min-height: 0; }
-.thumb { position: absolute; left: 0; right: 0; background: #f5f6f8; border: 1px solid #8a909b; }
+.thumb { position: absolute; left: 0; right: 0; background: #f5f6f8; border: 1px solid #bcbcbc; }
 
 /* ---- メニュー ---- */
 #popup { display: none; position: absolute; z-index: 5; min-width: 140px; padding: 3px; background: #f5f6f8; border: 1px solid #454b57; }
@@ -90,7 +90,7 @@ body { font: 12px/18px sans-serif; color: #1a1c20; background: #e3e6eb; cursor: 
 #modal { display: none; position: absolute; left: 0; top: 0; right: 0; bottom: 0; z-index: 10; align-items: center; justify-content: center; }
 #modal.open { display: flex; }
 #card { width: 340px; padding: 1px; background: #eef1f5; border: 1px solid #14161a; }
-.dlg-in { background: #e3e6eb; overflow: hidden; }
+.dlg-in { background: #f2f2f2; overflow: hidden; }
 .dlg-title { display: flex; align-items: center; height: 24px; padding: 0 3px 0 8px; font-weight: 600; color: #fff; background: #1c4a93; }
 .dlg-title span:first-child { flex: 1; }
 .dlg-x { width: 20px; height: 18px; line-height: 18px; text-align: center; color: #fff; background: #cf3a2b; border: 1px solid #7d1a10; }

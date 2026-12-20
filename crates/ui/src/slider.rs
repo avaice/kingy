@@ -46,6 +46,10 @@ impl Slider {
 }
 
 impl Widget for Slider {
+    fn fade_hover(&self) -> bool {
+        true
+    }
+
     fn size(&self, _fonts: &Fonts, look: Look) -> Size {
         Size { w: look.px(140), h: look.px(22) }
     }
@@ -58,20 +62,23 @@ impl Widget for Slider {
         if !self.disabled {
             canvas.fill(
                 Rect::new(track.x + look.line(), track.y + look.line(), x, track.h - 2 * look.line()),
-                skin::ACCENT,
+                canvas.accent,
             );
         }
         let thumb = Rect::new(rect.x + x, rect.y + look.px(2), look.px(10), look.px(18));
         let (line, face, top) = if self.disabled {
             (skin::BUTTON_OFF_LINE, skin::BUTTON_OFF, skin::BUTTON_TOP)
         } else if self.drag {
-            (skin::ACCENT, skin::BUTTON_DOWN, skin::BUTTON_DOWN_TOP)
-        } else if self.hover {
-            (skin::ACCENT, skin::BUTTON_HOT, skin::BUTTON_TOP)
+            (canvas.accent, skin::BUTTON_DOWN, skin::BUTTON_DOWN_TOP)
         } else {
-            (skin::LINE, skin::BUTTON, skin::BUTTON_TOP)
+            let edge = canvas.hot(self.hover, skin::LINE, canvas.accent);
+            let face = canvas.hot(self.hover, skin::BUTTON, canvas.selection());
+            (edge, face, skin::BUTTON_TOP)
         };
         canvas.frame(thumb, look.px(2), look.line(), line, face, top);
+        if !self.drag && !self.disabled {
+            canvas.bevel(thumb, face);
+        }
         if self.focus && canvas.keyboard {
             canvas.dotted(rect.inset(-2 * look.line()), skin::INK);
         }

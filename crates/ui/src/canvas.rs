@@ -38,6 +38,9 @@ pub struct Canvas<'a> {
     pub look: Look,
     /// キーボードで操作している間だけ、フォーカスの枠を描く
     pub keyboard: bool,
+    pub(crate) hover: Option<u32>,
+    pub(crate) accent: u32,
+    pub(crate) flat: bool,
 }
 
 impl<'a> Canvas<'a> {
@@ -51,7 +54,49 @@ impl<'a> Canvas<'a> {
         let rows = if pixels.len() < width { 0 } else { (pixels.len() - width) / stride.max(1) + 1 };
         let height = height.min(rows);
         let (width, height, stride) = (width as i32, height as i32, stride as i32);
-        Canvas { pixels, width, height, stride, clip: Rect::new(0, 0, width, height), fonts, look, keyboard: false }
+        Canvas {
+            pixels,
+            width,
+            height,
+            stride,
+            clip: Rect::new(0, 0, width, height),
+            fonts,
+            look,
+            keyboard: false,
+            hover: None,
+            accent: crate::skin::ACCENT,
+            flat: false,
+        }
+    }
+
+    pub(crate) fn selection(&self) -> u32 {
+        if self.accent == crate::skin::ACCENT { crate::skin::SELECT } else { crate::skin::mix(0xffffff, self.accent, 52) }
+    }
+
+    pub(crate) fn hot(&self, over: bool, rest: u32, hot: u32) -> u32 {
+        crate::skin::mix(rest, hot, self.hover.unwrap_or(if over { 256 } else { 0 }))
+    }
+
+    // A one-pixel highlight and a shallow bevel, shared by push buttons,
+    // drop-downs and slider thumbs. Leave the rounded outline untouched.
+    pub(crate) fn bevel(&mut self, rect: Rect, face: u32) {
+        if self.flat {
+            return;
+        }
+        let line = self.look.line();
+        let r = rect.inset(line);
+        if r.w < 4 || r.h < 4 {
+            return;
+        }
+        let mid = r.h / 2;
+        for y in 1..r.h - 1 {
+            let v = if y < mid {
+                crate::skin::mix(face, 0xffffff, (180 - 110 * y / mid) as u32)
+            } else {
+                crate::skin::mix(face, 0, (10 * (r.h - y) / r.h) as u32)
+            };
+            self.fill(Rect::new(r.x + line, r.y + y, r.w - 2 * line, 1), v);
+        }
     }
 
     pub fn bounds(&self) -> Rect {

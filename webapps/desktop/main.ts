@@ -1,6 +1,7 @@
 import { type Entry, copyAll, deleteAll, exists, join, list, split } from "./fs.ts";
 import { setOverlay } from "./overlay.ts";
 import "./shell.ts";
+import { desktopIcon } from "./frames.ts";
 
 type Vars = Record<string, string | number>;
 interface Choice { label: string; value: string }
@@ -92,6 +93,13 @@ function picture(e: Entry): HTMLElement {
     return img;
   }
   const target = kingy.readFile(join(DIR, e.name))?.split("\n")[0].trim() || null;
+  if (target?.startsWith("apps/")) {
+    const icon = desktopIcon(target.slice(5), 32);
+    if (icon !== null) {
+      img.setAttribute("src", icon);
+      return img;
+    }
+  }
   img.setAttribute("src", `icons/${target === null ? "file" : iconOf({ name: target, dir: kingy.readDir(target) !== null })}-32.png`);
   const arrow = document.createElement("img");
   arrow.className = "mark";
@@ -597,7 +605,15 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
 
 window.addEventListener("resize", render);
 
-if (list(DIR) === null) kingy.createDir(DIR);
+// Only populate a newly created desktop. Never recreate a deleted shortcut.
+if (list(DIR) === null && kingy.createDir(DIR)) {
+  const names: string[] = [];
+  for (const app of ["explorer", "memo", "settings"]) {
+    const name = t("shortcut_" + app) + LINK;
+    if (kingy.writeFile(join(DIR, name), "apps/" + app + "\n")) names.push(name);
+  }
+  if (names.length) kingy.writeFile(ORDER, names.join("\n") + "\n");
+}
 refresh();
 let seen = kingy.revision();
 setInterval(() => {

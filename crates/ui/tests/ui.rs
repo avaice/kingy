@@ -1673,3 +1673,46 @@ fn dialog_answers_with_mouse_and_keys() {
         (skin::TITLE_OFF, skin::CLOSE_OFF)
     );
 }
+
+#[test]
+fn glass_hover_fades_without_changing_the_hit_area() {
+    let Some(mut screen) = Screen::new(100) else { return };
+    let mut panel = Panel::new(screen.look, skin::FACE);
+    panel.add(Rect::new(10, 10, 75, 22), Button::new("OK"));
+    let stroke = |screen: &Screen| screen.pixel(45, 10);
+    panel.event(&screen.fonts, Event::Tick(0));
+    panel.event(&screen.fonts, Event::Move(at(40, 20)));
+    for time in [50, 100, 175, 250] {
+        panel.event(&screen.fonts, Event::Tick(time));
+        screen.paint(&mut panel, false);
+        match time {
+            100 => {
+                assert_eq!(stroke(&screen), skin::ACCENT);
+                panel.event(&screen.fonts, Event::Move(at(85, 20)));
+            }
+            250 => assert_eq!(stroke(&screen), skin::LINE),
+            _ => {
+                assert_ne!(stroke(&screen), skin::LINE);
+                assert_ne!(stroke(&screen), skin::ACCENT);
+            }
+        }
+    }
+}
+
+#[test]
+fn changing_appearance_repaints_controls_in_place() {
+    let Some(mut screen) = Screen::new(100) else { return };
+    let mut panel = Panel::new(screen.look, skin::FACE);
+    panel.add(Rect::new(10, 10, 75, 22), Button::new("OK"));
+    panel.add(Rect::new(10, 40, 90, 20), Checkbox::new("Glass", true));
+    screen.paint(&mut panel, true);
+    let bevel = screen.pixel(19, 13);
+    let mark = screen.pixel(16, 43);
+    panel.set_appearance(0x50);
+    screen.paint(&mut panel, false);
+    assert_ne!(mark, screen.pixel(16, 43));
+    assert_ne!(bevel, screen.pixel(19, 13));
+    panel.set_appearance(0);
+    screen.paint(&mut panel, false);
+    assert_eq!((mark, bevel), (screen.pixel(16, 43), screen.pixel(19, 13)));
+}

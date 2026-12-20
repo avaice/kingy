@@ -1,7 +1,7 @@
 // シェル：画面の下のバー、スタートメニュー、アプリの右クリックのメニュー、音量の表示。
 // バーとメニューは、ほかのウィンドウより前に出す（overlay）。その上のポインターは、前面でなくてもここに届く
 import { setOverlay } from "./overlay.ts";
-import { setStyle, updateFrames } from "./frames.ts";
+import { appearance, desktopIcon, updateFrames } from "./frames.ts";
 
 type Vars = Record<string, string | number>;
 interface Win { task: number; app: string; foreground: boolean; minimized: boolean; top: boolean; fixed: boolean; maximized: boolean; width: number }
@@ -12,7 +12,6 @@ declare const kingy: {
   launch(app: string, argument?: string): boolean;
   readFile(path: string): string | null;
   writeFile(path: string, text: string): boolean;
-  appIcon(path: string, size?: number): string | null;
   memory(): { used: number; total: number };
   revision(): string;
   audio: { volume(): { value: number; max: number; muted: boolean } };
@@ -71,7 +70,7 @@ const icons = new Map<string, string | null>();
 
 function icon(name: string, size: number): string | null {
   const key = `${name}/${size}`;
-  if (!icons.has(key)) icons.set(key, kingy.appIcon(`apps/${name}`, size));
+  if (!icons.has(key)) icons.set(key, desktopIcon(name, size));
   return icons.get(key) ?? null;
 }
 
@@ -168,7 +167,9 @@ function renderBar(): void {
     label.textContent = title(w.app);
     const front = w.foreground && !w.minimized;
     const run = (): void => void (front ? kingy.shell.minimize(w.task) : kingy.shell.focus(w.task));
-    tasksBox.append(button(front ? "task front" : "task", [img(icon(w.app, 16), 16), label], run, x => openAppMenu(w.app, x, bar.offsetTop)));
+    const task = button(front ? "task front" : "task", [img(icon(w.app, 16), 16), label], run, x => openAppMenu(w.app, x, bar.offsetTop));
+    task.id = "task-" + w.task;
+    tasksBox.append(task);
   }
 }
 
@@ -210,12 +211,12 @@ function updateSlow(): void {
 // ---- 窓の一覧 ----
 function updateWindows(): void {
   windows = kingy.shell.windows();
-  updateFrames(windows, title, updateWindows);
   const key = JSON.stringify(windows);
   if (key !== shownWindows) {
     shownWindows = key;
     renderBar();
   }
+  updateFrames(windows, title, updateWindows);
 }
 
 // ---- 音量 ----
@@ -496,8 +497,10 @@ window.addEventListener("blur", () => {
 
 // ---- 始める ----
 for (const node of Array.from(document.querySelectorAll("[data-text]"))) node.textContent = t(node.getAttribute("data-text") ?? "");
+startButton.prepend(img("icons/kingy-start-16.png", 16));
 search.setAttribute("placeholder", t("searchApps"));
-setStyle();
+const loadAppearance = (): void => appearance(kingy.readFile("system/config/glass.ini") ?? "");
+loadAppearance();
 kingy.shell.reserve(BAR);
 apps = kingy.shell.apps();
 loadStart();
@@ -514,6 +517,7 @@ setInterval(() => {
   const now = kingy.revision();
   if (now !== revision) {
     revision = now;
+    loadAppearance();
     checkVolume();
   }
   if (tick % 10 === 0) updateSlow();

@@ -488,6 +488,7 @@ impl App {
             let result = self.panel.event(&self.fonts, event);
             self.handle(result);
         }
+        self.panel.set_appearance(kingy::appearance());
         let result = self.panel.event(&self.fonts, Event::Tick((kingy::ticks() / self.ticks_per_ms) as u32));
         self.handle(result);
     }

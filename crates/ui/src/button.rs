@@ -61,6 +61,10 @@ impl Button {
 }
 
 impl Widget for Button {
+    fn fade_hover(&self) -> bool {
+        true
+    }
+
     fn size(&self, fonts: &Fonts, look: Look) -> Size {
         Size {
             w: (text_width(fonts, look, &self.text) + look.px(20) + 2 * look.line()).max(look.px(72)),
@@ -75,17 +79,19 @@ impl Widget for Button {
             (skin::OFF_INK, skin::BUTTON_OFF_LINE, skin::BUTTON_OFF, skin::BUTTON_TOP)
         } else if down {
             (skin::INK, skin::LINE, skin::BUTTON_DOWN, skin::BUTTON_DOWN_TOP)
-        } else if self.press.hover {
-            (skin::INK, skin::ACCENT, skin::BUTTON_HOT, skin::BUTTON_TOP)
         } else {
-            (skin::INK, skin::LINE, skin::BUTTON, skin::BUTTON_TOP)
+            let edge = canvas.hot(self.press.hover, skin::LINE, canvas.accent);
+            let face = canvas.hot(self.press.hover, skin::BUTTON, canvas.selection());
+            (skin::INK, edge, face, skin::BUTTON_TOP)
         };
         if self.enter && !self.disabled {
             // 青い二重の枠は「Enter で押されるボタン」
-            canvas.frame(rect, look.px(3), 2 * look.line(), skin::ACCENT, face, face);
+            canvas.frame(rect, look.px(3), 2 * look.line(), canvas.accent, face, face);
         } else {
-            let line = if self.press.hover && !self.disabled { skin::ACCENT } else { line };
             canvas.frame(rect, look.px(3), look.line(), line, face, top);
+        }
+        if !down && !self.disabled && !self.enter {
+            canvas.bevel(rect, face);
         }
         let label = Rect { y: rect.y + down as i32 * look.line(), ..rect };
         canvas.text(label.inset(look.line()), Align::Center, ink, &self.text);
@@ -126,6 +132,10 @@ impl ToolButton {
 }
 
 impl Widget for ToolButton {
+    fn fade_hover(&self) -> bool {
+        true
+    }
+
     fn size(&self, _fonts: &Fonts, look: Look) -> Size {
         Size { w: look.px(24), h: look.px(22) }
     }
@@ -136,8 +146,10 @@ impl Widget for ToolButton {
         // 枠と面は、ポインターが乗っている間だけ出る
         if down {
             canvas.frame(rect, look.px(3), look.line(), skin::LINE, skin::BUTTON_DOWN, skin::BUTTON_DOWN_TOP);
-        } else if self.press.hover && !self.disabled {
-            canvas.frame(rect, look.px(3), look.line(), skin::LINE, skin::BUTTON, skin::BUTTON_TOP);
+        } else if !self.disabled && canvas.hover.map_or(self.press.hover, |v| v != 0) {
+            let edge = canvas.hot(self.press.hover, skin::FACE, skin::LINE);
+            let face = canvas.hot(self.press.hover, skin::FACE, skin::BUTTON);
+            canvas.frame(rect, look.px(3), look.line(), edge, face, skin::BUTTON_TOP);
         }
         let (width, height) = (look.px(self.icon.width as i32), look.px(self.icon.height as i32));
         let at =

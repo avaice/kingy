@@ -138,6 +138,7 @@ const BATTERY: u64 = 98;
 const USER_DICTIONARY: u64 = 99;
 const FRAME: u64 = 100;
 const FRAME_STYLE: u64 = 101;
+const APPEARANCE: u64 = 105;
 const INSTALL_APP: u64 = 102;
 const REMOVE_APP: u64 = 103;
 const RESTART_SHELL: u64 = 104;
@@ -203,7 +204,7 @@ pub fn name(number: u64) -> &'static [u8] {
         POLL_CLOSE_REQUEST => b"POLL_CLOSE_REQUEST", POLL_CLICK => b"POLL_CLICK",
         POLL_POINTER => b"POLL_POINTER", APP_NAME => b"APP_NAME", READ_SELF => b"READ_SELF", POWER => b"POWER",
         PERMISSIONS => b"PERMISSIONS", FONT => b"FONT",
-        WINDOWS => b"WINDOWS", WINDOW => b"WINDOW", APPS => b"APPS", RESERVE_AREA => b"RESERVE_AREA", NET_LIGHTS => b"NET_LIGHTS", BATTERY => b"BATTERY", USER_DICTIONARY => b"USER_DICTIONARY", FRAME => b"FRAME", FRAME_STYLE => b"FRAME_STYLE",
+        WINDOWS => b"WINDOWS", WINDOW => b"WINDOW", APPS => b"APPS", RESERVE_AREA => b"RESERVE_AREA", NET_LIGHTS => b"NET_LIGHTS", BATTERY => b"BATTERY", USER_DICTIONARY => b"USER_DICTIONARY", FRAME => b"FRAME", FRAME_STYLE => b"FRAME_STYLE", APPEARANCE => b"APPEARANCE",
         FULLSCREEN => b"FULLSCREEN", WINDOW_SIZE => b"WINDOW_SIZE", RESIZE_WINDOW => b"RESIZE_WINDOW", KILL => b"KILL", SYSTEM_INFO => b"SYSTEM_INFO",
         CLIPBOARD_WRITE => b"CLIPBOARD_WRITE", CLIPBOARD_READ => b"CLIPBOARD_READ", DRIVES => b"DRIVES", APPLY_WALLPAPER => b"APPLY_WALLPAPER", REVISION => b"REVISION", LAUNCH => b"LAUNCH", OVERLAY => b"OVERLAY", FOCUSED => b"FOCUSED",
         LOCK_POINTER => b"LOCK_POINTER", POLL_MOTION => b"POLL_MOTION",
@@ -344,12 +345,22 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         WINDOW if process::is_desktop(process::current()) => window(args[0] as usize, args[1]),
         FRAME if process::is_desktop(process::current()) => user_slice(args[1], args[2])
             .filter(|_| args[2] <= IMAGE_MAX)
-            .is_some_and(|rgba| crate::desktop::set_frame(args[0] as usize, rgba, args[3] as usize, args[4] as usize))
+            .is_some_and(|rgba| crate::desktop::set_frame(args[0] as usize, rgba, args[3] as usize, args[4] as usize, args[5]))
             .then_some(0)
             .unwrap_or(ERROR),
+        APPEARANCE => crate::desktop::appearance() as u64,
         FRAME_STYLE if process::is_desktop(process::current()) => {
             let byte = |i: u32| (args[0] >> (8 * i) & 0xFF) as usize;
-            let layout = crate::desktop::Layout { title: byte(0), edge: byte(1), button: (byte(2), byte(3)), gap: byte(4), right: byte(5), top: byte(6) };
+            let layout = crate::desktop::Layout {
+                title: byte(0),
+                edge: byte(1),
+                button: (byte(2), byte(3)),
+                gap: byte(4),
+                right: byte(5),
+                top: byte(6),
+                close: byte(7),
+                effects: args[4] as u8,
+            };
             user_slice(args[1], args[2])
                 .filter(|_| args[2] <= IMAGE_MAX)
                 .is_some_and(|rgba| crate::desktop::set_style(layout, rgba, args[3] as usize))

@@ -34,8 +34,8 @@
 //! shell → シェル（デスクトップのアプリ）だけが使う（ほかのアプリでは失敗する）
 //!   windows() → [{ task, app, foreground, minimized, top, fixed, maximized, width }]（窓を開いているアプリ。top はいちばん手前に見えている窓、width は枠を含む幅（画素））
 //!   focus(task)（0 ならシェル自身） / minimize(task) / close(task) → 真偽
-//!   frame(task, imageData, top) → 窓の枠の絵。前面用と背面用を縦に並べ、それぞれ上の枠の top 行と下の枠の行（左右の枠は上の枠の最後の行の端を伸ばす）
-//!   frameStyle({ title, edge, button: [w, h], gap, right, top }, imageData) → 枠の寸法（論理）と、タイトルバーのボタンの絵
+//!   frame(task, imageData, top, left?, span?) → 窓の枠の絵。前面用と背面用を縦に並べ、それぞれ上の枠の top 行と下の枠の行（左右の枠は上の枠の最後の行の端を伸ばす）
+//!   frameStyle({ title, edge, button: [w, h], gap, right, top, close?, effects? }, imageData) → 枠の寸法（論理）と、タイトルバーのボタンの絵
 //!     （行は閉じる・最大化・最小化、列は前面・背面・乗った（前面）・乗った（背面）・押した・使えない（前面）・使えない（背面））。これを渡すと、枠の絵が届くまで窓を出さない
 //!   apps() → [{ name, title }]（一覧に出すアプリ） / reserve(height) → 画面の下に height だけ取る（ほかの窓はその上に置く）
 //!   netLights() → [0〜2] × 8（TCP の接続。0 使っていない・1 つながっている・2 送受信中） / battery() → { ac, percent } か null
@@ -167,8 +167,8 @@ const PRELUDE: &str = r#"(() => {
             focus: task => n.shellWindow(task, "focus"),
             minimize: task => n.shellWindow(task, "minimize"),
             close: task => n.shellWindow(task, "close"),
-            frame: (task, image, top) => n.shellFrame(task, image.data, image.width, top),
-            frameStyle: (layout, image) => n.shellFrameStyle(layout.title, layout.edge, layout.button[0], layout.button[1], layout.gap, layout.right, layout.top, image.data, image.width),
+            frame: (task, image, top, left, span) => n.shellFrame(task, image.data, image.width, top, left || 0, span || 0),
+            frameStyle: (layout, image) => n.shellFrameStyle(layout.title, layout.edge, layout.button[0], layout.button[1], layout.gap, layout.right, layout.top, image.data, image.width, layout.close || 0, layout.effects || 0),
             apps() {
                 return JSON.parse(n.shellApps());
             },
@@ -1012,7 +1012,10 @@ fn usize_arg(vm: &mut Vm, args: &[Value], i: usize) -> R<usize> {
 
 fn shell_frame(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let (task, width, top) = (usize_arg(vm, args, 0)?, usize_arg(vm, args, 2)?, usize_arg(vm, args, 3)?);
-    Ok(Value::bool(kingy::set_frame(task, bytes_arg(vm, args, 1), width, top).is_some()))
+    // Convert numbers before borrowing the typed array: conversion may run JS.
+    let (left, span) = (usize_arg(vm, args, 4)? as u32, usize_arg(vm, args, 5)? as u32);
+    let image = bytes_arg(vm, args, 1);
+    Ok(Value::bool(kingy::set_frame_with_target(task, image, width, top, left, span).is_some()))
 }
 
 fn shell_frame_style(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
@@ -1022,7 +1025,9 @@ fn shell_frame_style(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     }
     let layout = kingy::FrameLayout { title: n[0], edge: n[1], button: (n[2], n[3]), gap: n[4], right: n[5], top: n[6] };
     let width = usize_arg(vm, args, 8)?;
-    Ok(Value::bool(kingy::set_frame_style(&layout, bytes_arg(vm, args, 7), width).is_some()))
+    let (close, effects) = (usize_arg(vm, args, 9)? as u8, usize_arg(vm, args, 10)? as u8);
+    let image = bytes_arg(vm, args, 7);
+    Ok(Value::bool(kingy::set_frame_effects(&layout, image, width, close, effects).is_some()))
 }
 
 fn shell_apps(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
@@ -1196,8 +1201,8 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
         builtins::method(vm, natives, "shellReserve", 1, shell_reserve);
         builtins::method(vm, natives, "shellNetLights", 0, shell_net_lights);
         builtins::method(vm, natives, "shellBattery", 0, shell_battery);
-        builtins::method(vm, natives, "shellFrame", 4, shell_frame);
-        builtins::method(vm, natives, "shellFrameStyle", 9, shell_frame_style);
+        builtins::method(vm, natives, "shellFrame", 6, shell_frame);
+        builtins::method(vm, natives, "shellFrameStyle", 11, shell_frame_style);
         builtins::method(vm, natives, "shellPower", 1, shell_power);
         builtins::method(vm, natives, "writeClipboard", 1, write_clipboard);
         crate::audio::install(vm, natives);
