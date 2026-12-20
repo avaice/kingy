@@ -606,21 +606,21 @@ int 0x80
   <tbody>
     <tr>
       <td>47</td><td>DICTIONARY</td><td>-</td>
-      <td>reading, len, index, buf, buf_len, 0</td>
-      <td>候補の長さ</td>
-      <td>辞書から、よみの index 番目の候補を buf に写す。なければ <code>ERROR</code>。よみは 256 バイトまで</td>
+      <td>kind, size</td>
+      <td>番地</td>
+      <td>かな漢字変換の辞書を、読み取り専用でアプリに写す。kind は 0 が語の辞書（system/dict.txt）、1 が文の変換の辞書（system/sentdict.bin）。大きさを size（8 バイト）に書く。中身はほかのアプリと共有する。引くのはアプリの側（apps/kingy）</td>
     </tr>
     <tr>
-      <td>47</td><td>DICTIONARY</td><td>-</td>
-      <td>reading, len, request, out, capacity, 1</td>
-      <td>書いた長さ</td>
-      <td>引数 6 が 1 のとき、文の変換になる。よみは 1 バイト以上</td>
+      <td>99</td><td>USER_DICTIONARY</td><td>-</td>
+      <td>buf, buf_len</td>
+      <td>長さ</td>
+      <td>ユーザー辞書（system/config/userdict.txt。1行が「よみ 語」）を buf に写す</td>
     </tr>
     <tr>
       <td>48</td><td>SET_IME</td><td>WRITE</td>
       <td>toggle</td>
       <td>0</td>
-      <td>日本語入力を切り替えるキーにする（0 Alt+`、1 `、2 Ctrl+Space、3 Shift+Space、4 CapsLock）。ユーザー辞書を読み直す</td>
+      <td>日本語入力を切り替えるキーにする（0 Alt+`、1 `、2 Ctrl+Space、3 Shift+Space、4 CapsLock）。REVISION が変わり、アプリはユーザー辞書を読み直す</td>
     </tr>
   </tbody>
 </table>

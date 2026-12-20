@@ -1,4 +1,4 @@
-use crate::{audio, dictionary, disk, display, drives, entropy, fat32::Fat32, font, graphics, kbmp, keyboard, language, launcher, log, memory, net, paging, process, profile, rtc, system_ui, timer, timezone, user};
+use crate::{audio, disk, display, drives, entropy, fat32::Fat32, font, graphics, kbmp, keyboard, language, launcher, log, memory, net, paging, process, profile, rtc, system_ui, timer, timezone, user};
 
 // アプリからの「int 0x80」の入口
 #[cfg(target_arch = "x86")]
@@ -135,6 +135,7 @@ const APPS: u64 = 95;
 const RESERVE_AREA: u64 = 96;
 const NET_LIGHTS: u64 = 97;
 const BATTERY: u64 = 98;
+const USER_DICTIONARY: u64 = 99;
 const FULLSCREEN_STATE: u64 = 2; // FULLSCREEN に渡すと、今の状態を返す
 const RESERVE: u64 = 70;
 const RELEASE: u64 = 71;
@@ -196,7 +197,7 @@ pub fn name(number: u64) -> &'static [u8] {
         POLL_CLOSE_REQUEST => b"POLL_CLOSE_REQUEST", POLL_CLICK => b"POLL_CLICK",
         POLL_POINTER => b"POLL_POINTER", APP_NAME => b"APP_NAME", READ_SELF => b"READ_SELF", POWER => b"POWER",
         PERMISSIONS => b"PERMISSIONS", FONT => b"FONT",
-        WINDOWS => b"WINDOWS", WINDOW => b"WINDOW", APPS => b"APPS", RESERVE_AREA => b"RESERVE_AREA", NET_LIGHTS => b"NET_LIGHTS", BATTERY => b"BATTERY",
+        WINDOWS => b"WINDOWS", WINDOW => b"WINDOW", APPS => b"APPS", RESERVE_AREA => b"RESERVE_AREA", NET_LIGHTS => b"NET_LIGHTS", BATTERY => b"BATTERY", USER_DICTIONARY => b"USER_DICTIONARY",
         FULLSCREEN => b"FULLSCREEN", WINDOW_SIZE => b"WINDOW_SIZE", RESIZE_WINDOW => b"RESIZE_WINDOW", KILL => b"KILL", SYSTEM_INFO => b"SYSTEM_INFO",
         CLIPBOARD_WRITE => b"CLIPBOARD_WRITE", CLIPBOARD_READ => b"CLIPBOARD_READ", DRIVES => b"DRIVES", APPLY_WALLPAPER => b"APPLY_WALLPAPER", REVISION => b"REVISION", LAUNCH => b"LAUNCH", OVERLAY => b"OVERLAY", FOCUSED => b"FOCUSED",
         LOCK_POINTER => b"LOCK_POINTER", POLL_MOTION => b"POLL_MOTION",
@@ -385,11 +386,11 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
             0
         }
         DISK_USAGE => launcher::fs().and_then(|fs| disk::locked(|| fs.usage())).map_or(ERROR, |(used, total)| (used << 32) | total),
-        DICTIONARY if args[5] == 1 => convert_sentence(args[0], args[1], args[2], args[3], args[4]),
-        DICTIONARY => dictionary(args[0], args[1], args[2], args[3], args[4]),
+        DICTIONARY => dictionary(args[0], args[1]),
+        USER_DICTIONARY => user_dictionary(args[0], args[1]),
         SET_IME => {
-            dictionary::reload(); // ユーザー辞書が書き換えられたかもしれない
             keyboard::set_toggle(args[0]);
+            changed(); // ユーザー辞書が書き換えられたかもしれない。アプリは REVISION を見て読み直す
             0
         }
         CONNECTORS => connectors(args[0], args[1]),
@@ -489,7 +490,7 @@ fn user_slice(addr: u64, len: u64) -> Option<&'static [u8]> {
 // カーネルが書いてよい、アプリの場所。共有のフォントやアプリの読み取り専用の部分にかかるものは書かせない
 fn user_slice_mut(addr: u64, len: u64) -> Option<&'static mut [u8]> {
     user_slice(addr, len)?;
-    if len > 0 && addr < user::FONT_END as u64 && addr + len > user::FONT_BASE as u64 {
+    if len > 0 && addr < user::SHARED_END as u64 && addr + len > user::SHARED_BASE as u64 {
         return None;
     }
     if len > 0 && addr < (paging::USER_BASE + process::shared()) as u64 {
@@ -1143,18 +1144,48 @@ fn read_self(addr: u64, len: u64) -> u64 {
 
 // system/fonts/ の name（.ttf）を、読み取り専用でアプリに写す。番地を返し、大きさを size に書く
 fn font(name: u64, name_len: u64, size: u64) -> u64 {
-    let (Some(name), Some(fs)) = (user_slice(name, name_len).filter(|_| name_len <= MAX_PATH), launcher::fs()) else {
+    let Some(name) = user_slice(name, name_len).filter(|_| name_len <= MAX_PATH) else {
         return ERROR;
     };
     let Some(out) = user_slice_mut(size, 8) else {
         return ERROR;
     };
+    // 名前は system/fonts/ の直下の .ttf だけ
+    const DIR: &[u8] = b"system/fonts/";
+    if !(5..=32).contains(&name.len()) || name.contains(&b'/') || name[0] == b'.' || !name[name.len() - 4..].eq_ignore_ascii_case(b".ttf") {
+        return ERROR;
+    }
+    let mut path = [0; DIR.len() + 32];
+    path[..DIR.len()].copy_from_slice(DIR);
+    path[DIR.len()..DIR.len() + name.len()].copy_from_slice(name);
+    share(&path[..DIR.len() + name.len()], out)
+}
+
+// path を読み取り専用でアプリに写す。番地を返し、大きさを size に書く
+fn share(path: &[u8], size: &mut [u8]) -> u64 {
+    let Some(fs) = launcher::fs() else { return ERROR };
     let space = process::space();
-    let Some((addr, len)) = disk::locked(|| crate::webfont::map(fs, space, name)) else {
+    let Some((addr, len)) = disk::locked(|| crate::shared_file::map(fs, space, path)) else {
         return ERROR;
     };
-    out.copy_from_slice(&(len as u64).to_le_bytes());
+    size.copy_from_slice(&(len as u64).to_le_bytes());
     addr as u64
+}
+
+// かな漢字変換の辞書を、読み取り専用でアプリに写す。kind は 0 が語の辞書、1 が文の変換の辞書
+fn dictionary(kind: u64, size: u64) -> u64 {
+    let Some(size) = user_slice_mut(size, 8) else { return ERROR };
+    match kind {
+        0 => share(b"system/dict.txt", size),
+        1 => share(b"system/sentdict.bin", size),
+        _ => ERROR,
+    }
+}
+
+// ユーザー辞書（system/config/userdict.txt。1行が「よみ 語」）を buf に写して、長さを返す。READ の権限は要らない
+fn user_dictionary(buf: u64, len: u64) -> u64 {
+    let (Some(buf), Some(fs)) = (user_slice_mut(buf, len), launcher::fs()) else { return ERROR };
+    disk::locked(|| crate::config::read(fs, b"system/config/userdict.txt", buf)).map_or(0, |text| text.len() as u64)
 }
 
 // 説明のあるコネクタ（AI のツールにできるもの）を、1つ user::TOOL_SIZE byte で buf に入るだけ書く。書いた個数を返す
@@ -1248,35 +1279,6 @@ fn reply(addr: u64, len: u64) -> u64 {
         process::reply(data);
     }
     ERROR
-}
-
-// かな漢字変換の辞書から、よみの index 番目の候補を buf に写して、その長さを返す。なければ ERROR
-fn dictionary(reading: u64, reading_len: u64, index: u64, buf: u64, buf_len: u64) -> u64 {
-    let (Some(reading), Some(buf), Some(fs)) = (
-        user_slice(reading, reading_len).filter(|_| reading_len <= MAX_TEXT),
-        user_slice_mut(buf, buf_len),
-        launcher::fs(),
-    ) else {
-        return ERROR;
-    };
-    let Some(word) = dictionary::lookup(fs, reading, index as usize).filter(|word| word.len() <= buf.len()) else {
-        return ERROR;
-    };
-    buf[..word.len()].copy_from_slice(word);
-    word.len() as u64
-}
-
-fn convert_sentence(reading: u64, len: u64, request: u64, out: u64, capacity: u64) -> u64 {
-    use crate::ime::protocol::{MAX_READING, PACKET};
-
-    if len == 0 || len > MAX_READING as u64 || capacity == 0 || capacity > PACKET as u64 {
-        return ERROR;
-    }
-    let mut input = [0; MAX_READING];
-    let Some(reading) = user_slice(reading, len) else { return ERROR };
-    input[..reading.len()].copy_from_slice(reading);
-    let (Some(fs), Some(out)) = (launcher::fs(), user_slice_mut(out, capacity)) else { return ERROR };
-    dictionary::convert(fs, &input[..len as usize], request, out).map_or(ERROR, |len| len as u64)
 }
 
 // 選べる解像度を、幅(2byte)・高さ(2byte) の並びで buf に入るだけ書く。書いた個数を返す

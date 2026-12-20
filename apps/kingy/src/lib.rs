@@ -14,6 +14,9 @@ mod romaji;
 #[path = "../../../shared/ime.rs"]
 pub mod ime;
 
+mod dictionary;
+mod sentence;
+
 #[cfg(all(feature = "heap", not(feature = "host")))]
 mod heap;
 #[cfg(all(feature = "heap", not(feature = "host")))]
@@ -117,6 +120,7 @@ const APPS: u64 = 95;
 const RESERVE_AREA: u64 = 96;
 const NET_LIGHTS: u64 = 97;
 const BATTERY: u64 = 98;
+const USER_DICTIONARY: u64 = 99;
 const RESERVE: u64 = 70;
 const RELEASE: u64 = 71;
 const DISCARD: u64 = 72;
@@ -831,18 +835,22 @@ pub fn system_info(buf: &mut [u8; 256]) -> SystemInfo<'_> {
 // かな漢字変換の辞書から、reading の index 番目の候補を word に写して、その長さを返す。なければ None。
 // 送りがなのある語の reading は、送りがなの最初のローマ字で終わる（おくr → 送）
 pub fn dictionary(reading: &[u8], index: usize, word: &mut [u8]) -> Option<usize> {
-    let args = [reading.as_ptr() as u64, reading.len() as u64, index as u64, word.as_mut_ptr() as u64, word.len() as u64, 0];
-    ok(syscall(DICTIONARY, args)).map(|len| len as usize)
+    let found = dictionary::lookup(reading, index).filter(|found| found.len() <= word.len())?;
+    word[..found.len()].copy_from_slice(found);
+    Some(found.len())
 }
 
-// 日本語入力（辞書と文の変換はカーネルに頼む）
+// 日本語入力
 pub fn new_ime() -> ime::Ime {
     ime::Ime::new(dictionary, convert_sentence)
 }
 
 pub(crate) fn convert_sentence(reading: &[u8], request: u64, out: &mut [u8]) -> Option<usize> {
-    let args = [reading.as_ptr() as u64, reading.len() as u64, request, out.as_mut_ptr() as u64, out.len() as u64, 1];
-    ok(syscall(DICTIONARY, args)).map(|len| len as usize)
+    use ime::protocol::MAX_READING;
+    if reading.is_empty() || reading.len() > MAX_READING {
+        return None;
+    }
+    dictionary::convert(reading, request, out)
 }
 
 // 日本語入力の設定（system/config/ime.ini の toggle）を読み直し、ユーザー辞書（system/config/userdict.txt）を読み直させる

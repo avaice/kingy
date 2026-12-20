@@ -25,7 +25,7 @@ macro_rules! irq32 {
 mod gdt;
 mod font;
 mod fontdata;
-mod webfont;
+mod shared_file;
 mod glyph;
 mod graphics;
 mod io;
@@ -70,7 +70,6 @@ mod timezone;
 mod profile;
 mod audio;
 mod log;
-mod dictionary;
 mod update;
 mod power;
 mod acpi;
@@ -78,11 +77,6 @@ mod qemu;
 #[allow(dead_code)]
 #[path = "../../shared/remote_update.rs"]
 mod remote_update;
-mod sentence;
-#[path = "../../shared/romaji.rs"]
-mod romaji;
-#[path = "../../shared/ime.rs"]
-mod ime;
 
 use core::panic::PanicInfo;
 use keyboard::{Key, Keyboard};
