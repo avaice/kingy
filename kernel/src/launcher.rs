@@ -1,4 +1,4 @@
-use crate::{disk, fat32::{self, Entry, Fat32}, font, graphics::{self, color}, kbmp::Kbmp, keyboard::Key, language, memory, process, system_ui, user};
+use crate::{disk, fat32::{self, Entry, Fat32}, font, graphics::{self, color}, keyboard::Key, language, memory, process, system_ui, user};
 
 const MAX_APPS: usize = 48; // apps/ から読む数
 
@@ -191,12 +191,6 @@ pub fn resizable(app: usize) -> bool {
 pub fn size_limits(app: usize) -> ((usize, usize), (usize, usize)) {
     header(app).map_or(((0, 0), (0, 0)), user::size_limits)
 }
-
-// タスクバー用のアイコン
-pub fn small_icon(app: usize) -> Option<Kbmp<'static>> {
-    user::icon(header(app)?, true)
-}
-
 
 // アプリの一覧に出すか
 pub fn visible(app: usize) -> bool {

@@ -1,7 +1,6 @@
 use crate::{
-    font,
-    graphics::{self, ORIGIN, Rect, color},
-    kbmp, launcher, process, system_ui, timer,
+    graphics::{self, ORIGIN, Rect},
+    launcher, memory, process, system_ui, timer,
 };
 use crate::table::Table;
 use crate::embed;
@@ -10,12 +9,6 @@ use graphics::TOP_ROWS;
 pub const BACKGROUND: u32 = 0x3A6EA5;
 
 // ウィンドウの枠
-const LINE: usize = 1; // 枠の線
-const EDGE: usize = 2; // 枠の線と、そのすぐ内側の明るい線
-const TITLE: usize = LINE + 24; // 枠の上端から、アプリの画面まで
-const RADIUS: usize = 4;
-const BUTTON_WIDTH: usize = 20;
-const BUTTON_HEIGHT: usize = 18;
 const GRIP: usize = 12; // 右下の角からこの範囲をつかむと、大きさを変える
 const GHOST: usize = 3; // 動かしている間に描く枠の太さ
 const KEEP: usize = 32; // 画面の外へ動かしても、窓の横はこれだけ画面に残す
@@ -25,40 +18,68 @@ const CLOSE: usize = 0;
 const MAXIMIZE: usize = 1;
 const MINIMIZE: usize = 2;
 
-const OUTLINE: u32 = 0x14161A;
-const RING: u32 = 0xEEF1F5;
-const BODY: u32 = 0x000000; // アプリの画面のまわり
+const OUTLINE: u32 = 0x14161A; // 動かしている間の枠
 const WHITE: u32 = 0xFFFFFF;
-// 前面のウィンドウと、そうでないウィンドウの色
-struct Colors {
-    bar: u32,
-    ink: u32,  // 最小化・最大化の印
-    text: u8,  // 題名
-    off: u32,  // 使えないボタンの印
-    hot: u32,  // ポインターが乗ったボタン
-    down: u32, // 押しているボタン
-    close: [u32; 3], // 閉じるボタンの面・枠・上端の線
+const BODY: u32 = 0x000000; // アプリの画面のまわり
+const NO_FRAME: u32 = 0xBCC1CA; // シェルが枠の絵をくれないときの枠
+const BUTTON_STATES: usize = 7; // ボタンの絵の列: 前面・背面・乗った（前面）・乗った（背面）・押した・使えない（前面）・使えない（背面）
+
+// 枠の寸法（論理）。シェルが FRAME_STYLE で決める
+#[derive(Clone, Copy, PartialEq)]
+pub struct Layout {
+    pub title: usize,           // 枠の上端から、アプリの画面まで
+    pub edge: usize,            // 左右と下の枠の太さ
+    pub button: (usize, usize), // タイトルバーのボタンの幅と高さ
+    pub gap: usize,             // ボタンの間
+    pub right: usize,           // 枠の右端から、いちばん右のボタンまで
+    pub top: usize,             // 枠の上端から、ボタンまで
 }
-const FRONT: Colors = Colors {
-    bar: 0x2460B9,
-    ink: WHITE,
-    text: color::WHITE,
-    off: 0x7A9CD3,
-    hot: 0x4F84D6,
-    down: 0x1B4C96,
-    close: [0xCF3A2B, 0x7D1A10, 0xE2695C],
-};
-const BACK: Colors = Colors {
-    bar: 0xBCC1CA,
-    ink: 0x4A505B,
-    text: color::GRAY,
-    off: 0x9298A3,
-    hot: 0xD0D4DB,
-    down: 0xA3A9B3,
-    close: [0x8A909B, 0x666C78, 0xA3A9B3],
-};
-const CLOSE_HOT: u32 = 0xE04A3A;
-const CLOSE_DOWN: [u32; 3] = [0xA82A1E, 0x7D1A10, 0x8A2016];
+
+const DEFAULT_LAYOUT: Layout = Layout { title: 25, edge: 2, button: (20, 18), gap: 2, right: 4, top: 4 };
+
+fn layout() -> Layout {
+    desktop().layout
+}
+
+// シェルが描いた絵。1 画素が u32 で、上位 8 bit が不透明度
+#[derive(Clone, Copy)]
+struct Image {
+    addr: usize, // 続いたページ
+    pages: usize,
+    width: usize,
+    height: usize,
+}
+
+impl Image {
+    // RGBA の並び（canvas の ImageData と同じ）から作る
+    fn new(rgba: &[u8], width: usize) -> Option<Self> {
+        let height = if width == 0 { 0 } else { rgba.len() / 4 / width };
+        if height == 0 || rgba.len() != width * height * 4 {
+            return None;
+        }
+        let pages = rgba.len().div_ceil(memory::PAGE_SIZE);
+        let addr = memory::alloc_contiguous(pages)?;
+        for (i, p) in rgba.chunks_exact(4).enumerate() {
+            let pixel = u32::from(p[3]) << 24 | u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]);
+            unsafe { core::ptr::write((addr as *mut u32).add(i), pixel) };
+        }
+        Some(Self { addr, pages, width, height })
+    }
+
+    fn at(self, x: usize, y: usize) -> u32 {
+        if x >= self.width || y >= self.height {
+            return 0;
+        }
+        unsafe { core::ptr::read((self.addr as *const u32).add(y * self.width + x)) }
+    }
+
+    fn free(self) {
+        for page in 0..self.pages {
+            memory::free(self.addr + page * memory::PAGE_SIZE);
+        }
+    }
+}
+
 const MIN_WIDTH: usize = 200;
 const MIN_HEIGHT: usize = 144;
 const CLICK_QUEUE_SIZE: usize = 32;
@@ -90,6 +111,7 @@ struct Window {
     damage: Option<Rect>,
     client: (usize, usize), // アプリの画面の大きさ（論理）。大きさを変え終えたときに決まる
     seen: (usize, usize),   // アプリに伝えた大きさ。アプリが描いているのはこの大きさ
+    frame: Option<(Image, usize)>, // シェルが描いた枠の絵と、その上の枠の高さ（画素）
 }
 
 impl Window {
@@ -106,6 +128,7 @@ impl Window {
         damage: None,
         client: (0, 0),
         seen: (0, 0),
+        frame: None,
     };
 
     fn shown(self) -> bool {
@@ -163,6 +186,8 @@ struct Desktop {
     shell_capture: u8, // overlays の中で押し始めて、まだ離していないボタン
     shell_hover: bool, // ポインターが overlays の中にある（押したまま外へ出ている間も）
     reserved: usize,   // シェルが画面の下に取った高さ（論理）。窓はその上に置く
+    layout: Layout,
+    buttons: Option<Image>, // シェルが描いたタイトルバーのボタンの絵。あれば、枠の絵が届くまで窓を出さない
 }
 
 static mut DESKTOP: Desktop = Desktop {
@@ -191,6 +216,8 @@ static mut DESKTOP: Desktop = Desktop {
     shell_capture: 0,
     shell_hover: false,
     reserved: 0,
+    layout: DEFAULT_LAYOUT,
+    buttons: None,
 };
 
 // 入力・描画とも割り込みを止めた状態で呼ぶ。
@@ -283,7 +310,8 @@ fn client_of(window: Window) -> (usize, usize) {
     if window.bare() {
         return (frame.w, frame.h);
     }
-    (frame.w.saturating_sub(2 * EDGE), frame.h.saturating_sub(TITLE + EDGE))
+    let layout = layout();
+    (frame.w.saturating_sub(2 * layout.edge), frame.h.saturating_sub(layout.title + layout.edge))
 }
 
 // いまの窓の大きさを、アプリの画面の大きさにする。アプリは次に大きさを聞いたときに知る
@@ -313,11 +341,15 @@ pub fn open(task: usize) {
     let app = process::app(task);
     let (min, max) = launcher::size_limits(app);
     // アプリが決めるのは中身の大きさ。0 は決めない
+    let layout = layout();
     let outer = |(w, h): (usize, usize), none: (usize, usize)| {
-        (if w == 0 { none.0 } else { w + 2 * EDGE }, if h == 0 { none.1 } else { h + TITLE + EDGE })
+        (if w == 0 { none.0 } else { w + 2 * layout.edge }, if h == 0 { none.1 } else { h + layout.title + layout.edge })
     };
     let desktop = desktop();
     let window = &mut desktop.windows[task];
+    if let Some((image, _)) = window.frame.take() {
+        image.free();
+    }
     *window = Window {
         bounds: default_bounds(task),
         fixed: !launcher::resizable(app),
@@ -430,6 +462,16 @@ pub fn remove(task: usize) {
     if desktop.overlay_task == task {
         desktop.overlay_task = 0;
     }
+    if process::is_desktop(task) {
+        // シェルが終わった。次のシェルが描くまでは、枠の絵なしで窓を出す
+        if let Some(image) = desktop.buttons.take() {
+            image.free();
+        }
+        desktop.layout_changed = true;
+    }
+    if let Some((image, _)) = desktop.windows[task].frame.take() {
+        image.free();
+    }
     desktop.windows[task] = Window::EMPTY;
     if let Some(slot) = desktop.order.iter_mut().find(|slot| **slot == task) {
         *slot = 0;
@@ -470,7 +512,12 @@ impl Desktop {
         self.order
             .iter()
             .copied()
-            .filter(|&task| task != 0 && self.windows[task].shown())
+            .filter(|&task| task != 0 && self.windows[task].shown() && self.framed(self.windows[task]))
+    }
+
+    // シェルが枠を描いているなら、その窓の枠の絵が届いている
+    fn framed(&self, window: Window) -> bool {
+        window.bare() || window.frame.is_some() || self.buttons.is_none()
     }
 }
 
@@ -583,38 +630,11 @@ pub fn inset(area: Rect, by: usize) -> Rect {
     Rect::new(area.x + by, area.y + by, area.w - 2 * by, area.h - 2 * by)
 }
 
-// 半径 radius の角の、上から row 行目で左右に空ける幅
-pub fn corner(radius: usize, row: usize) -> usize {
-    let dy = 2 * (radius - row) - 1;
-    (0..radius)
-        .find(|&x| (2 * (radius - x) - 1).pow(2) + dy * dy <= 4 * radius * radius)
-        .unwrap_or(radius)
-}
-
-// 角の丸い四角。top・bottom が false なら、その側の角は丸めない
-pub fn round(area: Rect, radius: usize, rgb: u32, top: bool, bottom: bool) {
-    let (above, below) = (if top { radius } else { 0 }, if bottom { radius } else { 0 });
-    for row in 0..radius {
-        let gap = corner(radius, row);
-        let line = Rect::new(area.x + gap, area.y + row, area.w - 2 * gap, 1);
-        if top {
-            paint(line, rgb);
-        }
-        if bottom {
-            paint(Rect { y: area.bottom() - 1 - row, ..line }, rgb);
-        }
-    }
-    paint(Rect::new(area.x, area.y + above, area.w, area.h - above - below), rgb);
-}
-
 // タイトルバーのボタンの場所。which は右から何番目か
 fn button(frame: Rect, which: usize) -> Rect {
-    Rect::new(
-        frame.right() - LINE - 3 - BUTTON_WIDTH - which * (BUTTON_WIDTH + 2),
-        frame.y + LINE + 3,
-        BUTTON_WIDTH,
-        BUTTON_HEIGHT,
-    )
+    let layout = layout();
+    let (w, h) = layout.button;
+    Rect::new(frame.right().saturating_sub(layout.right + w + which * (w + layout.gap)), frame.y + layout.top, w, h)
 }
 
 // 大きさを変えられない窓では、最大化のボタンは使えない
@@ -624,74 +644,113 @@ fn button_at(window: Window, x: usize, y: usize) -> Option<usize> {
         .find(|&which| button(window.bounds(), which).contains(x, y))
 }
 
-// ボタンの印（10×10）
-fn draw_glyph(which: usize, x: usize, y: usize, rgb: u32) {
-    match which {
-        CLOSE => {
-            for row in 0..10 {
-                let from = row.min(9 - row);
-                paint(Rect::new(x + from, y + row, 2, 1), rgb);
-                paint(Rect::new(x + 8 - from, y + row, 2, 1), rgb);
-            }
-        }
-        MAXIMIZE => {
-            paint(Rect::new(x, y, 10, 2), rgb);
-            paint(Rect::new(x, y + 9, 10, 1), rgb);
-            paint(Rect::new(x, y + 2, 1, 7), rgb);
-            paint(Rect::new(x + 9, y + 2, 1, 7), rgb);
-        }
-        _ => paint(Rect::new(x + 1, y + 7, 8, 2), rgb),
+// 枠はシェルの絵を重ねる。ボタンは、ポインターの様子に合う絵を選んで重ねる
+fn draw_frame(window: Window, task: usize) {
+    let frame = window.bounds();
+    let front = process::foreground() == task;
+    let (outer, inner) = (frame.pixels(), content(window));
+    match window.frame {
+        Some((image, top)) => draw_image(image, top, front, outer, inner),
+        None => paint(frame, NO_FRAME),
+    }
+    graphics::fill_pixels(inner, BODY);
+    let Some(sheet) = desktop().buttons else { return };
+    let (cell_w, cell_h) = (sheet.width / BUTTON_STATES, sheet.height / 3);
+    let (hot, down) = (desktop().button_hot, desktop().button_down);
+    for which in CLOSE..=MINIMIZE {
+        let area = button(frame, which).pixels();
+        let hot = hot == Some((task, which));
+        let state = match () {
+            _ if window.fixed && which == MAXIMIZE => 5 + !front as usize,
+            _ if hot && down == Some((task, which)) => 4,
+            _ if hot => 2 + !front as usize,
+            _ => !front as usize,
+        };
+        let (sx, sy) = (state * cell_w, which * cell_h);
+        let dest = Rect { w: area.w.min(cell_w), h: area.h.min(cell_h), ..area };
+        graphics::blend(dest, dest, |x, y| sheet.at(sx + x, sy + y));
     }
 }
 
-fn draw_frame(window: Window, task: usize) {
-    let frame = window.bounds();
-    let colors = if process::foreground() == task { FRONT } else { BACK };
-    round(frame, RADIUS, OUTLINE, true, true);
-    round(inset(frame, LINE), RADIUS - LINE, RING, true, true);
-    let inside = inset(frame, EDGE);
-    round(inside, RADIUS - EDGE, BODY, true, true);
-    let bar = Rect::new(inside.x, inside.y, inside.w, TITLE - EDGE);
-    round(bar, RADIUS - EDGE, colors.bar, true, false);
-
-    let app = process::app(task);
-    let mut x = frame.x + LINE + 8;
-    if let Some(icon) = launcher::small_icon(app) {
-        let width = icon.width as usize;
-        kbmp::draw_kbmp(icon, x, frame.y + LINE + 4, 1, true);
-        x += width + 6;
-    }
-    let name = launcher::title(app);
-    let room = button(frame, MINIMIZE).x.saturating_sub(6 + x);
-    let (len, _) = font::fit(name, name.len(), room, true);
-    font::draw_small_text(x, frame.y + LINE + 4, &name[..len], colors.text);
-
-    let (hot, down) = (desktop().button_hot, desktop().button_down);
-    for which in CLOSE..=MINIMIZE {
-        let area = button(frame, which);
-        let hot = hot == Some((task, which));
-        let down = hot && down == Some((task, which));
-        if which == CLOSE {
-            // 赤いのは前面のウィンドウか、ポインターが乗っているとき
-            let [face, edge, top] = match (down, hot) {
-                (true, _) => CLOSE_DOWN,
-                (false, true) => [if process::foreground() == task { CLOSE_HOT } else { FRONT.close[0] }, FRONT.close[1], FRONT.close[2]],
-                (false, false) => colors.close,
-            };
-            let face_area = inset(area, LINE);
-            round(area, 3, edge, true, true);
-            round(face_area, 2, top, true, true);
-            round(Rect::new(face_area.x, face_area.y + 1, face_area.w, face_area.h - 1), 2, face, false, true);
-        } else if hot {
-            round(area, 3, if down { colors.down } else { colors.hot }, true, true);
+// 枠の絵を、窓の枠（画素）に合わせて重ねる。絵は前面用と背面用を縦に並べたもので、それぞれ上の枠の top 行と、下の枠の行。
+// 左右の枠は、上の枠の最後の行の左右の端を伸ばす（太さは下の枠と同じ）。横の大きさが違えば、真ん中の列を伸ばすか削る
+fn draw_image(image: Image, top: usize, front: bool, outer: Rect, inner: Rect) {
+    let half = image.height / 2;
+    let base = if front { 0 } else { half };
+    let side = half - top;
+    let (iw, dw) = (image.width, outer.w);
+    let column = move |dx: usize| {
+        if dw >= iw {
+            let (left, right) = (iw / 2, iw - iw / 2);
+            if dx < left { dx } else if dx >= dw - right { dx + iw - dw } else { left }
+        } else if dx < dw / 2 {
+            dx
+        } else {
+            dx + iw - dw
         }
-        let ink = match which {
-            CLOSE => WHITE,
-            MAXIMIZE if window.fixed => colors.off,
-            _ => colors.ink,
-        };
-        draw_glyph(which, area.x + 5, area.y + 4 + down as usize, ink);
+    };
+    let row = base + top - 1;
+    let parts = [
+        (Rect::new(outer.x, outer.y, outer.w, inner.y - outer.y), 0),
+        (Rect::new(outer.x, inner.bottom(), outer.w, outer.bottom() - inner.bottom()), 0),
+        (Rect::new(outer.x, inner.y, inner.x - outer.x, inner.h), 0),
+        (Rect::new(inner.right(), inner.y, outer.right() - inner.right(), inner.h), inner.right() - outer.x),
+    ];
+    graphics::blend(parts[0].0, outer, |x, y| image.at(column(x), base + y.min(top - 1)));
+    graphics::blend(parts[1].0, outer, |x, y| image.at(column(x), base + top + y.min(side - 1)));
+    for (area, offset) in &parts[2..] {
+        graphics::blend(*area, outer, |x, _| image.at(column(x + offset), row));
     }
+}
+
+// シェルが描いた task の枠の絵（RGBA）。width は窓の幅（画素）、top は上の枠の高さ（画素）
+pub fn set_frame(task: usize, rgba: &[u8], width: usize, top: usize) -> bool {
+    let desktop = desktop();
+    if task == 0 || !desktop.order.contains(&task) || desktop.windows[task].background || width > 8192 {
+        return false;
+    }
+    let Some(image) = Image::new(rgba, width) else { return false };
+    let half = image.height / 2;
+    if image.height % 2 != 0 || top == 0 || top >= half || half > 512 {
+        image.free();
+        return false;
+    }
+    if let Some((old, _)) = desktop.windows[task].frame.replace((image, top)) {
+        old.free();
+    }
+    desktop.layout_changed = true;
+    true
+}
+
+// シェルが決めた枠の寸法と、タイトルバーのボタンの絵（RGBA。行は閉じる・最大化・最小化、列は BUTTON_STATES）
+pub fn set_style(layout: Layout, rgba: &[u8], width: usize) -> bool {
+    if layout.title == 0 || layout.edge == 0 || layout.title > 200 || layout.edge > 50 || width % BUTTON_STATES != 0 || width > 4096 {
+        return false;
+    }
+    let Some(sheet) = Image::new(rgba, width) else { return false };
+    if sheet.height % 3 != 0 {
+        sheet.free();
+        return false;
+    }
+    let desktop = desktop();
+    if let Some(old) = desktop.buttons.replace(sheet) {
+        old.free();
+    }
+    if desktop.layout != layout {
+        desktop.layout = layout;
+        for task in desktop.order.iter().copied().filter(|&task| task != 0) {
+            commit(task);
+        }
+    }
+    desktop.layout_changed = true;
+    true
+}
+
+// 窓の幅（画素）と、大きさを変えられない・最大化している
+pub fn frame_info(task: usize) -> Option<(usize, bool, bool)> {
+    let desktop = desktop();
+    let window = desktop.windows.get(task).filter(|_| desktop.order.contains(&task))?;
+    Some((window.bounds().pixels().w, window.fixed, window.maximized))
 }
 
 // 窓の中の、アプリの画面を写す範囲（画素）
@@ -700,11 +759,12 @@ fn content(window: Window) -> Rect {
     if window.bare() {
         return frame.pixels();
     }
+    let layout = layout();
     Rect::new(
-        frame.x + EDGE,
-        frame.y + TITLE,
-        frame.w - 2 * EDGE,
-        frame.h - TITLE - EDGE,
+        frame.x + layout.edge,
+        frame.y + layout.title,
+        frame.w.saturating_sub(2 * layout.edge),
+        frame.h.saturating_sub(layout.title + layout.edge),
     )
     .pixels()
 }
@@ -1136,7 +1196,7 @@ fn handle_pointer(px: usize, py: usize, buttons: u8, before: u8, wheel: i8) {
     let Some(task) = task else { return };
     let window = desktop().windows[task];
     let frame = window.bounds();
-    let on_title = !window.bare() && y < frame.y + TITLE;
+    let on_title = !window.bare() && y < frame.y + layout().title;
     if pressed && on_title {
         if let Some(which) = button_at(window, x, y) {
             process::focus(task);
@@ -1196,7 +1256,7 @@ fn move_drag(x: usize, y: usize) {
             let mut bounds = desktop.windows[task].bounds;
             // 画面の外にもはみ出せる。タイトルバーはつかめるだけ残す
             bounds.x = x.saturating_sub(dx).clamp((area.x + KEEP).saturating_sub(bounds.w), area.right() - KEEP);
-            bounds.y = y.saturating_sub(dy).clamp(area.y, area.bottom() - TITLE);
+            bounds.y = y.saturating_sub(dy).clamp(area.y, area.bottom() - layout().title);
             (task, bounds)
         }
         Drag::Resize { task, dx, dy } => {

@@ -121,6 +121,8 @@ const RESERVE_AREA: u64 = 96;
 const NET_LIGHTS: u64 = 97;
 const BATTERY: u64 = 98;
 const USER_DICTIONARY: u64 = 99;
+const FRAME: u64 = 100;
+const FRAME_STYLE: u64 = 101;
 const RESERVE: u64 = 70;
 const RELEASE: u64 = 71;
 const DISCARD: u64 = 72;
@@ -1015,6 +1017,9 @@ pub struct WindowInfo<'a> {
     pub foreground: bool,
     pub minimized: bool,
     pub top: bool,        // いちばん手前に見えている
+    pub fixed: bool,      // 大きさを変えられない（最大化のボタンは使えない）
+    pub maximized: bool,
+    pub width: usize,     // 窓の幅（画素。枠を含む）
 }
 
 pub fn windows(buf: &mut [u8]) -> impl Iterator<Item = WindowInfo<'_>> {
@@ -1025,7 +1030,17 @@ pub fn windows(buf: &mut [u8]) -> impl Iterator<Item = WindowInfo<'_>> {
         let task = parts.next()?.parse().ok()?;
         let app = parts.next()?;
         let flags = parts.next().unwrap_or("");
-        Some(WindowInfo { task, app, foreground: flags.contains('f'), minimized: flags.contains('m'), top: flags.contains('t') })
+        let width = parts.next().and_then(|w| w.parse().ok()).unwrap_or(0);
+        Some(WindowInfo {
+            task,
+            app,
+            foreground: flags.contains('f'),
+            minimized: flags.contains('m'),
+            top: flags.contains('t'),
+            fixed: flags.contains('x'),
+            maximized: flags.contains('M'),
+            width,
+        })
     })
 }
 
@@ -1037,6 +1052,26 @@ pub enum WindowOp {
 
 pub fn window(task: usize, op: WindowOp) -> Option<()> {
     ok(syscall(WINDOW, [task as u64, op as u64, 0, 0, 0, 0])).map(|_| ())
+}
+
+// 窓の枠の絵（RGBA）。前面用と背面用を縦に並べ、それぞれ上の枠の top 行と下の枠の行。width は窓の幅（画素）
+pub fn set_frame(task: usize, rgba: &[u8], width: usize, top: usize) -> Option<()> {
+    ok(syscall(FRAME, [task as u64, rgba.as_ptr() as u64, rgba.len() as u64, width as u64, top as u64, 0])).map(|_| ())
+}
+
+// 枠の寸法（論理）とタイトルバーのボタンの絵（RGBA。行は閉じる・最大化・最小化、列は前面・背面・乗った（前面）・乗った（背面）・押した・使えない（前面）・使えない（背面））
+pub struct FrameLayout {
+    pub title: u8,
+    pub edge: u8,
+    pub button: (u8, u8),
+    pub gap: u8,
+    pub right: u8,
+    pub top: u8,
+}
+
+pub fn set_frame_style(layout: &FrameLayout, rgba: &[u8], width: usize) -> Option<()> {
+    let bytes = [layout.title, layout.edge, layout.button.0, layout.button.1, layout.gap, layout.right, layout.top, 0];
+    ok(syscall(FRAME_STYLE, [u64::from_le_bytes(bytes), rgba.as_ptr() as u64, rgba.len() as u64, width as u64, 0, 0])).map(|_| ())
 }
 
 // 一覧に出すアプリ（apps/ の名前, 今の言語の名前）

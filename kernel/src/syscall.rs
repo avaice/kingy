@@ -136,6 +136,8 @@ const RESERVE_AREA: u64 = 96;
 const NET_LIGHTS: u64 = 97;
 const BATTERY: u64 = 98;
 const USER_DICTIONARY: u64 = 99;
+const FRAME: u64 = 100;
+const FRAME_STYLE: u64 = 101;
 const FULLSCREEN_STATE: u64 = 2; // FULLSCREEN に渡すと、今の状態を返す
 const RESERVE: u64 = 70;
 const RELEASE: u64 = 71;
@@ -162,6 +164,7 @@ const APP_DISPLAY_AREA_START_Y: usize = graphics::TOP_ROWS;
 pub const TEXT_TOP: usize = 10;
 const MAX_TEXT: u64 = 256; // 1回で描ける文字数（2560 幅の画面の1行が入る）
 const MAX_PATH: u64 = 256;
+const IMAGE_MAX: u64 = 8 << 20; // シェルが渡す枠の絵の大きさの上限（バイト）
 
 // システムコールを呼ぶのに要る権限（user::READ など）。要らないものは 0
 fn needs(number: u64) -> u8 {
@@ -197,7 +200,7 @@ pub fn name(number: u64) -> &'static [u8] {
         POLL_CLOSE_REQUEST => b"POLL_CLOSE_REQUEST", POLL_CLICK => b"POLL_CLICK",
         POLL_POINTER => b"POLL_POINTER", APP_NAME => b"APP_NAME", READ_SELF => b"READ_SELF", POWER => b"POWER",
         PERMISSIONS => b"PERMISSIONS", FONT => b"FONT",
-        WINDOWS => b"WINDOWS", WINDOW => b"WINDOW", APPS => b"APPS", RESERVE_AREA => b"RESERVE_AREA", NET_LIGHTS => b"NET_LIGHTS", BATTERY => b"BATTERY", USER_DICTIONARY => b"USER_DICTIONARY",
+        WINDOWS => b"WINDOWS", WINDOW => b"WINDOW", APPS => b"APPS", RESERVE_AREA => b"RESERVE_AREA", NET_LIGHTS => b"NET_LIGHTS", BATTERY => b"BATTERY", USER_DICTIONARY => b"USER_DICTIONARY", FRAME => b"FRAME", FRAME_STYLE => b"FRAME_STYLE",
         FULLSCREEN => b"FULLSCREEN", WINDOW_SIZE => b"WINDOW_SIZE", RESIZE_WINDOW => b"RESIZE_WINDOW", KILL => b"KILL", SYSTEM_INFO => b"SYSTEM_INFO",
         CLIPBOARD_WRITE => b"CLIPBOARD_WRITE", CLIPBOARD_READ => b"CLIPBOARD_READ", DRIVES => b"DRIVES", APPLY_WALLPAPER => b"APPLY_WALLPAPER", REVISION => b"REVISION", LAUNCH => b"LAUNCH", OVERLAY => b"OVERLAY", FOCUSED => b"FOCUSED",
         LOCK_POINTER => b"LOCK_POINTER", POLL_MOTION => b"POLL_MOTION",
@@ -335,6 +338,20 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         OVERLAY => overlay(args[0], args[1]),
         WINDOWS if process::is_desktop(process::current()) => windows(args[0], args[1]),
         WINDOW if process::is_desktop(process::current()) => window(args[0] as usize, args[1]),
+        FRAME if process::is_desktop(process::current()) => user_slice(args[1], args[2])
+            .filter(|_| args[2] <= IMAGE_MAX)
+            .is_some_and(|rgba| crate::desktop::set_frame(args[0] as usize, rgba, args[3] as usize, args[4] as usize))
+            .then_some(0)
+            .unwrap_or(ERROR),
+        FRAME_STYLE if process::is_desktop(process::current()) => {
+            let byte = |i: u32| (args[0] >> (8 * i) & 0xFF) as usize;
+            let layout = crate::desktop::Layout { title: byte(0), edge: byte(1), button: (byte(2), byte(3)), gap: byte(4), right: byte(5), top: byte(6) };
+            user_slice(args[1], args[2])
+                .filter(|_| args[2] <= IMAGE_MAX)
+                .is_some_and(|rgba| crate::desktop::set_style(layout, rgba, args[3] as usize))
+                .then_some(0)
+                .unwrap_or(ERROR)
+        }
         APPS => apps(args[0], args[1]),
         RESERVE_AREA if process::is_desktop(process::current()) => {
             crate::desktop::reserve(args[0] as usize);
@@ -1322,6 +1339,19 @@ fn processes(addr: u64, len: u64) -> u64 {
 
 // 窓を開いているアプリ（シェルを除く）を、1 行に「タスクの番号 TAB apps/ の名前 TAB 印」で書く。
 // 印は f（前面）・m（最小化）・t（いちばん手前に見えている）を並べたもの。書いた長さを返す
+// n を 10 進の字にする
+fn decimal(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
+    let mut at = buf.len();
+    loop {
+        at -= 1;
+        buf[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            return &buf[at..];
+        }
+    }
+}
+
 fn windows(addr: u64, len: u64) -> u64 {
     let Some(buf) = user_slice_mut(addr, len) else {
         return ERROR;
@@ -1331,7 +1361,8 @@ fn windows(addr: u64, len: u64) -> u64 {
     for (task, app, foreground) in process::apps() {
         let digits = [b'0' + (task / 100) as u8, b'0' + (task / 10 % 10) as u8, b'0' + (task % 10) as u8];
         let start = digits.iter().position(|&d| d != b'0').unwrap_or(2);
-        let flags = [(foreground, b'f'), (crate::desktop::minimized(task), b'm'), (front == Some(task), b't')];
+        let (width, fixed, maximized) = crate::desktop::frame_info(task).unwrap_or((0, false, false));
+        let flags = [(foreground, b'f'), (crate::desktop::minimized(task), b'm'), (front == Some(task), b't'), (fixed, b'x'), (maximized, b'M')];
         let mut line = [0u8; 64];
         let mut n = 0;
         let mut put = |bytes: &[u8]| {
@@ -1348,6 +1379,9 @@ fn windows(addr: u64, len: u64) -> u64 {
                 put(&[c]);
             }
         }
+        put(b"\t");
+        let mut digits = [0u8; 20];
+        put(decimal(width as u64, &mut digits));
         put(b"\n");
         if used + n > buf.len() {
             break;

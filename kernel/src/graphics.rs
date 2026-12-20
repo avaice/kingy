@@ -343,6 +343,41 @@ pub fn blit(buffer: usize, source: Rect, destination: Rect, area: Rect) {
     }
 }
 
+// destination（画素）の中を、color(左上からの x, y) の色で塗り重ねる（clip の中だけ）。
+// 色の上位 8 bit は不透明度。描く先がメモリなら混ぜ、画面なら 0 でないものをそのまま置く
+pub fn blend(destination: Rect, area: Rect, color: impl Fn(usize, usize) -> u32) {
+    let Some(area) = destination.intersect(area) else { return };
+    let Some(area) = clip(area.x, area.y, area.right(), area.bottom()) else { return };
+    let _cursor = hide_cursor_in(area);
+    let (base, line) = target();
+    let mix = unsafe { CANVAS != 0 };
+    let shift = unsafe { SHIFT };
+    for y in area.y..area.bottom() {
+        let row = base + y * line;
+        for x in area.x..area.right() {
+            let src = color(x + shift - destination.x, y - destination.y);
+            let alpha = src >> 24;
+            if alpha == 0 {
+                continue;
+            }
+            let at = (row + x * BYTES_PER_PIXEL) as *mut u32;
+            let out = if alpha == 255 || !mix {
+                src & 0xFF_FFFF
+            } else {
+                let dst = unsafe { core::ptr::read(at) };
+                let channel = |shift: u32| (((src >> shift & 0xFF) * alpha + (dst >> shift & 0xFF) * (255 - alpha)) / 255) << shift;
+                channel(16) | channel(8) | channel(0)
+            };
+            unsafe { core::ptr::write_volatile(at, out) };
+        }
+    }
+}
+
+// area（画素）を塗りつぶす
+pub fn fill_pixels(area: Rect, rgb: u32) {
+    fill(area.x, area.y, area.right(), area.bottom(), rgb);
+}
+
 // x, yの位置からw, hの範囲を塗りつぶす
 pub fn rect(x: usize, y: usize, w: usize, h: usize, color: u8) {
     rect_rgb(x, y, w, h, PALETTE[color as usize % PALETTE.len()]);

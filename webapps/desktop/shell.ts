@@ -1,9 +1,10 @@
 // シェル：画面の下のバー、スタートメニュー、アプリの右クリックのメニュー、音量の表示。
 // バーとメニューは、ほかのウィンドウより前に出す（overlay）。その上のポインターは、前面でなくてもここに届く
 import { setOverlay } from "./overlay.ts";
+import { setStyle, updateFrames } from "./frames.ts";
 
 type Vars = Record<string, string | number>;
-interface Win { task: number; app: string; foreground: boolean; minimized: boolean; top: boolean }
+interface Win { task: number; app: string; foreground: boolean; minimized: boolean; top: boolean; fixed: boolean; maximized: boolean; width: number }
 interface App { name: string; title: string }
 
 declare const kingy: {
@@ -209,6 +210,7 @@ function updateSlow(): void {
 // ---- 窓の一覧 ----
 function updateWindows(): void {
   windows = kingy.shell.windows();
+  updateFrames(windows, title, updateWindows);
   const key = JSON.stringify(windows);
   if (key !== shownWindows) {
     shownWindows = key;
@@ -467,6 +469,7 @@ window.addEventListener("blur", () => {
 // ---- 始める ----
 for (const node of Array.from(document.querySelectorAll("[data-text]"))) node.textContent = t(node.getAttribute("data-text") ?? "");
 search.setAttribute("placeholder", t("searchApps"));
+setStyle();
 kingy.shell.reserve(BAR);
 apps = kingy.shell.apps();
 loadStart();
@@ -479,11 +482,11 @@ let tick = 0;
 let revision = kingy.revision();
 setInterval(() => {
   updateWindows();
-  updateTray();
+  if (++tick % 3 === 0) updateTray();
   const now = kingy.revision();
   if (now !== revision) {
     revision = now;
     checkVolume();
   }
-  if (++tick % 4 === 0) updateSlow();
-}, 250);
+  if (tick % 10 === 0) updateSlow();
+}, 100);

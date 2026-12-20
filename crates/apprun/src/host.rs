@@ -427,9 +427,26 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 let mut text = String::new();
                 for w in &h.windows {
                     let flags = [(top == Some(w.task), "ft"), (w.minimized, "m")].iter().filter(|(on, _)| *on).map(|(_, f)| *f).collect::<String>();
-                    text.push_str(&format!("{}\t{}\t{flags}\n", w.task, w.app));
+                    text.push_str(&format!("{}\t{}\t{flags}\t{}\n", w.task, w.app, h.setup.size.0 * 4 / 5));
                 }
                 copy_out(text.as_bytes(), bytes_mut(a[0], a[1]))
+            }
+            100 | 101 => {
+                // FRAME・FRAME_STYLE: 渡された絵を、デスクトップの色に重ねて出力フォルダに残す
+                let (data, width) = (bytes(a[1], a[2]), a[3] as usize);
+                if width == 0 || data.len() % (4 * width) != 0 {
+                    return ERROR;
+                }
+                let pixels: Vec<u32> = data
+                    .chunks_exact(4)
+                    .map(|p| {
+                        let mix = |c: u8, under: u32| (u32::from(c) * u32::from(p[3]) + under * (255 - u32::from(p[3]))) / 255;
+                        mix(p[0], 0x3A) << 16 | mix(p[1], 0x6E) << 8 | mix(p[2], 0xA5)
+                    })
+                    .collect();
+                let name = if number == 100 { format!("frame-{}.png", a[0]) } else { String::from("buttons.png") };
+                png(&h.setup.out.join(name), &pixels, (width, data.len() / 4 / width));
+                0
             }
             94 => {
                 // WINDOW: 0 前に出す、1 最小化、2 閉じる

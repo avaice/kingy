@@ -1,4 +1,4 @@
-use crate::{gdt, kbmp::{self, Kbmp}, language, memory, paging};
+use crate::{gdt, language, memory, paging};
 
 pub const APP_SIZE: usize = 0xC0_0000;                  // アプリの大きさの上限 12MB（apps/app.ld と同じにする）
 const STACK_BOTTOM: usize = paging::USER_BASE + APP_SIZE + memory::PAGE_SIZE; // 間を開けると、スタックオーバーフローした時にページフォルトにできる
@@ -55,8 +55,6 @@ const APP_PERMISSIONS: usize = 16;
 const FIXED_SIZE: usize = 17;
 const TITLES: usize = 24;
 const TITLE_SIZE: usize = 32;
-const SMALL_ICON: (usize, usize) = (88, 16); // (位置, 幅と高さ)
-const ICON: (usize, usize) = (224, 32);
 const SIZE_LIMITS: usize = 744;
 pub const HEADER_SIZE: usize = 752;
 const NAME_SIZE: usize = 16;
@@ -127,13 +125,6 @@ pub fn title(header: &[u8; HEADER_SIZE]) -> &[u8] {
         &title[..title.iter().position(|&c| c == 0).unwrap_or(TITLE_SIZE)]
     };
     Some(title(language::current() as usize)).filter(|title| !title.is_empty()).unwrap_or(title(0))
-}
-
-// ヘッダに書かれたアイコン（small ならタスクバー用）
-pub fn icon(header: &[u8; HEADER_SIZE], small: bool) -> Option<Kbmp<'_>> {
-    let (start, size) = if small { SMALL_ICON } else { ICON };
-    let icon = kbmp::read_kbmp(&header[start..start + kbmp::HEADER_SIZE + size * size / 2]);
-    (icon.width as usize == size && icon.height as usize == size).then_some(icon)
 }
 
 // ヘッダに書かれた番地。アプリの機械語の中を指していなければ None
