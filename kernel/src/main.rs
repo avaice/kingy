@@ -123,7 +123,7 @@ pub extern "C" fn _start() -> ! {
     mouse::init();
     timer::init();
     unsafe { core::arch::asm!("sti") }; // 割り込みを受け付ける
-    timer::sleep(1000); // 起動ロゴと進捗が見えるように待つ
+    timer::sleep(200); // 残りの演出はデスクトップの準備ができてから
 
     let boot_fs = launcher::init();
     if let Some(fs) = boot_fs.as_ref() {

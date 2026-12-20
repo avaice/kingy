@@ -1,4 +1,4 @@
-use crate::{exception::{self, Fault}, font, graphics, kbmp, language, process, timer, user};
+use crate::{exception::{self, Fault}, font, graphics, kbmp, language, process, user};
 
 static KINGY_BMP: &[u8] = include_bytes!("../../assets/kingy.kbmp");
 
@@ -16,7 +16,6 @@ static mut NOTICE: Notice = Notice::None;
 #[derive(Clone, Copy, PartialEq)]
 enum BootScreen {
     Splash,
-    Blank,
     Finished,
 }
 
@@ -63,86 +62,19 @@ pub fn dismiss() {
     }
 }
 
-static mut BOOT_TEXT: &[u8] = b"";
-const BOOT_LOGO_SCALE: usize = 6;
-const BOOT_LOGO_ROWS: usize = KINGY_BMP[2] as usize;
-const BOOT_REVEAL_MS: u64 = 45;
-const BOOT_ROWS_PER_FRAME: usize = 6;
-const BOOT_DOTS: usize = 8;
-const BOOT_DOT_STEP: usize = 14;
-const BOOT_DOT_SIZE: usize = 6;
-const BOOT_DOT_MS: u64 = 75;
-
-fn boot_logo_top() -> usize {
-    (graphics::height().saturating_sub(BOOT_LOGO_ROWS * BOOT_LOGO_SCALE) / 2).saturating_sub(20)
-}
-
-fn boot_text_y() -> usize {
-    boot_logo_top() + BOOT_LOGO_ROWS * BOOT_LOGO_SCALE + 20
-}
-
-fn boot_visible_rows(ticks: u64) -> usize {
-    ((ticks / BOOT_REVEAL_MS + 1) as usize * BOOT_ROWS_PER_FRAME).min(BOOT_LOGO_ROWS)
-}
-
-fn draw_boot_logo(first: usize, end: usize) {
-    let logo = kbmp::read_kbmp(KINGY_BMP);
-    let stride = (logo.width as usize).div_ceil(2);
-    let x = graphics::width().saturating_sub(logo.width as usize * BOOT_LOGO_SCALE) / 2;
-    let y = boot_logo_top() + first * BOOT_LOGO_SCALE;
-    let rows = kbmp::Kbmp {
-        width: logo.width,
-        height: (end - first) as u16,
-        pixels: &logo.pixels[first * stride..end * stride],
-    };
-    kbmp::draw_kbmp_with_black_color(rows, x, y, BOOT_LOGO_SCALE, true, graphics::color::LIGHT_GRAY);
-}
-
-fn draw_boot_dots(ticks: u64) {
-    use graphics::color::{BLUE, LIGHT_CYAN, WHITE};
-    let head = (ticks / BOOT_DOT_MS % BOOT_DOTS as u64) as usize;
-    let width = (BOOT_DOTS - 1) * BOOT_DOT_STEP + BOOT_DOT_SIZE;
-    let left = graphics::width().saturating_sub(width) / 2;
-    let y = boot_text_y() + font::LINE + 12;
-    for dot in 0..BOOT_DOTS {
-        let color = match (head + BOOT_DOTS - dot) % BOOT_DOTS {
-            0 => WHITE,
-            1 => LIGHT_CYAN,
-            _ => BLUE,
-        };
-        graphics::rect(left + dot * BOOT_DOT_STEP, y, BOOT_DOT_SIZE, BOOT_DOT_SIZE, color);
-    }
-}
+mod ripple;
 
 pub fn draw_boot() {
-    let ticks = timer::ticks();
-    graphics::clear(graphics::color::BLACK);
-    draw_boot_logo(0, boot_visible_rows(ticks));
-    draw_boot_text(unsafe { BOOT_TEXT });
-    draw_boot_dots(ticks);
-}
-
-// 起動アニメーションを止めてから、画面設定を適用するために黒くする
-pub fn blank_boot() {
-    unsafe { BOOT_SCREEN = BootScreen::Blank };
     graphics::clear(graphics::color::BLACK);
 }
 
-// ロゴの下に、いま読み込んでいるものを出す。ロゴを消した後は、黒いままにする
 pub fn boot_status(text: &'static [u8]) {
     crate::log::text(text);
-    if unsafe { BOOT_SCREEN == BootScreen::Blank } {
-        return;
-    }
-    unsafe { BOOT_TEXT = text };
-    let y = boot_text_y();
-    graphics::rect(0, y, graphics::width(), font::LINE, graphics::color::BLACK);
-    draw_boot_text(text);
 }
 
-fn draw_boot_text(text: &[u8]) {
-    let (len, width) = font::fit(text, text.len(), graphics::width(), false);
-    font::draw_text((graphics::width() - width) / 2, boot_text_y(), &text[..len], graphics::color::WHITE);
+// デスクトップが最初の画面を用意したら、点を集めてから表示する。
+pub fn ready_to_show() -> bool {
+    !booting() || ripple::ready()
 }
 
 pub fn draw_confirmation(app: &[u8], question: &[u8]) {
@@ -289,15 +221,6 @@ pub fn paint_background() {
 // タイマー割り込みから 1ms ごとに呼ばれる
 pub fn tick(ticks: u64) {
     if unsafe { BOOT_SCREEN == BootScreen::Splash } {
-        if ticks % BOOT_REVEAL_MS == 0 {
-            let first = boot_visible_rows(ticks - 1);
-            let end = boot_visible_rows(ticks);
-            if first < end {
-                draw_boot_logo(first, end);
-            }
-        }
-        if ticks % BOOT_DOT_MS == 0 {
-            draw_boot_dots(ticks);
-        }
+        ripple::tick(ticks);
     }
 }

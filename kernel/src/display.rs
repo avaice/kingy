@@ -1,5 +1,5 @@
 // 画面の解像度と倍率。シェルが設定を読んで SET_DISPLAY で渡す
-use crate::{fat32::Fat32, fontdata, graphics, keyboard, launcher, mouse, paging, pic, process, system_ui, timer};
+use crate::{fat32::Fat32, fontdata, graphics, keyboard, launcher, mouse, paging, pic, process, timer};
 
 // stage2 が控えた、選べるモードの一覧（stage2.asm の mode_count / mode_table と同じ場所）
 const MODE_COUNT: *const u16 = 0x9400 as *const u16;
@@ -86,9 +86,6 @@ pub fn set(width: usize, height: usize, scale: usize, boot: bool) -> Option<()> 
     let fs = launcher::fs()?;
     crate::disk::locked(|| fontdata::load(fs, scale)); // 切り替えたらすぐ字を描けるように、先に読んでおく
 
-    if system_ui::booting() {
-        system_ui::blank_boot();
-    }
     // 切り替えの途中の画面を、他のタスクや割り込みに触らせない
     let flags = crate::io::save_and_disable_interrupts();
     let done = switch(mode, scale);

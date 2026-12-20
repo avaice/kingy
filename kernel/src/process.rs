@@ -277,7 +277,7 @@ pub fn settle() {
         return;
     }
     let task = unsafe { DESKTOP };
-    if at_home() && !system_ui::is_crushed() && !launcher::has_error() && desktop::drawn(task) {
+    if at_home() && !system_ui::is_crushed() && !launcher::has_error() && desktop::drawn(task) && system_ui::ready_to_show() {
         system_ui::finish_boot();
         focus(task);
     }
