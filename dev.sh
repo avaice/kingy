@@ -17,7 +17,6 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 out=build
-app_target=x86_64-unknown-linux-musl
 kernel_target=x86_64-unknown-none
 qemu=(qemu-system-x86_64)
 stage2_options=()
@@ -25,8 +24,7 @@ case "$arch" in
     x86_64) ;;
     x86)
         out=build/x86
-        app_target=i586-unknown-linux-musl
-        kernel_target=$app_target
+        kernel_target=i586-unknown-linux-musl
         qemu=(qemu-system-i386 -cpu pentium3)
         stage2_options=(-D KINGY_X86=1)
         ;;
@@ -44,11 +42,8 @@ except BlockingIOError:
     raise SystemExit("このアーキテクチャは既にビルド中です")'
 
 # アプリをビルドする
-(cd apps && cargo build --profile "$profile" --target "$app_target")
-for main in apps/*/src/main.rs; do
-    name="$(basename "$(dirname "$(dirname "$main")")")"
-    "$OBJCOPY" -O binary "apps/target/$app_target/$profile/$name" "$out/$name.bin"
-done
+(cd crates/sdk && cargo build --release --quiet)
+(cd apps && ../crates/sdk/target/release/kingy-sdk build --arch "$arch" --profile "$profile" --out "../$out" >/dev/null)
 
 # HTML アプリ（webapps/<名前>/）を 1 ファイルにまとめる
 (cd crates/package && cargo build --release --bin pack)

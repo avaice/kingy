@@ -1,34 +1,3 @@
 [build]
-# OS のない環境向けのターゲット（x86_64-unknown-none）は、小数をソフトウェアで計算するので遅い。
-# Linux 向けのターゲットを借りて、小数と SSE を CPU の命令で計算させる（標準ライブラリは使わない）。
-# 足りない関数（memcpy など）は apps/kingy が持つ
+# ビルドは crates/sdk（kingy-sdk build）がする。ここは cargo check とエディタ向け
 target = "x86_64-unknown-linux-musl"
-rustflags = [
-    # Linux 用の起動コードやライブラリをつなげずに、rust-lld でリンクする
-    "-C", "linker=rust-lld",
-    "-C", "linker-flavor=ld.lld",
-    "-C", "link-self-contained=no",
-    "-C", "link-arg=-nostdlib",
-    "-C", "link-arg=-static",
-    # 乱数は OS がないので、apps/tls が用意したものを使ってもらう
-    "--cfg", "getrandom_backend=\"custom\"",
-    # kingy は AVX を有効にしていないので、SIMD を使わない計算にする
-    "--cfg", "curve25519_dalek_backend=\"serial\"",
-    "-C", "link-arg=-Tapp.ld",
-    # アプリは 512GB 番地（USER_BASE）に置くので、
-    # 「今の場所からの距離」で番地を計算するコードにしてもらう
-    "-C", "relocation-model=pic",
-    # 置く番地は決まっているので、どこにでも置ける形（PIE）にはしない
-    "-C", "link-arg=--no-pie",
-]
-
-[target.i586-unknown-linux-musl]
-rustflags = [
-    "-C", "target-cpu=pentium3",
-    "-C", "linker=rust-lld", "-C", "linker-flavor=ld.lld",
-    "-C", "link-self-contained=no", "-C", "link-arg=-nostdlib",
-    "-C", "link-arg=-static", "-C", "relocation-model=static",
-    "-C", "link-arg=--defsym=KINGY_X86=1", "-C", "link-arg=-Tapp.ld",
-    "--cfg", 'getrandom_backend="custom"',
-    "--cfg", 'curve25519_dalek_backend="serial"',
-]

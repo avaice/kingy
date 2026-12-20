@@ -1,6 +1,6 @@
 use crate::{gdt, language, memory, paging};
 
-pub const APP_SIZE: usize = 0xC0_0000;                  // アプリの大きさの上限 12MB（apps/app.ld と同じにする）
+pub const APP_SIZE: usize = 0xC0_0000;                  // アプリの大きさの上限 12MB（crates/sdk/app.ld と同じにする）
 const STACK_BOTTOM: usize = paging::USER_BASE + APP_SIZE + memory::PAGE_SIZE; // 間を開けると、スタックオーバーフローした時にページフォルトにできる
 const STACK_SIZE: usize = 0x10_0000;                    // スタックの大きさ（1MB。ブラウザの JS は入れ子が深い）
 
@@ -185,7 +185,7 @@ pub fn tools(prefix: &[u8], app: &[u8], mut each: impl FnMut(&[u8; TOOL_SIZE]) -
     }
 }
 
-// アプリの先頭から何 byte を、読み取り専用でほかのタスクと共有してよいか（apps/app.ld がファイルの最後に書く。なければ 0）
+// アプリの先頭から何 byte を、読み取り専用でほかのタスクと共有してよいか（crates/sdk/app.ld がファイルの最後に書く。なければ 0）
 pub fn shared_size(app: &[u8]) -> usize {
     let Some(tail) = app.len().checked_sub(8).map(|at| &app[at..]) else {
         return 0;
