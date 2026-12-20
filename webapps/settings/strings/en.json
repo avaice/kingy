@@ -1,5 +1,5 @@
 {
-  "title": "Settings", "display": "Display", "desktop": "Desktop", "language": "Language", "time": "Time", "sound": "Sound", "wifi": "Wi-Fi", "ai": "AI",
+  "title": "Settings", "display": "Display", "desktop": "Desktop", "language": "Language & Time", "sound": "Sound", "wifi": "Wi-Fi", "ai": "AI",
   "resolution": "Resolution:", "scale": "Scale:", "languageLabel": "Language:", "timeZone": "Time zone:", "volume": "Volume:", "wallpaper": "Background:", "none": "(None)",
   "state": "Status:", "network": "Network:", "password": "Password:", "unsupported": "{ssid} (unsupported)",
   "off": "Not connected", "scanning": "Searching…", "scanFailed": "Unable to search for networks", "connecting": "Connecting to {ssid}…", "connected": "Connected to {ssid}",
