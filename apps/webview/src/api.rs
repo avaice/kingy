@@ -5,7 +5,7 @@
 //! copy(from, to) → 真偽（ファイル 1 つをそのまま写す） / size(path) → ファイルの大きさ（バイト）か null / readDir(path) → [{ name, dir }] か null / open(path) → 0 開いた / 1 関連付けられたアプリがない / 2 開けなかった / 3 開くアプリの権限がない / memory() → { used, total }（KB）
 //! appIcon(path, size) → アプリのファイルのアイコン（size は 16 か 32。省くと 16。PNG の data URL）か null（Read が要る）
 //! ファイルの関数は、app.json の permissions に Read・Write がなければ例外になる
-//! apps/ に書けるのは copy・remove・pack だけで、カーネルがユーザーに確かめる（画面のあるときだけ）
+//! apps/ に書けるのは copy・remove だけで、カーネルがユーザーに確かめる（画面のあるときだけ）
 //! display() → { width, height, scale } / resolutions() → [{ width, height }] / applyDisplay() → system/config/display.ini のとおりの画面にする。真偽
 //! applyLanguage() → system/config/language.ini の言語にする。真偽（applyDisplay・applyLanguage は Write がなければ例外）
 //! restartShell() → アプリをすべて終わらせて、シェルを起動し直す（Write がなければ例外）
@@ -21,7 +21,7 @@
 //! t(key, vars) → strings/<language>.json の文（なければ en、それもなければ key）。{name} を vars で埋める
 //! packageInfo(path) → .kpkg の { name, size, files }（全体のバイト数とデータの数）か null（画面のあるときだけ。unpack.rs）
 //! unpack(path, onProgress) → Promise<null か理由>。.kpkg のアプリを apps/ に、データを appdata/<名前>/ に入れる（画面のあるときだけ。unpack.rs）
-//! pack(dir) → フォルダ（app.json のあるところ）を apps/<フォルダの名前> にまとめる。うまくいけば null、だめならその理由（画面のあるときだけ）
+//! pack(dir, out) → フォルダ（app.json のあるところ）を、フォルダの名前のアプリとして .kpkg にまとめ、out に書く。うまくいけば null、だめならその理由
 //! call("app.connector", request) → 返事の文字列。呼べなければ null。request が文字列でなければ JSON にして渡す
 //! connector(name, fn) → コネクタ name を受ける関数を登録する（connectors.ts で使う。fn の戻り値が返事）
 //! edit(textarea, command, text) → 入力欄に編集を頼む（画面のあるときだけ）。command は undo・redo・cut・copy・paste・selectAll・insert（text を入れる）。
@@ -120,6 +120,7 @@ const PRELUDE: &str = r#"(() => {
         remove: n.remove,
         size: n.size,
         copy: n.copy,
+        pack: n.pack,
         createDir: n.createDir,
         drives() {
             return n.drives().split("\n").filter(Boolean).map(line => {
@@ -267,7 +268,6 @@ const PRELUDE: &str = r#"(() => {
         call(name, request = "") {
             return n.call(String(name), typeof request === "string" ? request : JSON.stringify(request));
         },
-        pack: n.pack,
         edit: n.edit,
         dialog: n.dialog && (({ title = document.title, text = "", icon = "", buttons = [], default: first = 0, cancel = buttons.length - 1, field } = {}) => {
             const list = Array.from(buttons, b => ({ label: String(b.label), value: b.value }));
@@ -757,33 +757,27 @@ fn collect(dir: &str, rel: &str, files: &mut Vec<(String, Vec<u8>)>) -> Result<(
     Ok(())
 }
 
-fn pack_dir(dir: &str) -> Result<(), String> {
-    let dir = dir.trim().trim_matches('/');
+fn pack_dir(dir: &str, out: &str) -> Result<(), String> {
+    let dir = dir.trim().trim_end_matches('/');
     let name = dir.rsplit('/').next().unwrap_or("");
-    if name.is_empty() || name.len() > 32 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+    if !kpkg::valid_name(name) {
         return Err(alloc::format!("bad app name: {name}"));
     }
     let mut files = Vec::new();
     collect(dir, "", &mut files)?;
-    let bytes = package::pack(&files)?;
-    let out = alloc::format!("apps/{name}");
-    // ほかの（Rust の）アプリを消さない
-    let mut head = [0u8; package::HEADER_SIZE];
-    if kingy::read_file(&out, &mut []).is_some() {
-        kingy::read_file(&out, &mut head);
-        if !package::is_package(&head) {
-            return Err(alloc::format!("apps/{name} is another app"));
-        }
-    }
-    kingy::install_app(name, &bytes).ok_or_else(|| alloc::format!("cannot write {out}"))?;
-    Ok(())
+    let app = package::pack(&files)?;
+    let size = u32::try_from(app.len()).map_err(|_| String::from("the app is too large"))?;
+    let mut bytes = kpkg::table(name, size, &[]).map_err(|_| alloc::format!("the app is larger than {} bytes", kpkg::APP_MAX))?;
+    bytes.extend_from_slice(&app);
+    kingy::write_file(out, &bytes).ok_or_else(|| alloc::format!("cannot write {out}"))
 }
 
 fn pack(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     require(vm, kingy::Permission::Read)?;
     require(vm, kingy::Permission::Write)?;
     let dir = str_arg(vm, args, 0)?;
-    Ok(match pack_dir(&dir) {
+    let out = str_arg(vm, args, 1)?;
+    Ok(match pack_dir(&dir, &out) {
         Ok(()) => Value::NULL,
         Err(e) => vm.new_str(&e),
     })
@@ -1130,6 +1124,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
     builtins::method(vm, natives, "remove", 1, remove);
     builtins::method(vm, natives, "size", 1, size);
     builtins::method(vm, natives, "copy", 2, copy);
+    builtins::method(vm, natives, "pack", 2, pack);
     builtins::method(vm, natives, "createDir", 1, create_dir);
     builtins::method(vm, natives, "readDir", 1, read_dir);
     builtins::method(vm, natives, "drives", 0, drives);
@@ -1159,7 +1154,6 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
         builtins::method(vm, natives, "exit", 0, exit);
         builtins::method(vm, natives, "launch", 2, launch);
         builtins::method(vm, natives, "overlay", 1, overlay);
-        builtins::method(vm, natives, "pack", 1, pack);
         builtins::method(vm, natives, "edit", 3, edit);
         builtins::method(vm, natives, "dialog", 8, dialog);
         builtins::method(vm, natives, "webview", 3, webview);
