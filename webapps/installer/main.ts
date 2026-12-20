@@ -1,6 +1,6 @@
 // .kpkg を開くと、中のアプリを apps/ に、データを appdata/<名前>/ に入れる（kingy.unpack）
 type Vars = Record<string, string | number>;
-interface Info { name: string; size: number; files: number }
+interface Info { name: string; size: number; files: number; need: number; free: number | null }
 interface Button { label: string; value: number }
 
 declare const kingy: {
@@ -21,8 +21,14 @@ function $(id: string): HTMLElement {
 
 const mb = (bytes: number): string => `${Math.ceil(bytes / 1024 / 1024)} MB`;
 
-async function fail(reason: string): Promise<void> {
-  await kingy.dialog({ text: t(reason), icon: "warning", buttons: [{ label: t("ok"), value: 0 }] });
+async function fail(reason: string, vars?: Vars): Promise<void> {
+  await kingy.dialog({ text: t(reason, vars), icon: "warning", buttons: [{ label: t("ok"), value: 0 }] });
+}
+
+// 空きが足りないときは、あとどれだけ要るかを添える
+function shortage(): Vars {
+  const now = path === null ? null : kingy.packageInfo(path);
+  return { size: mb(now === null || now.free === null ? 0 : Math.max(now.need - now.free, 0)) };
 }
 
 document.title = t("title");
@@ -59,7 +65,7 @@ async function install(): Promise<void> {
     return;
   }
   show("ready");
-  if (reason !== "cancelled") await fail(reason);
+  if (reason !== "cancelled") await fail(reason, reason === "space" ? shortage() : undefined);
 }
 
 primary.addEventListener("click", () => {

@@ -7,6 +7,7 @@
   "close": "Close",
   "ok": "OK",
   "package": "The package is broken or cannot be read.",
+  "space": "Not enough free space. {size} more is needed.",
   "read": "Could not read the package.",
   "memory": "Not enough memory.",
   "write": "Could not write to the USB drive."

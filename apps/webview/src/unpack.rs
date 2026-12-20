@@ -1,8 +1,10 @@
 // kingy.unpack: アプリのパッケージ（.kpkg。crates/kpkg）を入れる
 //
-// packageInfo(path) → JSON { name, size, files }（全体の大きさとデータの数）。読めない・形が正しくないなら null
+// packageInfo(path) → JSON { name, size, files, need, free }（全体の大きさ、データの数、入れるのに要る空きと今の空き（バイト））。
+//   読めない・形が正しくないなら null
 // unpack(path, onDone, onProgress): onDone に null（入れた）か、入れられなかった理由を渡す:
-//   package（形が正しくない）・cancelled（ユーザーが断った）・memory・read・write
+//   package（形が正しくない）・space（空きが足りない）・cancelled（ユーザーが断った）・memory・read・write
+//   空きは書く前に確かめ、足りなければ何も書かない
 //   アプリはカーネルがユーザーに確かめてから apps/<名前> に置く。断られたらデータは書かない
 //   データは appdata/<名前>/ の中にだけ書く。前に入れたファイルで、今度のパッケージにないものは消す
 //   入れたファイルの一覧は appdata/<名前>/.kpkg に書く（. で始まるパスはパッケージに入らない）
@@ -21,6 +23,7 @@ const LIST: &str = ".kpkg";
 const CHUNK: usize = 1 << 20; // 1 回に読む大きさ
 const STEP_MS: f64 = 16.0; // 1 回の pump で読み続ける時間（画面を止めないため）
 const REPORT_MS: f64 = 100.0; // 進み具合を伝える間隔
+const CLUSTER: usize = 32 << 10; // 空きを見積もるときの、ファイルが使う単位（FAT のクラスタより大きく取る）
 
 struct File {
     path: String,
@@ -104,13 +107,30 @@ impl Package {
     fn dir(&self) -> String {
         format!("{DATA_DIR}/{}", self.name)
     }
+
+    // 入れるのに要る空き。置き換えるファイルの分は引く
+    fn need(&self) -> u64 {
+        let size = |path: &str| kingy::read_file(path, &mut []).unwrap_or(0);
+        let used = |len: usize| len.div_ceil(CLUSTER) as u64 * CLUSTER as u64;
+        let dir = self.dir();
+        let files = self.files.iter().map(|file| (format!("{dir}/{}", file.path), file.size));
+        let all = core::iter::once((format!("apps/{}", self.name), self.app.size)).chain(files);
+        let (new, old) = all.fold((0, 0), |(new, old), (path, len)| (new + used(len), old + used(size(&path))));
+        new.saturating_sub(old) + CLUSTER as u64 * 2 // フォルダと一覧の分
+    }
+}
+
+// 今の空き（バイト）
+fn free() -> Option<u64> {
+    kingy::disk_usage().map(|(used, total)| total.saturating_sub(used))
 }
 
 fn package_info(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     require(vm, kingy::Permission::Read)?;
     let path = str_arg(vm, args, 0)?;
     let Ok(package) = load(&path) else { return Ok(Value::NULL) };
-    let json = format!("{{\"name\":\"{}\",\"size\":{},\"files\":{}}}", package.name, package.total(), package.files.len());
+    let free = free().map_or(String::from("null"), |free| format!("{free}"));
+    let json = format!("{{\"name\":\"{}\",\"size\":{},\"files\":{},\"need\":{},\"free\":{free}}}", package.name, package.total(), package.files.len(), package.need());
     Ok(vm.new_str(&json))
 }
 
@@ -171,6 +191,9 @@ impl Pending {
         match &mut self.step {
             Step::Confirm if !kingy::focused() => Ok(Report::Nothing),
             Step::Confirm => {
+                if free().is_some_and(|free| free < self.package.need()) {
+                    return Err("space");
+                }
                 let app = &self.package.app;
                 let mut data = buffer(app.size)?;
                 read_exact(&self.package.source, app.offset, &mut data)?;
