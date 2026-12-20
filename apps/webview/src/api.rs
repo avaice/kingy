@@ -3,14 +3,14 @@
 //! readFile(path) → 文字列か null / writeFile(path, text) / remove(path) / createDir(path) → 真偽
 //! drives() → 外部の USB メモリ [{ path: "usb1:", label }]。ファイルの関数に "usb1:/a.txt" のように渡すと、その USB メモリを読み書きする
 //! copy(from, to) → 真偽（ファイル 1 つをそのまま写す） / size(path) → ファイルの大きさ（バイト）か null / readDir(path) → [{ name, dir }] か null / open(path) → 0 開いた / 1 関連付けられたアプリがない / 2 開けなかった / 3 開くアプリの権限がない / memory() → { used, total }（KB）
-//! appIcon(path) → アプリのファイルの小さいアイコン（PNG の data URL）か null（Read が要る）
+//! appIcon(path, size) → アプリのファイルのアイコン（size は 16 か 32。省くと 16。PNG の data URL）か null（Read が要る）
 //! ファイルの関数は、app.json の permissions に Read・Write がなければ例外になる
 //! display() → { width, height, scale } / resolutions() → [{ width, height }] / applyDisplay() → system/config/display.ini のとおりの画面にする。真偽
 //! applyLanguage() → system/config/language.ini の言語にする。真偽（applyDisplay・applyLanguage は Write がなければ例外）
 //! timeZone（今のタイムゾーンの識別子） / timeZones() → [{ id, offset }]（IANA の識別子と、今の UTC からのオフセット（分）） / setTimeZone(id) → system/config/timezone.ini に書いてそのタイムゾーンにする。真偽（Write がなければ例外）
 //! revision() → ファイルや背景、音量が変わるたびに変わる文字列
 //! launch(app, argument) → apps/ の app を起動する。真偽（画面のあるときだけ）
-//! overlay(rects) → rects（{ x, y, width, height }。3 つまで）を、ほかのウィンドウより前に表示する（デスクトップだけ）
+//! overlay(rects) → rects（{ x, y, width, height }。7 つまで）を、ほかのウィンドウより前に表示する（デスクトップだけ。前面でなくても出し、その上のポインターはデスクトップに届く）
 //! wallpaper() → デスクトップの背景の画像のパスか null / applyWallpaper(path) → その画像（PNG・JPEG・GIF・WebP）を背景にする。null なら単色。真偽（Write がなければ例外）
 //! wifi → { status() → { state, error, ssid, scanning, scanError, networks: [{ ssid, signal, security }] }, scan(), connect(ssid, password), disconnect() }
 //!   state は none（機器がない）・off・connecting・connected・failed。error と scanError は firmware・notFound・password・device か ""。security は open・password・unsupported。
@@ -27,6 +27,12 @@
 //!   画面の中央に出すダイアログ。button は押したボタンの value。cancel は Esc・閉じるボタンで選ぶボタンの番号（省くと最後）、
 //!   default は Enter で押すボタンの番号（省くと 0）。icon は "warning" か省く。field を渡すと入力欄を出し、その字が text に入る
 //! navigator.clipboard の readText・writeText は、Kingy のクリップボードを使う（画面のあるときだけ）
+//! shell → シェル（デスクトップのアプリ）だけが使う（ほかのアプリでは失敗する）
+//!   windows() → [{ task, app, foreground, minimized, top }]（窓を開いているアプリ。top はいちばん手前に見えている窓）
+//!   focus(task)（0 ならシェル自身） / minimize(task) / close(task) → 真偽
+//!   apps() → [{ name, title }]（一覧に出すアプリ） / reserve(height) → 画面の下に height だけ取る（ほかの窓はその上に置く）
+//!   netLights() → [0〜2] × 8（TCP の接続。0 使っていない・1 つながっている・2 送受信中） / battery() → { ac, percent } か null
+//!   power(restart) → 電源を切るか、再起動する
 //! tools() → AI が呼べるコネクタ [{ app, name, description, parameters, label, permissions: ["Read", …] }]
 //! access(permission) → AI にその権限を使わせるか（設定アプリで決める）。"always"・"ask"・"restrict"（Read がなければ例外）
 //! ai.send({ system, messages, tools, image }) → 返事を少しずつ返す async iterator（ai.rs。Read・External がなければ例外）
@@ -146,6 +152,26 @@ const PRELUDE: &str = r#"(() => {
         },
         setTimeZone: n.setTimeZone,
         revision: n.revision,
+        shell: n.shellWindows && Object.freeze({
+            windows() {
+                return JSON.parse(n.shellWindows());
+            },
+            focus: task => n.shellWindow(task, "focus"),
+            minimize: task => n.shellWindow(task, "minimize"),
+            close: task => n.shellWindow(task, "close"),
+            apps() {
+                return JSON.parse(n.shellApps());
+            },
+            reserve: n.shellReserve,
+            netLights() {
+                return JSON.parse(n.shellNetLights());
+            },
+            battery() {
+                const s = n.shellBattery();
+                return s === null ? null : JSON.parse(s);
+            },
+            power: n.shellPower,
+        }),
         wallpaper: n.wallpaper,
         applyWallpaper: n.applyWallpaper,
         wifi: Object.freeze({
@@ -383,27 +409,31 @@ fn read_dir(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
 
 // アプリのファイル（先頭が KNGY のヘッダ）の小さいアイコンを、PNG の data URL にする。アプリでなければ null
 fn app_icon(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
-    const START: usize = 88;
-    const SIZE: usize = 16;
+    const START: usize = 88; // 16 × 16
+    const LARGE: usize = 224; // 32 × 32
     const PALETTE: [u32; 16] = [
         0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
         0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF,
     ];
     require(vm, kingy::Permission::Read)?;
     let path = str_arg(vm, args, 0)?;
-    let mut head = [0u8; START + 8 + SIZE * SIZE / 2];
+    let (start, size) = match args.get(1) {
+        Some(&v) if !v.is_nullish() && vm.to_number(v)? == 32.0 => (LARGE, 32),
+        _ => (START, 16),
+    };
+    let mut head = vec![0u8; start + 8 + size * size / 2];
     if kingy::read_file_at(&path, 0, &mut head) != Some(head.len()) || &head[..4] != b"KNGY" || head[4] != 5 {
         return Ok(Value::NULL);
     }
-    let icon = &head[START..];
-    if icon[1] as usize != SIZE || icon[2] as usize != SIZE {
+    let icon = &head[start..];
+    if icon[1] as usize != size || icon[2] as usize != size {
         return Ok(Value::NULL);
     }
-    let mut raw = Vec::with_capacity((SIZE * 4 + 1) * SIZE);
-    for y in 0..SIZE {
+    let mut raw = Vec::with_capacity((size * 4 + 1) * size);
+    for y in 0..size {
         raw.push(0);
-        for x in 0..SIZE {
-            let byte = icon[8 + y * SIZE / 2 + x / 2];
+        for x in 0..size {
+            let byte = icon[8 + y * size / 2 + x / 2];
             let index = if x % 2 == 0 { byte >> 4 } else { byte & 0xF } as usize;
             let rgb = PALETTE[index];
             raw.extend_from_slice(&[(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, if index == 15 { 0 } else { 255 }]);
@@ -421,8 +451,8 @@ fn app_icon(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     z.extend_from_slice(&(b << 16 | a).to_be_bytes());
     let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
     let mut ihdr = Vec::new();
-    ihdr.extend_from_slice(&(SIZE as u32).to_be_bytes());
-    ihdr.extend_from_slice(&(SIZE as u32).to_be_bytes());
+    ihdr.extend_from_slice(&(size as u32).to_be_bytes());
+    ihdr.extend_from_slice(&(size as u32).to_be_bytes());
     ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
     png_chunk(&mut png, b"IHDR", &ihdr);
     png_chunk(&mut png, b"IDAT", &z);
@@ -568,21 +598,12 @@ fn time_zones(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     Ok(vm.new_str(&text))
 }
 
-// カーネルは IANA の表を持たないので、規則（POSIX の TZ）も書く。規則のないゾーンは今のオフセットの固定にする
 fn set_time_zone(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     require(vm, kingy::Permission::Write)?;
     let id = str_arg(vm, args, 0)?;
     let Some(i) = builtins::tz::lookup(&id) else { return Ok(Value::FALSE) };
-    let zone = builtins::tz::zone_of(i);
-    let name = builtins::tz::primary(zone);
-    let rule = match builtins::tz::rule(zone) {
-        "" => {
-            let west = -builtins::tz::offset_at(zone, (builtins::date::now() / 1000.0) as i64);
-            alloc::format!("UTC{}{}:{:02}:{:02}", if west < 0 { "-" } else { "" }, west.abs() / 3600, west.abs() / 60 % 60, west.abs() % 60)
-        }
-        rule => String::from(rule),
-    };
-    let text = alloc::format!("timezone={name}\nrule={rule}\n");
+    let name = builtins::tz::primary(builtins::tz::zone_of(i));
+    let text = alloc::format!("timezone={name}\n");
     kingy::create_dir("system"); // すでにあれば何も起きない
     kingy::create_dir("system/config");
     let done = kingy::write_file("system/config/timezone.ini", text.as_bytes()).is_some() && kingy::apply_timezone().is_some();
@@ -915,6 +936,62 @@ fn answer_dialog(vm: &mut Vm, callback: usize, button: usize, text: &str) {
     vm.release(callback);
 }
 
+fn json_str(text: &str) -> String {
+    alloc::format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn shell_windows(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    let mut buf = [0u8; 4096];
+    let list: Vec<String> = kingy::windows(&mut buf)
+        .map(|w| {
+            alloc::format!(
+                r#"{{"task":{},"app":{},"foreground":{},"minimized":{},"top":{}}}"#,
+                w.task, json_str(w.app), w.foreground, w.minimized, w.top
+            )
+        })
+        .collect();
+    Ok(vm.new_str(&alloc::format!("[{}]", list.join(","))))
+}
+
+fn shell_window(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let task = vm.to_number(builtins::arg(args, 0))?;
+    let op = match str_arg(vm, args, 1)?.as_str() {
+        "focus" => kingy::WindowOp::Focus,
+        "minimize" => kingy::WindowOp::Minimize,
+        "close" => kingy::WindowOp::Close,
+        _ => return Ok(Value::FALSE),
+    };
+    Ok(Value::bool(task.is_finite() && task >= 0.0 && kingy::window(task as usize, op).is_some()))
+}
+
+fn shell_apps(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    let mut buf = vec![0u8; 8192];
+    let list: Vec<String> = kingy::apps(&mut buf).map(|(name, title)| alloc::format!(r#"{{"name":{},"title":{}}}"#, json_str(name), json_str(title))).collect();
+    Ok(vm.new_str(&alloc::format!("[{}]", list.join(","))))
+}
+
+fn shell_reserve(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let height = vm.to_number(builtins::arg(args, 0))?;
+    Ok(Value::bool(height.is_finite() && height >= 0.0 && kingy::reserve_area(height as usize).is_some()))
+}
+
+fn shell_net_lights(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    let lights: Vec<String> = kingy::net_lights().iter().map(|light| alloc::format!("{light}")).collect();
+    Ok(vm.new_str(&alloc::format!("[{}]", lights.join(","))))
+}
+
+fn shell_battery(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    Ok(match kingy::battery() {
+        Some(b) => vm.new_str(&alloc::format!(r#"{{"ac":{},"percent":{}}}"#, b.ac, b.percent)),
+        None => Value::NULL,
+    })
+}
+
+fn shell_power(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let restart = vm.to_boolean(builtins::arg(args, 0));
+    kingy::power(if restart { kingy::Power::Restart } else { kingy::Power::Shutdown })
+}
+
 fn read_clipboard(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     let size = kingy::read_clipboard(&mut []).unwrap_or(0);
     let mut buf = vec![0u8; size];
@@ -1051,6 +1128,13 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
         builtins::method(vm, natives, "webview", 3, webview);
         builtins::method(vm, natives, "webviewHistory", 1, webview_history);
         builtins::method(vm, natives, "readClipboard", 0, read_clipboard);
+        builtins::method(vm, natives, "shellWindows", 0, shell_windows);
+        builtins::method(vm, natives, "shellWindow", 2, shell_window);
+        builtins::method(vm, natives, "shellApps", 0, shell_apps);
+        builtins::method(vm, natives, "shellReserve", 1, shell_reserve);
+        builtins::method(vm, natives, "shellNetLights", 0, shell_net_lights);
+        builtins::method(vm, natives, "shellBattery", 0, shell_battery);
+        builtins::method(vm, natives, "shellPower", 1, shell_power);
         builtins::method(vm, natives, "writeClipboard", 1, write_clipboard);
         crate::audio::install(vm, natives);
         crate::update::install(vm, natives);

@@ -111,6 +111,12 @@ const FOCUSED: u64 = 89;
 const LOCK_POINTER: u64 = 90;
 const POLL_MOTION: u64 = 91;
 const FULLSCREEN: u64 = 92;
+const WINDOWS: u64 = 93;
+const WINDOW: u64 = 94;
+const APPS: u64 = 95;
+const RESERVE_AREA: u64 = 96;
+const NET_LIGHTS: u64 = 97;
+const BATTERY: u64 = 98;
 const RESERVE: u64 = 70;
 const RELEASE: u64 = 71;
 const DISCARD: u64 = 72;
@@ -654,14 +660,12 @@ pub fn timezone(buf: &mut [u8]) -> Option<&str> {
     core::str::from_utf8(buf.get(..len)?).ok()
 }
 
-// system/config/timezone.ini（timezone=Asia/Tokyo と rule=JST-9）を読み直して、そのとおりのタイムゾーンにする（なければ UTC）
+// system/config/timezone.ini（timezone=Asia/Tokyo）を読み直して、そのとおりのタイムゾーンにする（なければ UTC）
 pub fn apply_timezone() -> Option<()> {
     let mut buf = [0; 256];
     let text = read_config("system/config/timezone.ini", &mut buf).unwrap_or("");
     let name = config_value(text, "timezone").unwrap_or("");
-    let rule = config_value(text, "rule").unwrap_or("");
-    let args = [name.as_ptr() as u64, name.len() as u64, rule.as_ptr() as u64, rule.len() as u64, 0, 0];
-    ok(syscall(SET_TIMEZONE, args)).map(|_| ())
+    ok(syscall(SET_TIMEZONE, [name.as_ptr() as u64, name.len() as u64, 0, 0, 0, 0])).map(|_| ())
 }
 
 // 無線LANの様子と、見つけたネットワーク
@@ -958,6 +962,16 @@ pub fn volume() -> (usize, usize) {
     (volume & 0xFF, volume >> 8 & 0xFF)
 }
 
+// 消音しているか
+pub fn muted() -> bool {
+    syscall(VOLUME, [0; 6]) >> 17 & 1 != 0
+}
+
+// 本体が音量を持つ機種（音量キーは本体が受け持つ。音量は書いておかない）
+pub fn hardware_volume() -> bool {
+    syscall(VOLUME, [0; 6]) >> 16 & 1 != 0
+}
+
 // 音量を変える
 pub fn set_volume(level: usize) {
     syscall(SET_VOLUME, [level as u64, 0, 0, 0, 0, 0]);
@@ -969,7 +983,7 @@ pub fn save_volume() -> Option<()> {
     let mut buf = [0; 64];
     let saved = read_config(PATH, &mut buf).and_then(|text| config_value(text, "volume")?.parse::<usize>().ok());
     let level = volume().0;
-    if saved == Some(level) {
+    if saved == Some(level) || hardware_volume() {
         return Some(());
     }
     let digits = [b'0' + (level / 10 % 10) as u8, b'0' + (level % 10) as u8];
@@ -982,6 +996,68 @@ pub fn save_volume() -> Option<()> {
     create_dir("system"); // すでにあれば何も起きない
     create_dir("system/config");
     write_file(PATH, &text[..len]).map(|_| ())
+}
+
+// シェル（デスクトップのアプリ）が使う
+
+// 窓を開いているアプリ（シェルを除く）
+pub struct WindowInfo<'a> {
+    pub task: usize,
+    pub app: &'a str,     // apps/ の名前
+    pub foreground: bool,
+    pub minimized: bool,
+    pub top: bool,        // いちばん手前に見えている
+}
+
+pub fn windows(buf: &mut [u8]) -> impl Iterator<Item = WindowInfo<'_>> {
+    let len = ok(syscall(WINDOWS, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0])).unwrap_or(0) as usize;
+    let text = core::str::from_utf8(&buf[..len.min(buf.len())]).unwrap_or("");
+    text.lines().filter_map(|line| {
+        let mut parts = line.split('\t');
+        let task = parts.next()?.parse().ok()?;
+        let app = parts.next()?;
+        let flags = parts.next().unwrap_or("");
+        Some(WindowInfo { task, app, foreground: flags.contains('f'), minimized: flags.contains('m'), top: flags.contains('t') })
+    })
+}
+
+pub enum WindowOp {
+    Focus = 0,    // 前に出す（最小化を戻す）。task が 0 ならシェル自身（メニューを開いて、キーを受け取るとき）
+    Minimize = 1,
+    Close = 2,    // 閉じるように頼む
+}
+
+pub fn window(task: usize, op: WindowOp) -> Option<()> {
+    ok(syscall(WINDOW, [task as u64, op as u64, 0, 0, 0, 0])).map(|_| ())
+}
+
+// 一覧に出すアプリ（apps/ の名前, 今の言語の名前）
+pub fn apps(buf: &mut [u8]) -> impl Iterator<Item = (&str, &str)> {
+    let len = ok(syscall(APPS, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0])).unwrap_or(0) as usize;
+    let text = core::str::from_utf8(&buf[..len.min(buf.len())]).unwrap_or("");
+    text.lines().filter_map(|line| line.split_once('\t'))
+}
+
+// 画面の下に height（論理）だけ取る。ほかの窓はその上に置かれる
+pub fn reserve_area(height: usize) -> Option<()> {
+    ok(syscall(RESERVE_AREA, [height as u64, 0, 0, 0, 0, 0])).map(|_| ())
+}
+
+// TCP の接続の様子（8 本）。0 使っていない、1 つながっている、2 送ったり受け取ったりしている
+pub fn net_lights() -> [u8; 8] {
+    let bits = syscall(NET_LIGHTS, [0; 6]);
+    core::array::from_fn(|i| (bits >> (2 * i) & 3) as u8)
+}
+
+// 電源の様子。バッテリーのない機械なら None
+pub struct Battery {
+    pub ac: bool,             // AC アダプターにつながっている
+    pub percent: u8,
+}
+
+pub fn battery() -> Option<Battery> {
+    let value = ok(syscall(BATTERY, [0; 6]))?;
+    (value >> 9 & 1 != 0).then_some(Battery { ac: value >> 8 & 1 != 0, percent: value as u8 })
 }
 
 // ファイルを開く

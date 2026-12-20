@@ -64,6 +64,15 @@ struct Host {
     wifi_scan: Option<u64>, // 探し始めた時刻
     wifi_connect: u64,      // つなぎ始めた時刻
     wifi: (String, String), // SET_WIFI で渡された名前とパスワード
+    windows: Vec<Window>,   // 起動したことにしたアプリの窓（奥から手前）。シェルの確認用
+    next_task: u64,
+}
+
+// 仮の窓。LAUNCH で開いたことにして、WINDOWS・WINDOW で見せる
+struct Window {
+    task: u64,
+    app: String,
+    minimized: bool,
 }
 
 // 時間切れ・パニックのときに、別の流れから報告するために持っておく
@@ -138,6 +147,8 @@ pub fn start(mut setup: Setup) {
             wifi_scan: None,
             wifi_connect: 0,
             wifi: (String::new(), String::new()),
+            windows: Vec::new(),
+            next_task: 2,
         });
         host().load_timezone();
     }
@@ -391,7 +402,62 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             88 => 0, // OVERLAY（ウィンドウがないので何もしない）
             89 => 1, // FOCUSED
             // アプリの起動はしないで、何を起動しようとしたかを報告に残す
-            87 => unsupported(format!("launch {} {}", String::from_utf8_lossy(bytes(a[0], a[1])), String::from_utf8_lossy(bytes(a[2], a[3])))),
+            87 => {
+                let name = String::from_utf8_lossy(bytes(a[0], a[1])).to_string();
+                unsupported(format!("launch {name} {}", String::from_utf8_lossy(bytes(a[2], a[3]))));
+                // 窓を開いたことにする（シェルのバーに出す）
+                let task = h.next_task;
+                h.next_task += 1;
+                h.windows.push(Window { task, app: name, minimized: false });
+                0
+            }
+            93 => {
+                // WINDOWS: いちばん手前の最小化していない窓が前面
+                let top = h.windows.iter().rev().find(|w| !w.minimized).map(|w| w.task);
+                let mut text = String::new();
+                for w in &h.windows {
+                    let flags = [(top == Some(w.task), "ft"), (w.minimized, "m")].iter().filter(|(on, _)| *on).map(|(_, f)| *f).collect::<String>();
+                    text.push_str(&format!("{}\t{}\t{flags}\n", w.task, w.app));
+                }
+                copy_out(text.as_bytes(), bytes_mut(a[0], a[1]))
+            }
+            94 => {
+                // WINDOW: 0 前に出す、1 最小化、2 閉じる
+                let Some(i) = h.windows.iter().position(|w| w.task == a[0]) else { return if a[1] == 0 { 0 } else { ERROR } };
+                match a[1] {
+                    0 => {
+                        let mut w = h.windows.remove(i);
+                        w.minimized = false;
+                        h.windows.push(w);
+                    }
+                    1 => h.windows[i].minimized = true,
+                    2 => {
+                        h.windows.remove(i);
+                    }
+                    _ => return ERROR,
+                }
+                0
+            }
+            95 => {
+                // APPS: webapps/ のアプリ
+                let mut text = String::new();
+                let mut names: Vec<_> = std::fs::read_dir(h.setup.root.join("webapps")).into_iter().flatten().flatten().map(|e| e.path()).collect();
+                names.sort();
+                for dir in names {
+                    let Ok(json) = std::fs::read_to_string(dir.join("app.json")) else { continue };
+                    if json.contains("\"visible\": false") {
+                        continue;
+                    }
+                    let lang = if h.setup.lang == 1 { "\"ja\"" } else { "\"en\"" };
+                    let title = json.split(lang).nth(1).and_then(|rest| rest.split('"').nth(1)).unwrap_or("");
+                    let name = dir.file_name().unwrap().to_string_lossy().to_string();
+                    text.push_str(&format!("{name}\t{title}\n"));
+                }
+                copy_out(text.as_bytes(), bytes_mut(a[0], a[1]))
+            }
+            96 | 97 => 0, // RESERVE_AREA, NET_LIGHTS
+            98 => 0,      // BATTERY（バッテリーはない）
+            59 => unsupported(format!("power {}", a[0])),
             1 => {
                 if !h.setup.browser {
                     h.log.push_str(&String::from_utf8_lossy(bytes(a[0], a[1])));

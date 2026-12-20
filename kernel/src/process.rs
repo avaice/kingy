@@ -262,6 +262,7 @@ pub fn spawn_desktop(app: usize, binary: &[u8], entry: usize, permissions: u8) -
         return false;
     };
     desktop::open_background(task);
+    tasks()[task].permissions |= user::SYSTEM; // 電源を切る・再起動するのは、シェル（スタートメニュー）
     unsafe { DESKTOP = task };
     true
 }
@@ -282,9 +283,26 @@ pub fn settle() {
     }
 }
 
-// ホーム画面（カーネル）を前に出す
 pub fn is_desktop(task: usize) -> bool {
     task != 0 && task == unsafe { DESKTOP }
+}
+
+// デスクトップ（シェル）を何度も起動できなかった
+pub fn shell_failed() -> bool {
+    unsafe { DESKTOP == 0 && DESKTOP_CRASHES >= DESKTOP_LIMIT }
+}
+
+// Super キー。シェルを前に出して、Super キーを渡す（スタートメニューを開け閉めするのはシェル）。割り込みから呼ぶ
+pub fn start_key() {
+    let task = unsafe { DESKTOP };
+    if task == 0 || holding() {
+        return;
+    }
+    focus(task);
+    keyboard::clear();
+    for code in [0xE0, 0x5B, 0xE0, 0xDB] {
+        keyboard::push(code);
+    }
 }
 
 pub fn show_home() {
@@ -616,7 +634,6 @@ pub fn focus(task: usize) {
     }
     finish_confirmation(false);
     desktop::end_fullscreen();
-    crate::start_menu::close();
     desktop::clear_clicks();
     unsafe { FOREGROUND = task };
     if task != HOME {
@@ -688,10 +705,8 @@ pub fn finish_close_request() {
 pub fn redraw() {
     if at_home() {
         system_ui::draw_home();
-    } else if confirming() {
-        system_ui::draw_status_bar();
-    } else {
-        desktop::draw(true);
+    } else if !confirming() {
+        desktop::draw();
     }
 }
 
@@ -740,8 +755,6 @@ fn ask(question: &[u8], hold: bool) -> bool {
     if desktop::end_fullscreen() {
         redraw();
     }
-    crate::start_menu::close();
-    crate::app_menu::close();
     system_ui::draw_confirmation(crate::launcher::name(app), question);
     unsafe { CONFIRMATION = Confirmation::Asking { hold } };
     tasks()[task].waiting = true;
@@ -766,7 +779,7 @@ pub fn answer_confirmation(allowed: bool) {
     if holding() {
         system_ui::draw_update(crate::launcher::name(tasks()[foreground()].app));
     } else {
-        desktop::draw(false);
+        desktop::draw();
     }
 }
 
@@ -792,7 +805,7 @@ pub fn deny() -> ! {
 
 // 前にいるタスクだけがキーを受け取れる。スタートメニューか右クリックのメニューを開いている間は、ホーム（カーネル）が受け取る
 pub fn pop_key() -> Option<u8> {
-    let reader = if crate::start_menu::is_open() || crate::app_menu::is_open() { HOME } else { embed::key_reader(unsafe { FOREGROUND }) };
+    let reader = embed::key_reader(unsafe { FOREGROUND });
     if unsafe { CURRENT } == reader { keyboard::pop() } else { None }
 }
 
@@ -830,7 +843,7 @@ pub fn begin_frame() -> bool {
         };
         task.frame_buffer = buffer;
     }
-    graphics::clear_buffer(task.frame_buffer, system_ui::BAR_HEIGHT);
+    graphics::clear_buffer(task.frame_buffer, graphics::TOP_ROWS);
     task.text_y = syscall::TEXT_TOP;
     task.drawing_frame = true;
     true
@@ -843,7 +856,7 @@ pub fn present_frame() -> bool {
         return false;
     }
     let Some(screen) = screen(current) else { return false };
-    graphics::copy_buffer(task.frame_buffer, screen, system_ui::BAR_HEIGHT);
+    graphics::copy_buffer(task.frame_buffer, screen, graphics::TOP_ROWS);
     desktop::invalidate(current, desktop::app_pixels());
     task.drawing_frame = task.direct();
     true
@@ -891,7 +904,7 @@ pub fn present(x: usize, y: usize, w: usize, h: usize) -> bool {
         return true;
     }
     embed::present_parent(current, task.frame_buffer, graphics::Rect::new(x, y, w, h));
-    desktop::invalidate(current, graphics::Rect::new(x, y.saturating_add(graphics::px(system_ui::BAR_HEIGHT)), w, h));
+    desktop::invalidate(current, graphics::Rect::new(x, y.saturating_add(graphics::px(graphics::TOP_ROWS)), w, h));
     desktop::present(current);
     true
 }

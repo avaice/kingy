@@ -62,15 +62,6 @@ extern "C" fn timer_handler(frame: &Frame) {
         if ticks % 16 == 0 {
             crate::desktop::flush();
         }
-        if ticks % 50 == 0 {
-            crate::system_ui::update_network();
-        }
-        if ticks % 200 == 0 {
-            crate::system_ui::update_memory();
-        }
-        if ticks % 1000 == 0 {
-            crate::system_ui::update_clock();
-        }
     }
     crate::usb_mouse::tick();
     crate::net::tick(); // 届いているフレームを取り込む

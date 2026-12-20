@@ -853,6 +853,7 @@ impl Live {
             Key::End => ("End".into(), "End".into(), 35),
             Key::PageUp => ("PageUp".into(), "PageUp".into(), 33),
             Key::PageDown => ("PageDown".into(), "PageDown".into(), 34),
+            Key::Meta => ("Meta".into(), "MetaLeft".into(), 91),
             Key::F1 | Key::F2 | Key::F3 | Key::F4 | Key::F5 | Key::F6 | Key::F7 | Key::F8 | Key::F9 | Key::F10 | Key::F11 | Key::F12 => {
                 let n = [Key::F1, Key::F2, Key::F3, Key::F4, Key::F5, Key::F6, Key::F7, Key::F8, Key::F9, Key::F10, Key::F11, Key::F12].iter().position(|&f| f == key).unwrap_or(0) + 1;
                 (format!("F{n}"), format!("F{n}"), 111 + n as i32)

@@ -509,7 +509,7 @@ pub fn encode_key(key: Key, mods: (bool, bool, bool)) -> Option<[u8; 3]> {
         Key::F12 => (28, 0),
         Key::Kana(None) => (29, 0),
         Key::Kana(Some(on)) => (30, on as u8),
-        Key::Click { .. } => return None,
+        Key::Click { .. } | Key::Meta => return None, // Meta はシェルにだけ届く
     };
     Some([code, value, mods.0 as u8 | (mods.1 as u8) << 1 | (mods.2 as u8) << 2])
 }

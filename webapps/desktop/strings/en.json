@@ -14,5 +14,14 @@
   "newTextName": "Name of the new file",
   "textDefault": "New text.txt",
   "settings": "Desktop settings",
-  "sysinfo": "System information"
+  "sysinfo": "System information",
+  "allApps": "All apps",
+  "back": "Back",
+  "searchApps": "Search apps",
+  "usbDrive": "USB drive",
+  "downloads": "Downloads",
+  "shutdown": "Shut down",
+  "restart": "Restart",
+  "pin": "Pin",
+  "unpin": "Unpin"
 }

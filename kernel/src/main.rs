@@ -43,8 +43,6 @@ mod user;
 mod system_ui;
 mod kbmp;
 mod launcher;
-mod start_menu;
-mod app_menu;
 mod process;
 mod embed;
 mod reserve;
@@ -122,7 +120,6 @@ pub extern "C" fn _start() -> ! {
     paging::init();
     log::init();
     process::init();
-    graphics::reserve_overlay();
     qemu::init();
     system_ui::draw_boot();
     system_ui::boot_status(b"Starting devices");
@@ -139,7 +136,6 @@ pub extern "C" fn _start() -> ! {
         system_ui::boot_status(b"Loading drivers");
         drivers::load(fs);
     }
-    start_menu::load(); // バーに固定したアプリを出す
     if let Some(fs) = boot_fs.as_ref() {
         system_ui::boot_status(b"Loading fonts");
         display::load_fonts(fs);
@@ -160,9 +156,6 @@ pub extern "C" fn _start() -> ! {
         net::wifi::poll();
         acpi::poll();
         usb_mouse::poll();
-        if start_menu::take_request() {
-            start_menu::toggle();
-        }
         let was_home = process::at_home();
         if let Some((app, argument)) = qemu::take_autorun() {
             launcher::autorun(app, argument);
@@ -173,15 +166,12 @@ pub extern "C" fn _start() -> ! {
             keyboard = Keyboard::new();
         }
         let Some(code) = process::pop_key() else {
-            start_menu::blink();
             process::idle();
             continue;
         };
         match keyboard.process(code) {
             Some(Key::Escape) if system_ui::is_crushed() => system_ui::dismiss(),
             _ if system_ui::is_crushed() => {}
-            Some(key) if app_menu::is_open() => app_menu::key(key),
-            Some(key) if start_menu::is_open() => start_menu::key(key),
             Some(key) => {
                 launcher::key(key);
                 if !process::at_home() {

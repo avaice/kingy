@@ -132,8 +132,6 @@ fn switch(mode: Mode, scale: usize) -> Option<()> {
         paging::map_vram();
     }
     graphics::set_scale(scale);
-    crate::start_menu::discard(); // 重ねた表示は、画面を変えると捨てられる
-    crate::app_menu::forget();
     process::reset_screens(old_pages);
     Some(())
 }

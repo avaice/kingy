@@ -338,9 +338,6 @@ fn delta(value: u8, negative: bool, overflow: bool) -> i32 {
 
 // ホームのタスクから処理する。ランチャーをクリックしたらディスクへアクセスすることがある。
 pub fn poll() {
-    if crate::start_menu::is_open() || crate::app_menu::is_open() {
-        unlock();
-    }
     for _ in 0..QUEUE_SIZE {
         let Some(Packet { buttons, dx, dy, wheel }) = pop() else {
             return;

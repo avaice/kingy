@@ -128,6 +128,13 @@ const FOCUSED: u64 = 89;
 const LOCK_POINTER: u64 = 90;
 const POLL_MOTION: u64 = 91;
 const FULLSCREEN: u64 = 92;
+// シェル（デスクトップのアプリ）だけが使う
+const WINDOWS: u64 = 93;
+const WINDOW: u64 = 94;
+const APPS: u64 = 95;
+const RESERVE_AREA: u64 = 96;
+const NET_LIGHTS: u64 = 97;
+const BATTERY: u64 = 98;
 const FULLSCREEN_STATE: u64 = 2; // FULLSCREEN に渡すと、今の状態を返す
 const RESERVE: u64 = 70;
 const RELEASE: u64 = 71;
@@ -149,7 +156,7 @@ const EXIT: u64 = u64::MAX - 1;
 const ERROR: u64 = u64::MAX;
 
 const APP_DISPLAY_AREA_START_X: usize = 0;
-const APP_DISPLAY_AREA_START_Y: usize = system_ui::BAR_HEIGHT;
+const APP_DISPLAY_AREA_START_Y: usize = graphics::TOP_ROWS;
 
 pub const TEXT_TOP: usize = 10;
 const MAX_TEXT: u64 = 256; // 1回で描ける文字数（2560 幅の画面の1行が入る）
@@ -189,6 +196,7 @@ pub fn name(number: u64) -> &'static [u8] {
         POLL_CLOSE_REQUEST => b"POLL_CLOSE_REQUEST", POLL_CLICK => b"POLL_CLICK",
         POLL_POINTER => b"POLL_POINTER", APP_NAME => b"APP_NAME", READ_SELF => b"READ_SELF", POWER => b"POWER",
         PERMISSIONS => b"PERMISSIONS", FONT => b"FONT",
+        WINDOWS => b"WINDOWS", WINDOW => b"WINDOW", APPS => b"APPS", RESERVE_AREA => b"RESERVE_AREA", NET_LIGHTS => b"NET_LIGHTS", BATTERY => b"BATTERY",
         FULLSCREEN => b"FULLSCREEN", WINDOW_SIZE => b"WINDOW_SIZE", RESIZE_WINDOW => b"RESIZE_WINDOW", KILL => b"KILL", SYSTEM_INFO => b"SYSTEM_INFO",
         CLIPBOARD_WRITE => b"CLIPBOARD_WRITE", CLIPBOARD_READ => b"CLIPBOARD_READ", DRIVES => b"DRIVES", APPLY_WALLPAPER => b"APPLY_WALLPAPER", REVISION => b"REVISION", LAUNCH => b"LAUNCH", OVERLAY => b"OVERLAY", FOCUSED => b"FOCUSED",
         LOCK_POINTER => b"LOCK_POINTER", POLL_MOTION => b"POLL_MOTION",
@@ -208,7 +216,7 @@ pub fn logged_name(number: u8) -> &'static [u8] {
 
 // 描画・入力・時刻取得のように繰り返し呼ばれるものは、ログでは続けて届いた分をまとめる
 fn noisy(number: u64) -> bool {
-    matches!(number, WRITE | PRINT | RECT | CLEAR | DRAW_KBMP | PRINT_SMALL | FIT_TEXT | BEGIN_FRAME | PRESENT_FRAME | SURFACE | PRESENT | SCREEN_SIZE | DISPLAY | LANGUAGE | REVISION | FOCUSED | GET_KEY_CODE | TIME | POLL_CLOSE_REQUEST | POLL_CLICK | POLL_POINTER | POLL_MOTION | SEND | RECEIVE | PLACE_CHILD | WIFI_STATUS)
+    matches!(number, WRITE | PRINT | RECT | CLEAR | DRAW_KBMP | PRINT_SMALL | FIT_TEXT | BEGIN_FRAME | PRESENT_FRAME | SURFACE | PRESENT | SCREEN_SIZE | DISPLAY | LANGUAGE | REVISION | FOCUSED | GET_KEY_CODE | TIME | POLL_CLOSE_REQUEST | POLL_CLICK | POLL_POINTER | POLL_MOTION | SEND | RECEIVE | PLACE_CHILD | WIFI_STATUS | WINDOWS | NET_LIGHTS)
 }
 
 // ログに残す。戻り値が ERROR なら（GET_KEY_CODE は、キーがないときの普通の返事）、イベントのログにも書く
@@ -324,6 +332,23 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         REVISION => unsafe { CHANGES },
         LAUNCH => launch_app(args[0], args[1], args[2], args[3]),
         OVERLAY => overlay(args[0], args[1]),
+        WINDOWS if process::is_desktop(process::current()) => windows(args[0], args[1]),
+        WINDOW if process::is_desktop(process::current()) => window(args[0] as usize, args[1]),
+        APPS => apps(args[0], args[1]),
+        RESERVE_AREA if process::is_desktop(process::current()) => {
+            crate::desktop::reserve(args[0] as usize);
+            0
+        }
+        NET_LIGHTS => net::tcp::lights().iter().enumerate().fold(0, |bits, (i, light)| {
+            bits | (match light {
+                net::tcp::Light::Free => 0,
+                net::tcp::Light::Open => 1,
+                net::tcp::Light::Busy => 2,
+            }) << (2 * i)
+        }),
+        BATTERY => crate::acpi::power().map_or(0, |power| {
+            (power.ac as u64) << 8 | (power.percent.is_some() as u64) << 9 | power.percent.unwrap_or(0) as u64
+        }),
         FOCUSED => (process::current() == process::foreground()) as u64,
         MEMORY => {
             let (used, total) = memory::usage();
@@ -332,14 +357,10 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         LANGUAGE => language::current() as u64,
         SET_LANGUAGE => language::set(args[0]).map_or(ERROR, |()| 0),
         TIMEZONE => timezone_name(args[0], args[1]),
-        SET_TIMEZONE => match (user_slice(args[0], args[1]), user_slice(args[2], args[3])) {
-            (Some(name), Some(rule)) => {
-                timezone::set(name, rule);
-                system_ui::refresh_clock();
-                0
-            }
-            _ => ERROR,
-        },
+        SET_TIMEZONE => user_slice(args[0], args[1]).map_or(ERROR, |name| {
+            timezone::set(name);
+            0
+        }),
         WIFI_STATUS => wifi_status(args[0], args[1]),
         WIFI_SCAN => if net::wifi::scan() { 0 } else { ERROR },
         SET_WIFI => match (user_slice(args[0], args[1]), user_slice(args[2], args[3])) {
@@ -354,7 +375,11 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         AUDIO_WRITE => user_slice(args[0], args[1]).and_then(audio::write).map_or(ERROR, |bytes| bytes as u64),
         AUDIO_QUEUED => audio::queued().map_or(ERROR, |bytes| bytes as u64),
         AUDIO_STOP => audio::stop().map_or(ERROR, |bytes| bytes as u64),
-        VOLUME => ((audio::volume().max as u64) << 8) | audio::volume().level as u64,
+        // 本体が音量を持つ機種なら本体の音量で、bit 16 を立てる。bit 17 は消音
+        VOLUME => {
+            let (volume, hardware) = audio::hardware_volume().map_or((audio::volume(), false), |volume| (volume, true));
+            (volume.muted as u64) << 17 | (hardware as u64) << 16 | (volume.max as u64) << 8 | volume.level as u64
+        }
         SET_VOLUME => {
             audio::set_volume(args[0] as usize);
             0
@@ -381,6 +406,14 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
                 0
             } else {
                 crate::embed::pop_event(process::current()).unwrap_or(0)
+            }
+        }
+        POLL_POINTER if process::is_desktop(process::current()) && !process::confirming() => {
+            // 重ねた表示（バーやメニュー）の上の知らせは、前面でなくても受け取る
+            match crate::desktop::pop_shell_event() {
+                Some(event) => event,
+                None if process::current() == process::foreground() => crate::desktop::pop_event().unwrap_or(0),
+                None => 0,
             }
         }
         POLL_CLICK | POLL_POINTER => {
@@ -1285,6 +1318,81 @@ fn processes(addr: u64, len: u64) -> u64 {
     count
 }
 
+// 窓を開いているアプリ（シェルを除く）を、1 行に「タスクの番号 TAB apps/ の名前 TAB 印」で書く。
+// 印は f（前面）・m（最小化）・t（いちばん手前に見えている）を並べたもの。書いた長さを返す
+fn windows(addr: u64, len: u64) -> u64 {
+    let Some(buf) = user_slice_mut(addr, len) else {
+        return ERROR;
+    };
+    let front = crate::desktop::front();
+    let mut used = 0;
+    for (task, app, foreground) in process::apps() {
+        let digits = [b'0' + (task / 100) as u8, b'0' + (task / 10 % 10) as u8, b'0' + (task % 10) as u8];
+        let start = digits.iter().position(|&d| d != b'0').unwrap_or(2);
+        let flags = [(foreground, b'f'), (crate::desktop::minimized(task), b'm'), (front == Some(task), b't')];
+        let mut line = [0u8; 64];
+        let mut n = 0;
+        let mut put = |bytes: &[u8]| {
+            let take = bytes.len().min(line.len() - n);
+            line[n..n + take].copy_from_slice(&bytes[..take]);
+            n += take;
+        };
+        put(&digits[start..]);
+        put(b"\t");
+        put(launcher::name(app));
+        put(b"\t");
+        for (on, c) in flags {
+            if on {
+                put(&[c]);
+            }
+        }
+        put(b"\n");
+        if used + n > buf.len() {
+            break;
+        }
+        buf[used..used + n].copy_from_slice(&line[..n]);
+        used += n;
+    }
+    used as u64
+}
+
+// シェルが窓を操作する。op は 0 前に出す（最小化を戻す）・1 最小化・2 閉じるように頼む。task が 0 ならシェル自身
+fn window(task: usize, op: u64) -> u64 {
+    let task = if task == 0 { process::current() } else { task };
+    if !process::is_app(task) {
+        return ERROR;
+    }
+    match op {
+        0 => process::focus(task),
+        1 if !process::is_desktop(task) => process::minimize(task),
+        2 if !process::is_desktop(task) => process::request_close(task),
+        _ => return ERROR,
+    }
+    0
+}
+
+// 一覧に出すアプリを、1 行に「apps/ の名前 TAB 今の言語の名前」で書く。書いた長さを返す
+fn apps(addr: u64, len: u64) -> u64 {
+    let Some(buf) = user_slice_mut(addr, len) else {
+        return ERROR;
+    };
+    launcher::refresh();
+    let mut used = 0;
+    for app in (0..launcher::len()).filter(|&app| launcher::visible(app)) {
+        let (name, title) = (launcher::name(app), launcher::title(app));
+        let n = name.len() + title.len() + 2;
+        if used + n > buf.len() {
+            break;
+        }
+        buf[used..used + name.len()].copy_from_slice(name);
+        buf[used + name.len()] = b'\t';
+        buf[used + name.len() + 1..used + n - 1].copy_from_slice(title);
+        buf[used + n - 1] = b'\n';
+        used += n;
+    }
+    used as u64
+}
+
 // 記録を止めて、記録した番地を path のファイルに書く。記録した数を返す
 fn profile_stop(path: u64, len: u64) -> u64 {
     let Some(samples) = profile::stop(process::current()) else {
@@ -1323,7 +1431,7 @@ fn fullscreen(mode: u64) -> u64 {
     if mode == FULLSCREEN_STATE {
         return (task == process::foreground() && crate::desktop::fullscreen()) as u64;
     }
-    if !process::is_app(task) || process::is_desktop(task) || task != process::foreground() || process::confirming() || crate::start_menu::is_open() {
+    if !process::is_app(task) || process::is_desktop(task) || task != process::foreground() || process::confirming() {
         return ERROR;
     }
     crate::desktop::set_fullscreen(mode != 0);

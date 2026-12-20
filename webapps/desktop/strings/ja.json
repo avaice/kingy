@@ -14,5 +14,14 @@
   "newTextName": "新しいファイルの名前",
   "textDefault": "新規テキスト.txt",
   "settings": "デスクトップの設定",
-  "sysinfo": "システム情報"
+  "sysinfo": "システム情報",
+  "allApps": "すべてのアプリ",
+  "back": "戻る",
+  "searchApps": "アプリを検索",
+  "usbDrive": "USB メモリ",
+  "downloads": "ダウンロード",
+  "shutdown": "シャットダウン",
+  "restart": "再起動",
+  "pin": "固定する",
+  "unpin": "固定を外す"
 }

@@ -26,6 +26,7 @@
   <li><a href="#ime">日本語入力</a></li>
   <li><a href="#log">ログ・更新</a></li>
   <li><a href="#process">プロセス</a></li>
+  <li><a href="#shell">シェル</a></li>
   <li><a href="#source">実装</a></li>
 </ol>
 
@@ -434,8 +435,8 @@ int 0x80
     <tr>
       <td>44</td><td>VOLUME</td><td>-</td>
       <td>-</td>
-      <td>(最大 &lt;&lt; 8) | 今の値</td>
-      <td>0 は無音</td>
+      <td>(消音 &lt;&lt; 17) | (本体 &lt;&lt; 16) | (最大 &lt;&lt; 8) | 今の値</td>
+      <td>0 は無音。本体が音量を持つ機種（音量キーは本体が受け持つ）なら本体の音量で、本体は 1</td>
     </tr>
     <tr>
       <td>45</td><td>SET_VOLUME</td><td>WRITE</td>
@@ -547,7 +548,7 @@ int 0x80
       <td>88</td><td>OVERLAY</td><td>-</td>
       <td>ptr, count</td>
       <td>0 / エラー</td>
-      <td>画面の矩形（x, y, 幅, 高さ の u32。4 つまで）を、前面の間は全部のウィンドウより前に表示する。デスクトップだけ</td>
+      <td>画面の矩形（x, y, 幅, 高さ の u32。8 つまで）を、全部のウィンドウより前に表示する（前面でなくても。全画面のアプリが前面の間は出さない）。矩形の上のポインターは、POLL_POINTER でデスクトップに届く。デスクトップだけ</td>
     </tr>
     <tr>
       <td>89</td><td>FOCUSED</td><td>-</td>
@@ -719,7 +720,57 @@ int 0x80
 
 <p>この 2 つで終わったときは、ログに <code>crash</code> を 1 行書いて、ホームで知らせる。</p>
 
-<h2 id="source">13. 実装</h2>
+<h2 id="shell">13. シェル</h2>
+
+<p>シェルは、カーネルがデスクトップとして起動するアプリ（apps/desktop）。バー・スタートメニューを描き、窓を切り替える。ほかのアプリが呼ぶと <code>ERROR</code>（APPS・NET_LIGHTS・BATTERY はだれでも呼べる）。</p>
+
+<table border="1">
+  <thead>
+    <tr><th>番号</th><th>名前</th><th>権限</th><th>引数</th><th>戻り値</th><th>説明</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>93</td><td>WINDOWS</td><td>-</td>
+      <td>buf, buf_len</td>
+      <td>書いた長さ</td>
+      <td>窓を開いているアプリ（シェルを除く）。1 行に「タスクの番号 TAB apps/ の名前 TAB 印」。印は f（前面）・m（最小化）・t（いちばん手前に見えている）を並べたもの</td>
+    </tr>
+    <tr>
+      <td>94</td><td>WINDOW</td><td>-</td>
+      <td>task, op</td>
+      <td>0、<code>ERROR</code></td>
+      <td>op が 0 なら前に出す（最小化を戻す）、1 なら最小化、2 なら閉じるように頼む。task が 0 ならシェル自身（前に出して、キーを受け取る）</td>
+    </tr>
+    <tr>
+      <td>95</td><td>APPS</td><td>-</td>
+      <td>buf, buf_len</td>
+      <td>書いた長さ</td>
+      <td>一覧に出すアプリ。1 行に「apps/ の名前 TAB 今の言語の名前」</td>
+    </tr>
+    <tr>
+      <td>96</td><td>RESERVE_AREA</td><td>-</td>
+      <td>height</td>
+      <td>0</td>
+      <td>画面の下に height（論理）だけ取る。ほかの窓はその上に置く</td>
+    </tr>
+    <tr>
+      <td>97</td><td>NET_LIGHTS</td><td>-</td>
+      <td>-</td>
+      <td>2 ビットずつ 8 本</td>
+      <td>TCP の接続の様子。0 = 使っていない、1 = つながっている、2 = 送ったり受け取ったりしている</td>
+    </tr>
+    <tr>
+      <td>98</td><td>BATTERY</td><td>-</td>
+      <td>-</td>
+      <td>(バッテリーがある &lt;&lt; 9) | (AC &lt;&lt; 8) | 残り（%）</td>
+      <td>電源の様子が分からない機械では 0</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>Super キーを押して離すと、カーネルはシェルを前に出して、Super キー（0xE0 0x5B 0xE0 0xDB）をシェルにだけ渡す。スタートメニューを開け閉めするのはシェル。</p>
+
+<h2 id="source">14. 実装</h2>
 
 <table border="1">
   <thead>

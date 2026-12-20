@@ -1,0 +1,489 @@
+// シェル：画面の下のバー、スタートメニュー、アプリの右クリックのメニュー、音量の表示。
+// バーとメニューは、ほかのウィンドウより前に出す（overlay）。その上のポインターは、前面でなくてもここに届く
+import { setOverlay } from "./overlay.ts";
+
+type Vars = Record<string, string | number>;
+interface Win { task: number; app: string; foreground: boolean; minimized: boolean; top: boolean }
+interface App { name: string; title: string }
+
+declare const kingy: {
+  t(key: string, vars?: Vars): string;
+  launch(app: string, argument?: string): boolean;
+  readFile(path: string): string | null;
+  writeFile(path: string, text: string): boolean;
+  appIcon(path: string, size?: number): string | null;
+  memory(): { used: number; total: number };
+  revision(): string;
+  audio: { volume(): { value: number; max: number; muted: boolean } };
+  shell: {
+    windows(): Win[];
+    focus(task: number): boolean;
+    minimize(task: number): boolean;
+    close(task: number): boolean;
+    apps(): App[];
+    reserve(height: number): boolean;
+    netLights(): number[];
+    battery(): { ac: boolean; percent: number } | null;
+    power(restart: boolean): void;
+  };
+};
+
+const t = (key: string, vars?: Vars): string => kingy.t(key, vars);
+const $ = (id: string): HTMLElement => document.getElementById(id) as HTMLElement;
+
+const BAR = 28; // バーの高さ。窓はその上に置かれる
+const START_INI = "system/config/start.ini"; // pinned=browser,explorer と recent=memo,player
+const DEFAULT_PINNED = ["webtraveler", "explorer", "chat"];
+const MAX_PINNED = 8;
+const MAX_RECENT = 8;
+const VOLUME_MS = 2000;
+
+const bar = $("bar");
+const startButton = $("start-button");
+const pinsBox = $("pins");
+const pinLine = $("pin-line");
+const tasksBox = $("tasks");
+const lightsBox = $("lights");
+const memBox = $("mem");
+const memFill = $("mem-fill");
+const batteryBox = $("battery");
+const batteryFill = $("battery-fill");
+const clock = $("clock");
+const startMenu = $("start");
+const listBox = $("start-list");
+const allRow = $("start-all");
+const search = $("start-search") as HTMLInputElement;
+const picture = $("start-picture") as HTMLImageElement;
+const placesBox = $("start-places");
+const shutdown = $("shutdown");
+const more = $("more");
+const restart = $("restart");
+const appMenu = $("app-menu");
+const volumeBox = $("volume");
+
+let apps: App[] = [];
+let windows: Win[] = [];
+let shownWindows = "";
+let pinned: string[] = [];
+let recent: string[] = [];
+const icons = new Map<string, string | null>();
+
+function icon(name: string, size: number): string | null {
+  const key = `${name}/${size}`;
+  if (!icons.has(key)) icons.set(key, kingy.appIcon(`apps/${name}`, size));
+  return icons.get(key) ?? null;
+}
+
+const title = (name: string): string => apps.find(a => a.name === name)?.title ?? name;
+const exists = (name: string): boolean => apps.some(a => a.name === name);
+
+function img(src: string | null, size: number): HTMLImageElement {
+  const node = document.createElement("img");
+  node.setAttribute("alt", "");
+  node.setAttribute("width", String(size));
+  node.setAttribute("height", String(size));
+  if (src !== null) node.setAttribute("src", src);
+  return node;
+}
+
+// ---- 重ねる矩形 ----
+function syncOverlay(): void {
+  const boxes = [bar, startMenu, appMenu, volumeBox].filter(box => box === bar || box.classList.contains("open"));
+  setOverlay("shell", boxes.map(box => box.getBoundingClientRect()));
+}
+
+// ---- 固定したアプリと最近開いたアプリ ----
+function loadStart(): void {
+  const text = kingy.readFile(START_INI);
+  const value = (key: string): string[] | null => {
+    const line = text?.split("\n").find(l => l.trim().startsWith(`${key}=`));
+    return line === undefined ? null : line.slice(line.indexOf("=") + 1).split(",").map(s => s.trim()).filter(exists);
+  };
+  pinned = (value("pinned") ?? DEFAULT_PINNED.filter(exists)).slice(0, MAX_PINNED);
+  recent = (value("recent") ?? []).slice(0, MAX_RECENT);
+}
+
+function saveStart(): void {
+  kingy.writeFile(START_INI, `pinned=${pinned.join(",")}\nrecent=${recent.join(",")}\n`);
+}
+
+function togglePin(name: string): void {
+  if (pinned.includes(name)) pinned = pinned.filter(n => n !== name);
+  else if (pinned.length < MAX_PINNED) pinned.push(name);
+  saveStart();
+  renderBar();
+  if (startMenu.classList.contains("open")) fillRows();
+}
+
+// 開いたアプリを、最近開いたアプリの先頭にする
+function remember(name: string): void {
+  if (pinned.includes(name) || recent[0] === name) return;
+  recent = [name, ...recent.filter(n => n !== name)].slice(0, MAX_RECENT);
+  saveStart();
+}
+
+// ---- フォーカス ----
+// メニューを開いている間は、キーを受け取るためにシェルが前に出る。閉じたら前にいた窓に戻す
+let back: number | null = null;
+let holding = false;
+
+function hold(): void {
+  if (holding) return;
+  holding = true;
+  back = windows.find(w => w.top)?.task ?? null;
+  kingy.shell.focus(0);
+}
+
+function release(restore: boolean): void {
+  if (!holding || startMenu.classList.contains("open") || appMenu.classList.contains("open")) return;
+  holding = false;
+  if (restore && back !== null) kingy.shell.focus(back);
+  back = null;
+}
+
+// ---- バー ----
+function button(className: string, children: Node[], run: () => void, menu: (x: number) => void): HTMLElement {
+  const node = document.createElement("div");
+  node.className = className;
+  node.append(...children);
+  node.addEventListener("click", run);
+  node.addEventListener("contextmenu", (e: MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    menu(e.clientX);
+  });
+  return node;
+}
+
+function renderBar(): void {
+  pinsBox.textContent = "";
+  for (const name of pinned) {
+    pinsBox.append(button("pin", [img(icon(name, 16), 16)], () => launch(name), x => openAppMenu(name, x, bar.offsetTop)));
+  }
+  pinLine.classList.toggle("open", pinned.length > 0);
+  tasksBox.textContent = "";
+  for (const w of windows) {
+    const label = document.createElement("span");
+    label.textContent = title(w.app);
+    const front = w.foreground && !w.minimized;
+    const run = (): void => void (front ? kingy.shell.minimize(w.task) : kingy.shell.focus(w.task));
+    tasksBox.append(button(front ? "task front" : "task", [img(icon(w.app, 16), 16), label], run, x => openAppMenu(w.app, x, bar.offsetTop)));
+  }
+}
+
+startButton.addEventListener("click", () => toggleStart());
+memBox.addEventListener("click", () => {
+  const open = windows.find(w => w.app === "taskmgr");
+  if (open) kingy.shell.focus(open.task);
+  else kingy.launch("taskmgr", "");
+});
+
+// 通信のランプ（上の段が 0〜3 番、下の段が 4〜7 番）
+const lights = Array.from({ length: 8 }, () => {
+  const node = document.createElement("i");
+  lightsBox.append(node);
+  return node;
+});
+
+function updateTray(): void {
+  kingy.shell.netLights().forEach((light, i) => {
+    lights[i].className = ["", "open", "busy"][light] ?? "";
+  });
+}
+
+function updateSlow(): void {
+  const { used, total } = kingy.memory();
+  memFill.style.width = `${total > 0 ? Math.round((used / total) * 100) : 0}%`;
+  const battery = kingy.shell.battery();
+  batteryBox.classList.toggle("open", battery !== null);
+  if (battery !== null) {
+    const percent = battery.percent;
+    batteryFill.style.width = `${percent}%`;
+    batteryBox.classList.toggle("low", !battery.ac && percent <= 15);
+    batteryBox.classList.toggle("ac", battery.ac);
+  }
+  const now = new Date();
+  clock.textContent = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+}
+
+// ---- 窓の一覧 ----
+function updateWindows(): void {
+  windows = kingy.shell.windows();
+  const key = JSON.stringify(windows);
+  if (key !== shownWindows) {
+    shownWindows = key;
+    renderBar();
+  }
+}
+
+// ---- 音量 ----
+let volumeSeen = "";
+let volumeTimer = 0;
+
+function checkVolume(): void {
+  const volume = kingy.audio.volume();
+  const key = `${volume.value}/${volume.max}/${volume.muted}`;
+  if (volumeSeen === "") volumeSeen = key;
+  if (key === volumeSeen) return;
+  volumeSeen = key;
+  if (startMenu.classList.contains("open")) return;
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  volumeBox.textContent = volume.muted ? "VOL: MUTE" : `VOL: ${pad(volume.value)}/${pad(volume.max)}`;
+  volumeBox.classList.add("open");
+  syncOverlay();
+  clearTimeout(volumeTimer);
+  volumeTimer = setTimeout(() => {
+    volumeBox.classList.remove("open");
+    syncOverlay();
+  }, VOLUME_MS);
+}
+
+// ---- アプリの右クリックのメニュー ----
+let menuApp = "";
+
+function openAppMenu(name: string, x: number, bottom: number): void {
+  hold();
+  menuApp = name;
+  const entry = appMenu.firstElementChild as HTMLElement;
+  const on = pinned.includes(name);
+  entry.textContent = t(on ? "unpin" : "pin");
+  entry.classList.toggle("off", !on && pinned.length >= MAX_PINNED);
+  appMenu.classList.add("open");
+  appMenu.style.left = `${Math.max(0, Math.min(x, document.body.clientWidth - appMenu.offsetWidth))}px`;
+  appMenu.style.top = `${Math.max(0, bottom - appMenu.offsetHeight)}px`;
+  syncOverlay();
+}
+
+function closeAppMenu(restore = true): void {
+  if (!appMenu.classList.contains("open")) return;
+  appMenu.classList.remove("open");
+  syncOverlay();
+  release(restore);
+}
+
+(appMenu.firstElementChild as HTMLElement).addEventListener("click", () => {
+  if ((appMenu.firstElementChild as HTMLElement).classList.contains("off")) return;
+  closeAppMenu();
+  togglePin(menuApp);
+});
+
+// ---- スタートメニュー ----
+let showAll = false;
+let rows: string[] = []; // 左の列のアプリ（"" は区切り）
+let hot = -1; // キーで選んでいる行
+
+export function isStartOpen(): boolean {
+  return startMenu.classList.contains("open");
+}
+
+function toggleStart(): void {
+  if (isStartOpen()) closeStart();
+  else openStart();
+}
+
+function openStart(): void {
+  closeAppMenu(false);
+  hold();
+  apps = kingy.shell.apps();
+  loadStart();
+  showAll = false;
+  search.value = "";
+  restart.classList.remove("open");
+  fillRows();
+  fillPlaces();
+  startMenu.classList.add("open");
+  startButton.classList.add("on");
+  syncOverlay();
+  search.focus();
+}
+
+function closeStart(restore = true): void {
+  if (!isStartOpen()) return;
+  closeAppMenu(false);
+  startMenu.classList.remove("open");
+  startButton.classList.remove("on");
+  syncOverlay();
+  release(restore);
+}
+
+// 大文字と小文字、ひらがなとカタカナを区別しない
+function fold(text: string): string {
+  return text.toLowerCase().replace(/[\u30a1-\u30f6]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60));
+}
+
+function fillRows(): void {
+  const query = fold(search.value.trim());
+  const small = showAll || query !== "";
+  if (small) {
+    rows = apps.filter(a => query === "" || fold(a.title).includes(query) || fold(a.name).includes(query)).sort((a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0)).map(a => a.name);
+  } else {
+    const later = recent.filter(n => !pinned.includes(n));
+    rows = later.length && pinned.length ? [...pinned, "", ...later] : [...pinned, ...later];
+  }
+  hot = query !== "" && rows.length ? 0 : -1;
+  listBox.classList.toggle("small", small);
+  listBox.textContent = "";
+  rows.forEach((name, i) => {
+    const node = document.createElement("div");
+    if (name === "") {
+      node.className = "sep";
+    } else {
+      const label = document.createElement("span");
+      label.textContent = title(name);
+      node.className = "row";
+      node.append(img(icon(name, small ? 16 : 32), small ? 16 : 32), label);
+      node.addEventListener("mouseover", () => setHot(i));
+      node.addEventListener("click", () => launch(name, "", true));
+      node.addEventListener("contextmenu", (e: MouseEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openAppMenu(name, e.clientX, e.clientY);
+      });
+    }
+    listBox.append(node);
+  });
+  allRow.lastElementChild!.textContent = t(showAll && query === "" ? "back" : "allApps");
+  allRow.classList.toggle("back", showAll && query === "");
+  setHot(hot);
+}
+
+function setHot(i: number): void {
+  hot = i;
+  Array.from(listBox.children).forEach((node, n) => node.classList.toggle("hot", n === i));
+  const name = rows[i];
+  showPicture(name === undefined || name === "" ? null : name);
+  if (i >= 0) (listBox.children[i] as HTMLElement | undefined)?.scrollIntoView({ block: "nearest" });
+}
+
+function showPicture(name: string | null): void {
+  const src = name === null ? null : icon(name, 32);
+  picture.setAttribute("src", src ?? "icons/kingy.png");
+  picture.classList.toggle("app", src !== null);
+}
+
+// USB メモリ・ダウンロード（エクスプローラーで開く）、区切り、設定・タスクマネージャー・システム
+function fillPlaces(): void {
+  placesBox.textContent = "";
+  const add = (label: string, name: string, argument: string): void => {
+    const node = document.createElement("div");
+    node.className = "place";
+    node.textContent = label;
+    node.addEventListener("mouseover", () => showPicture(name));
+    node.addEventListener("mouseout", () => showPicture(null));
+    node.addEventListener("click", () => launch(name, argument, true));
+    placesBox.append(node);
+  };
+  const hasExplorer = exists("explorer");
+  if (hasExplorer) {
+    add(t("usbDrive"), "explorer", "");
+    add(t("downloads"), "explorer", "downloads");
+  }
+  const system = ["settings", "taskmgr", "sysinfo"].filter(exists);
+  if (hasExplorer && system.length) {
+    const sep = document.createElement("div");
+    sep.className = "sep";
+    placesBox.append(sep);
+  }
+  for (const name of system) add(title(name), name, "");
+}
+
+function launch(name: string, argument = "", fromStart = false): void {
+  closeStart(false);
+  closeAppMenu(false);
+  release(false);
+  if (fromStart) remember(name);
+  kingy.launch(name, argument);
+}
+
+allRow.addEventListener("click", () => {
+  // 検索中なら、検索をやめてすべてのアプリを出す
+  showAll = !showAll || search.value !== "";
+  search.value = "";
+  fillRows();
+  search.focus();
+});
+search.addEventListener("input", fillRows);
+shutdown.addEventListener("click", () => kingy.shell.power(false));
+restart.addEventListener("click", () => kingy.shell.power(true));
+more.addEventListener("click", () => {
+  restart.classList.toggle("open");
+  more.classList.toggle("on", restart.classList.contains("open"));
+});
+
+// ---- キーとポインター ----
+// メニューを開いている間のキーは、デスクトップのキー操作より先に受け取る
+document.addEventListener("keydown", (e: KeyboardEvent) => {
+  if (e.key === "Meta") {
+    e.stopPropagation();
+    e.preventDefault();
+    return toggleStart();
+  }
+  if (appMenu.classList.contains("open")) {
+    e.stopPropagation();
+    if (e.key === "Escape") closeAppMenu();
+    return;
+  }
+  if (!isStartOpen()) return;
+  e.stopPropagation();
+  const real = rows.map((name, i) => (name === "" ? -1 : i)).filter(i => i >= 0);
+  const step = (by: number): void => {
+    e.preventDefault();
+    if (!real.length) return;
+    const at = real.indexOf(hot);
+    setHot(real[at < 0 ? (by > 0 ? 0 : real.length - 1) : Math.max(0, Math.min(real.length - 1, at + by))]);
+  };
+  switch (e.key) {
+    case "Escape": return closeStart();
+    case "ArrowDown": return step(1);
+    case "ArrowUp": return step(-1);
+    case "Enter":
+      e.preventDefault();
+      if (rows[hot]) launch(rows[hot], "", true);
+      return;
+  }
+}, true);
+
+// シェルの外（デスクトップの地）を押したら、メニューを閉じる。ほかの窓を押したときは blur で閉じる
+document.addEventListener("mousedown", (e: MouseEvent) => {
+  const inside = (box: HTMLElement): boolean => box.contains(e.target as Node);
+  if (isStartOpen() && !inside(startMenu) && !inside(startButton)) closeStart(false);
+  if (appMenu.classList.contains("open") && !inside(appMenu)) closeAppMenu(false);
+}, true);
+
+// バーとメニューの上の右クリックは、デスクトップのメニューにしない
+for (const box of [bar, startMenu, appMenu]) {
+  box.addEventListener("contextmenu", (e: MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+  });
+}
+
+window.addEventListener("blur", () => {
+  holding = false;
+  closeStart(false);
+  closeAppMenu(false);
+});
+
+// ---- 始める ----
+for (const node of Array.from(document.querySelectorAll("[data-text]"))) node.textContent = t(node.getAttribute("data-text") ?? "");
+search.setAttribute("placeholder", t("searchApps"));
+kingy.shell.reserve(BAR);
+apps = kingy.shell.apps();
+loadStart();
+updateWindows();
+updateTray();
+updateSlow();
+syncOverlay();
+
+let tick = 0;
+let revision = kingy.revision();
+setInterval(() => {
+  updateWindows();
+  updateTray();
+  const now = kingy.revision();
+  if (now !== revision) {
+    revision = now;
+    checkVolume();
+  }
+  if (++tick % 4 === 0) updateSlow();
+}, 250);

@@ -71,7 +71,7 @@ pub const WRITE: u8 = 2;       // ファイルや設定を書く
 pub const EXTERNAL: u8 = 4;    // ネットワークを使う
 pub const INTERACTIVE: u8 = 0x80; // アプリを開く・音を出す・ほかのタスクを終わらせる（画面を持つアプリだけ）
 pub const UPDATE: u8 = crate::remote_update::UPDATE_PERMISSION; // 検証済みの更新アプリに付ける
-pub const SYSTEM: u8 = 0x10;   // 電源を切る・再起動する（今はどのタスクにも付けない）
+pub const SYSTEM: u8 = 0x10;   // 電源を切る・再起動する（シェルだけに付ける）
 pub const ALL: u8 = READ | WRITE | EXTERNAL | INTERACTIVE | SYSTEM;
 pub const DECLARED: u8 = READ | WRITE | EXTERNAL;
 

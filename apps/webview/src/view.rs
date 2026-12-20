@@ -298,7 +298,7 @@ impl View {
             .iter()
             .map(|&[x, y, w, h]| [pixels(x), pixels(y), pixels(x + w) - pixels(x), pixels(y + h) - pixels(y)])
             .collect();
-        areas.truncate(3); // 4 つのうち 1 つはダイアログの分
+        areas.truncate(7); // 8 つのうち 1 つはダイアログの分
         if let Some(rect) = self.app.dialog_rect() {
             areas.push(rect.map(|v| v.max(0) as u32));
         }

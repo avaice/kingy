@@ -1,7 +1,6 @@
 // 音。音源の機器は、ドライバが届け出た関数表（AudioOps）だけを通して使う
 // 機器は、輪っか状のバッファを端から順に鳴らし続ける。
 // 鳴らし終わった所は無音に戻し、新しい音はまだ鳴っていない音の後ろに書き足す
-use crate::system_ui;
 use driver::abi::AudioOps;
 pub use driver::Volume;
 
@@ -99,12 +98,17 @@ pub fn press_volume(change: isize) {
         } else {
             set_volume(volume.level.saturating_add_signed(change));
         }
-        system_ui::show_volume(VOLUME);
     }
 }
 
 pub fn volume() -> Volume {
     unsafe { VOLUME }
+}
+
+// 本体が音量を持つ機種なら、本体の音量
+pub fn hardware_volume() -> Option<Volume> {
+    let hardware = unsafe { HARDWARE };
+    unsafe { SEEN }.filter(|_| hardware.is_some())
 }
 
 // 音量を level にする（消音は解く）
@@ -123,7 +127,7 @@ fn update(volume: Volume) {
     }
 }
 
-// 本体が持っている音量が変わっていたら、画面に出す
+// 本体が持っている音量が変わっていたら、REVISION を進める（シェルが画面に出す）
 fn watch_volume() {
     unsafe {
         let hardware = HARDWARE;
@@ -133,7 +137,7 @@ fn watch_volume() {
         let seen = SEEN;
         if seen != Some(volume) {
             SEEN = Some(volume);
-            system_ui::show_volume(volume);
+            crate::syscall::changed();
         }
     }
 }

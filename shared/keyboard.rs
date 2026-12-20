@@ -33,6 +33,7 @@ pub enum Key {
     F10,
     F11,
     F12,
+    Meta, // Super（Windows キー）。カーネルが、スタートメニューのためにシェルにだけ渡す
     Kana(Option<bool>), // 日本語入力の切り替え（Some なら、入れるか切るかが決まっている）
 }
 
@@ -106,6 +107,7 @@ impl Keyboard {
                 0x4D if self.shift_pressed() => Some(Key::ShiftRight),
                 0x4D => Some(Key::Right),
                 0x53 => Some(Key::Delete),
+                0x5B => Some(Key::Meta),
                 _ => None,
             };
         }

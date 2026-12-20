@@ -172,7 +172,7 @@ pub fn key_name(key: Key) -> Option<String> {
         Key::F10 => "F10".to_string(),
         Key::F11 => "F11".to_string(),
         Key::F12 => "F12".to_string(),
-        Key::Kana(_) | Key::Click { .. } => return None,
+        Key::Kana(_) | Key::Click { .. } | Key::Meta => return None,
     })
 }
 

@@ -9,7 +9,7 @@ static mut QUEUE: [u8; QUEUE_SIZE] = [0; QUEUE_SIZE];
 static mut HEAD: usize = 0; // 挿入する位置
 static mut TAIL: usize = 0; // 取り出す位置
 
-fn push(code: u8) {
+pub fn push(code: u8) {
     unsafe {
         let next = (HEAD + 1) % QUEUE_SIZE;
         if next == TAIL {
@@ -200,14 +200,23 @@ extern "C" fn keyboard_handler() {
         return;
     }
     match hotkey {
-        Some(Hotkey::Start) => crate::start_menu::request(), // 描くのは、ホームのタスクがやる
+        Some(Hotkey::Start) => process::start_key(),
         Some(Hotkey::Home) => process::home(),
         Some(Hotkey::Next) => process::next(),
         Some(Hotkey::Kana) => push(0x70), // カタカナひらがなキーとして、アプリに渡す
         Some(Hotkey::Volume(change)) => {
             crate::audio::press_volume(change);
-            push(code); // 前に入れた 0xE0 の続きとして、アプリにも渡す（アプリは知らないキーとして捨てる）
+            push(0xE0);
+            push(code); // アプリにも渡す（アプリは知らないキーとして捨てる）
         }
-        None => push(code), // リングバッファに入れる
+        // 0xE0 は、次のキーと一緒に入れる（Super はアプリに渡さない。スタートメニューのために start_key が渡す）
+        None if code == 0xE0 => {}
+        None if extended && matches!(code, 0x5B | 0x5C | 0xDB | 0xDC) => {}
+        None => {
+            if extended {
+                push(0xE0);
+            }
+            push(code); // リングバッファに入れる
+        }
     }
 }

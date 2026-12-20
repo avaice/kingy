@@ -197,10 +197,6 @@ pub fn small_icon(app: usize) -> Option<Kbmp<'static>> {
     user::icon(header(app)?, true)
 }
 
-// スタートメニュー用のアイコン
-pub fn icon(app: usize) -> Option<Kbmp<'static>> {
-    user::icon(header(app)?, false)
-}
 
 // アプリの一覧に出すか
 pub fn visible(app: usize) -> bool {

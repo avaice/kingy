@@ -1,4 +1,5 @@
-use crate::system_ui::BAR_HEIGHT;
+// アプリの画面のバッファの上の、使わない行数（バーが上にあった頃の名残）
+pub const TOP_ROWS: usize = 28;
 
 // stage2 が 0x600 に置いた画面の情報（stage2.asm の fb_addr〜fb_height と同じ並び）
 #[repr(C)]
@@ -21,7 +22,6 @@ pub fn set_mode(vram: u32, pitch: u16, width: u16, height: u16) {
         CURSOR.position = None;
         CURSOR.visible = false;
         *MODE = Mode { vram, pitch, width, height };
-        OVERLAY = [0; 4]; // 重ねていた表示は、場所が変わるので捨てる
     }
 }
 
@@ -234,14 +234,14 @@ pub fn screen_size() -> usize {
     pixel_width() * BYTES_PER_PIXEL * pixel_height()
 }
 
-// アプリの画面のバッファの行数。アプリの画面は BAR_HEIGHT の下から始まり、全画面なら画面と同じ高さになる
+// アプリの画面のバッファの行数。アプリの画面は TOP_ROWS の下から始まり、全画面なら画面と同じ高さになる
 fn app_rows() -> usize {
-    pixel_height() + px(BAR_HEIGHT)
+    pixel_height() + px(TOP_ROWS)
 }
 
 // 画面が width × height 画素で倍率が scale のときの、アプリの画面のバッファのバイト数
 pub fn app_size(width: usize, height: usize, scale: usize) -> usize {
-    width * (height + BAR_HEIGHT * scale / 100) * BYTES_PER_PIXEL
+    width * (height + TOP_ROWS * scale / 100) * BYTES_PER_PIXEL
 }
 
 fn app_bytes() -> usize {
@@ -287,10 +287,9 @@ pub fn draw_bits(x: usize, y: usize, w: usize, h: usize, bits: &[u8], zoom: usiz
     let shift = unsafe { SHIFT };
     for py in area.y..area.bottom() {
         let dst = base + py * line;
-        let hidden = hidden(py);
         for px in area.x..area.right() {
             if font_bit(bits, w, (px + shift - x) / zoom, (py - y) / zoom) {
-                unsafe { core::ptr::write_volatile(pixel(dst, hidden, px), fg) };
+                unsafe { core::ptr::write_volatile((dst + px * BYTES_PER_PIXEL) as *mut u32, fg) };
             }
         }
     }
@@ -354,7 +353,7 @@ pub fn rect_rgb(x: usize, y: usize, w: usize, h: usize, rgb: u32) {
     let edge = |end: usize, size: usize, pixels: usize| if end >= size { pixels } else { px(end) };
     let (origin, shift) = if unsafe { SHIFT } == 0 { (0, 0) } else { (ORIGIN, px(ORIGIN)) };
     let right = edge(x.saturating_add(w), origin + width(), shift + pixel_width()); // saturating_addはその型が表現できる最大値を超えた場合に最大値を返す
-    let (rows, pixels) = if unsafe { CANVAS_IS_APP } { (height() + BAR_HEIGHT, app_rows()) } else { (height(), pixel_height()) };
+    let (rows, pixels) = if unsafe { CANVAS_IS_APP } { (height() + TOP_ROWS, app_rows()) } else { (height(), pixel_height()) };
     let bottom = edge(y.saturating_add(h), rows, pixels);
     fill(px(x), px(y), right, bottom, rgb);
 }
@@ -367,17 +366,8 @@ fn fill(left: usize, top: usize, right: usize, bottom: usize, rgb: u32) {
     let (base, line) = target();
     for py in top..bottom {
         let row = base + py * line;
-        match hidden(py) {
-            None => {
-                for px in left..right {
-                    unsafe { core::ptr::write_volatile((row + px * BYTES_PER_PIXEL) as *mut u32, rgb) };
-                }
-            }
-            hidden => {
-                for px in left..right {
-                    unsafe { core::ptr::write_volatile(pixel(row, hidden, px), rgb) };
-                }
-            }
+        for px in left..right {
+            unsafe { core::ptr::write_volatile((row + px * BYTES_PER_PIXEL) as *mut u32, rgb) };
         }
     }
 }
@@ -385,37 +375,6 @@ fn fill(left: usize, top: usize, right: usize, bottom: usize, rgb: u32) {
 // 画面全体を塗りつぶす
 pub fn clear(color: u8) {
     fill(0, 0, pixel_width(), pixel_height(), PALETTE[color as usize % PALETTE.len()]); // 画素数が奇数でも、端まで塗る
-}
-
-// 重ねる表示（音量など、画面の上に数秒だけ出すもの）。
-// 出している間は、その範囲に描かれるものを画面ではなく控えに描いておき、消すときに控えを画面へ戻す
-const OVERLAY_PAGES: usize = 700; // スタートメニュー（420 × 420）を 200% で重ねられる大きさ
-static mut UNDER: usize = 0;             // 控え。重ねた範囲の画素を、1行ずつ詰めて置く
-static mut OVERLAY: [usize; 4] = [0; 4]; // 重ねている範囲（左, 上, 右, 下の画素）。出していなければ全部 0
-static mut ON_OVERLAY: bool = false;     // 重ねる表示そのものを描いている間
-
-// 控えの場所を借りる（起動時に1回）
-pub fn reserve_overlay() {
-    unsafe { UNDER = crate::memory::alloc_contiguous(OVERLAY_PAGES).unwrap_or(0) };
-}
-
-// 画面の py 行目のうち、重ねた表示の下になっている範囲 (左, 右) と、その行の控え（px 番目の画素は 控え + px × 4 にある）
-fn hidden(py: usize) -> Option<(usize, usize, usize)> {
-    let [left, top, right, bottom] = unsafe { OVERLAY };
-    if py < top || py >= bottom || unsafe { CANVAS != 0 || ON_OVERLAY } {
-        return None;
-    }
-    let row = unsafe { UNDER } + (py - top) * (right - left) * BYTES_PER_PIXEL;
-    Some((left, right, row.wrapping_sub(left * BYTES_PER_PIXEL)))
-}
-
-// row の行の px 番目の画素を書く場所。重ねた表示の下なら、控えの中
-fn pixel(row: usize, hidden: Option<(usize, usize, usize)>, px: usize) -> *mut u32 {
-    let row = match hidden {
-        Some((left, right, under)) if (left..right).contains(&px) => under,
-        _ => row,
-    };
-    (row + px * BYTES_PER_PIXEL) as *mut u32
 }
 
 // from の行の left〜right 画素を、to の行の同じ位置に写す
@@ -441,61 +400,10 @@ fn copy_pixels(from: usize, to: usize, left: usize, right: usize) {
 // from の行の left〜right 画素を、画面の py 行目に写す
 fn put_row(from: usize, py: usize, left: usize, right: usize) {
     let to = vram() + py * pitch();
-    match hidden(py) {
-        None => copy_visible_pixels(from, to, py, left, right),
-        Some((hidden_left, hidden_right, under)) => {
-            copy_visible_pixels(from, to, py, left, right.min(hidden_left));
-            copy_pixels(from, under, left.max(hidden_left), right.min(hidden_right));
-            copy_visible_pixels(from, to, py, left.max(hidden_right), right);
-        }
-    }
+    copy_visible_pixels(from, to, py, left, right);
 }
 
-// 画面の (x, y) から w × h に、draw で表示を重ねる。もう出ていれば、描き直す
-pub fn show_overlay(x: usize, y: usize, w: usize, h: usize, draw: impl FnOnce()) {
-    let area = [px(x), px(y), px(x + w).min(pixel_width()), px(y + h).min(pixel_height())];
-    let [left, top, right, bottom] = area;
-    unsafe {
-        if UNDER == 0 || left >= right || top >= bottom || (right - left) * (bottom - top) * BYTES_PER_PIXEL > OVERLAY_PAGES * 4096 {
-            return;
-        }
-        let current = OVERLAY;
-        let [old_left, old_top, old_right, old_bottom] = current;
-        let area_rect = Rect::new(left, top, right - left, bottom - top);
-        let affected = if old_right > old_left {
-            area_rect.union(Rect::new(old_left, old_top, old_right - old_left, old_bottom - old_top))
-        } else {
-            area_rect
-        };
-        let _cursor = hide_cursor_in(affected);
-        if current != area {
-            hide_overlay();
-            for py in top..bottom {
-                let row = UNDER + (py - top) * (right - left) * BYTES_PER_PIXEL;
-                copy_pixels(vram() + py * pitch(), row.wrapping_sub(left * BYTES_PER_PIXEL), left, right); // そこにあった絵を控える
-            }
-            OVERLAY = area;
-        }
-        ON_OVERLAY = true;
-        on_screen(draw);
-        ON_OVERLAY = false;
-    }
-}
-
-// 重ねた表示を消して、その下にあるはずの絵を画面に戻す
-pub fn hide_overlay() {
-    unsafe {
-        let [left, top, right, bottom] = OVERLAY;
-        let _cursor = hide_cursor_in(Rect::new(left, top, right - left, bottom - top));
-        OVERLAY = [0; 4];
-        for py in top..bottom {
-            let row = UNDER + (py - top) * (right - left) * BYTES_PER_PIXEL;
-            copy_pixels(row.wrapping_sub(left * BYTES_PER_PIXEL), vram() + py * pitch(), left, right);
-        }
-    }
-}
-
-// ポインターは音量表示より手前に置く。画面を更新する前に、当たる部分だけ元へ戻す。
+// ポインターはいちばん手前に置く。画面を更新する前に、当たる部分だけ元へ戻す。
 struct Shape {
     rows: &'static [&'static [u8]], // # は黒、o は白、. は透明。幅 16・高さ 18 まで
     hot: (usize, usize),            // 指している点

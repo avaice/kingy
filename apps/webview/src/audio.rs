@@ -2,7 +2,7 @@
 //!
 //! open(path) → null か、開けなかった理由（"read"・"memory"・"format"・"bank"・"device"）
 //! play() / pause() / seek(秒) / state() → { position, length（秒）, playing, seeking, frame, kind（"wav"・"midi"） }
-//! volume() → { value, max } / setVolume(value)（system/config/audio.ini にも書く） / save() → 今の音量を system/config/audio.ini に書く
+//! volume() → { value, max, muted } / setVolume(value)（system/config/audio.ini にも書く） / save() → 今の音量を system/config/audio.ini に書く
 //! channels() → MIDI のチャンネルごとの様子 16 個 { used, program, level（0〜255）, volume, expression, pan（-63〜63）, reverb, chorus,
 //!   modulation, bend（-8192〜8191）, sustain, notes（鳴っている鍵。鍵 32k〜32k+31 が notes[k] のビット） }。
 //!   state().frame が変わったときだけ中身が変わる
@@ -413,7 +413,7 @@ fn state(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
 
 fn volume(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     let (value, max) = kingy::volume();
-    Ok(vm.new_str(&format!(r#"{{"value":{value},"max":{max}}}"#)))
+    Ok(vm.new_str(&format!(r#"{{"value":{value},"max":{max},"muted":{}}}"#, kingy::muted())))
 }
 
 fn set_volume(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {

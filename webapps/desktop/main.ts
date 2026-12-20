@@ -1,4 +1,6 @@
 import { type Entry, copyAll, deleteAll, exists, join, list, split } from "./fs.ts";
+import { setOverlay } from "./overlay.ts";
+import "./shell.ts";
 
 type Vars = Record<string, string | number>;
 interface Choice { label: string; value: string }
@@ -8,7 +10,6 @@ declare const kingy: {
   t(key: string, vars?: Vars): string;
   open(path: string): number; // 0 開いた、1 アプリがない、2 開けなかった、3 開くアプリの権限がない
   launch(app: string, argument?: string): boolean;
-  overlay(rects: DOMRect[]): void;
   readDir(path: string): Entry[] | null;
   readFile(path: string): string | null;
   writeFile(path: string, text: string): boolean;
@@ -433,7 +434,7 @@ function refresh(): void {
 // ---- メニュー ----
 // 開いているメニューは、ほかのウィンドウより前に表示する
 function syncOverlay(): void {
-  kingy.overlay([popup, subPopup].filter(box => box.classList.contains("open")).map(box => box.getBoundingClientRect()));
+  setOverlay("menu", [popup, subPopup].filter(box => box.classList.contains("open")).map(box => box.getBoundingClientRect()));
 }
 
 function closeMenu(): void {

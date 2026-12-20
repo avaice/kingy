@@ -101,7 +101,7 @@ fn convert(key: Key, shift: bool, ctrl: bool) -> Option<(ui::Key, Mods)> {
         Key::F10 => (ui::Key::F(10), mods(shift)),
         Key::F11 => (ui::Key::F(11), mods(shift)),
         Key::F12 => (ui::Key::F(12), mods(shift)),
-        Key::Click { .. } | Key::Kana(_) => return None,
+        Key::Click { .. } | Key::Kana(_) | Key::Meta => return None,
     })
 }
 

@@ -42,10 +42,6 @@ static mut WIFI_NAME: &[u8] = b"";
 static mut CONFIG: Config = Config { ip: [0; 4], mask: [0; 4], gateway: [0; 4], dns: [0; 4] };
 static mut TX_FRAME: [u8; FRAME_SIZE] = [0; FRAME_SIZE];
 static mut RX_FRAME: [u8; FRAME_SIZE] = [0; FRAME_SIZE];
-// フレームが動いたら、タイマーを待たずに上のバーの接続の四角を描き直す
-fn touch() {
-    crate::system_ui::update_network();
-}
 
 pub fn register(device: &'static NetOps, name: &'static [u8]) {
     unsafe {
@@ -145,7 +141,6 @@ pub fn send(dst: Mac, ethertype: u16, parts: &[&[u8]]) -> bool {
         if !device.send(&frame[..len]) {
             return false;
         }
-        touch();
         true
     })
 }
@@ -159,8 +154,7 @@ fn poll() -> bool {
     let Some(len) = device.recv(frame) else {
         return false;
     };
-    if frame[..6] == device.mac() {
-        touch(); // 自分宛てのときだけ光らせる（LANの全員宛てのフレームは、通信していなくても流れてくる）
+    if frame[..6] == device.mac() { // 自分宛てのときだけ光らせる（LANの全員宛てのフレームは、通信していなくても流れてくる）
     }
     crate::entropy::add(crate::entropy::rdtsc() ^ len as u64); // パケットが届いたタイミングも混ぜる
     if len >= HEADER_SIZE {

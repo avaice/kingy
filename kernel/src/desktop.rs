@@ -5,7 +5,7 @@ use crate::{
 };
 use crate::table::Table;
 use crate::embed;
-use system_ui::BAR_HEIGHT;
+use graphics::TOP_ROWS;
 
 pub const BACKGROUND: u32 = 0x3A6EA5;
 
@@ -63,7 +63,7 @@ const MIN_WIDTH: usize = 200;
 const MIN_HEIGHT: usize = 144;
 const CLICK_QUEUE_SIZE: usize = 32;
 const EVENT_QUEUE_SIZE: usize = 64;
-pub const OVERLAYS: usize = 4; // デスクトップが最前面に表示できる矩形の数
+pub const OVERLAYS: usize = 8; // シェル（デスクトップ）が最前面に表示できる矩形の数
 
 // マウスのボタン（PS/2 のパケットと同じビット）
 pub const LEFT: u8 = 1;
@@ -121,7 +121,7 @@ impl Window {
         if self.fullscreen {
             Rect::new(ORIGIN, 0, graphics::width(), graphics::height())
         } else if self.background {
-            desk()
+            Rect::new(ORIGIN, 0, graphics::width(), graphics::height())
         } else if self.maximized {
             let area = desk();
             Rect::new(area.x, area.y, area.w.min(self.max.0), area.h.min(self.max.1))
@@ -155,9 +155,14 @@ struct Desktop {
     button_down: Option<(usize, usize)>, // 押し始めたボタン。同じボタンの上で離したら実行する
     title_click: Option<(usize, u64, usize, usize)>, // 直前にタイトルバーを押したタスク・時刻・場所
     layout_changed: bool,
-    bar_changed: bool, // バーも描き直す
-    overlay_task: usize,       // overlays を指定したタスク
-    overlays: [Rect; OVERLAYS], // アプリの画面の中の矩形（画素）。前面の間だけ、全部の窓より前に表示する
+    overlay_task: usize,       // overlays を指定したタスク（シェル）
+    overlays: [Rect; OVERLAYS], // シェルの画面の中の矩形（画素）。全部の窓より前に表示する
+    shell_events: [u64; EVENT_QUEUE_SIZE], // overlays の中のポインターの知らせ。前面かどうかに関わらずシェルに渡す
+    shell_read: usize,
+    shell_write: usize,
+    shell_capture: u8, // overlays の中で押し始めて、まだ離していないボタン
+    shell_hover: bool, // ポインターが overlays の中にある（押したまま外へ出ている間も）
+    reserved: usize,   // シェルが画面の下に取った高さ（論理）。窓はその上に置く
 }
 
 static mut DESKTOP: Desktop = Desktop {
@@ -178,9 +183,14 @@ static mut DESKTOP: Desktop = Desktop {
     button_down: None,
     title_click: None,
     layout_changed: false,
-    bar_changed: false,
     overlay_task: 0,
     overlays: [Rect::new(0, 0, 0, 0); OVERLAYS],
+    shell_events: [0; EVENT_QUEUE_SIZE],
+    shell_read: 0,
+    shell_write: 0,
+    shell_capture: 0,
+    shell_hover: false,
+    reserved: 0,
 };
 
 // 入力・描画とも割り込みを止めた状態で呼ぶ。
@@ -188,9 +198,30 @@ fn desktop() -> &'static mut Desktop {
     unsafe { &mut *(&raw mut DESKTOP) }
 }
 
-// バーの上
+// 窓を置く所。シェルが下に取った所（バー）を除く
 fn work_area() -> Rect {
-    Rect::new(0, 0, graphics::width(), system_ui::bar_top())
+    Rect::new(0, 0, graphics::width(), graphics::height() - desktop().reserved.min(graphics::height() / 2))
+}
+
+fn screen() -> Rect {
+    Rect::new(0, 0, graphics::width(), graphics::height())
+}
+
+// シェルが画面の下に height（論理）だけ取る。最大化した窓は、その上に収め直す
+pub fn reserve(height: usize) {
+    let desktop = desktop();
+    if desktop.reserved == height {
+        return;
+    }
+    desktop.reserved = height;
+    for task in desktop.order.iter().copied().filter(|&task| task != 0) {
+        let window = &mut desktop.windows[task];
+        if !window.background && !window.maximized {
+            place(window, window.bounds.w, window.bounds.h);
+        }
+        commit(task);
+    }
+    desktop.layout_changed = true;
 }
 
 // 窓の座標は、横を ORIGIN だけずらして持つ（画面の左にはみ出せるように）
@@ -354,7 +385,7 @@ pub fn set_fullscreen(on: bool) {
     stop_drag();
     desktop.windows[task].fullscreen = on;
     commit(task);
-    (desktop.layout_changed, desktop.bar_changed) = (true, true);
+    desktop.layout_changed = true;
 }
 
 // ほかの窓やバーを出す前に呼ぶ。全画面だったら true（呼び出し側が全体を描き直す）
@@ -366,7 +397,7 @@ pub fn end_fullscreen() -> bool {
     on
 }
 
-// task の画面のうち areas（画素）を、task が前面の間は全部の窓より前に表示する
+// task（シェル）の画面のうち areas（画素）を、全部の窓より前に表示する
 pub fn set_overlays(task: usize, areas: &[Rect]) {
     let desktop = desktop();
     let mut next = [Rect::new(0, 0, 0, 0); OVERLAYS];
@@ -379,10 +410,10 @@ pub fn set_overlays(task: usize, areas: &[Rect]) {
     }
 }
 
-// 今、最前面に表示している矩形（窓の座標の画素）
+// 今、最前面に表示している矩形（窓の座標の画素）。全画面のアプリが前面にいる間と、確認の画面を出している間は出さない
 fn overlays(desktop: &Desktop) -> impl Iterator<Item = Rect> + '_ {
     let task = desktop.overlay_task;
-    let active = task != 0 && task == process::foreground() && !process::confirming();
+    let active = task != 0 && !process::confirming() && !fullscreen();
     let dest = active.then(|| view(desktop.windows[task]).1);
     desktop.overlays.iter().filter_map(move |area| {
         let dest = dest?;
@@ -425,6 +456,10 @@ pub fn hide(task: usize) {
     stop_drag();
 }
 
+pub fn minimized(task: usize) -> bool {
+    desktop().windows.get(task).is_some_and(|window| window.minimized)
+}
+
 pub fn front() -> Option<usize> {
     let desktop = desktop();
     desktop.visible().last()
@@ -441,7 +476,7 @@ impl Desktop {
 
 // アプリの画面のバッファの中で、アプリが描く範囲
 pub fn app_pixels() -> Rect {
-    let top = graphics::px(BAR_HEIGHT);
+    let top = graphics::px(TOP_ROWS);
     Rect::new(0, top, graphics::pixel_width(), graphics::pixel_height())
 }
 
@@ -457,13 +492,9 @@ pub fn invalidate(task: usize, area: Rect) {
     }
 }
 
-pub fn draw(include_bar: bool) {
+pub fn draw() {
     graphics::compose(|| {
-        if include_bar {
-            system_ui::draw_status_bar();
-        }
         let desktop = desktop();
-        let area = work_area();
         system_ui::paint_background();
         // 手前の窓の丸い角から奥の窓が見えるよう、奥から順に枠と中身を重ねる
         on_desk(|| {
@@ -487,15 +518,10 @@ pub fn draw(include_bar: bool) {
             }
         });
         desktop.layout_changed = false;
-        desktop.bar_changed &= !include_bar;
         for window in desktop.windows.iter_mut() {
             window.damage = None;
         }
-        if include_bar {
-            Rect::new(0, 0, graphics::pixel_width(), graphics::pixel_height())
-        } else {
-            area.pixels()
-        }
+        Rect::new(0, 0, graphics::pixel_width(), graphics::pixel_height())
     });
     if let Some(area) = desktop().outline {
         paint_outline(area);
@@ -511,7 +537,7 @@ pub fn flush() {
         return system_ui::update_progress();
     }
     if desktop().layout_changed {
-        return draw(desktop().bar_changed);
+        return draw();
     }
     let desktop = desktop();
     let mut redrawn = false;
@@ -544,9 +570,9 @@ fn flush_window(desktop: &mut Desktop, i: usize, task: usize) -> bool {
     true
 }
 
-// 窓の座標で、作業領域の中だけに描く
+// 窓の座標で、画面の中だけに描く
 fn on_desk(draw: impl FnOnce()) {
-    graphics::view(work_area().pixels(), draw);
+    graphics::view(screen().pixels(), draw);
 }
 
 fn paint(area: Rect, rgb: u32) {
@@ -794,6 +820,72 @@ fn app_point(window: Window, px: usize, py: usize) -> (isize, isize) {
     }
 }
 
+// シェルの重ねた表示（バーやメニュー）の上のポインターは、前面のアプリではなくシェルに渡す。
+// 前面のアプリを変えないので、バーを押しても窓のフォーカスは動かない。シェルが使ったら true
+fn shell_pointer(px: usize, py: usize, buttons: u8, before: u8, wheel: i8) -> bool {
+    let desktop = desktop();
+    let task = desktop.overlay_task;
+    let busy = desktop.drag.is_some() || desktop.capture != 0 || desktop.button_down.is_some();
+    let inside = !busy && in_overlay(px, py);
+    if !inside && desktop.shell_capture == 0 {
+        if desktop.shell_hover {
+            desktop.shell_hover = false;
+            push_shell_event(LEAVE, 0, 0, 0);
+        }
+        return false;
+    }
+    if desktop.hover && process::foreground() != task {
+        desktop.hover = false;
+        push_event(LEAVE, 0, px, py); // 前面のアプリには、ポインターが出たことを伝える
+    }
+    let desktop = self::desktop();
+    let window = desktop.windows[task];
+    let (x, y) = app_point(window, px, py);
+    desktop.shell_hover = true;
+    push_shell_event(MOVE, 0, x, y);
+    for button in [LEFT, RIGHT] {
+        if buttons & !before & button != 0 {
+            desktop.shell_capture |= button;
+            push_shell_event(DOWN, button, x, y);
+        }
+        if before & !buttons & button != 0 && desktop.shell_capture & button != 0 {
+            desktop.shell_capture &= !button;
+            push_shell_event(UP, button, x, y);
+        }
+    }
+    if wheel != 0 {
+        push_shell_event(WHEEL, wheel as u8, x, y);
+    }
+    true
+}
+
+fn push_shell_event(kind: u64, detail: u8, x: isize, y: isize) {
+    let desktop = desktop();
+    let event = kind << 48 | (detail as u64) << 40 | (desktop.shell_capture as u64) << 32 | (x as u16 as u64) << 16 | y as u16 as u64;
+    let last = (desktop.shell_write + EVENT_QUEUE_SIZE - 1) % EVENT_QUEUE_SIZE;
+    if kind == MOVE && desktop.shell_read != desktop.shell_write && desktop.shell_events[last] >> 48 == MOVE {
+        desktop.shell_events[last] = event; // 続けて動いたら、最後の位置だけ残す
+        return;
+    }
+    let next = (desktop.shell_write + 1) % EVENT_QUEUE_SIZE;
+    if next == desktop.shell_read {
+        desktop.shell_read = (next + 1) % EVENT_QUEUE_SIZE;
+    }
+    desktop.shell_events[desktop.shell_write] = event;
+    desktop.shell_write = next;
+}
+
+// シェルに渡す、重ねた表示の上のポインターの知らせ
+pub fn pop_shell_event() -> Option<u64> {
+    let desktop = desktop();
+    let index = desktop.shell_read;
+    if index == desktop.shell_write {
+        return None;
+    }
+    desktop.shell_read = (index + 1) % EVENT_QUEUE_SIZE;
+    Some(desktop.shell_events[index])
+}
+
 pub fn pop_event() -> Option<u64> {
     let desktop = desktop();
     let index = desktop.event_read;
@@ -961,7 +1053,7 @@ fn resize_cursor(x: usize, y: usize) -> bool {
         Some(Drag::Move { .. }) => return false,
         None => {}
     }
-    if system_ui::booting() || process::confirming() || process::at_home() || crate::start_menu::is_open() || crate::app_menu::is_open() || y >= system_ui::bar_top() {
+    if system_ui::booting() || process::confirming() || process::at_home() {
         return false;
     }
     if desktop.capture != 0 || desktop.button_down.is_some() || in_overlay(graphics::px(x), graphics::px(y)) {
@@ -1002,19 +1094,11 @@ fn handle_pointer(px: usize, py: usize, buttons: u8, before: u8, wheel: i8) {
     if process::at_home() {
         stop_drag();
     }
-    let menu = down & RIGHT != 0;
-    if crate::app_menu::pointer(x, y, pressed, held, menu) || crate::start_menu::pointer(x, y, pressed, held, wheel, menu) {
-        return;
-    }
-    let busy = {
-        let desktop = desktop();
-        desktop.drag.is_some() || desktop.capture != 0 || desktop.button_down.is_some()
-    };
-    if system_ui::bar_pointer(x, y, pressed, held, busy, menu) {
-        return;
-    }
     // ここからは窓の座標
     let (x, px) = (ORIGIN + x, graphics::px(ORIGIN) + px);
+    if shell_pointer(px, py, buttons, before, wheel) {
+        return;
+    }
     title_buttons(x, y, held);
     if down == 0 {
         move_drag(x, y);
@@ -1039,15 +1123,10 @@ fn handle_pointer(px: usize, py: usize, buttons: u8, before: u8, wheel: i8) {
     if down == 0 {
         return;
     }
-    if y >= system_ui::bar_top() {
-        return;
-    }
     if process::at_home() {
         return;
     }
-    let task = if in_overlay(px, py) {
-        Some(desktop().overlay_task)
-    } else {
+    let task = {
         let desktop = desktop();
         desktop
             .visible()
@@ -1189,7 +1268,7 @@ fn paint_outline(area: Rect) {
 fn erase_outline() {
     let Some(area) = desktop().outline.take() else { return };
     for edge in edges(area, GHOST) {
-        let Some(edge) = graphics::unshift(edge.pixels()).and_then(|edge| edge.intersect(work_area().pixels())) else { continue };
+        let Some(edge) = graphics::unshift(edge.pixels()).and_then(|edge| edge.intersect(screen().pixels())) else { continue };
         if !graphics::restore(edge) {
             desktop().layout_changed = true;
         }

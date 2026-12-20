@@ -360,7 +360,7 @@ pub fn pop_event(task: usize) -> Option<u64> {
 
 // 画素の写し方。どちらもアプリの画面のバッファで、アプリの画面は top 行目から始まる
 fn top() -> usize {
-    graphics::px(crate::system_ui::BAR_HEIGHT)
+    graphics::px(crate::graphics::TOP_ROWS)
 }
 
 // area から holes を除いた所ごとに draw を呼ぶ

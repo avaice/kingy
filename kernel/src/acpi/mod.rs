@@ -106,7 +106,7 @@ extern "C" fn run() {
         let before = POWER;
         POWER = now;
         if now != before {
-            crate::system_ui::update_power(now.is_some() != before.is_some());
+            crate::syscall::changed();
         }
     }
 }
