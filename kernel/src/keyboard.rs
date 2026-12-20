@@ -1,6 +1,7 @@
 use crate::{io, pic, process};
 
 #[path = "../../shared/keyboard.rs"]
+#[allow(dead_code)] // Key::Click などはアプリだけが使う
 mod decoder;
 pub use decoder::{Key, Keyboard};
 

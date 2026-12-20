@@ -8,7 +8,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
-use engine::{Document, NodeId, NodeKind, names};
+use engine::{Document, NodeKind, names};
 use kingy::ui::{Key, Keyboard};
 use kingy::{PointerKind, Received, Surface};
 use ui::Point;

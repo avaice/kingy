@@ -28,6 +28,3 @@ opt-level = 3
 
 [profile.release.package.kingygm]
 opt-level = 3
-
-[profile.release.package.bench]
-opt-level = 3

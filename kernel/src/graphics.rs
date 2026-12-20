@@ -138,7 +138,7 @@ pub mod color {
 }
 
 #[path = "../../shared/gfx.rs"]
-mod gfx;
+pub mod gfx;
 use gfx::{PALETTE, font_bit};
 
 static mut CANVAS: usize = 0; // 描く先。0 なら画面

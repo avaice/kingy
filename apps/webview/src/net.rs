@@ -345,10 +345,6 @@ struct Job {
 type Loaded = (Url, Vec<u8>, bool, bool, u16);
 
 impl Job {
-    fn new(url: Url, bytes: bool) -> Job {
-        Job::with_request(Request::get(url), bytes)
-    }
-
     // cookie を送らず、受け取らない
     fn without_cookies(request: Request) -> Job {
         let mut job = Job::with_request(request, true);

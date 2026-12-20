@@ -86,6 +86,7 @@ const SET_VOLUME: u64 = 45;
 const DISK_USAGE: u64 = 46;
 const DICTIONARY: u64 = 47;
 const SET_IME: u64 = 48;
+#[cfg(not(feature = "host"))]
 const PANIC: u64 = 49;
 const CONNECTORS: u64 = 50;
 const READ_SYSTEM_LOG: u64 = 51;
@@ -1692,11 +1693,14 @@ fn panic(info: &PanicInfo) -> ! {
 #[path = "../../../shared/mem32.rs"]
 mod mem32;
 
+#[cfg(all(not(feature = "host"), target_arch = "x86_64"))]
+use core::ffi::c_void;
+
 // n byte を写す（重なっていないこと）。書く先を 8 の倍数の番地にそろえてから、8 byte ずつ写す
 #[cfg(all(not(feature = "host"), target_arch = "x86_64"))]
 #[unsafe(naked)]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn memcpy(dest: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+pub unsafe extern "C" fn memcpy(dest: *mut c_void, src: *const c_void, n: usize) -> *mut c_void {
     core::arch::naked_asm!(
         "mov rax, rdi",
         "cmp rdx, 16",
@@ -1721,7 +1725,7 @@ pub unsafe extern "C" fn memcpy(dest: *mut u8, src: *const u8, n: usize) -> *mut
 #[cfg(all(not(feature = "host"), target_arch = "x86_64"))]
 #[unsafe(naked)]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn memmove(dest: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+pub unsafe extern "C" fn memmove(dest: *mut c_void, src: *const c_void, n: usize) -> *mut c_void {
     core::arch::naked_asm!(
         "mov rcx, rdi",
         "sub rcx, rsi",
@@ -1749,7 +1753,7 @@ pub unsafe extern "C" fn memmove(dest: *mut u8, src: *const u8, n: usize) -> *mu
 #[cfg(all(not(feature = "host"), target_arch = "x86_64"))]
 #[unsafe(naked)]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn memset(dest: *mut u8, c: i32, n: usize) -> *mut u8 {
+pub unsafe extern "C" fn memset(dest: *mut c_void, c: i32, n: usize) -> *mut c_void {
     core::arch::naked_asm!(
         "mov r8, rdi",
         "movzx eax, sil",
@@ -1778,7 +1782,7 @@ pub unsafe extern "C" fn memset(dest: *mut u8, c: i32, n: usize) -> *mut u8 {
 #[cfg(all(not(feature = "host"), target_arch = "x86_64"))]
 #[unsafe(naked)]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
+pub unsafe extern "C" fn memcmp(a: *const c_void, b: *const c_void, n: usize) -> i32 {
     core::arch::naked_asm!(
         "mov rcx, rdx",
         "shr rcx, 3",
@@ -1806,7 +1810,7 @@ pub unsafe extern "C" fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
 #[cfg(all(not(feature = "host"), target_arch = "x86_64"))]
 #[unsafe(naked)]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn bcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
+pub unsafe extern "C" fn bcmp(a: *const c_void, b: *const c_void, n: usize) -> i32 {
     core::arch::naked_asm!("jmp {memcmp}", memcmp = sym memcmp)
 }
 

@@ -1,13 +1,10 @@
 // FAT32 の font<サイズ>.bin（tools/bake_font.swift で作る）を読み込んで、字のビットマップを引く
-use crate::{fat32::Fat32, memory};
+use crate::{fat32::Fat32, graphics::gfx, memory};
 
 // 焼いてある大きさ。倍率を掛けた大きさ（150% なら 24 と 36、200% なら 32 と 48）がなければ、半分の大きさの字を2倍にする。
 // それもなければ、焼いてある中でそれより小さい一番大きいものを使う（125% の 20 と 30 は 18 と 24）
 const SIZES: [usize; 3] = [16, 18, 24];
 const FILES: [&[u8]; 3] = [b"system/fonts/font16.bin", b"system/fonts/font18.bin", b"system/fonts/font24.bin"];
-
-#[path = "../../shared/gfx.rs"]
-mod gfx;
 
 #[derive(Clone, Copy)]
 struct Face {
