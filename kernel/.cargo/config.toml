@@ -4,6 +4,8 @@ rustflags = [
     "-C", "link-arg=-Tkernel.ld",
     "-C", "relocation-model=static",
     "--cfg", 'curve25519_dalek_backend="serial"',
+    # システムコール内ではアプリの XMM を退避しないため、SHA の SIMD パスも外す
+    "--cfg", 'sha2_backend="soft"',
 ]
 
 [target.i586-unknown-linux-musl]
