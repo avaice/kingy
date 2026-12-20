@@ -5,7 +5,7 @@ declare const kingy: {
   appIcon(path: string, size?: number): string | null;
   shell: {
     frame(task: number, image: ImageData, top: number, left: number, span: number): boolean;
-    frameStyle(layout: { title: number; edge: number; button: number[]; gap: number; right: number; top: number; close: number; effects: number }, image: ImageData): boolean;
+    frameStyle(layout: { title: number; edge: number; button: number[]; gap: number; right: number; top: number; close: number; effects: number; radius: number }, image: ImageData): boolean;
   };
 };
 
@@ -107,7 +107,7 @@ export function setStyle(): void {
       ctx.restore();
     }
   }
-  kingy.shell.frameStyle({ title: TITLE, edge: EDGE, button: BUTTON, gap: GAP, right: RIGHT, top: TOP, close: CLOSE, effects }, ctx.getImageData(0, 0, cw * STATES, ch * 3));
+  kingy.shell.frameStyle({ title: TITLE, edge: EDGE, button: BUTTON, gap: GAP, right: RIGHT, top: TOP, close: CLOSE, effects, radius: RADIUS }, ctx.getImageData(0, 0, cw * STATES, ch * 3));
 }
 
 // ---- 枠 ----
@@ -145,12 +145,13 @@ function icon(app: string): HTMLImageElement | null {
 function drawFrame(ctx: CanvasRenderingContext2D, w: number, title: string, img: HTMLImageElement | null, front: boolean): void {
   const h = TITLE + EDGE;
   // 中央を不透明な下塗りで塞がず、背面の色を透かす
-  round(ctx,0,0,w,h,RADIUS,"rgba(4,6,10," + (front ? tint/100 : tint*0.0042) + ")");
+  // 丸いのは上の角だけ。下の角は、左右の枠とまっすぐつながる
+  round(ctx,0,0,w,h,[RADIUS,RADIUS,0,0],"rgba(4,6,10," + (front ? tint/100 : tint*0.0042) + ")");
   ctx.lineWidth = 1;
   for (let i=0;i<2;i++) {
     ctx.strokeStyle = i === 0 ? "rgba(0,0,0,0.8)" : front ? "rgba(255,255,255,0.46)" : "rgba(255,255,255,0.22)";
     ctx.beginPath();
-    ctx.roundRect(i+.5,i+.5,w-1-i*2,h-1-i*2,RADIUS-i);
+    ctx.roundRect(i+.5,i+.5,w-1-i*2,h-1-i*2,[RADIUS-i,RADIUS-i,0,0]);
     ctx.stroke();
   }
   if (gloss) {
@@ -161,14 +162,6 @@ function drawFrame(ctx: CanvasRenderingContext2D, w: number, title: string, img:
       ctx.fillRect(Math.floor(w*.36-y/2),y,Math.floor(w*.08),1);
       ctx.fillRect(Math.floor(w*.70-y/2),y,Math.floor(w*.03),1);
     }
-  }
-  // The kernel stretches the outer two pixels of the last title row
-  // down the sides. They must be straight, not the bottom corner arc.
-  for (const side of [0, w-EDGE]) {
-    ctx.fillStyle = "rgba(0,0,0,0.78)";
-    ctx.fillRect(side === 0 ? 0 : w-1, TITLE-1, 1, 1);
-    ctx.fillStyle = front ? "rgba(255,255,255,0.46)" : "rgba(255,255,255,0.22)";
-    ctx.fillRect(side === 0 ? 1 : w-2, TITLE-1, 1, 1);
   }
   let x = 6;
   if (img !== null) {

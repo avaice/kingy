@@ -1037,6 +1037,7 @@ pub struct FrameLayout {
     pub gap: u8,
     pub right: u8,
     pub top: u8,
+    pub radius: u8, // タイトルバーの上の角の丸の半径
 }
 
 pub fn set_frame_style(layout: &FrameLayout, rgba: &[u8], width: usize) -> Option<()> {
@@ -1050,7 +1051,7 @@ pub fn appearance() -> u8 {
 
 pub fn set_frame_effects(layout: &FrameLayout, rgba: &[u8], width: usize, close: u8, effects: u8) -> Option<()> {
     let bytes = [layout.title, layout.edge, layout.button.0, layout.button.1, layout.gap, layout.right, layout.top, close];
-    ok(syscall(FRAME_STYLE, [u64::from_le_bytes(bytes), rgba.as_ptr() as u64, rgba.len() as u64, width as u64, effects as u64, 0])).map(|_| ())
+    ok(syscall(FRAME_STYLE, [u64::from_le_bytes(bytes), rgba.as_ptr() as u64, rgba.len() as u64, width as u64, effects as u64, layout.radius as u64])).map(|_| ())
 }
 
 // 一覧に出すアプリ（apps/ の名前, 今の言語の名前）

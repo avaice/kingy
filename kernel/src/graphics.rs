@@ -36,6 +36,14 @@ pub fn set_scale(scale: usize) {
     unsafe { SCALE = scale };
 }
 
+// 半径 r（画素）の角で、角から内側へ i 列・j 行目の画素の中心が、丸の外にあるか
+pub fn outside_corner(i: usize, j: usize, r: usize) -> bool {
+    i < r && j < r && {
+        let (a, b) = (2 * (r - i) - 1, 2 * (r - j) - 1);
+        a * a + b * b > 4 * r * r
+    }
+}
+
 // 座標 v の画素の位置
 pub fn px(v: usize) -> usize {
     v.saturating_mul(scale()) / 100

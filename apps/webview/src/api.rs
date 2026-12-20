@@ -35,7 +35,7 @@
 //!   windows() → [{ task, app, foreground, minimized, top, fixed, maximized, width }]（窓を開いているアプリ。top はいちばん手前に見えている窓、width は枠を含む幅（画素））
 //!   focus(task)（0 ならシェル自身） / minimize(task) / close(task) → 真偽
 //!   frame(task, imageData, top, left?, span?) → 窓の枠の絵。前面用と背面用を縦に並べ、それぞれ上の枠の top 行と下の枠の行（左右の枠は上の枠の最後の行の端を伸ばす）
-//!   frameStyle({ title, edge, button: [w, h], gap, right, top, close?, effects? }, imageData) → 枠の寸法（論理）と、タイトルバーのボタンの絵
+//!   frameStyle({ title, edge, button: [w, h], gap, right, top, close?, effects?, radius? }, imageData) → 枠の寸法（論理）と、タイトルバーのボタンの絵
 //!     （行は閉じる・最大化・最小化、列は前面・背面・乗った（前面）・乗った（背面）・押した・使えない（前面）・使えない（背面））。これを渡すと、枠の絵が届くまで窓を出さない
 //!   apps() → [{ name, title }]（一覧に出すアプリ） / reserve(height) → 画面の下に height だけ取る（ほかの窓はその上に置く）
 //!   netLights() → [0〜2] × 8（TCP の接続。0 使っていない・1 つながっている・2 送受信中） / battery() → { ac, percent } か null
@@ -168,7 +168,7 @@ const PRELUDE: &str = r#"(() => {
             minimize: task => n.shellWindow(task, "minimize"),
             close: task => n.shellWindow(task, "close"),
             frame: (task, image, top, left, span) => n.shellFrame(task, image.data, image.width, top, left || 0, span || 0),
-            frameStyle: (layout, image) => n.shellFrameStyle(layout.title, layout.edge, layout.button[0], layout.button[1], layout.gap, layout.right, layout.top, image.data, image.width, layout.close || 0, layout.effects || 0),
+            frameStyle: (layout, image) => n.shellFrameStyle(layout.title, layout.edge, layout.button[0], layout.button[1], layout.gap, layout.right, layout.top, image.data, image.width, layout.close || 0, layout.effects || 0, layout.radius || 0),
             apps() {
                 return JSON.parse(n.shellApps());
             },
@@ -1023,7 +1023,7 @@ fn shell_frame_style(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     for (i, v) in n.iter_mut().enumerate() {
         *v = usize_arg(vm, args, i)?.min(255) as u8;
     }
-    let layout = kingy::FrameLayout { title: n[0], edge: n[1], button: (n[2], n[3]), gap: n[4], right: n[5], top: n[6] };
+    let layout = kingy::FrameLayout { title: n[0], edge: n[1], button: (n[2], n[3]), gap: n[4], right: n[5], top: n[6], radius: usize_arg(vm, args, 11)?.min(255) as u8 };
     let width = usize_arg(vm, args, 8)?;
     let (close, effects) = (usize_arg(vm, args, 9)? as u8, usize_arg(vm, args, 10)? as u8);
     let image = bytes_arg(vm, args, 7);
@@ -1202,7 +1202,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
         builtins::method(vm, natives, "shellNetLights", 0, shell_net_lights);
         builtins::method(vm, natives, "shellBattery", 0, shell_battery);
         builtins::method(vm, natives, "shellFrame", 6, shell_frame);
-        builtins::method(vm, natives, "shellFrameStyle", 11, shell_frame_style);
+        builtins::method(vm, natives, "shellFrameStyle", 12, shell_frame_style);
         builtins::method(vm, natives, "shellPower", 1, shell_power);
         builtins::method(vm, natives, "writeClipboard", 1, write_clipboard);
         crate::audio::install(vm, natives);

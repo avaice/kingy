@@ -87,7 +87,8 @@ fn cache<'a>(
     Lookup::Miss(output)
 }
 
-pub fn blur(task: usize, title: Rect, full: bool) {
+// 上の角の半径 corner（画素）の丸の外は、ぼかさずに残す
+pub fn blur(task: usize, title: Rect, full: bool, corner: usize) {
     let Some(area) = clip(title.x, title.y, title.right(), title.bottom()) else {
         return;
     };
@@ -97,6 +98,31 @@ pub fn blur(task: usize, title: Rect, full: bool) {
     }
     let w = pixel_width();
     let pixels = unsafe { core::slice::from_raw_parts_mut(base as *mut u32, w * pixel_height()) };
+    let mut saved = [0u32; 512]; // 半径 32 画素までの、左右の角の丸の外
+    let corners = corner_pixels(title, corner, area, w);
+    for (slot, i) in saved.iter_mut().zip(corners.clone()) {
+        *slot = pixels[i];
+    }
+    filter(task, area, full, pixels, w);
+    for (slot, i) in saved.iter().zip(corners) {
+        pixels[i] = *slot;
+    }
+}
+
+// 上の左右の角で、丸の外にある画素の番地
+fn corner_pixels(title: Rect, corner: usize, area: Rect, w: usize) -> impl Iterator<Item = usize> + Clone {
+    let r = corner.min(32).min(title.w / 2).min(title.h);
+    let shift = unsafe { SHIFT };
+    (0..r * r)
+        .map(move |k| (k % r, k / r))
+        .filter(move |&(i, j)| outside_corner(i, j, r))
+        .flat_map(move |(i, j)| [(title.x + i, title.y + j), (title.right() - 1 - i, title.y + j)])
+        .filter_map(move |(x, y)| x.checked_sub(shift).map(|x| (x, y)))
+        .filter(move |&(x, y)| area.contains(x, y))
+        .map(move |(x, y)| y * w + x)
+}
+
+fn filter(task: usize, area: Rect, full: bool, pixels: &mut [u32], w: usize) {
     let step = if full { 1 } else { 2 };
     let radius = px(if full { 6 } else { 5 });
     let slots = unsafe { &mut *(&raw mut TITLES) };

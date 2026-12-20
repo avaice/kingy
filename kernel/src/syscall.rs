@@ -360,6 +360,7 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
                 top: byte(6),
                 close: byte(7),
                 effects: args[4] as u8,
+                radius: (args[5] as usize).min(16),
             };
             user_slice(args[1], args[2])
                 .filter(|_| args[2] <= IMAGE_MAX)

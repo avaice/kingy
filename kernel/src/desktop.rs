@@ -37,9 +37,10 @@ pub struct Layout {
     pub gap: usize,             // ボタンの間
     pub right: usize,           // 枠の右端から、いちばん右のボタンまで
     pub top: usize,             // 枠の上端から、ボタンまで
+    pub radius: usize,          // タイトルバーの上の角の丸の半径
 }
 
-const DEFAULT_LAYOUT: Layout = Layout { title: 25, edge: 2, button: (20, 18), close: 0, effects: 0, gap: 2, right: 4, top: 4 };
+const DEFAULT_LAYOUT: Layout = Layout { title: 25, edge: 2, button: (20, 18), close: 0, effects: 0, gap: 2, right: 4, top: 4, radius: 0 };
 
 // bits 4–5: selection palette, bit 6: flat controls. The shell alone writes.
 pub fn appearance() -> u8 {
@@ -792,7 +793,7 @@ fn draw_frame(window: Window, task: usize) {
     if window.frame.is_some() {
         effects::shadow(outer, front);
         if effects::quality() > 1 {
-            graphics::glass::blur(task, Rect::new(outer.x, outer.y, outer.w, inner.y - outer.y), effects::quality() == 3);
+            graphics::glass::blur(task, Rect::new(outer.x, outer.y, outer.w, inner.y - outer.y), effects::quality() == 3, graphics::px(layout().radius));
         }
     }
     match window.frame {

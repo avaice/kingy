@@ -52,20 +52,46 @@ pub(super) fn shadow(area: Rect, front: bool) {
         return;
     }
     let whole = expand(area, n);
-    for strip in around(whole, area) {
+    // 上の角は丸いので、窓の中でも丸の外には影を落とす
+    let r = graphics::px(layout().radius).min(area.w / 2).min(area.h);
+    let corners = [Rect::new(area.x, area.y, r, r), Rect::new(area.right() - r, area.y, r, r)];
+    for strip in around(whole, area).into_iter().chain(corners) {
         if strip.w == 0 || strip.h == 0 {
             continue;
         }
         graphics::blend(strip, strip, |x, y| {
-            let x = x + strip.x;
-            let y = y + strip.y;
-            let dx = area.x.saturating_sub(x) + (x + 1).saturating_sub(area.right());
-            let dy = (area.y.saturating_sub(y) * 2) + (y + 1).saturating_sub(area.bottom());
-            let d = dx.max(dy) + dx.min(dy) / 2;
+            let Some(d) = distance(area, r, x + strip.x, y + strip.y) else { return 0 };
             let alpha = SHADOW[(d * 64 / n).min(64)];
             (if front { alpha } else { alpha / 2 }) << 24
         })
     }
+}
+
+// 窓の形（上の角は半径 r の丸）から、画素 (x, y) までの距離。上へは半分の速さで薄くする。窓の中なら None
+fn distance(area: Rect, r: usize, x: usize, y: usize) -> Option<usize> {
+    let above = area.y.saturating_sub(y);
+    let (left, right) = (x < area.x + r, x >= area.right() - r);
+    if r > 0 && y < area.y + r && (left || right) {
+        // 半画素単位で、角の丸の中心からの距離
+        let ax = if left { 2 * (area.x + r) - (2 * x + 1) } else { 2 * x + 1 - 2 * (area.right() - r) };
+        let ay = 2 * (area.y + r) - (2 * y + 1) + 2 * above;
+        let squared = ax * ax + ay * ay;
+        let d = isqrt(squared as u64) as usize;
+        return (squared > 4 * r * r).then(|| d.saturating_sub(2 * r).div_ceil(2).max(1));
+    }
+    let dx = area.x.saturating_sub(x) + (x + 1).saturating_sub(area.right());
+    let dy = above * 2 + (y + 1).saturating_sub(area.bottom());
+    (dx + dy > 0).then(|| dx.max(dy) + dx.min(dy) / 2)
+}
+
+fn isqrt(v: u64) -> u64 {
+    let mut x = v;
+    let mut y = x.div_ceil(2);
+    while y < x {
+        x = y;
+        y = (x + v / x) / 2;
+    }
+    x
 }
 
 #[derive(Clone, Copy, PartialEq)]
