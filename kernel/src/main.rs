@@ -151,7 +151,7 @@ pub extern "C" fn _start() -> ! {
         acpi::poll();
         usb_mouse::poll();
         let was_home = process::at_home();
-        if let Some((app, argument)) = qemu::take_autorun() {
+        if let Some((app, argument)) = (!system_ui::booting()).then(qemu::take_autorun).flatten() {
             launcher::autorun(app, argument);
         }
         mouse::poll();
