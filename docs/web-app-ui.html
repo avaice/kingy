@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kingy のカスタム UI 要素</title>
+</head>
+<body>
+<nav aria-label="仕様書"><a href="specs.html">Kingy 仕様</a></nav>
+<main>
+<h1>Kingy のカスタム UI 要素</h1>
+<nav aria-label="目次">
+<ul>
+<li><a href="#section-1">コントロールの一覧</a></li>
+<li><a href="#section-2">k-webview</a></li>
+</ul>
+</nav>
+
+<p>Kingy の Web アプリ画面で使うネイティブ UI です。通常の Web サイトや他のブラウザーに、同じネイティブ機能があるわけではありません。CSS で部品の位置や寸法を調整できますが、部品そのものは Kingy が描画します。<code>k-progress</code> 以外は、属性がない場合に接続時に <code>tabindex=&quot;0&quot;</code> が入ります。</p>
+
+<h2 id="section-1">コントロールの一覧</h2>
+
+<p>表にある属性は同名の JS プロパティで読み書きできます（<code>readonly</code> は属性のみ）。真偽値は属性があれば真です。<code>disabled=&quot;false&quot;</code> と書いても無効になります。JS で有効にするには <code>el.disabled = false</code> とします。属性がないときのプロパティ値は文字列なら <code>&quot;&quot;</code>、数値なら <code>0</code>、<code>selected</code> なら <code>-1</code>。部品が表示する初期値とは別です。プロパティへの代入自体は、ユーザー操作のイベントを発火しません。</p>
+
+<p>表の通知はバブリングし、キャンセル不可です。ただし <code>click</code> はマウスイベントとして発火します。</p>
+
+<table border="1">
+<thead><tr><th scope="col">要素</th><th scope="col">属性・使い方</th><th scope="col">イベント</th></tr></thead>
+<tbody>
+<tr><td><code>k-button</code></td><td>要素内のテキストをラベルにする。<code>disabled</code> で無効化。</td><td><code>click</code></td></tr>
+<tr><td><code>k-checkbox</code></td><td>要素内のテキストをラベルにする。<code>checked</code>、<code>disabled</code>。</td><td><code>change</code></td></tr>
+<tr><td><code>k-radio</code></td><td>テキストがラベル。<code>checked</code>、<code>disabled</code>、グループ名 <code>name</code>。同じ <code>name</code> の他要素が解除され、ユーザーが選んだ要素のみ通知される。別の選択グループには別名を付ける。</td><td><code>change</code></td></tr>
+<tr><td><code>k-slider</code></td><td>整数の <code>min</code>、<code>max</code>、<code>value</code> と <code>disabled</code>。表示上の既定値は 0、100、最小値。最大値は最小値未満にならず、表示値は範囲内に収まる。</td><td>変更ごとに <code>input</code> → <code>change</code></td></tr>
+<tr><td><code>k-field</code></td><td>一行入力。<code>value</code>、<code>disabled</code>、<code>readonly</code>。初期値は空文字。</td><td>編集で <code>input</code>、Enter で <code>change</code> → <code>submit</code>（HTML フォーム送信はしない）</td></tr>
+<tr><td><code>k-textarea</code></td><td>複数行入力。<code>value</code>、<code>disabled</code>、<code>readonly</code>。初期値は空文字。</td><td><code>input</code></td></tr>
+<tr><td><code>k-select</code></td><td><code>value</code>、<code>disabled</code>。子に <code>&lt;option value=&quot;…&quot;&gt;表示名&lt;/option&gt;</code>。選択肢の <code>value</code> がなければ表示名が値。親の <code>value</code> の省略・不一致時は先頭を表示するが、親の属性に値は入らない。</td><td><code>change</code></td></tr>
+<tr><td><code>k-progress</code></td><td>操作できない進捗表示。<code>value</code> と <code>max</code>。表示上の既定値は 0 と 100。</td><td>なし</td></tr>
+<tr><td><code>k-list</code></td><td>単一選択。直下に <code>&lt;k-item&gt;表示名&lt;/k-item&gt;</code> を並べる。<code>selected</code> は 0 始まり、未選択は <code>-1</code>。負値の代入で属性を外す。<code>disabled</code> で無効化。<code>k-item</code> 自体に専用プロパティやイベントはない。</td><td>選択で <code>change</code>。ダブルクリックまたは選択中の Enter で <code>open</code>。</td></tr>
+<tr><td><code>k-webview</code></td><td>Web ページを表示する。属性と操作方法は次節。</td><td><code>change</code>、<code>linkhover</code>、<code>crash</code></td></tr>
+</tbody>
+</table>
+
+<pre><code class="language-html">&lt;k-checkbox id=&quot;enabled&quot; checked&gt;有効&lt;/k-checkbox&gt;
+&lt;k-slider id=&quot;volume&quot; min=&quot;0&quot; max=&quot;100&quot; value=&quot;50&quot;&gt;&lt;/k-slider&gt;
+&lt;k-progress id=&quot;meter&quot; max=&quot;100&quot; value=&quot;50&quot;&gt;&lt;/k-progress&gt;
+&lt;k-field id=&quot;query&quot; value=&quot;検索語&quot;&gt;&lt;/k-field&gt;
+&lt;k-select value=&quot;ja&quot;&gt;
+  &lt;option value=&quot;ja&quot;&gt;日本語&lt;/option&gt;
+  &lt;option value=&quot;en&quot;&gt;英語&lt;/option&gt;
+&lt;/k-select&gt;
+&lt;k-list id=&quot;files&quot; selected=&quot;0&quot;&gt;
+  &lt;k-item&gt;最初の項目&lt;/k-item&gt;
+  &lt;k-item&gt;次の項目&lt;/k-item&gt;
+&lt;/k-list&gt;
+&lt;output id=&quot;status&quot;&gt;&lt;/output&gt;
+&lt;script&gt;
+  const volume = document.getElementById('volume');
+  const status = document.getElementById('status');
+  volume.addEventListener('input', () =&gt; {
+    document.getElementById('meter').value = volume.value;
+  });
+  const query = document.getElementById('query');
+  query.addEventListener('submit', () =&gt; { status.textContent = query.value; });
+  const files = document.getElementById('files');
+  files.addEventListener('open', () =&gt; { status.textContent = '項目 ' + (files.selected + 1); });
+&lt;/script&gt;</code></pre>
+
+<h2 id="section-2">k-webview</h2>
+
+<p>アプリのメイン画面に配置し、<code>src</code> を指定するか <code>navigate(url)</code> を呼びます。埋め込んだページは独立した文書です。親の DOM から子の文書を操作するための API ではありません。</p>
+
+<table border="1">
+<thead><tr><th scope="col">プロパティ（属性）</th><th scope="col">内容</th></tr></thead>
+<tbody>
+<tr><td><code>src</code></td><td>アプリが指定する URL。</td></tr>
+<tr><td><code>url</code>、<code>pageTitle</code>（<code>pagetitle</code>）</td><td>現在の URL とページタイトル。</td></tr>
+<tr><td><code>loading</code>、<code>progress</code></td><td>読み込み中か、および段階を表す数値。0（開始待ち）、30（取得中）、60（画像等の読み込み）、100（終了）。受信バイトの百分率ではない。</td></tr>
+<tr><td><code>canGoBack</code>（<code>cangoback</code>）、<code>canGoForward</code>（<code>cangoforward</code>）</td><td>戻る・進む履歴があるか。</td></tr>
+<tr><td><code>secure</code>、<code>link</code></td><td><code>secure</code> は HTTPS URL なら <code>&quot;secure&quot;</code>、それ以外は <code>&quot;none&quot;</code>。ポインター下の URL が <code>link</code>（なければ空文字）。</td></tr>
+<tr><td><code>download</code>、<code>downloaded</code>、<code>downloadSize</code>（<code>downloadsize</code>）、<code>downloadRate</code>（<code>downloadrate</code>）</td><td>ファイル名、受信バイト数、総バイト数（不明なら 0）、毎秒バイト数。ダウンロードがなければ空文字・0。</td></tr>
+</tbody>
+</table>
+
+<ul>
+<li><code>src</code> 以外はホストが更新する状態として読みます。</li>
+<li><code>navigate(url)</code>・<code>back()</code>・<code>forward()</code>・<code>reload()</code>・<code>stop()</code>（読み込みの停止）・<code>cancelDownload()</code>（ダウンロードの中止）は処理を予約し、値を返しません。</li>
+<li><code>history()</code> は過去・現在・将来の順で <code>[{url, title, current}]</code> を返します。履歴がなければ <code>[]</code>。</li>
+<li><code>change</code> は <code>link</code> を除く状態の変化、<code>linkhover</code> はポインター下のリンクの変化、<code>crash</code> は別タスクで動くページのタスクが失われたことを表します。</li>
+</ul>
+
+<pre><code class="language-html">&lt;k-button id=&quot;back&quot; disabled&gt;戻る&lt;/k-button&gt;
+&lt;output id=&quot;address&quot;&gt;&lt;/output&gt;
+&lt;k-webview id=&quot;page&quot; src=&quot;https://example.com/&quot; style=&quot;display:block;width:100%;height:400px&quot;&gt;&lt;/k-webview&gt;
+&lt;script&gt;
+  const page = document.getElementById('page');
+  const back = document.getElementById('back');
+  back.addEventListener('click', () =&gt; page.back());
+  page.addEventListener('change', () =&gt; {
+    back.disabled = !page.canGoBack;
+    document.getElementById('address').textContent = page.url;
+  });
+&lt;/script&gt;</code></pre>
+
+<p>関連: <a href="kingy-api.html">Kingy API</a>、<a href="app-json.html">app.json</a>。実装: <a href="https://github.com/avaice/kingy/blob/main/apps/webview/src/api.rs">UI 宣言</a>、<a href="https://github.com/avaice/kingy/blob/main/apps/webview/src/kit.rs">コントロール</a>、<a href="https://github.com/avaice/kingy/blob/main/apps/webview/src/view.rs">Webview ホスト</a>。</p>
+</main>
+</body>
+</html>
