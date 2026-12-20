@@ -12,7 +12,7 @@
       <div class="row"><label data-t="scale"></label><k-select id="scale"><option value="100">100%</option><option value="125">125%</option><option value="150">150%</option><option value="200">200%</option></k-select></div>
     </div>
     <div class="panel" data-panel="desktop">
-      <div class="row top"><label data-t="wallpaper"></label><k-list id="wallpaper"></k-list></div>
+      <div class="row top"><label data-t="wallpaper"></label><div class="stack"><k-list id="wallpaper"></k-list><k-button id="browse"></k-button></div></div>
     </div>
     <div class="panel" data-panel="language">
       <div class="row"><label data-t="languageLabel"></label><k-select id="lang"><option value="en">English</option><option value="ja">日本語</option></k-select></div>
@@ -44,4 +44,10 @@
   </div>
   <div id="foot"><k-button id="ok"></k-button><k-button id="cancel"></k-button><k-button id="apply" disabled></k-button></div>
 </div>
+<div class="veil" id="file-veil"><div class="dialog" id="file-dlg"><div class="dlg-in">
+  <div class="dlg-title"><span data-t="browseTitle"></span><span class="dlg-x" id="file-x">×</span></div>
+  <div id="file-where"><span id="file-path"></span><div class="tool" id="file-up"><img src="icons/up-16.png" width="16" height="16" alt=""></div></div>
+  <k-list id="file-list"></k-list>
+  <div class="dlg-buttons"><k-button id="file-ok"></k-button><k-button id="file-cancel"></k-button></div>
+</div></div></div>
 <script type="module" src="main.ts"></script>

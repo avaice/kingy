@@ -1,6 +1,6 @@
 {
   "title": "Settings", "display": "Display", "desktop": "Desktop", "language": "Language & Time", "sound": "Sound", "wifi": "Wi-Fi", "ai": "AI",
-  "resolution": "Resolution:", "scale": "Scale:", "languageLabel": "Language:", "timeZone": "Time zone:", "volume": "Volume:", "wallpaper": "Background:", "none": "(None)",
+  "resolution": "Resolution:", "scale": "Scale:", "languageLabel": "Language:", "timeZone": "Time zone:", "volume": "Volume:", "wallpaper": "Background:", "none": "(None)", "browse": "Browse...", "browseTitle": "Background Image", "userSpace": "User Space",
   "state": "Status:", "network": "Network:", "password": "Password:", "unsupported": "{ssid} (unsupported)",
   "off": "Not connected", "scanning": "Searching…", "scanFailed": "Unable to search for networks", "connecting": "Connecting to {ssid}…", "connected": "Connected to {ssid}",
   "wrongPassword": "Wrong password for {ssid}", "notFound": "{ssid} was not found", "failed": "Could not connect to {ssid}", "passwordLength": "The password must be at least 8 characters",

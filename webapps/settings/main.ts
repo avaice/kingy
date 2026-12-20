@@ -93,6 +93,9 @@ for (const tab of tabs) tab.textContent = t(tab.dataset.tab as string);
 apply.textContent = t("apply");
 $("ok").textContent = t("ok");
 $("cancel").textContent = t("cancel");
+$("browse").textContent = t("browse");
+$("file-ok").textContent = t("ok");
+$("file-cancel").textContent = t("cancel");
 for (const select of access) {
   for (const name of ACCESS) {
     const option = document.createElement("option");
@@ -114,12 +117,23 @@ const wallpapers: (string | null)[] = [null];
 for (const entry of kingy.readDir(WALLPAPERS) ?? []) {
   if (!entry.dir && IMAGE.test(entry.name)) wallpapers.push(`${WALLPAPERS}/${entry.name}`);
 }
+for (const path of wallpapers) showWallpaper(path);
 const current = kingy.wallpaper();
-if (current !== null && !wallpapers.includes(current)) wallpapers.push(current);
-for (const path of wallpapers) {
+if (current !== null) addWallpaper(current);
+
+function showWallpaper(path: string | null): void {
   const item = document.createElement("k-item");
   item.textContent = path === null ? t("none") : (path.split("/").pop() as string).replace(IMAGE, "");
   wallpaper.append(item);
+}
+
+// 候補になければ足して、その番号を返す
+function addWallpaper(path: string): number {
+  if (!wallpapers.includes(path)) {
+    wallpapers.push(path);
+    showWallpaper(path);
+  }
+  return wallpapers.indexOf(path);
 }
 
 // タイムゾーン。UTC からのオフセット、名前の順
@@ -421,9 +435,83 @@ $("cancel").addEventListener("click", () => {
   if (!busy) kingy.exit();
 });
 
+// ---- 背景の画像を選ぶ ----
+const fileList = $("file-list") as List;
+let dialogDir = "";
+let entries: Entry[] = [];
+let answerFile: ((file: string | null) => void) | null = null;
+
+function join(dir: string, name: string): string {
+  return dir === "" ? name : `${dir}/${name}`;
+}
+
+function parent(path: string): string {
+  const at = path.lastIndexOf("/");
+  return at < 0 ? "" : path.slice(0, at);
+}
+
+// フォルダと画像だけを出す
+function enter(dir: string): boolean {
+  const list = kingy.readDir(dir);
+  if (list === null) return false;
+  const key = (e: Entry): string => (e.dir ? "0" : "1") + e.name.toLowerCase();
+  entries = list.filter((e: Entry): boolean => e.dir || IMAGE.test(e.name)).sort((a: Entry, b: Entry): number => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+  dialogDir = dir;
+  $("file-path").textContent = [t("userSpace"), ...dir.split("/").filter(Boolean)].join("\\");
+  $("file-up").className = dir === "" ? "tool off" : "tool";
+  fileList.replaceChildren(...entries.map((e: Entry): HTMLElement => {
+    const item = document.createElement("k-item");
+    item.textContent = e.dir ? `${e.name}/` : e.name;
+    return item;
+  }));
+  fileList.selected = -1;
+  return true;
+}
+
+function fileDialog(): Promise<string | null> {
+  return new Promise((resolve: (file: string | null) => void) => {
+    busy = true;
+    const chosen = chosenWallpaper();
+    if (!enter(chosen !== null ? parent(chosen) : WALLPAPERS)) enter("");
+    answerFile = (file: string | null): void => {
+      $("file-veil").className = "veil";
+      answerFile = null;
+      busy = false;
+      $("browse").focus();
+      resolve(file);
+    };
+    $("file-veil").className = "veil open";
+    fileList.focus();
+  });
+}
+
+// 選んだ項目がフォルダなら入り、画像なら決める
+function pick(): void {
+  const entry = entries[fileList.selected];
+  if (!entry) return;
+  if (entry.dir) enter(join(dialogDir, entry.name));
+  else answerFile?.(join(dialogDir, entry.name));
+}
+
+fileList.addEventListener("open", pick);
+$("file-ok").addEventListener("click", pick);
+$("file-cancel").addEventListener("click", () => answerFile?.(null));
+$("file-x").addEventListener("click", () => answerFile?.(null));
+$("file-up").addEventListener("click", () => {
+  if (dialogDir !== "") enter(parent(dialogDir));
+});
+$("browse").addEventListener("click", async () => {
+  if (busy) return;
+  const file = await fileDialog();
+  if (file === null) return;
+  wallpaper.selected = addWallpaper(file);
+  update();
+});
+
 document.addEventListener("keydown", (e: KeyboardEvent) => {
   if (e.key === "Escape") {
-    if (!busy) kingy.exit();
+    if (answerFile) answerFile(null);
+    else if (!busy) kingy.exit();
     return;
   }
   if (answering || busy) return;
