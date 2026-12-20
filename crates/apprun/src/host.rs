@@ -329,6 +329,24 @@ impl Host {
         }
     }
 
+    // アプリが書いてよい場所か。カーネルと同じく、apps/ は INSTALL_APP と REMOVE_APP だけが書く
+    fn writable(&self, path: &str) -> Option<PathBuf> {
+        if !path.starts_with("usb1:") {
+            let mut parts = Vec::new();
+            for name in path.split('/').filter(|name| !name.is_empty() && *name != ".") {
+                if name == ".." {
+                    parts.pop();
+                } else {
+                    parts.push(name);
+                }
+            }
+            if parts.first().is_some_and(|dir| dir.eq_ignore_ascii_case("apps")) {
+                return None;
+            }
+        }
+        Some(self.on_disk(path))
+    }
+
     // apps/<名前> はパッケージ、system/ の焼いたものは build/ から読む。ほかは <out>/disk
     fn source(&self, path: &str) -> Option<PathBuf> {
         let disk = self.on_disk(path);
@@ -613,8 +631,7 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 None => ERROR,
             },
             22 => {
-                let Some(p) = path(a[0], a[1]) else { return ERROR };
-                let target = h.on_disk(p);
+                let Some(target) = path(a[0], a[1]).and_then(|p| h.writable(p)) else { return ERROR };
                 if !target.parent().is_some_and(Path::is_dir) || target.is_dir() {
                     return ERROR;
                 }
@@ -623,15 +640,14 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             // ファイルの後ろに書き足す。ファイルはあること
             106 if h.bare() => ERROR,
             106 => {
-                let Some(p) = path(a[0], a[1]) else { return ERROR };
-                let target = h.on_disk(p);
+                let Some(target) = path(a[0], a[1]).and_then(|p| h.writable(p)) else { return ERROR };
                 if !target.is_file() {
                     return ERROR;
                 }
                 std::fs::OpenOptions::new().append(true).open(target).and_then(|mut f| std::io::Write::write_all(&mut f, bytes(a[2], a[3]))).map_or(ERROR, |()| 0)
             }
             // ファイルか、空のディレクトリを消す
-            23 => path(a[0], a[1]).map(|p| h.on_disk(p)).and_then(|p| std::fs::remove_file(&p).or_else(|_| std::fs::remove_dir(&p)).ok()).map_or(ERROR, |()| 0),
+            23 => path(a[0], a[1]).and_then(|p| h.writable(p)).and_then(|p| std::fs::remove_file(&p).or_else(|_| std::fs::remove_dir(&p)).ok()).map_or(ERROR, |()| 0),
             24 => match path(a[0], a[1]).and_then(|p| h.list(p)) {
                 Some(names) => {
                     let buf = bytes_mut(a[2], a[3]);
@@ -649,7 +665,7 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 }
                 None => ERROR,
             },
-            25 => path(a[0], a[1]).and_then(|p| std::fs::create_dir(h.on_disk(p)).ok()).map_or(ERROR, |()| 0),
+            25 => path(a[0], a[1]).and_then(|p| h.writable(p)).and_then(|p| std::fs::create_dir(p).ok()).map_or(ERROR, |()| 0),
             28 => h.setup.scale << 32 | (width as u64) << 16 | height as u64,
             32 => (crate::resident() as u64).min(TOTAL_MEMORY) << 32 | TOTAL_MEMORY,
             72 => if crate::discard(a[0] as usize, a[1] as usize) { 0 } else { ERROR },
