@@ -1,11 +1,6 @@
-// 言語の設定。USB メモリの system/config/language.ini に書かれたとおりにする（なければ英語）
-//
-//   language=ja
-use crate::{config, fat32::Fat32};
+// 言語。シェルが設定を読んで SET_LANGUAGE で渡す（渡されるまでは英語）
 
-const CONFIG: &[u8] = b"system/config/language.ini";
-
-// 数は、LANGUAGE システムコールでアプリに返す値
+// 数は、LANGUAGE・SET_LANGUAGE システムコールでやり取りする値
 #[derive(Clone, Copy, PartialEq)]
 pub enum Language {
     English = 0,
@@ -18,12 +13,11 @@ pub fn current() -> Language {
     unsafe { CURRENT }
 }
 
-// language.ini を読んで、そのとおりの言語にする。ファイルがなかったり、知らない言語だったりしたら None
-pub fn apply(fs: &Fat32) -> Option<()> {
-    let mut text = [0; 64];
-    let language = match config::value(config::read(fs, CONFIG, &mut text)?, b"language")? {
-        b"en" => Language::English,
-        b"ja" => Language::Japanese,
+// 知らない数なら None
+pub fn set(value: u64) -> Option<()> {
+    let language = match value {
+        0 => Language::English,
+        1 => Language::Japanese,
         _ => return None,
     };
     unsafe { CURRENT = language };

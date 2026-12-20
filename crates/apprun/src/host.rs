@@ -63,6 +63,7 @@ struct Host {
     timezone: String,
     wifi_scan: Option<u64>, // 探し始めた時刻
     wifi_connect: u64,      // つなぎ始めた時刻
+    wifi: (String, String), // SET_WIFI で渡された名前とパスワード
 }
 
 // 時間切れ・パニックのときに、別の流れから報告するために持っておく
@@ -136,6 +137,7 @@ pub fn start(mut setup: Setup) {
             timezone: String::new(),
             wifi_scan: None,
             wifi_connect: 0,
+            wifi: (String::new(), String::new()),
         });
         host().load_timezone();
     }
@@ -249,9 +251,7 @@ impl Host {
         if self.setup.wifi == Wifi::None {
             return "none\n\n\n\n\n".into();
         }
-        let ini = std::fs::read_to_string(self.setup.disk.join("system/config/wifi.ini")).unwrap_or_default();
-        let value = |key: &str| ini.lines().find_map(|line| line.strip_prefix(key)).unwrap_or("").to_string();
-        let (ssid, password) = (value("ssid="), value("password="));
+        let (ssid, password) = &self.wifi;
         let firmware = self.setup.wifi != Wifi::NoFirmware;
         let (state, error) = match ssid.as_str() {
             "" => ("off", ""),
@@ -267,15 +267,13 @@ impl Host {
         format!("{state}\n{error}\n{ssid}\n{}\n{scan_error}\n{networks}", if scanning { "1" } else { "" })
     }
 
-    // Mac のタイムゾーン（TZ か /etc/localtime）。system/config/timezone.ini があればそちらを使う
+    // Mac のタイムゾーン（TZ か /etc/localtime）。SET_TIMEZONE で渡されたら、そちらを使う
     fn load_timezone(&mut self) {
         let mac = std::env::var("TZ").ok().map(|z| z.trim_start_matches(':').to_string()).filter(|z| !z.is_empty()).or_else(|| {
             let link = std::fs::read_link("/etc/localtime").ok()?;
             Some(link.to_string_lossy().split("zoneinfo/").nth(1)?.to_string())
         });
-        let ini = std::fs::read_to_string(self.setup.disk.join("system/config/timezone.ini")).ok();
-        let file = ini.as_deref().and_then(|text| kingy::config_value(text, "timezone")).map(str::to_string);
-        self.timezone = file.or(mac).unwrap_or_else(|| "UTC".into());
+        self.timezone = mac.unwrap_or_else(|| "UTC".into());
     }
 
     fn on_disk(&self, path: &str) -> PathBuf {
@@ -549,7 +547,12 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             }
             81 => copy_out(h.timezone.as_bytes(), bytes_mut(a[0], a[1])), // TIMEZONE
             82 => {
-                h.load_timezone(); // APPLY_TIMEZONE
+                // SET_TIMEZONE
+                match std::str::from_utf8(bytes(a[0], a[1])) {
+                    Ok("") => h.load_timezone(),
+                    Ok(name) => h.timezone = name.to_string(),
+                    Err(_) => return ERROR,
+                }
                 0
             }
             83 => copy_out(h.wifi_status().as_bytes(), bytes_mut(a[0], a[1])), // WIFI_STATUS
@@ -559,10 +562,17 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 0
             }
             85 => {
-                h.wifi_connect = h.ticks(); // APPLY_WIFI
+                // SET_WIFI
+                h.wifi = (String::from_utf8_lossy(bytes(a[0], a[1])).into(), String::from_utf8_lossy(bytes(a[2], a[3])).into());
+                h.wifi_connect = h.ticks();
                 0
             }
-            30 | 34 | 69 => 0, // APPLY_DISPLAY, APPLY_LANGUAGE, APPLY_WALLPAPER（画面・言語・背景は変えない）
+            34 if a[0] > 1 => ERROR,
+            34 => {
+                h.setup.lang = a[0]; // SET_LANGUAGE
+                0
+            }
+            30 | 48 | 69 => 0, // SET_DISPLAY, SET_IME, APPLY_WALLPAPER（画面と背景は変えない）
             44 => VOLUME.load(Relaxed) | 16 << 8,
             45 => {
                 VOLUME.store(a[0].min(16), Relaxed);

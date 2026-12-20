@@ -140,13 +140,9 @@ pub extern "C" fn _start() -> ! {
         drivers::load(fs);
     }
     start_menu::load(); // バーに固定したアプリを出す
-    if let Some(fs) = launcher::fs() {
-        system_ui::boot_status(b"Loading sound settings");
-        audio::apply(fs);
-    }
     if let Some(fs) = boot_fs.as_ref() {
         system_ui::boot_status(b"Loading fonts");
-        display::apply_at_boot(fs);
+        display::load_fonts(fs);
     }
     // デスクトップが最初の画面を描くまで、起動画面を残す
     system_ui::boot_status(b"Loading desktop");
@@ -159,10 +155,8 @@ pub extern "C" fn _start() -> ! {
 
     // ここから下はホーム画面（タスク0）。画面を触っている間は、他のタスクに切り替わらないように割り込みを止める
     let mut keyboard = Keyboard::new();
-    net::wifi::connect();
     loop {
         unsafe { core::arch::asm!("cli") };
-        audio::save();
         net::wifi::poll();
         acpi::poll();
         usb_mouse::poll();

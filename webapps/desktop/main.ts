@@ -15,9 +15,14 @@ declare const kingy: {
   createDir(path: string): boolean;
   size(path: string): number | null;
   wallpaper(): string | null;
-  revision(): string; // ファイルや背景が書き換えられるたびに変わる
+  revision(): string; // ファイルや背景、音量が変わるたびに変わる
+  applySettings(): void;
+  audio: { save(): boolean };
   dialog(options: { title?: string; text: string; icon?: string; field?: string; buttons: Choice[]; default?: number }): Promise<{ button: string; text: string }>;
 };
+
+// 設定（言語・画面・音量など）は、シェルが読んでカーネルに渡す
+kingy.applySettings();
 
 const t = (key: string, vars?: Vars): string => kingy.t(key, vars);
 const DIR = "desktop";
@@ -602,5 +607,6 @@ setInterval(() => {
   const now = kingy.revision();
   if (now === seen || busy || carry || band) return;
   seen = now;
+  kingy.audio.save(); // 音量キーで変えた音量を、次の起動でも使う
   refresh();
 }, 1000);

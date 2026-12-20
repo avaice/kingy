@@ -441,7 +441,7 @@ int 0x80
       <td>45</td><td>SET_VOLUME</td><td>WRITE</td>
       <td>level</td>
       <td>0</td>
-      <td><code>system/config/audio.ini</code> に保存され、次の起動でも同じ</td>
+      <td>音量を変える。保存はしない（シェルが <code>system/config/audio.ini</code> に書く）</td>
     </tr>
   </tbody>
 </table>
@@ -496,10 +496,10 @@ int 0x80
       <td>選べる解像度を、幅（2 バイト）と高さ（2 バイト）のリトルエンディアンで並べる</td>
     </tr>
     <tr>
-      <td>30</td><td>APPLY_DISPLAY</td><td>WRITE</td>
-      <td>-</td>
-      <td>0</td>
-      <td><code>system/config/display.ini</code> を読み直して、そのとおりの画面にする</td>
+      <td>30</td><td>SET_DISPLAY</td><td>WRITE</td>
+      <td>width, height, scale, boot</td>
+      <td>0、<code>ERROR</code></td>
+      <td>その解像度と倍率（%）の画面にする。選べない解像度なら <code>ERROR</code>。boot が 1 なら、QEMU のネイティブモードがあればそちらにする</td>
     </tr>
     <tr>
       <td>33</td><td>LANGUAGE</td><td>-</td>
@@ -508,10 +508,10 @@ int 0x80
       <td>0 = 英語、1 = 日本語</td>
     </tr>
     <tr>
-      <td>34</td><td>APPLY_LANGUAGE</td><td>WRITE</td>
-      <td>-</td>
-      <td>0</td>
-      <td>言語の設定ファイルを読み直す</td>
+      <td>34</td><td>SET_LANGUAGE</td><td>WRITE</td>
+      <td>language</td>
+      <td>0、<code>ERROR</code></td>
+      <td>0 英語、1 日本語</td>
     </tr>
     <tr>
       <td>83</td><td>WIFI_STATUS</td><td>READ</td>
@@ -526,16 +526,16 @@ int 0x80
       <td>まわりのネットワークを探し始める。終わるのは待たない</td>
     </tr>
     <tr>
-      <td>85</td><td>APPLY_WIFI</td><td>WRITE</td>
-      <td>-</td>
-      <td>0</td>
-      <td><code>system/config/wifi.ini</code>（<code>ssid=</code> と <code>password=</code>）を読み直して、そのネットワークにつなぎ始める。<code>ssid</code> がなければ切る。終わるのは待たない</td>
+      <td>85</td><td>SET_WIFI</td><td>WRITE</td>
+      <td>ssid, ssid_len, password, password_len</td>
+      <td>0、<code>ERROR</code></td>
+      <td>そのネットワークにつなぎ始める。ssid が空なら切る。終わるのは待たない</td>
     </tr>
     <tr>
       <td>86</td><td>REVISION</td><td>-</td>
       <td>-</td>
       <td>数</td>
-      <td>ファイルや背景が書き換えられるたびに増える</td>
+      <td>ファイルや背景、音量が変わるたびに増える</td>
     </tr>
     <tr>
       <td>87</td><td>LAUNCH</td><td>INTERACTIVE</td>
@@ -616,10 +616,10 @@ int 0x80
       <td>引数 6 が 1 のとき、文の変換になる。よみは 1 バイト以上</td>
     </tr>
     <tr>
-      <td>48</td><td>APPLY_IME</td><td>WRITE</td>
-      <td>-</td>
+      <td>48</td><td>SET_IME</td><td>WRITE</td>
+      <td>toggle</td>
       <td>0</td>
-      <td>辞書とキー配列の設定を読み直す</td>
+      <td>日本語入力を切り替えるキーにする（0 Alt+`、1 `、2 Ctrl+Space、3 Shift+Space、4 CapsLock）。ユーザー辞書を読み直す</td>
     </tr>
   </tbody>
 </table>

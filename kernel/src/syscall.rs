@@ -81,11 +81,11 @@ const CALL: u64 = 26;
 const REPLY: u64 = 27;
 const DISPLAY: u64 = 28;
 const RESOLUTIONS: u64 = 29;
-const APPLY_DISPLAY: u64 = 30;
+const SET_DISPLAY: u64 = 30;
 const PROCESSES: u64 = 31;
 const MEMORY: u64 = 32;
 const LANGUAGE: u64 = 33;
-const APPLY_LANGUAGE: u64 = 34;
+const SET_LANGUAGE: u64 = 34;
 const TICKS_PER_SECOND: u64 = 35;
 const PROFILE_START: u64 = 36;
 const PROFILE_STOP: u64 = 37;
@@ -99,7 +99,7 @@ const VOLUME: u64 = 44;
 const SET_VOLUME: u64 = 45;
 const DISK_USAGE: u64 = 46;
 const DICTIONARY: u64 = 47;
-const APPLY_IME: u64 = 48;
+const SET_IME: u64 = 48;
 const PANIC: u64 = 49;
 const CONNECTORS: u64 = 50;
 const READ_SYSTEM_LOG: u64 = 51;
@@ -141,10 +141,10 @@ const RECEIVE: u64 = 78;
 const CHILD_FOCUS: u64 = 79;
 const PARENT: u64 = 80;
 const TIMEZONE: u64 = 81;
-const APPLY_TIMEZONE: u64 = 82;
+const SET_TIMEZONE: u64 = 82;
 const WIFI_STATUS: u64 = 83;
 const WIFI_SCAN: u64 = 84;
-const APPLY_WIFI: u64 = 85;
+const SET_WIFI: u64 = 85;
 const EXIT: u64 = u64::MAX - 1;
 const ERROR: u64 = u64::MAX;
 
@@ -159,7 +159,7 @@ const MAX_PATH: u64 = 256;
 fn needs(number: u64) -> u8 {
     match number {
         READ_FILE | READ_FILE_AT | READ_DIR | DISK_USAGE | READ_SYSTEM_LOG | READ_SYSCALL_LOG | DRIVES | WIFI_STATUS | WIFI_SCAN => user::READ,
-        WRITE_FILE | DELETE_FILE | CREATE_DIR | APPLY_DISPLAY | APPLY_LANGUAGE | APPLY_IME | SET_VOLUME | APPLY_WALLPAPER | APPLY_TIMEZONE | APPLY_WIFI => user::WRITE,
+        WRITE_FILE | DELETE_FILE | CREATE_DIR | SET_DISPLAY | SET_LANGUAGE | SET_IME | SET_VOLUME | APPLY_WALLPAPER | SET_TIMEZONE | SET_WIFI => user::WRITE,
         DNS_RESOLVE | TCP_CONNECT | TCP_SEND | TCP_RECV | TCP_CLOSE => user::EXTERNAL,
         APPLY_UPDATE => user::UPDATE,
         PROFILE_STOP => user::WRITE,
@@ -179,11 +179,11 @@ pub fn name(number: u64) -> &'static [u8] {
         BEGIN_FRAME => b"BEGIN_FRAME", PRESENT_FRAME => b"PRESENT_FRAME", READ_FILE => b"READ_FILE", READ_FILE_AT => b"READ_FILE_AT",
         WRITE_FILE => b"WRITE_FILE", DELETE_FILE => b"DELETE_FILE", READ_DIR => b"READ_DIR", CREATE_DIR => b"CREATE_DIR",
         CALL => b"CALL", REPLY => b"REPLY", DISPLAY => b"DISPLAY", RESOLUTIONS => b"RESOLUTIONS",
-        APPLY_DISPLAY => b"APPLY_DISPLAY", PROCESSES => b"PROCESSES", MEMORY => b"MEMORY", LANGUAGE => b"LANGUAGE",
-        APPLY_LANGUAGE => b"APPLY_LANGUAGE", TICKS_PER_SECOND => b"TICKS_PER_SECOND", PROFILE_START => b"PROFILE_START",
+        SET_DISPLAY => b"SET_DISPLAY", PROCESSES => b"PROCESSES", MEMORY => b"MEMORY", LANGUAGE => b"LANGUAGE",
+        SET_LANGUAGE => b"SET_LANGUAGE", TICKS_PER_SECOND => b"TICKS_PER_SECOND", PROFILE_START => b"PROFILE_START",
         PROFILE_STOP => b"PROFILE_STOP", SURFACE => b"SURFACE", PRESENT => b"PRESENT", AUDIO_WRITE => b"AUDIO_WRITE",
         AUDIO_QUEUED => b"AUDIO_QUEUED", AUDIO_STOP => b"AUDIO_STOP", VOLUME => b"VOLUME",
-        SET_VOLUME => b"SET_VOLUME", DISK_USAGE => b"DISK_USAGE", DICTIONARY => b"DICTIONARY", APPLY_IME => b"APPLY_IME",
+        SET_VOLUME => b"SET_VOLUME", DISK_USAGE => b"DISK_USAGE", DICTIONARY => b"DICTIONARY", SET_IME => b"SET_IME",
         PANIC => b"PANIC", CONNECTORS => b"CONNECTORS", READ_SYSTEM_LOG => b"READ_SYSTEM_LOG",
         READ_SYSCALL_LOG => b"READ_SYSCALL_LOG", APPLY_UPDATE => b"APPLY_UPDATE",
         POLL_CLOSE_REQUEST => b"POLL_CLOSE_REQUEST", POLL_CLICK => b"POLL_CLICK",
@@ -194,8 +194,8 @@ pub fn name(number: u64) -> &'static [u8] {
         LOCK_POINTER => b"LOCK_POINTER", POLL_MOTION => b"POLL_MOTION",
         RESERVE => b"RESERVE", RELEASE => b"RELEASE", DISCARD => b"DISCARD", RESIDENT => b"RESIDENT",
         SPAWN_CHILD => b"SPAWN_CHILD", PLACE_CHILD => b"PLACE_CHILD", SEND => b"SEND", RECEIVE => b"RECEIVE",
-        CHILD_FOCUS => b"CHILD_FOCUS", PARENT => b"PARENT", TIMEZONE => b"TIMEZONE", APPLY_TIMEZONE => b"APPLY_TIMEZONE",
-        WIFI_STATUS => b"WIFI_STATUS", WIFI_SCAN => b"WIFI_SCAN", APPLY_WIFI => b"APPLY_WIFI",
+        CHILD_FOCUS => b"CHILD_FOCUS", PARENT => b"PARENT", TIMEZONE => b"TIMEZONE", SET_TIMEZONE => b"SET_TIMEZONE",
+        WIFI_STATUS => b"WIFI_STATUS", WIFI_SCAN => b"WIFI_SCAN", SET_WIFI => b"SET_WIFI",
         EXIT => b"EXIT",
         _ => b"?",
     }
@@ -242,8 +242,12 @@ extern "C" fn syscall_handler(frame: &Frame) -> u64 {
     handle(frame.rax, args)
 }
 
-// ファイルや背景が書き換えられるたびに増える。デスクトップが読み直すかを調べる
+// ファイルや背景、音量が変わるたびに増える。デスクトップが読み直すかを調べる
 static mut CHANGES: u64 = 0;
+
+pub fn changed() {
+    unsafe { CHANGES += 1 };
+}
 
 fn handle(number: u64, args: [u64; 6]) -> u64 {
     if matches!(number, WRITE_FILE | DELETE_FILE | CREATE_DIR | APPLY_WALLPAPER) {
@@ -309,7 +313,7 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         REPLY => reply(args[0], args[1]),
         DISPLAY => ((graphics::scale() as u64) << 32) | ((graphics::pixel_width() as u64) << 16) | graphics::pixel_height() as u64,
         RESOLUTIONS => resolutions(args[0], args[1]),
-        APPLY_DISPLAY => launcher::fs().and_then(|fs| disk::locked(|| display::apply(fs))).map_or(ERROR, |()| 0),
+        SET_DISPLAY => display::set(args[0] as usize, args[1] as usize, args[2] as usize, args[3] != 0).map_or(ERROR, |()| 0),
         PROCESSES => processes(args[0], args[1]),
         KILL => if process::kill(args[0] as usize) { 0 } else { ERROR },
         SYSTEM_INFO => system_info(args[0], args[1]),
@@ -326,15 +330,22 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
             ((used as u64) << 32) | total as u64
         }
         LANGUAGE => language::current() as u64,
-        APPLY_LANGUAGE => launcher::fs().and_then(|fs| disk::locked(|| language::apply(fs))).map_or(ERROR, |()| 0),
+        SET_LANGUAGE => language::set(args[0]).map_or(ERROR, |()| 0),
         TIMEZONE => timezone_name(args[0], args[1]),
-        APPLY_TIMEZONE => launcher::fs().and_then(|fs| disk::locked(|| timezone::apply(fs))).map_or(ERROR, |()| {
-            system_ui::refresh_clock();
-            0
-        }),
+        SET_TIMEZONE => match (user_slice(args[0], args[1]), user_slice(args[2], args[3])) {
+            (Some(name), Some(rule)) => {
+                timezone::set(name, rule);
+                system_ui::refresh_clock();
+                0
+            }
+            _ => ERROR,
+        },
         WIFI_STATUS => wifi_status(args[0], args[1]),
         WIFI_SCAN => if net::wifi::scan() { 0 } else { ERROR },
-        APPLY_WIFI => if net::wifi::connect() { 0 } else { ERROR },
+        SET_WIFI => match (user_slice(args[0], args[1]), user_slice(args[2], args[3])) {
+            (Some(ssid), Some(password)) if net::wifi::connect(ssid, password) => 0,
+            _ => ERROR,
+        },
         TICKS_PER_SECOND => timer::tsc_hz(),
         PROFILE_START => if profile::start(process::current()) { 0 } else { ERROR },
         PROFILE_STOP => profile_stop(args[0], args[1]),
@@ -351,11 +362,9 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         DISK_USAGE => launcher::fs().and_then(|fs| disk::locked(|| fs.usage())).map_or(ERROR, |(used, total)| (used << 32) | total),
         DICTIONARY if args[5] == 1 => convert_sentence(args[0], args[1], args[2], args[3], args[4]),
         DICTIONARY => dictionary(args[0], args[1], args[2], args[3], args[4]),
-        APPLY_IME => {
-            dictionary::reload();
-            if let Some(fs) = launcher::fs() {
-                disk::locked(|| keyboard::apply(fs));
-            }
+        SET_IME => {
+            dictionary::reload(); // ユーザー辞書が書き換えられたかもしれない
+            keyboard::set_toggle(args[0]);
             0
         }
         CONNECTORS => connectors(args[0], args[1]),

@@ -65,11 +65,11 @@ const CALL: u64 = 26;
 const REPLY: u64 = 27;
 const DISPLAY: u64 = 28;
 const RESOLUTIONS: u64 = 29;
-const APPLY_DISPLAY: u64 = 30;
+const SET_DISPLAY: u64 = 30;
 const PROCESSES: u64 = 31;
 const MEMORY: u64 = 32;
 const LANGUAGE: u64 = 33;
-const APPLY_LANGUAGE: u64 = 34;
+const SET_LANGUAGE: u64 = 34;
 const TICKS_PER_SECOND: u64 = 35;
 const PROFILE_START: u64 = 36;
 const PROFILE_STOP: u64 = 37;
@@ -82,7 +82,7 @@ const VOLUME: u64 = 44;
 const SET_VOLUME: u64 = 45;
 const DISK_USAGE: u64 = 46;
 const DICTIONARY: u64 = 47;
-const APPLY_IME: u64 = 48;
+const SET_IME: u64 = 48;
 const PANIC: u64 = 49;
 const CONNECTORS: u64 = 50;
 const READ_SYSTEM_LOG: u64 = 51;
@@ -123,10 +123,10 @@ const RECEIVE: u64 = 78;
 const CHILD_FOCUS: u64 = 79;
 const PARENT: u64 = 80;
 const TIMEZONE: u64 = 81;
-const APPLY_TIMEZONE: u64 = 82;
+const SET_TIMEZONE: u64 = 82;
 const WIFI_STATUS: u64 = 83;
 const WIFI_SCAN: u64 = 84;
-const APPLY_WIFI: u64 = 85;
+const SET_WIFI: u64 = 85;
 const EXIT: u64 = u64::MAX - 1;
 pub const ERROR: u64 = u64::MAX;
 
@@ -589,9 +589,18 @@ pub fn resolutions(buf: &mut [Resolution]) -> &[Resolution] {
     &buf[..count as usize]
 }
 
-// system/config/display.ini を読み直して、そのとおりの画面にする
+// system/config/display.ini（width・height・scale）を読み直して、そのとおりの画面にする
 pub fn apply_display() -> Option<()> {
-    ok(syscall(APPLY_DISPLAY, [0; 6])).map(|_| ())
+    display_settings(false)
+}
+
+// boot なら、QEMU のネイティブモードがあればそちらにする（起動したときの設定）
+fn display_settings(boot: bool) -> Option<()> {
+    let mut buf = [0; 256];
+    let text = read_config("system/config/display.ini", &mut buf)?;
+    let number = |key| config_value(text, key)?.parse::<u64>().ok();
+    let scale = number("scale").or_else(|| (number("hidpi") == Some(1)).then_some(200)).unwrap_or(100); // hidpi=1 は前の書き方
+    ok(syscall(SET_DISPLAY, [number("width")?, number("height")?, scale, boot as u64, 0, 0])).map(|_| ())
 }
 
 // system/config/wallpaper.bmp をデスクトップの背景にする（なければ単色）
@@ -630,7 +639,13 @@ pub fn tr<'a>(en: &'a str, ja: &'a str) -> &'a str {
 
 // system/config/language.ini（language=en か language=ja）を読み直して、そのとおりの言語にする
 pub fn apply_language() -> Option<()> {
-    ok(syscall(APPLY_LANGUAGE, [0; 6])).map(|_| ())
+    let mut buf = [0; 64];
+    let language = match config_value(read_config("system/config/language.ini", &mut buf)?, "language")? {
+        "en" => Language::English,
+        "ja" => Language::Japanese,
+        _ => return None,
+    };
+    ok(syscall(SET_LANGUAGE, [language as u64, 0, 0, 0, 0, 0])).map(|_| ())
 }
 
 // 今のタイムゾーンの名前（Asia/Tokyo など。設定がなければ空）。buf に書いて返す
@@ -639,9 +654,14 @@ pub fn timezone(buf: &mut [u8]) -> Option<&str> {
     core::str::from_utf8(buf.get(..len)?).ok()
 }
 
-// system/config/timezone.ini を読み直して、そのとおりのタイムゾーンにする
+// system/config/timezone.ini（timezone=Asia/Tokyo と rule=JST-9）を読み直して、そのとおりのタイムゾーンにする（なければ UTC）
 pub fn apply_timezone() -> Option<()> {
-    ok(syscall(APPLY_TIMEZONE, [0; 6])).map(|_| ())
+    let mut buf = [0; 256];
+    let text = read_config("system/config/timezone.ini", &mut buf).unwrap_or("");
+    let name = config_value(text, "timezone").unwrap_or("");
+    let rule = config_value(text, "rule").unwrap_or("");
+    let args = [name.as_ptr() as u64, name.len() as u64, rule.as_ptr() as u64, rule.len() as u64, 0, 0];
+    ok(syscall(SET_TIMEZONE, args)).map(|_| ())
 }
 
 // 無線LANの様子と、見つけたネットワーク
@@ -684,14 +704,40 @@ pub fn wifi_scan() -> Option<()> {
     ok(syscall(WIFI_SCAN, [0; 6])).map(|_| ())
 }
 
-// system/config/wifi.ini を読み直して、そのネットワークにつなぎ始める（なければ切る）
+// system/config/wifi.ini（ssid と password）を読み直して、そのネットワークにつなぎ始める（なければ切る）
 pub fn apply_wifi() -> Option<()> {
-    ok(syscall(APPLY_WIFI, [0; 6])).map(|_| ())
+    let mut buf = [0; 256];
+    let text = read_config("system/config/wifi.ini", &mut buf).unwrap_or("");
+    // 値の前後の空白も値に含める（パスワードなど）
+    let exact = |key: &str| text.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix('='));
+    let ssid = exact("ssid").unwrap_or("");
+    let password = exact("password").unwrap_or("");
+    let args = [ssid.as_ptr() as u64, ssid.len() as u64, password.as_ptr() as u64, password.len() as u64, 0, 0];
+    ok(syscall(SET_WIFI, args)).map(|_| ())
 }
 
 // 設定ファイル（system/config/ の「key=値」を1行ずつ書いたファイル）の中身から、key の値を取り出す
 pub fn config_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     text.lines().find_map(|line| Some(line.trim().strip_prefix(key)?.trim_start().strip_prefix('=')?.trim()))
+}
+
+// 設定ファイルを buf に入るだけ読む
+fn read_config<'a>(path: &str, buf: &'a mut [u8]) -> Option<&'a str> {
+    let len = read_file(path, buf)?.min(buf.len());
+    core::str::from_utf8(&buf[..len]).ok()
+}
+
+// system/config/ の設定を読んで、カーネルに渡す。シェルが起動したときに呼ぶ
+pub fn apply_settings() {
+    let _ = apply_language();
+    let _ = apply_timezone();
+    apply_ime();
+    let _ = display_settings(true);
+    let mut buf = [0; 64];
+    if let Some(level) = read_config("system/config/audio.ini", &mut buf).and_then(|text| config_value(text, "volume")?.parse().ok()) {
+        syscall(SET_VOLUME, [level, 0, 0, 0, 0, 0]);
+    }
+    let _ = apply_wifi();
 }
 
 // 動いているアプリとサービス
@@ -793,9 +839,17 @@ pub(crate) fn convert_sentence(reading: &[u8], request: u64, out: &mut [u8]) -> 
     ok(syscall(DICTIONARY, args)).map(|len| len as usize)
 }
 
-// 日本語入力の設定（system/config/ime.ini）とユーザー辞書（system/config/userdict.txt）を読み直させる
+// 日本語入力の設定（system/config/ime.ini の toggle）を読み直し、ユーザー辞書（system/config/userdict.txt）を読み直させる
 pub fn apply_ime() {
-    syscall(APPLY_IME, [0; 6]);
+    let mut buf = [0; 64];
+    let toggle = match read_config("system/config/ime.ini", &mut buf).and_then(|text| config_value(text, "toggle")) {
+        Some("grave") => 1,
+        Some("ctrl+space") => 2,
+        Some("shift+space") => 3,
+        Some("capslock") => 4,
+        _ => 0, // Alt+`
+    };
+    syscall(SET_IME, [toggle, 0, 0, 0, 0, 0]);
 }
 
 // 画面に直接描く
@@ -902,9 +956,30 @@ pub fn volume() -> (usize, usize) {
     (volume & 0xFF, volume >> 8 & 0xFF)
 }
 
-// 音量を変える。system/config/audio.ini に保存されて、次の起動でも同じ音量になる
+// 音量を変える
 pub fn set_volume(level: usize) {
     syscall(SET_VOLUME, [level as u64, 0, 0, 0, 0, 0]);
+}
+
+// 今の音量を system/config/audio.ini に書く（次の起動でも同じ音量にする）。書いてあるものと同じなら何もしない
+pub fn save_volume() -> Option<()> {
+    const PATH: &str = "system/config/audio.ini";
+    let mut buf = [0; 64];
+    let saved = read_config(PATH, &mut buf).and_then(|text| config_value(text, "volume")?.parse::<usize>().ok());
+    let level = volume().0;
+    if saved == Some(level) {
+        return Some(());
+    }
+    let digits = [b'0' + (level / 10 % 10) as u8, b'0' + (level % 10) as u8];
+    let digits = if level < 10 { &digits[1..] } else { &digits[..] };
+    let mut text = [0; 16];
+    let len = 7 + digits.len() + 1;
+    text[..7].copy_from_slice(b"volume=");
+    text[7..len - 1].copy_from_slice(digits);
+    text[len - 1] = b'\n';
+    create_dir("system"); // すでにあれば何も起きない
+    create_dir("system/config");
+    write_file(PATH, &text[..len]).map(|_| ())
 }
 
 // ファイルを開く

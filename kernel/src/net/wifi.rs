@@ -1,15 +1,12 @@
-// 無線LAN。USB メモリの system/config/wifi.ini に書かれたネットワークにつなぐ
-//
-//   ssid=kingy
-//   password=...
+// 無線LAN。シェルが設定を読んで SET_WIFI で渡したネットワークにつなぐ
 //
 // 探すのもつなぐのも時間がかかるので、専用のタスク（process::spawn_worker）でする。アプリは頼んで、様子を見にくる
-use crate::{config, disk, launcher, log, process, timer};
+use crate::{log, process, timer};
 use driver::abi::WifiOps;
 pub use driver::{Network, Security, WifiError as Error};
 
-const CONFIG: &[u8] = b"system/config/wifi.ini";
 const MAX_NETWORKS: usize = 32;
+const PASSWORD_MAX: usize = 64; // WPA のパスフレーズは 63 文字まで、16 進の鍵は 64 文字
 const RETRY: u64 = 30_000; // つなげなかったとき、次に試すまでの時間（ms）
 
 #[derive(Clone, Copy, PartialEq)]
@@ -24,8 +21,10 @@ static mut DEVICE: Option<&'static WifiOps> = None;
 static mut NAME: &[u8] = b"";
 static mut STATE: State = State::Off;
 static mut RETRY_AT: u64 = 0;
-static mut SSID: [u8; 32] = [0; 32]; // 設定にある名前
+static mut SSID: [u8; 32] = [0; 32]; // 渡されたネットワークの名前
 static mut SSID_LEN: usize = 0;
+static mut PASSWORD: [u8; PASSWORD_MAX] = [0; PASSWORD_MAX];
+static mut PASSWORD_LEN: usize = 0;
 static mut NETWORKS: [Network; MAX_NETWORKS] = [Network::EMPTY; MAX_NETWORKS];
 static mut COUNT: usize = 0;
 static mut FOUND: [Network; MAX_NETWORKS] = [Network::EMPTY; MAX_NETWORKS]; // 探している途中のもの
@@ -49,12 +48,18 @@ fn device() -> Option<&'static WifiOps> {
     unsafe { DEVICE }
 }
 
-// wifi.ini を読み直して、そのとおりにつなぐ（設定がなければ切る）。機器がなければ false
-pub fn connect() -> bool {
-    if device().is_none() {
+// ssid のネットワークにつなぐ（ssid が空なら切る）。機器がないか、長すぎれば false
+pub fn connect(ssid: &[u8], password: &[u8]) -> bool {
+    if device().is_none() || ssid.len() > 32 || password.len() > PASSWORD_MAX {
         return false;
     }
-    unsafe { JOINED = false };
+    unsafe {
+        SSID[..ssid.len()].copy_from_slice(ssid);
+        SSID_LEN = ssid.len();
+        PASSWORD[..password.len()].copy_from_slice(password);
+        PASSWORD_LEN = password.len();
+        JOINED = false;
+    }
     reconnect();
     true
 }
@@ -119,14 +124,13 @@ fn apply() {
         return;
     };
     super::detach_wifi();
-    let mut text = [0u8; 256];
-    let text = launcher::fs().and_then(|fs| disk::locked(|| config::read(fs, CONFIG, &mut text))).unwrap_or(b"");
-    let ssid = config::exact(text, b"ssid").filter(|ssid| ssid.len() <= 32).unwrap_or(b"");
-    let password = config::exact(text, b"password").unwrap_or(b"");
-    unsafe {
-        SSID[..ssid.len()].copy_from_slice(ssid);
-        SSID_LEN = ssid.len();
-    }
+    let mut ssid = [0u8; 32];
+    let mut password = [0u8; PASSWORD_MAX];
+    let (ssid, password) = unsafe {
+        ssid[..SSID_LEN].copy_from_slice(&(&*(&raw const SSID))[..SSID_LEN]);
+        password[..PASSWORD_LEN].copy_from_slice(&(&*(&raw const PASSWORD))[..PASSWORD_LEN]);
+        (&ssid[..SSID_LEN], &password[..PASSWORD_LEN])
+    };
     if ssid.is_empty() {
         device.disconnect();
         unsafe { STATE = State::Off };

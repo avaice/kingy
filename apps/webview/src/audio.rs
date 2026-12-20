@@ -2,7 +2,7 @@
 //!
 //! open(path) → null か、開けなかった理由（"read"・"memory"・"format"・"bank"・"device"）
 //! play() / pause() / seek(秒) / state() → { position, length（秒）, playing, seeking, frame, kind（"wav"・"midi"） }
-//! volume() → { value, max } / setVolume(value)
+//! volume() → { value, max } / setVolume(value)（system/config/audio.ini にも書く） / save() → 今の音量を system/config/audio.ini に書く
 //! channels() → MIDI のチャンネルごとの様子 16 個 { used, program, level（0〜255）, volume, expression, pan（-63〜63）, reverb, chorus,
 //!   modulation, bend（-8192〜8191）, sustain, notes（鳴っている鍵。鍵 32k〜32k+31 が notes[k] のビット） }。
 //!   state().frame が変わったときだけ中身が変わる
@@ -422,8 +422,14 @@ fn set_volume(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let max = kingy::volume().1;
     if value.is_finite() {
         kingy::set_volume((value.max(0.0) as usize).min(max));
+        let _ = kingy::save_volume();
     }
     Ok(Value::UNDEFINED)
+}
+
+fn save_volume(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    crate::api::require(vm, kingy::Permission::Write)?;
+    Ok(Value::bool(kingy::save_volume().is_some()))
 }
 
 pub fn install(vm: &mut Vm, natives: Value) {
@@ -435,4 +441,5 @@ pub fn install(vm: &mut Vm, natives: Value) {
     builtins::method(vm, natives, "audioChannels", 0, channels);
     builtins::method(vm, natives, "volume", 0, volume);
     builtins::method(vm, natives, "setVolume", 1, set_volume);
+    builtins::method(vm, natives, "saveVolume", 0, save_volume);
 }

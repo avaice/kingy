@@ -8,7 +8,8 @@
 //! display() → { width, height, scale } / resolutions() → [{ width, height }] / applyDisplay() → system/config/display.ini のとおりの画面にする。真偽
 //! applyLanguage() → system/config/language.ini の言語にする。真偽（applyDisplay・applyLanguage は Write がなければ例外）
 //! timeZone（今のタイムゾーンの識別子） / timeZones() → [{ id, offset }]（IANA の識別子と、今の UTC からのオフセット（分）） / setTimeZone(id) → system/config/timezone.ini に書いてそのタイムゾーンにする。真偽（Write がなければ例外）
-//! revision() → ファイルや背景が書き換えられるたびに変わる文字列
+//! revision() → ファイルや背景、音量が変わるたびに変わる文字列
+//! applySettings() → system/config/ の設定（言語・タイムゾーン・日本語入力・画面・音量・無線LAN）をカーネルに渡す。シェルが起動したときに呼ぶ（Write がなければ例外）
 //! launch(app, argument) → apps/ の app を起動する。真偽（画面のあるときだけ）
 //! overlay(rects) → rects（{ x, y, width, height }。3 つまで）を、ほかのウィンドウより前に表示する（デスクトップだけ）
 //! wallpaper() → デスクトップの背景の画像のパスか null / applyWallpaper(path) → その画像（PNG・JPEG・GIF・WebP）を背景にする。null なら単色。真偽（Write がなければ例外）
@@ -88,12 +89,19 @@ const PRELUDE: &str = r#"(() => {
         view.navigate = function (url) { n.webview(this, "navigate", String(url)); };
         view.history = function () { return JSON.parse(n.webviewHistory(this)); };
     }
-    const language = n.language();
     const load = l => {
         const text = n.strings(l);
         try { return text === null ? {} : JSON.parse(text); } catch { return {}; }
     };
-    const strings = Object.assign(load("en"), language === "en" ? {} : load(language));
+    let language, strings;
+    // 言語が変わっていたら、文を読み直す
+    const sync = () => {
+        const now = n.language();
+        if (now === language) return;
+        language = now;
+        strings = Object.assign(load("en"), language === "en" ? {} : load(language));
+    };
+    sync();
     globalThis.kingy = Object.freeze({
         readFile: n.readFile,
         writeFile: n.writeFile,
@@ -123,7 +131,15 @@ const PRELUDE: &str = r#"(() => {
             return JSON.parse(n.resolutions());
         },
         applyDisplay: n.applyDisplay,
-        applyLanguage: n.applyLanguage,
+        applyLanguage() {
+            const done = n.applyLanguage();
+            sync();
+            return done;
+        },
+        applySettings() {
+            n.applySettings();
+            sync();
+        },
         get timeZone() {
             return n.timeZone();
         },
@@ -155,7 +171,9 @@ const PRELUDE: &str = r#"(() => {
         system() {
             return JSON.parse(n.system());
         },
-        language,
+        get language() {
+            return language;
+        },
         argument: n.argument(),
         exit: n.exit,
         t(key, vars) {
@@ -246,6 +264,7 @@ const PRELUDE: &str = r#"(() => {
                 return JSON.parse(n.volume());
             },
             setVolume: n.setVolume,
+            save: n.saveVolume,
         }),
     });
     // navigator.clipboard（Clipboard API の readText・writeText）。中身は Kingy のクリップボード
@@ -523,6 +542,13 @@ fn resolutions(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
 fn apply_display(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     require(vm, kingy::Permission::Write)?;
     Ok(Value::bool(kingy::apply_display().is_some()))
+}
+
+fn apply_settings(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Write)?;
+    kingy::apply_settings();
+    sync_time_zone();
+    Ok(Value::UNDEFINED)
 }
 
 fn apply_language(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
@@ -1016,6 +1042,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
     builtins::method(vm, natives, "resolutions", 0, resolutions);
     builtins::method(vm, natives, "applyDisplay", 0, apply_display);
     builtins::method(vm, natives, "applyLanguage", 0, apply_language);
+    builtins::method(vm, natives, "applySettings", 0, apply_settings);
     builtins::method(vm, natives, "timeZone", 0, time_zone);
     builtins::method(vm, natives, "timeZones", 0, time_zones);
     builtins::method(vm, natives, "setTimeZone", 1, set_time_zone);

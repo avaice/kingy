@@ -1,4 +1,4 @@
-use crate::{disk, fat32::{self, Entry, Fat32}, font, graphics::{self, color}, kbmp::Kbmp, keyboard::Key, language, memory, process, system_ui, timezone, user};
+use crate::{disk, fat32::{self, Entry, Fat32}, font, graphics::{self, color}, kbmp::Kbmp, keyboard::Key, language, memory, process, system_ui, user};
 
 const MAX_APPS: usize = 48; // apps/ から読む数
 
@@ -60,10 +60,6 @@ pub fn init() -> Option<Fat32> {
 
 fn load_list(fs: Fat32) -> Result<(), &'static [u8]> {
     crate::update::load_app_signature(&fs);
-    system_ui::boot_status(b"Loading settings");
-    language::apply(&fs);
-    timezone::apply(&fs);
-    crate::keyboard::apply(&fs);
     system_ui::boot_status(b"Loading apps");
     scan(&fs)
 }
@@ -130,15 +126,6 @@ fn scan(fs: &Fat32) -> Result<(), &'static [u8]> {
         DIRTY = false;
     }
     Ok(())
-}
-
-// path が apps/ の直下にあり、一覧に出るアプリなら、その名前
-pub fn app_at(fs: &Fat32, path: &[u8]) -> Option<&'static [u8]> {
-    if fs.dev() != 0 || !fs.is_in(path, unsafe { &*(&raw const APPS_DIR) }) {
-        return None;
-    }
-    let file = path.rsplit(|&c| c == b'/').next()?;
-    index(file).filter(|&app| visible(app)).map(name) // デスクトップやランタイムなど、一覧に出ないものは開かない
 }
 
 // apps/ が書き換えられていたら、一覧を読み直す

@@ -1,4 +1,4 @@
-use crate::{config, fat32::Fat32, io, pic, process};
+use crate::{io, pic, process};
 
 #[path = "../../shared/keyboard.rs"]
 mod decoder;
@@ -69,11 +69,7 @@ pub fn flush() {
     }
 }
 
-// 日本語入力を切り替えるキー。USB メモリの system/config/ime.ini に書かれたとおりにする
-//
-//   toggle=ctrl+space
-const CONFIG: &[u8] = b"system/config/ime.ini";
-
+// 日本語入力を切り替えるキー。シェルが設定を読んで SET_IME で渡す（渡されるまでは Alt+`）
 #[derive(Clone, Copy)]
 enum Toggle {
     AltGrave, // Alt+`（日本語キーボードでは Alt+半角/全角）
@@ -85,14 +81,13 @@ enum Toggle {
 
 static mut TOGGLE: Toggle = Toggle::AltGrave;
 
-// ime.ini を読んで、そのとおりのキーにする。ファイルがなかったり、知らないキーだったりしたら Alt+`
-pub fn apply(fs: &Fat32) {
-    let mut text = [0; 64];
-    let toggle = match config::read(fs, CONFIG, &mut text).and_then(|text| config::value(text, b"toggle")) {
-        Some(b"grave") => Toggle::Grave,
-        Some(b"ctrl+space") => Toggle::CtrlSpace,
-        Some(b"shift+space") => Toggle::ShiftSpace,
-        Some(b"capslock") => Toggle::CapsLock,
+// 数は SET_IME で渡す値。知らない数なら Alt+`
+pub fn set_toggle(value: u64) {
+    let toggle = match value {
+        1 => Toggle::Grave,
+        2 => Toggle::CtrlSpace,
+        3 => Toggle::ShiftSpace,
+        4 => Toggle::CapsLock,
         _ => Toggle::AltGrave,
     };
     unsafe { TOGGLE = toggle };

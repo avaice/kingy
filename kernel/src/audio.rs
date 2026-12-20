@@ -1,7 +1,7 @@
 // 音。音源の機器は、ドライバが届け出た関数表（AudioOps）だけを通して使う
 // 機器は、輪っか状のバッファを端から順に鳴らし続ける。
 // 鳴らし終わった所は無音に戻し、新しい音はまだ鳴っていない音の後ろに書き足す
-use crate::{config, disk, fat32::Fat32, launcher, system_ui, timer};
+use crate::system_ui;
 use driver::abi::AudioOps;
 pub use driver::Volume;
 
@@ -72,15 +72,10 @@ pub fn tick(ticks: u64) {
 }
 
 // 音量。キーボードの音量キーか設定アプリで変えて、音源の機器に伝える。
-// 変えた音量は USB メモリの system/config/audio.ini に書いておき、次の起動でも同じ音量にする
-//
-//   volume=12
+// 音量を変えると REVISION が変わる。次の起動でも同じ音量にするのはシェル（設定を書いて、起動時に SET_VOLUME で渡す）
 //
 // OS を通さずに本体が音量を変える機種（ThinkPad）では、音量キーは本体に任せて、本体の音量を画面に出すだけにする
-const CONFIG: &[u8] = b"system/config/audio.ini";
-const SAVE_DELAY: u64 = 2000; // 音量キーを続けて押している間は書かないように、最後に変えてから書くまで待つ時間（ms）
 static mut VOLUME: Volume = Volume { level: 15, max: 15, muted: false };
-static mut SAVE_AT: u64 = 0; // audio.ini に書く時刻（起動からの ms）。0 = 書くものがない
 static mut HARDWARE: Option<fn() -> Option<Volume>> = None; // 本体が持っている音量を読む関数
 static mut SEEN: Option<Volume> = None;                     // 前に読んだ、本体の音量
 
@@ -112,48 +107,20 @@ pub fn volume() -> Volume {
     unsafe { VOLUME }
 }
 
-// 音量を level にして（消音は解く）、少し後で audio.ini に書く
+// 音量を level にする（消音は解く）
 pub fn set_volume(level: usize) {
     unsafe {
         let volume = VOLUME;
         update(Volume { level: level.min(volume.max), muted: false, ..volume });
-        SAVE_AT = timer::ticks() + SAVE_DELAY;
     }
 }
 
 fn update(volume: Volume) {
     unsafe { VOLUME = volume };
+    crate::syscall::changed();
     if let Some(device) = device() {
         device.set_volume(if volume.muted { 0 } else { volume.level }, volume.max);
     }
-}
-
-// audio.ini を読んで、そのとおりの音量にする
-pub fn apply(fs: &Fat32) -> Option<()> {
-    let mut text = [0; 64];
-    let level = config::number(config::read(fs, CONFIG, &mut text)?, b"volume")?;
-    let volume = volume();
-    update(Volume { level: level.min(volume.max), ..volume });
-    Some(())
-}
-
-// 変えた音量を audio.ini に書く。ホームのループから、割り込みを止めた状態で呼ばれる（割り込みの中からは、ファイルを書けないため）
-pub fn save() {
-    unsafe {
-        if SAVE_AT == 0 || timer::ticks() < SAVE_AT {
-            return;
-        }
-        SAVE_AT = 0;
-    }
-    let mut text = [0; 32];
-    let (Some(fs), Some(len)) = (launcher::fs(), config::put(&mut text, 0, b"volume", volume().level)) else {
-        return;
-    };
-    disk::locked(|| {
-        fs.create_dir(b"system"); // すでにあれば何も起きない
-        fs.create_dir(b"system/config");
-        fs.write_file(CONFIG, &text[..len]);
-    });
 }
 
 // 本体が持っている音量が変わっていたら、画面に出す

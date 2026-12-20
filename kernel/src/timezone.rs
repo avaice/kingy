@@ -1,12 +1,9 @@
-// タイムゾーンの設定。USB メモリの system/config/timezone.ini に書かれたとおりにする（なければ UTC）
+// タイムゾーン。シェルが設定を読んで SET_TIMEZONE で渡す（渡されるまでは UTC）
 //
-//   timezone=Asia/Tokyo
-//   rule=JST-9
+//   名前: Asia/Tokyo
+//   規則: JST-9
 //
-// rule は POSIX の TZ の書き方（EST5EDT,M3.2.0,M11.1.0 など）。IANA の表はカーネルに持たず、書いたアプリが引く
-use crate::{config, fat32::Fat32};
-
-const CONFIG: &[u8] = b"system/config/timezone.ini";
+// 規則は POSIX の TZ の書き方（EST5EDT,M3.2.0,M11.1.0 など）。IANA の表はカーネルに持たず、渡すアプリが引く
 const MAX_NAME: usize = 64;
 
 // 夏時間に入る日・出る日
@@ -41,12 +38,10 @@ pub fn name() -> &'static [u8] {
     unsafe { core::slice::from_raw_parts((&raw const NAME).cast::<u8>(), NAME_LEN) }
 }
 
-// timezone.ini を読んで、そのとおりのタイムゾーンにする。ファイルがなかったり、読めなかったりしたら UTC
-pub fn apply(fs: &Fat32) -> Option<()> {
-    let mut text = [0; 256];
-    let text = config::read(fs, CONFIG, &mut text).unwrap_or(b"");
-    let rule = config::value(text, b"rule").and_then(parse);
-    let name = config::value(text, b"timezone").filter(|n| n.len() <= MAX_NAME && n.iter().all(u8::is_ascii_graphic));
+// 名前と規則のとおりにする。どちらかが読めなければ UTC
+pub fn set(name: &[u8], rule: &[u8]) {
+    let rule = parse(rule);
+    let name = Some(name).filter(|n| !n.is_empty() && n.len() <= MAX_NAME && n.iter().all(u8::is_ascii_graphic));
     unsafe {
         match (rule, name) {
             (Some(rule), Some(name)) => {
@@ -60,7 +55,6 @@ pub fn apply(fs: &Fat32) -> Option<()> {
             }
         }
     }
-    Some(())
 }
 
 struct Reader<'a>(&'a [u8]);

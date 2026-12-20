@@ -1,11 +1,5 @@
-// 画面の設定（解像度と倍率）。USB メモリの system/config/display.ini に書かれたとおりにする
-//
-//   width=1280
-//   height=800
-//   scale=150
-use crate::{config, fat32::Fat32, fontdata, graphics, keyboard, mouse, paging, pic, process, system_ui, timer};
-
-const CONFIG: &[u8] = b"system/config/display.ini";
+// 画面の解像度と倍率。シェルが設定を読んで SET_DISPLAY で渡す
+use crate::{fat32::Fat32, fontdata, graphics, keyboard, launcher, mouse, paging, pic, process, system_ui, timer};
 
 // stage2 が控えた、選べるモードの一覧（stage2.asm の mode_count / mode_table と同じ場所）
 const MODE_COUNT: *const u16 = 0x9400 as *const u16;
@@ -71,37 +65,28 @@ pub fn resolutions() -> impl Iterator<Item = (u16, u16)> {
         .map(|(_, mode)| (mode.width, mode.height))
 }
 
-// display.ini を読んで、そのとおりの画面にする。ファイルがなかったり、選べない解像度だったりしたら None。
+// 起動したときの画面の字を読む
+pub fn load_fonts(fs: &Fat32) {
+    fontdata::load(fs, graphics::scale());
+}
+
+// 解像度と倍率（%）のとおりの画面にする。選べない解像度なら None。倍率が選べなければ 100%。
+// boot（起動したときの設定）なら、QEMU のネイティブモードがあれば、解像度はそちらにする。
 // ディスクを読むので、割り込みを受け付けている状態で呼ぶ
-pub fn apply(fs: &Fat32) -> Option<()> {
-    apply_settings(fs, false)
-}
-
-pub fn apply_at_boot(fs: &Fat32) {
-    if apply_settings(fs, true).is_none() {
-        fontdata::load(fs, graphics::scale());
-    }
-}
-
-fn apply_settings(fs: &Fat32, at_boot: bool) -> Option<()> {
-    let mut text = [0; 256];
-    let text = config::read(fs, CONFIG, &mut text)?;
+pub fn set(width: usize, height: usize, scale: usize, boot: bool) -> Option<()> {
     let native_mode = modes().iter().find(|mode| mode.number == QEMU_NATIVE);
-    let mode = match (at_boot, native_mode) {
+    let mode = match (boot, native_mode) {
         (true, Some(mode)) => *mode,
-        _ => {
-            let (width, height) = (config::number(text, b"width")?, config::number(text, b"height")?);
-            *modes().iter().find(|mode| (mode.width as usize, mode.height as usize) == (width, height))?
-        }
+        _ => *modes().iter().find(|mode| (mode.width as usize, mode.height as usize) == (width, height))?,
     };
     let (width, height) = (mode.width as usize, mode.height as usize);
-    let scale = config::number(text, b"scale").or_else(|| (config::number(text, b"hidpi") == Some(1)).then_some(200)); // hidpi=1 は前の書き方
-    let scale = scale
+    let scale = Some(scale)
         .filter(|scale| SCALES.contains(scale) && width * 100 / scale >= MIN_WIDTH && height * 100 / scale >= MIN_HEIGHT)
         .unwrap_or(100);
-    fontdata::load(fs, scale); // 切り替えたらすぐ字を描けるように、先に読んでおく
+    let fs = launcher::fs()?;
+    crate::disk::locked(|| fontdata::load(fs, scale)); // 切り替えたらすぐ字を描けるように、先に読んでおく
 
-    if at_boot {
+    if system_ui::booting() {
         system_ui::blank_boot();
     }
     // 切り替えの途中の画面を、他のタスクや割り込みに触らせない
