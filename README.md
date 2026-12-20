@@ -41,8 +41,3 @@ rustup component add llvm-tools
 ./flash.sh
 ./flash.sh --arch x86  # 32bit
 ```
-
-## VARM
-
-別リポジトリの VARM で `./kingy.sh` を実行後、Kingy で `VARM_DIR=../varm ./dev.sh` を実行すると同梱できる。
-32bit は `./kingy.sh x86` と `--arch x86` を使う。USB 書き込みやリモート更新も同じ環境変数で指定できる。
