@@ -349,6 +349,11 @@ pub fn detach() {
     }
 }
 
+// path が内蔵ドライブの apps/ か、その中か
+pub fn in_apps(fs: &Fat32, path: &[u8]) -> bool {
+    fs.dev() == 0 && fs.is_within(path, unsafe { &*(&raw const APPS_DIR) })
+}
+
 // アプリが path を書き換えた。それが user::WEB_RUNTIME なら、残しておいたものを使わない
 pub fn written(fs: &Fat32, path: &[u8]) {
     if fs.dev() == 0 && fs.is_in(path, unsafe { &*(&raw const APPS_DIR) }) {

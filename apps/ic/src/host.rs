@@ -73,7 +73,7 @@ pub struct Runner<E: Env> {
     pub env: E,
     /// frame() を使うスクリプト（画面を自分で描く）。使わないスクリプトは、print が画面に出る
     pub graphical: bool,
-    /// AI が動かすとき。AI に見せない場所（system/ には API キーがある）は読み書きさせず、apps/ は書かせない
+    /// AI が動かすとき。AI に見せない場所（system/ には API キーがある）は読み書きさせない
     pub restricted: bool,
     ui: Ui,
     pub output: VecDeque<String>,
@@ -157,13 +157,13 @@ impl<E: Env> Runner<E> {
         Ok(result)
     }
 
-    fn path<'a>(&self, args: &'a [Value], name: &str, write: bool) -> Result<&'a str, ScriptError> {
+    fn path<'a>(&self, args: &'a [Value], name: &str) -> Result<&'a str, ScriptError> {
         let path = string(args, 0, name)?.trim_start_matches('/');
         if self.restricted {
             let first = path.split('/').next().unwrap_or("");
-            let denied = path.split('/').any(|part| part == "..") || first.eq_ignore_ascii_case("system") || write && first.eq_ignore_ascii_case("apps");
+            let denied = path.split('/').any(|part| part == "..") || first.eq_ignore_ascii_case("system");
             if denied {
-                return Err(ScriptError::new(format!("\"{path}\" is not allowed here")).hint("system/ cannot be used and apps/ cannot be written when run by the AI"));
+                return Err(ScriptError::new(format!("\"{path}\" is not allowed here")).hint("system/ cannot be used when run by the AI"));
             }
         }
         Ok(path)
@@ -272,7 +272,7 @@ impl<E: Env> Host for Runner<E> {
             9 => return Ok(Value::Num(kingy::time() as f64)),
             // readFile
             10 => {
-                let path = self.path(args, "readFile path", false)?;
+                let path = self.path(args, "readFile path")?;
                 let missing = || ScriptError::new(format!("cannot read file \"{path}\"")).hint("check the path with listDir(\"\")");
                 let size = kingy::read_file(path, &mut []).ok_or_else(missing)?;
                 if size > SCRIPT_MAX * 4 {
@@ -284,7 +284,7 @@ impl<E: Env> Host for Runner<E> {
             }
             // writeFile
             11 => {
-                let path = self.path(args, "writeFile path", true)?;
+                let path = self.path(args, "writeFile path")?;
                 let text = args[1].display();
                 if kingy::write_file(path, text.as_bytes()).is_none() {
                     make_parents(path);
@@ -293,7 +293,7 @@ impl<E: Env> Host for Runner<E> {
             }
             // listDir
             12 => {
-                let path = self.path(args, "listDir path", false)?;
+                let path = self.path(args, "listDir path")?;
                 let mut buf = alloc::vec![0; 16 * 1024];
                 let entries = kingy::read_dir(path, &mut buf).ok_or_else(|| ScriptError::new(format!("cannot list folder \"{path}\"")).hint("the folder does not exist"))?;
                 let names: Vec<Value> = entries.map(|e| Value::str(&if e.dir { format!("{}/", e.name) } else { e.name.to_string() })).collect();
@@ -301,17 +301,17 @@ impl<E: Env> Host for Runner<E> {
             }
             // deleteFile
             13 => {
-                let path = self.path(args, "deleteFile path", true)?;
+                let path = self.path(args, "deleteFile path")?;
                 kingy::delete(path).ok_or_else(|| ScriptError::new(format!("cannot delete \"{path}\"")).hint("only files and empty folders can be deleted"))?;
             }
             // makeDir
             14 => {
-                let path = self.path(args, "makeDir path", true)?;
+                let path = self.path(args, "makeDir path")?;
                 make_parents(&format!("{path}/"));
             }
             // exists
             15 => {
-                let path = self.path(args, "exists path", false)?;
+                let path = self.path(args, "exists path")?;
                 return Ok(Value::Bool(kingy::read_file(path, &mut []).is_some()));
             }
             // input

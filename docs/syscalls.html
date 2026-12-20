@@ -58,7 +58,7 @@ int 0x80
 <ul>
   <li>失敗は <code>ERROR</code>（<code>u64::MAX</code>）。知らない番号も <code>ERROR</code>。</li>
   <li>権限が足りないときは <code>ERROR</code> を返さず、タスクが止まる（<a href="permissions.html#deny">権限がないとき</a>）。</li>
-  <li>権限があっても、ユーザーの確認が要るものがある（READ_SYSTEM_LOG、READ_SYSCALL_LOG、APPLY_UPDATE）。拒否されたときの戻り値は各表の説明に書いた（<a href="permissions.html#confirm">ユーザーの確認</a>）。</li>
+  <li>権限があっても、ユーザーの確認が要るものがある（READ_SYSTEM_LOG、READ_SYSCALL_LOG、APPLY_UPDATE、INSTALL_APP、REMOVE_APP）。拒否されたときの戻り値は各表の説明に書いた（<a href="permissions.html#confirm">ユーザーの確認</a>）。</li>
   <li>呼べる権限は、アプリが ALL、コネクタ経由のサービスが宣言した分だけ。UPDATE は検証済みの更新アプリだけ（<a href="permissions.html#tasks">タスクが持つ権限</a>）。</li>
   <li>ポインタは、ユーザー領域（アプリの先頭より後ろ、<code>0x0000_8000_0000_0000</code> より前）の、ページがある（RESERVE で予約した所を含む）場所を指していなければならない。外れていれば <code>ERROR</code>。</li>
   <li>「addr, len」の組は、バッファの先頭の番地と長さ（バイト）。</li>
@@ -259,13 +259,13 @@ int 0x80
       <td>22</td><td>WRITE_FILE</td><td>WRITE</td>
       <td>path, path_len, data, data_len</td>
       <td>0</td>
-      <td>作る。あれば置き換える。更新で管理されるファイルは <code>ERROR</code></td>
+      <td>作る。あれば置き換える。更新で管理されるファイルと <code>apps/</code> の中は <code>ERROR</code></td>
     </tr>
     <tr>
       <td>23</td><td>DELETE_FILE</td><td>WRITE</td>
       <td>path, path_len</td>
       <td>0</td>
-      <td>消す。更新で管理されるファイルは <code>ERROR</code></td>
+      <td>消す。更新で管理されるファイルと <code>apps/</code> は <code>ERROR</code></td>
     </tr>
     <tr>
       <td>24</td><td>READ_DIR</td><td>READ</td>
@@ -277,7 +277,7 @@ int 0x80
       <td>25</td><td>CREATE_DIR</td><td>WRITE</td>
       <td>path, path_len</td>
       <td>0</td>
-      <td>ディレクトリを作る。更新で管理されるファイルは <code>ERROR</code></td>
+      <td>ディレクトリを作る。更新で管理されるファイルと <code>apps/</code> の中は <code>ERROR</code></td>
     </tr>
     <tr>
       <td>46</td><td>DISK_USAGE</td><td>READ</td>
@@ -649,6 +649,18 @@ int 0x80
       <td>addr, len</td>
       <td>1 = 検証失敗、2 = ユーザーが取り消し、3 = 書き込み失敗。範囲外の番地や大きさは <code>ERROR</code>。書き込めたら戻らない</td>
       <td>署名を検証して、カーネルとユーザー領域を更新する。検証に通ったら、ユーザーに確認してから書き込み、再起動する</td>
+    </tr>
+    <tr>
+      <td>102</td><td>INSTALL_APP</td><td>WRITE</td>
+      <td>name, name_len, data, data_len</td>
+      <td>0</td>
+      <td>ユーザーに確認してから、data を <code>apps/&lt;name&gt;</code> に置く。あれば置き換える。name は英数字・<code>_</code>・<code>-</code> で 32 バイトまで。<code>webapp</code> と <code>sysinfo</code>、アプリのヘッダのない data、拒否は <code>ERROR</code></td>
+    </tr>
+    <tr>
+      <td>103</td><td>REMOVE_APP</td><td>WRITE</td>
+      <td>name, name_len</td>
+      <td>0</td>
+      <td>ユーザーに確認してから、<code>apps/&lt;name&gt;</code> を消す。name の決まりと拒否は INSTALL_APP と同じ</td>
     </tr>
   </tbody>
 </table>

@@ -91,6 +91,8 @@ const CONNECTORS: u64 = 50;
 const READ_SYSTEM_LOG: u64 = 51;
 const READ_SYSCALL_LOG: u64 = 52;
 const APPLY_UPDATE: u64 = 53;
+const INSTALL_APP: u64 = 102;
+const REMOVE_APP: u64 = 103;
 const POLL_CLOSE_REQUEST: u64 = 54;
 const POLL_CLICK: u64 = 55;
 const POLL_POINTER: u64 = 56;
@@ -559,6 +561,16 @@ pub fn delete(path: &str) -> Option<()> {
 
 pub fn create_dir(path: &str) -> Option<()> {
     with_path(CREATE_DIR, path, 0, 0).map(|_| ())
+}
+
+// data を apps/<name> に置く。apps/ はほかの方法では書けない。カーネルがユーザーに確かめる（画面のあるときだけ）
+pub fn install_app(name: &str, data: &[u8]) -> Option<()> {
+    with_path(INSTALL_APP, name, data.as_ptr() as u64, data.len()).map(|_| ())
+}
+
+// apps/<name> を消す。カーネルがユーザーに確かめる（画面のあるときだけ）
+pub fn remove_app(name: &str) -> Option<()> {
+    with_path(REMOVE_APP, name, 0, 0).map(|_| ())
 }
 
 pub struct DirEntry<'a> {

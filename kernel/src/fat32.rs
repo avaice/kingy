@@ -428,6 +428,24 @@ impl Fat32 {
         self.split(path).is_some_and(|(parent, _)| parent.cluster == dir.cluster)
     }
 
+    // path が dir そのものか、dir の中を指しているか（まだないファイルでもよい）
+    pub fn is_within(&self, path: &[u8], dir: &Entry) -> bool {
+        let mut entry = self.root;
+        for name in path.split(|&c| c == b'/').filter(|name| !name.is_empty() && *name != b".") {
+            if !entry.dir {
+                return false;
+            }
+            let Some(found) = self.find(&entry, name) else {
+                return false;
+            };
+            entry = if found.dir && found.cluster == 0 { self.root } else { found };
+            if entry.dir && entry.cluster == dir.cluster {
+                return true;
+            }
+        }
+        false
+    }
+
     // 更新用のファイルは、実際に解決した親ディレクトリで保護する。
     pub fn allow_user_write(&self, path: &[u8]) -> Option<()> {
         use crate::remote_update::APP_SIGNATURE;

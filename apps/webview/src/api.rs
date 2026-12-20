@@ -5,6 +5,7 @@
 //! copy(from, to) → 真偽（ファイル 1 つをそのまま写す） / size(path) → ファイルの大きさ（バイト）か null / readDir(path) → [{ name, dir }] か null / open(path) → 0 開いた / 1 関連付けられたアプリがない / 2 開けなかった / 3 開くアプリの権限がない / memory() → { used, total }（KB）
 //! appIcon(path, size) → アプリのファイルのアイコン（size は 16 か 32。省くと 16。PNG の data URL）か null（Read が要る）
 //! ファイルの関数は、app.json の permissions に Read・Write がなければ例外になる
+//! apps/ に書けるのは copy・remove・pack だけで、カーネルがユーザーに確かめる（画面のあるときだけ）
 //! display() → { width, height, scale } / resolutions() → [{ width, height }] / applyDisplay() → system/config/display.ini のとおりの画面にする。真偽
 //! applyLanguage() → system/config/language.ini の言語にする。真偽（applyDisplay・applyLanguage は Write がなければ例外）
 //! timeZone（今のタイムゾーンの識別子） / timeZones() → [{ id, offset }]（IANA の識別子と、今の UTC からのオフセット（分）） / setTimeZone(id) → system/config/timezone.ini に書いてそのタイムゾーンにする。真偽（Write がなければ例外）
@@ -372,14 +373,29 @@ fn copy(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
         return Ok(Value::FALSE);
     }
     data.resize(size, 0);
-    let done = kingy::read_file(&from, &mut data).is_some() && kingy::write_file(&to, &data).is_some();
+    let done = kingy::read_file(&from, &mut data).is_some()
+        && match app_name(&to) {
+            Some(name) => kingy::install_app(name, &data),
+            None => kingy::write_file(&to, &data),
+        }
+        .is_some();
     Ok(Value::bool(done))
+}
+
+// apps/ の直下のパスなら、アプリの名前
+fn app_name(path: &str) -> Option<&str> {
+    let (dir, name) = path.trim_start_matches('/').split_once('/')?;
+    (dir.eq_ignore_ascii_case("apps") && !name.is_empty() && !name.contains('/')).then_some(name)
 }
 
 fn remove(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     require(vm, kingy::Permission::Write)?;
     let path = str_arg(vm, args, 0)?;
-    Ok(Value::bool(kingy::delete(&path).is_some()))
+    let done = match app_name(&path) {
+        Some(name) => kingy::remove_app(name),
+        None => kingy::delete(&path),
+    };
+    Ok(Value::bool(done.is_some()))
 }
 
 fn drives(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
@@ -777,7 +793,7 @@ fn pack_dir(dir: &str) -> Result<(), String> {
             return Err(alloc::format!("apps/{name} is another app"));
         }
     }
-    kingy::write_file(&out, &bytes).ok_or_else(|| alloc::format!("cannot write {out}"))?;
+    kingy::install_app(name, &bytes).ok_or_else(|| alloc::format!("cannot write {out}"))?;
     Ok(())
 }
 
