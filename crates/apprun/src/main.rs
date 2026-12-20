@@ -1,5 +1,6 @@
 //! HTML アプリを Mac の上で動かし、手順どおりに操作して、画面を PNG に書く
 //!   cargo run --profile fast -- <webapps/名前> [手順...] [--size 800x600] [--lang ja] [--out build/apprun] [--timeout 60] [--usb dir] [--seed dir] [--arg path] [--disk-size MB] [--wifi none|no-firmware|ready] [--block host,host] [--window]
+//! --size: 最初の画面の大きさ。アプリが window.resizeTo で変えたら、その大きさになる
 //! --arg: 開くファイル（kingy.argument）
 //! --disk-size: ユーザー領域の大きさ（MB。既定は 256）。空き容量は、これから <out>/disk の中身を引いたもの
 //!   手順: "wait 500" "key Tab" "key Ctrl+s" "key Down 3" "text abc" "hold Ctrl" "release Ctrl" "click 120 80" "shot 名前"

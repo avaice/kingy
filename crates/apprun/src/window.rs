@@ -68,6 +68,13 @@ impl View {
         Ok(View { window, size: (width, height), last: Instant::now() - FRAME, held: Vec::new(), at: (-1, -1), buttons: 0, inside: false, wheel: 0.0 })
     }
 
+    // 開き直す（minifb の窓は大きさを変えられない）
+    pub fn resize(&mut self, title: &str, (width, height): (usize, usize)) {
+        if let Ok(window) = Window::new(title, width, height, WindowOptions::default()) {
+            (self.window, self.size) = (window, (width, height));
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         self.window.is_open()
     }

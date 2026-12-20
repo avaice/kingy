@@ -46,6 +46,7 @@ pub struct Setup {
 struct Host {
     setup: Setup,
     pixels: Vec<u32>,
+    retired: Vec<Vec<u32>>, // 前の大きさの画面。アプリが借り直すまで書くかもしれないので、捨てない
     clock: u64, // ns
     until: u64,
     steps: VecDeque<Step>,
@@ -129,6 +130,7 @@ pub fn start(mut setup: Setup) {
         *(&raw mut HOST) = Some(Host {
             setup: Setup { steps: Vec::new(), ..setup },
             pixels,
+            retired: Vec::new(),
             clock: 0,
             until: FIRST_MS * 1_000_000,
             steps,
@@ -222,6 +224,27 @@ fn unsupported(name: String) -> u64 {
 }
 
 impl Host {
+    // app.json の ((min_width, min_height), (max_width, max_height))。0 は決めていない（kernel/src/user.rs の size_limits）
+    fn size_limits(&self) -> ((usize, usize), (usize, usize)) {
+        const SIZE_LIMITS: usize = 744;
+        let at = |i: usize| self.setup.package.get(SIZE_LIMITS + 2 * i..SIZE_LIMITS + 2 * i + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]) as usize);
+        ((at(0), at(1)), (at(2), at(3)))
+    }
+
+    fn set_size(&mut self, (width, height): (usize, usize)) {
+        if (width, height) == self.setup.size {
+            return;
+        }
+        let old = std::mem::replace(&mut self.pixels, vec![0xFFFFFF; width * height]);
+        self.retired.push(old);
+        self.setup.size = (width, height);
+        let pixels = self.pixels.as_ptr() as usize;
+        shared(|s| (s.pixels, s.size) = (pixels, (width, height)));
+        if let Some(view) = &mut self.view {
+            view.resize(&self.setup.name, (width, height));
+        }
+    }
+
     // 枠は AppKit が持つ（ファイルもフォントも使わない）
     fn bare(&self) -> bool {
         self.setup.browser && self.setup.disk.as_os_str().is_empty()
@@ -627,7 +650,15 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 }
                 0
             }
-            40..=42 | 63 => ERROR, // 音はない。ウィンドウの大きさは変えない
+            40..=42 => ERROR, // 音はない
+            63 => {
+                // RESIZE_WINDOW: 枠はないので、窓の大きさがそのまま画面の大きさ。app.json の min・max に収める
+                let ((min_w, min_h), (max_w, max_h)) = h.size_limits();
+                let fit = |v: u64, min: usize, max: usize| (v.min(u32::MAX as u64) as usize).max(min.max(1)).min(if max == 0 { usize::MAX } else { max });
+                let size = (fit(a[0], min_w, max_w), fit(a[1], min_h, max_h));
+                h.set_size(size);
+                (size.0 as u64) << 32 | size.1 as u64
+            }
             75 | 79 | 80 => ERROR, // 子のタスクは作れない（webview は同じプロセスでページを動かす）
             62 => (width as u64) << 32 | height as u64,
             29 => {
