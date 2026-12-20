@@ -1,0 +1,13 @@
+{
+  "title": "Installer",
+  "size": "Size:",
+  "install": "Install",
+  "cancel": "Cancel",
+  "open": "Open",
+  "close": "Close",
+  "ok": "OK",
+  "package": "The package is broken or cannot be read.",
+  "read": "Could not read the package.",
+  "memory": "Not enough memory.",
+  "write": "Could not write to the USB drive."
+}

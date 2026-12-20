@@ -24,6 +24,7 @@ pub mod select;
 pub mod net;
 pub mod style;
 pub mod styled;
+pub mod unpack;
 pub mod update;
 mod video_controls;
 pub mod view;

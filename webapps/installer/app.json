@@ -1,0 +1,6 @@
+{
+  "name": { "en": "Installer", "ja": "インストーラー" },
+  "permissions": ["Read", "Write"],
+  "visible": false,
+  "resizable": false
+}

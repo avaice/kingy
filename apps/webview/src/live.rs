@@ -695,6 +695,7 @@ impl Live {
         }
         crate::ai::pump(vm);
         crate::update::pump(vm);
+        crate::unpack::pump(vm);
         let ops = core::mem::take(&mut self.shared.borrow_mut().worker_ops);
         for op in ops {
             self.workers.apply(op);

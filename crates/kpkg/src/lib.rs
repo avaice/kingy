@@ -154,11 +154,12 @@ pub fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= NAME_MAX && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
-/// データのパス。/ で区切り、空・.・.. の部分、\・:・制御文字を含まない
+/// データのパス。/ で区切り、空の部分や . で始まる部分（. と .. を含む）、\・:・制御文字を含まない。
+/// . で始まる名前は、インストーラーが入れたファイルの一覧（appdata/<名前>/.kpkg）に使う
 pub fn valid_path(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= PATH_MAX
-        && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+        && path.split('/').all(|part| !part.is_empty() && !part.starts_with('.'))
         && !path.chars().any(|c| c == '\\' || c == ':' || c.is_control())
 }
 
@@ -238,7 +239,7 @@ mod tests {
 
     #[test]
     fn rejects_bad_paths() {
-        for path in ["../a", "a/../b", "/a", "a/", "a//b", "./a", "usb1:/a", "a\\b", "a\u{0}"] {
+        for path in ["../a", "a/../b", "/a", "a/", "a//b", "./a", ".kpkg", "a/.b", "usb1:/a", "a\\b", "a\u{0}"] {
             assert_eq!(table("x", 10, &[(path, 1)]).unwrap_err(), Error::Path, "{path}");
         }
         assert_eq!(table("x", 10, &[("A.bin", 1), ("a.BIN", 1)]).unwrap_err(), Error::Path);

@@ -503,6 +503,10 @@ name = "kingygm"
 version = "0.1.0"
 
 [[package]]
+name = "kpkg"
+version = "0.1.0"
+
+[[package]]
 name = "layout"
 version = "0.1.0"
 dependencies = [
@@ -1148,6 +1152,7 @@ dependencies = [
  "image",
  "kingy",
  "kingygm",
+ "kpkg",
  "layout",
  "package",
  "paint",

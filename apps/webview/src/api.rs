@@ -18,6 +18,8 @@
 //!   scan・connect・disconnect は始めるだけで、様子は status() で見る。connect と disconnect は system/config/wifi.ini を書く。真偽（Write がなければ例外）
 //! language（"ja" か "en"）/ argument（開くファイル。なければ null）/ exit()（画面のあるときだけ）
 //! t(key, vars) → strings/<language>.json の文（なければ en、それもなければ key）。{name} を vars で埋める
+//! packageInfo(path) → .kpkg の { name, size, files }（全体のバイト数とデータの数）か null（画面のあるときだけ。unpack.rs）
+//! unpack(path, onProgress) → Promise<null か理由>。.kpkg のアプリを apps/ に、データを appdata/<名前>/ に入れる（画面のあるときだけ。unpack.rs）
 //! pack(dir) → フォルダ（app.json のあるところ）を apps/<フォルダの名前> にまとめる。うまくいけば null、だめならその理由（画面のあるときだけ）
 //! call("app.connector", request) → 返事の文字列。呼べなければ null。request が文字列でなければ JSON にして渡す
 //! connector(name, fn) → コネクタ name を受ける関数を登録する（connectors.ts で使う。fn の戻り値が返事）
@@ -273,6 +275,11 @@ const PRELUDE: &str = r#"(() => {
         }),
         update: n.update && ((server, onProgress = () => {}) => new Promise(resolve => n.update(String(server), resolve, onProgress))),
         cancelUpdate: n.cancelUpdate,
+        packageInfo: n.packageInfo && (path => {
+            const s = n.packageInfo(String(path));
+            return s === null ? null : JSON.parse(s);
+        }),
+        unpack: n.unpack && ((path, onProgress = () => {}) => new Promise(resolve => n.unpack(String(path), resolve, onProgress))),
         updateServer: n.updateServer,
         audio: n.audioOpen && Object.freeze({
             open: n.audioOpen,
@@ -1186,6 +1193,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
         builtins::method(vm, natives, "writeClipboard", 1, write_clipboard);
         crate::audio::install(vm, natives);
         crate::update::install(vm, natives);
+        crate::unpack::install(vm, natives);
     }
     builtins::method(vm, natives, "strings", 1, strings);
     builtins::method(vm, natives, "connector", 2, connector);
