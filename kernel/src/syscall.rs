@@ -690,12 +690,91 @@ fn read_system_log(addr: usize, len: usize) -> u64 {
     copied as u64
 }
 
+// システムコールログの1行（READ_SYSCALL_LOG で返す）
+struct CallText {
+    buf: [u8; 256],
+    len: usize,
+}
+
+impl CallText {
+    fn new() -> Self {
+        Self { buf: [0; 256], len: 0 }
+    }
+
+    fn text(&mut self, text: &[u8]) -> &mut Self {
+        let len = text.len().min(self.buf.len() - self.len);
+        self.buf[self.len..self.len + len].copy_from_slice(&text[..len]);
+        self.len += len;
+        self
+    }
+
+    fn number(&mut self, mut n: u64) -> &mut Self {
+        let mut digits = [0u8; 20];
+        let mut at = digits.len();
+        loop {
+            at -= 1;
+            digits[at] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        self.text(&digits[at..])
+    }
+
+    // 小さい数は10進数、大きい数（番地など）は16進数
+    fn value(&mut self, n: u64) -> &mut Self {
+        if n < 65536 {
+            return self.number(n);
+        }
+        self.text(b"0x");
+        for shift in (0..16).rev().map(|i| i * 4).skip_while(|&shift| shift > 0 && n >> shift == 0) {
+            self.text(&[b"0123456789ABCDEF"[(n >> shift & 0xF) as usize]]);
+        }
+        self
+    }
+
+    // 秒.ミリ秒
+    fn time(&mut self, ms: u32) -> &mut Self {
+        self.number(ms as u64 / 1000).text(b".");
+        let milli = ms % 1000;
+        self.text(&[b'0' + (milli / 100) as u8, b'0' + (milli / 10 % 10) as u8, b'0' + (milli % 10) as u8])
+    }
+
+    // 桁をそろえる（空白で width まで埋める）
+    fn pad(&mut self, width: usize) -> &mut Self {
+        while self.len < width && self.len < self.buf.len() {
+            self.buf[self.len] = b' ';
+            self.len += 1;
+        }
+        self
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+}
+
+fn call_text(call: log::Call) -> CallText {
+    let mut text = CallText::new();
+    text.text(b"[").time(call.first).text(b"] ").text(launcher::name(call.app as usize)).pad(24);
+    text.text(logged_name(call.number)).pad(48);
+    if !call.noisy {
+        text.value(call.args[0]).text(b" ").value(call.args[1]).text(b" ").value(call.args[2]);
+        text.text(b" -> ").value(call.ret);
+    }
+    if call.count > 1 {
+        text.text(b"  x").number(call.count as u64);
+    }
+    text
+}
+
 // バッファに入る分だけ、新しい記録を残す。各行は古い方から順に返す。
 fn read_syscall_log(addr: usize, len: usize) -> u64 {
     let count = log::call_count();
     let (mut start, mut size) = (count, 0);
     while let Some(call) = start.checked_sub(1).and_then(log::call_at) {
-        let line = crate::log_view::call_text(call);
+        let line = call_text(call);
         let line_size = line.as_bytes().len() + 1;
         if line_size > len - size {
             break;
@@ -707,7 +786,7 @@ fn read_syscall_log(addr: usize, len: usize) -> u64 {
     let space = process::space();
     let mut written = 0;
     for call in (start..count).filter_map(log::call_at) {
-        let line = crate::log_view::call_text(call);
+        let line = call_text(call);
         let bytes = line.as_bytes();
         if !paging::copy_to_user(space, addr + written, bytes)
             || !paging::copy_to_user(space, addr + written + bytes.len(), b"\n")

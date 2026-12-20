@@ -1,5 +1,5 @@
 use crate::table::Table;
-use crate::{exception::Fault, desktop, embed, reserve, gdt, graphics, keyboard, launcher, log_view, memory, net, paging, profile, syscall, system_ui, user};
+use crate::{exception::Fault, desktop, embed, reserve, gdt, graphics, keyboard, launcher, memory, net, paging, profile, syscall, system_ui, user};
 
 // アプリの数は決めない。空きメモリが LOW_MEMORY を切っていたら起動しない
 const LOW_MEMORY: usize = 16 * 1024 * 1024;
@@ -276,7 +276,7 @@ pub fn settle() {
         return;
     }
     let task = unsafe { DESKTOP };
-    if at_home() && !system_ui::is_crushed() && !launcher::has_error() && !log_view::is_open() && desktop::drawn(task) {
+    if at_home() && !system_ui::is_crushed() && !launcher::has_error() && desktop::drawn(task) {
         system_ui::finish_boot();
         focus(task);
     }
@@ -620,7 +620,6 @@ pub fn focus(task: usize) {
     desktop::clear_clicks();
     unsafe { FOREGROUND = task };
     if task != HOME {
-        log_view::forget();
         desktop::raise(task);
     }
     keyboard::clear();
@@ -779,30 +778,6 @@ fn finish_confirmation(allowed: bool) {
     desktop::clear_clicks();
     tasks()[task].confirmed = allowed;
     tasks()[task].waiting = false;
-}
-
-// ログビューアを開く。開いていれば閉じる。ホームのタスクから呼ぶ
-pub fn toggle_log() {
-    if log_view::is_open() {
-        return close_log();
-    }
-    let from = unsafe { FOREGROUND };
-    log_view::open(from);
-    if from == HOME {
-        system_ui::draw_home();
-    } else {
-        focus(HOME);
-    }
-}
-
-// ログビューアを閉じて、開く前に前にいたタスクへ戻る
-pub fn close_log() {
-    let back = log_view::close();
-    if back != HOME && tasks()[back].used {
-        focus(back);
-    } else {
-        system_ui::draw_home();
-    }
 }
 
 // 動いているタスクが使える権限

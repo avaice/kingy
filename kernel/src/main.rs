@@ -72,7 +72,6 @@ mod timezone;
 mod profile;
 mod audio;
 mod log;
-mod log_view;
 mod association;
 mod dictionary;
 mod update;
@@ -168,9 +167,6 @@ pub extern "C" fn _start() -> ! {
         net::wifi::poll();
         acpi::poll();
         usb_mouse::poll();
-        if log_view::take_request() {
-            process::toggle_log();
-        }
         if start_menu::take_request() {
             start_menu::toggle();
         }
@@ -185,12 +181,10 @@ pub extern "C" fn _start() -> ! {
         }
         let Some(code) = process::pop_key() else {
             start_menu::blink();
-            log_view::refresh();
             process::idle();
             continue;
         };
         match keyboard.process(code) {
-            Some(key) if log_view::is_open() => log_view::key(key, keyboard.shift_pressed()),
             Some(Key::Escape) if system_ui::is_crushed() => system_ui::dismiss(),
             _ if system_ui::is_crushed() => {}
             Some(key) if app_menu::is_open() => app_menu::key(key),

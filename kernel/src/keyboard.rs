@@ -98,12 +98,11 @@ pub fn apply(fs: &Fat32) {
     unsafe { TOGGLE = toggle };
 }
 
-// どのアプリが前にいても効くキー（Super, Super+D, Alt+Tab, F12, 日本語入力の切り替え, 音量キー）
+// どのアプリが前にいても効くキー（Super, Super+D, Alt+Tab, 日本語入力の切り替え, 音量キー）
 enum Hotkey {
     Start, // Super だけを押して離したら、スタートメニュー
     Home,
     Next,
-    Log,  // ログビューア（F12）
     Kana, // 日本語入力の切り替え
     Volume(isize), // 音量を変える段数（0 = 消音の切り替え）
 }
@@ -147,7 +146,6 @@ fn hotkey(code: u8) -> Option<Hotkey> {
                 }
             }
             (false, 0x20) if SUPER => return Some(Hotkey::Home), // D
-            (false, 0x58) => return Some(Hotkey::Log), // F12
             (false, 0x0F) if LEFT_ALT || RIGHT_ALT => return Some(Hotkey::Next), // Tab
             (false, 0x29) if (LEFT_ALT || RIGHT_ALT) && matches!(TOGGLE, Toggle::AltGrave) => return Some(Hotkey::Kana),
             (false, 0x29) if matches!(TOGGLE, Toggle::Grave) => return Some(Hotkey::Kana),
@@ -210,7 +208,6 @@ extern "C" fn keyboard_handler() {
         Some(Hotkey::Start) => crate::start_menu::request(), // 描くのは、ホームのタスクがやる
         Some(Hotkey::Home) => process::home(),
         Some(Hotkey::Next) => process::next(),
-        Some(Hotkey::Log) => crate::log_view::request(), // 描くのは、ホームのタスクがやる
         Some(Hotkey::Kana) => push(0x70), // カタカナひらがなキーとして、アプリに渡す
         Some(Hotkey::Volume(change)) => {
             crate::audio::press_volume(change);

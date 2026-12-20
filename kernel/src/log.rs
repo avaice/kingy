@@ -98,37 +98,6 @@ pub fn read(cursor: usize, buf: &mut [u8]) -> (usize, usize) {
     (start + len, len)
 }
 
-// 起動してから書いた量。増えていれば、新しい行がある
-pub fn written() -> usize {
-    unsafe { WRITTEN }
-}
-
-// 残っている行を古い方から1行ずつ f に渡す（先頭の途切れた行は飛ばす。長い行は max 文字で切る）
-pub fn each_line(max: usize, mut f: impl FnMut(&[u8])) {
-    let written = unsafe { WRITTEN };
-    let mut at = written.saturating_sub(SIZE);
-    let mut line = [0u8; 256];
-    let max = max.min(line.len());
-    let mut len = 0;
-    if at > 0 {
-        while at < written && unsafe { *self::at(at) } != b'\n' {
-            at += 1;
-        }
-        at += 1; // 改行の次から
-    }
-    while at < written {
-        let byte = unsafe { *self::at(at) };
-        at += 1;
-        if byte == b'\n' {
-            f(&line[..len]);
-            len = 0;
-        } else if len < max {
-            line[len] = byte;
-            len += 1;
-        }
-    }
-}
-
 // システムコール1件の記録
 #[derive(Clone, Copy)]
 pub struct Call {
@@ -151,7 +120,6 @@ const RUN: usize = 32; // noisy なものを探しにいく、直近の件数
 static mut CALL_BUFFER: usize = 0; // 0 = まだ確保していない
 static mut CALL_TOTAL: usize = 0;  // 起動してから残した件数
 static mut RUN_START: usize = 0;   // ここから後ろは noisy だけが続いている
-static mut CALL_EPOCH: usize = 0;  // 記録を足すか、まとめるたびに増える
 
 // ページングが使えるようになってから呼ぶ。確保できなければ、システムコールは残さない
 pub fn init() {
@@ -166,11 +134,6 @@ fn slot(index: usize) -> *mut Call {
 // 残した件数（増えていれば、新しい記録がある）
 pub fn call_total() -> usize {
     unsafe { CALL_TOTAL }
-}
-
-// 記録が変わるたびに増える（まとめた回数だけが増えたときも）
-pub fn call_epoch() -> usize {
-    unsafe { CALL_EPOCH }
 }
 
 // 残っている件数
@@ -193,7 +156,6 @@ pub fn call(new: Call) -> bool {
         return false;
     }
     locked(|| unsafe {
-        CALL_EPOCH += 1;
         let total = CALL_TOTAL;
         let oldest = total.saturating_sub(CALLS);
         if new.noisy {

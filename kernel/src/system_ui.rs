@@ -273,9 +273,6 @@ pub fn finish_boot() {
 
 fn paint_home() {
     finish_boot();
-    if crate::log_view::is_open() {
-        return crate::log_view::draw();
-    }
     if let Notice::Crushed(code, fault) = unsafe { NOTICE } {
         draw_status_bar();
         let bottom = bar_top();

@@ -131,7 +131,7 @@ pub fn toggle() {
 }
 
 fn open() {
-    if is_open() || system_ui::booting() || system_ui::is_crushed() || process::confirming() || crate::log_view::is_open() {
+    if is_open() || system_ui::booting() || system_ui::is_crushed() || process::confirming() {
         return;
     }
     app_menu::close();
