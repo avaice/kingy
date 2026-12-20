@@ -1,4 +1,4 @@
-# Build kingy_<version>_<arch>.img and attach it to each published release.
+# Build kingy_<version>_<arch>.img.xz and attach it to each published release.
 # Tag v1.0 becomes version 1.0.
 name: release
 
@@ -56,4 +56,5 @@ jobs:
           [ "${{ matrix.arch }}" = x86 ] && out=build/x86
           image="kingy_${TAG#v}_${{ matrix.arch }}.img"
           mv "$out/disk.img" "$image"
-          gh release upload "$TAG" "$image" --clobber --repo "$GITHUB_REPOSITORY"
+          xz -T0 -9 "$image"
+          gh release upload "$TAG" "$image.xz" --clobber --repo "$GITHUB_REPOSITORY"
