@@ -1,6 +1,6 @@
 type Vars = Record<string, string | number>;
 interface Usage { used: number; total: number } // KB
-interface System { arch: string; cpu: string; usb: string; sound: string; network: string; ip: string; build: string; storage: Usage | null }
+interface System { arch: string; cpu: string; usb: string; sound: string; network: string; ip: string; build: string; version: string; storage: Usage | null }
 
 interface Button { label: string; value: number }
 
@@ -50,6 +50,7 @@ $("sound").textContent = system.sound || t("none");
 $("network").textContent = system.network || t("none");
 if (system.ip) $("ip").textContent = system.ip;
 else $("ip-row").remove();
+$("version").textContent = system.version ? t("version", { version: system.version }) : t("candidate");
 if (system.build) $("build").textContent = t("build", { build: system.build });
 else $("build").remove();
 

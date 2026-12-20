@@ -816,7 +816,7 @@ pub fn disk_usage() -> Option<(u64, u64)> {
     (sectors != ERROR).then_some(((sectors >> 32) * 512, (sectors & 0xFFFF_FFFF) * 512))
 }
 
-// CPU の名前・USB のコントローラ・音源の名前・LAN の機器の名前・IP アドレス・ビルド番号（わからないものは空）
+// CPU の名前・USB のコントローラ・音源の名前・LAN の機器の名前・IP アドレス・ビルド番号・バージョン（わからないものは空）
 pub struct SystemInfo<'a> {
     pub cpu: &'a str,
     pub usb: &'a str,
@@ -824,6 +824,7 @@ pub struct SystemInfo<'a> {
     pub network: &'a str,
     pub ip: &'a str,
     pub build: &'a str, // YYMMDDHHMM
+    pub version: &'a str, // リリースのバージョン（1.0 など）。リリース以外は空
 }
 
 pub fn system_info(buf: &mut [u8; 256]) -> SystemInfo<'_> {
@@ -831,7 +832,7 @@ pub fn system_info(buf: &mut [u8; 256]) -> SystemInfo<'_> {
     let text = core::str::from_utf8(&buf[..len.min(buf.len())]).unwrap_or("");
     let mut lines = text.split('\n');
     let mut next = || lines.next().unwrap_or("");
-    SystemInfo { cpu: next(), usb: next(), sound: next(), network: next(), ip: next(), build: next() }
+    SystemInfo { cpu: next(), usb: next(), sound: next(), network: next(), ip: next(), build: next(), version: next() }
 }
 
 // かな漢字変換の辞書から、reading の index 番目の候補を word に写して、その長さを返す。なければ None。

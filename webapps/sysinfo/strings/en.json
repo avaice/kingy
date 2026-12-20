@@ -10,6 +10,8 @@
   "sound": "Sound device:",
   "network": "Network:",
   "ip": "IP address:",
+  "version": "Version {version}",
+  "candidate": "candidate",
   "build": "Build {build}",
   "usage": "{used} used of {total}",
   "none": "None",

@@ -10,6 +10,8 @@
   "sound": "サウンド:",
   "network": "ネットワーク:",
   "ip": "IP アドレス:",
+  "version": "バージョン {version}",
+  "candidate": "candidate",
   "build": "ビルド {build}",
   "usage": "{total} 中 {used} 使用",
   "none": "なし",

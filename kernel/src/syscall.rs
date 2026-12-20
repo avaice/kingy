@@ -1011,7 +1011,7 @@ fn call(name: u64, name_len: u64, request: u64, request_len: u64, buf: u64, buf_
 }
 
 // 動いているアプリの apps/ の名前（HTML アプリなら、パッケージの名前）を buf に書く。名前の長さを返す
-// CPU の名前・USB のコントローラ・音源の名前・LAN の機器の名前・IP アドレス・ビルド番号を 1 行ずつ buf に書く（わからないものは空の行）。全体の長さを返す
+// CPU の名前・USB のコントローラ・音源の名前・LAN の機器の名前・IP アドレス・ビルド番号・バージョンを 1 行ずつ buf に書く（わからないものは空の行）。全体の長さを返す
 fn system_info(addr: u64, len: u64) -> u64 {
     let Some(buf) = user_slice_mut(addr, len) else {
         return ERROR;
@@ -1019,13 +1019,14 @@ fn system_info(addr: u64, len: u64) -> u64 {
     let cpu = cpu_name();
     let mut ip = [0u8; 15];
     let ip_len = ip_text(net::config().ip, &mut ip);
-    let lines: [&[u8]; 6] = [
+    let lines: [&[u8]; 7] = [
         cpu.trim_ascii(),
         disk::controller().unwrap_or(b""),
         audio::name().unwrap_or(b""),
         net::name().unwrap_or(b""),
         &ip[..ip_len],
         option_env!("KINGY_BUILD").unwrap_or("").as_bytes(), // dev.sh がビルドした時刻（YYMMDDHHMM）
+        option_env!("KINGY_VERSION").unwrap_or("").as_bytes(), // リリースのバージョン（1.0 など）。リリース以外は空
     ];
     let mut total = 0;
     for (i, line) in lines.iter().enumerate() {

@@ -676,7 +676,12 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             55 => 0, // POLL_CLICK
             56 => h.pointers.pop_front().unwrap_or(0),
             57 => copy_out(h.setup.name.as_bytes(), bytes_mut(a[0], a[1])),
-            65 => copy_out(b"apprun CPU\nxHCI (USB 3.0)\napprun sound\napprun network\n10.0.2.15\n2612151200", bytes_mut(a[0], a[1])), // SYSTEM_INFO
+            65 => {
+                // SYSTEM_INFO。バージョンは環境変数 KINGY_VERSION（なければリリース以外）
+                let version = std::env::var("KINGY_VERSION").unwrap_or_default();
+                let info = format!("apprun CPU\nxHCI (USB 3.0)\napprun sound\napprun network\n10.0.2.15\n2612151200\n{version}");
+                copy_out(info.as_bytes(), bytes_mut(a[0], a[1]))
+            }
             58 => copy_out(&h.setup.package, bytes_mut(a[0], a[1])),
             66 => {
                 h.clipboard = bytes(a[0], a[1]).to_vec();

@@ -542,7 +542,7 @@ fn memory_total(_vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     Ok(Value::smi((kingy::memory().1 >> 10) as i32))
 }
 
-// { arch, cpu, usb, sound, network, ip, build, storage: { used, total } }。storage は KB で、読めなければ null
+// { arch, cpu, usb, sound, network, ip, build, version, storage: { used, total } }。storage は KB で、読めなければ null
 fn system(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     let mut buf = [0u8; 256];
     let info = kingy::system_info(&mut buf);
@@ -553,8 +553,8 @@ fn system(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
         None => String::from("null"),
     };
     Ok(vm.new_str(&alloc::format!(
-        r#"{{"arch":"{arch}","cpu":{},"usb":{},"sound":{},"network":{},"ip":{},"build":{},"storage":{storage}}}"#,
-        quote(info.cpu), quote(info.usb), quote(info.sound), quote(info.network), quote(info.ip), quote(info.build)
+        r#"{{"arch":"{arch}","cpu":{},"usb":{},"sound":{},"network":{},"ip":{},"build":{},"version":{},"storage":{storage}}}"#,
+        quote(info.cpu), quote(info.usb), quote(info.sound), quote(info.network), quote(info.ip), quote(info.build), quote(info.version)
     )))
 }
 
