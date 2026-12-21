@@ -689,17 +689,17 @@ const box = $("box");
 
 // Kingy の textarea は内側の行の高さを取得できないため、同じ幅と書式で測る。
 const measure = $("measure");
-let composerHeight = 56;
+let composerHeight = 40;
 let panelHeight = 0;
 
 function drawComposer(height: number): void {
   composerHeight = height;
-  const center = Math.max(96, Math.floor((panelHeight - height) / 2) + 16);
-  $("hello").style.top = `${center - 46}px`;
-  $("composer").style.top = `${messages.length ? panelHeight - height - 16 : center}px`;
+  const center = Math.max(72, Math.floor((panelHeight - height) / 2) + 12);
+  $("hello").style.top = `${center - 24}px`;
+  $("composer").style.top = `${messages.length ? panelHeight - height - 10 : center}px`;
   $("composer").style.height = box.style.height = `${height}px`;
-  input.style.height = `${height - 26}px`;
-  $("log").style.bottom = `${height + 20}px`;
+  input.style.height = `${height - 16}px`;
+  $("log").style.bottom = `${height + 14}px`;
   if (messages.length && logBox.atEnd()) logBox.end();
   else logBox.render();
 }
@@ -707,8 +707,8 @@ function drawComposer(height: number): void {
 function placeComposer(typing = false): void {
   const value = input.value;
   measure.textContent = value.endsWith("\n") ? value + " " : value;
-  const limit = Math.max(1, Math.min(8, Math.floor((panelHeight - 150) / 22)));
-  const target = Math.max(56, Math.min(measure.offsetHeight, limit * 22) + 30);
+  const limit = Math.max(1, Math.min(8, Math.floor((panelHeight - 116) / 14)));
+  const target = Math.max(40, Math.min(measure.offsetHeight, limit * 14) + 20);
   if (!typing || target !== composerHeight) drawComposer(target);
 }
 
@@ -728,7 +728,7 @@ function fit(): void {
   $("side").style.display = sidebarOpen || sidebarOffset ? "block" : "none";
   $("toggle").setAttribute("aria-expanded", String(sidebarOpen));
   panelHeight = $("main").clientHeight;
-  measure.style.width = input.style.width = `${box.clientWidth - send.offsetWidth - 28}px`;
+  measure.style.width = input.style.width = `${box.clientWidth - send.offsetWidth - 18}px`;
   placeComposer();
   historyBox.render();
 }
