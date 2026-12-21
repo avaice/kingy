@@ -111,6 +111,9 @@ fn main() {
 
     let disk = out.join("disk");
     let _ = std::fs::remove_dir_all(&disk);
+    if let Err(e) = copy_dir(&root.join("docs"), &disk.join("docs")) {
+        fail(&format!("docs: {e}"));
+    }
     for space in ["default_user_space", "custom_user_space"] {
         if let Err(e) = copy_dir(&root.join(space), &disk) {
             fail(&format!("{space}: {e}"));

@@ -6,6 +6,7 @@
   "delete": "Delete", "cancel": "Cancel", "allow": "Allow", "deny": "Deny",
   "deleteTitle": "Delete chat?", "askDelete": "\"{name}\" will be deleted.", "askTool": "Allow this tool?", "appPermissions": "Permissions for the app: {list}",
   "saveFailed": "Could not save the chat", "openFailed": "Could not open the chat",
+  "skill": "Load skill: {name}|Loaded skill: {name}|Could not load skill: {name}",
   "usage": "Input {input} · Output {output} · Cache {cache}%", "cost": "~${cost}",
   "tooMany": "Too many tool calls"
 }

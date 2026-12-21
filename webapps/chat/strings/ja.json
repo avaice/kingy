@@ -6,6 +6,7 @@
   "delete": "削除", "cancel": "キャンセル", "allow": "許可", "deny": "拒否",
   "deleteTitle": "チャットを削除しますか？", "askDelete": "「{name}」を削除します。", "askTool": "このツールを使わせますか？", "appPermissions": "アプリに渡す権限: {list}",
   "saveFailed": "会話を保存できませんでした", "openFailed": "会話を開けませんでした",
+  "skill": "スキルを読み込みます: {name}|スキルを読み込みました: {name}|スキルを読み込めませんでした: {name}",
   "usage": "入力 {input} · 出力 {output} · キャッシュ {cache}%", "cost": "約 ${cost}",
   "tooMany": "ツールの呼び出しが多すぎます"
 }

@@ -194,7 +194,7 @@ if run_mtools mdir -b -i "$fat" ::/apps > /dev/null 2>&1; then
 fi
 run_mtools mcopy -s -i "$fat" "$tmpdir/apps" ::/
 # はじめから入れておくファイルを入れる（すでにあるファイルは残す）
-run_mtools mcopy -s -D s -i "$fat" default_user_space/* ::/ || true
+run_mtools mcopy -s -D s -i "$fat" docs default_user_space/* ::/ || true
 if [ -n "$(ls -A custom_user_space 2>/dev/null)" ]; then
     run_mtools mcopy -s -D s -i "$fat" custom_user_space/* ::/ || true
 fi

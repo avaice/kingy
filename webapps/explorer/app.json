@@ -12,8 +12,8 @@
     },
     "read_text": {
       "permissions": ["Read"],
-      "description": "Read a text file.",
-      "parameters": { "type": "object", "properties": { "path": { "type": "string", "description": "Path from the root of the USB drive." } }, "required": ["path"] },
+      "description": "Read up to 16384 UTF-16 code units of a text file.",
+      "parameters": { "type": "object", "properties": { "path": { "type": "string", "description": "Path from the root of the USB drive." }, "offset": { "type": "integer", "description": "Start position in UTF-16 code units, default 0." } }, "required": ["path"] },
       "label": { "en": "Read file: {path}|Read file: {path}|Could not read file: {path}", "ja": "ファイルを読み込みます: {path}|ファイルを読み込みました: {path}|ファイルを読み込めませんでした: {path}" }
     },
     "write_text": {

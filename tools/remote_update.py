@@ -129,14 +129,17 @@ def user_area():
     yield DIRECTORY, DRIVERS.rstrip("/"), None
     for name in DRIVER_NAMES:
         yield SEED, f"{DRIVERS}{name}", BUILD / "drivers" / name
-    for space in ("default_user_space", "custom_user_space"):
+    for space in ("docs", "default_user_space", "custom_user_space"):
         root = ROOT / space
         if not root.is_dir():
             continue
+        if space == "docs":
+            yield DIRECTORY, "docs", None
+        base = ROOT if space == "docs" else root
         for source in sorted(root.rglob("*")):
             if source.name == ".DS_Store":
                 continue
-            path = source.relative_to(root).as_posix()
+            path = source.relative_to(base).as_posix()
             if source.is_symlink():
                 raise SystemExit(f"Symbolic links are unsupported in {space}: {path}")
             if source.is_dir():

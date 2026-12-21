@@ -92,7 +92,9 @@ kingy.connector("read_text", (request: string) => {
   const content = path === null ? null : kingy.readFile(path);
   if (content === null) return "error: no such file";
   if (content.includes("�")) return "error: not a text file";
-  return content.slice(0, MAX_TEXT);
+  const offset = args(request).offset ?? 0;
+  if (!Number.isInteger(offset) || (offset as number) < 0) return "error: invalid offset";
+  return content.slice(offset as number, (offset as number) + MAX_TEXT);
 });
 
 kingy.connector("write_text", (request: string) => {
