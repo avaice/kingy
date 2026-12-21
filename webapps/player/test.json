@@ -1,0 +1,6 @@
+{
+  "size": [360, 80],
+  "argument": "test/tone.wav",
+  "steps": ["wait 1000", "shot loaded", "key Space", "wait 1000", "shot playing"],
+  "expect": [{"shot": "loaded", "only": "apprun"}, {"shot": "playing", "only": "apprun"}]
+}

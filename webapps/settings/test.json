@@ -1,0 +1,4 @@
+{
+  "steps": ["wait 500", "shot appearance", "click text=Language & Time", "wait 500", "shot language"],
+  "expect": [{"shot": "appearance"}, {"shot": "language"}]
+}

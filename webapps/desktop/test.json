@@ -1,0 +1,4 @@
+{
+  "steps": ["wait 1000", "shot start", "click #start-button", "wait 500", "shot menu"],
+  "expect": [{"shot": "start", "only": "apprun"}, {"shot": "menu", "only": "apprun"}]
+}

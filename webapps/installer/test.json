@@ -1,0 +1,6 @@
+{
+  "size": [360, 150],
+  "argument": "test/hello.kpkg",
+  "steps": ["wait 500", "shot ready", {"step": "key Enter", "only": "apprun"}, "wait 1000", "shot installed"],
+  "expect": [{"shot": "ready"}, {"shot": "installed", "only": "apprun"}]
+}

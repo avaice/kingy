@@ -711,6 +711,11 @@ impl View {
         self.headless.as_ref().map(|h| (self.surface.width, self.surface.height, &h.pixels[..]))
     }
 
+    // アプリのページでスクリプトを動かす（test.rs）
+    pub fn evaluate(&mut self, script: &str) -> Result<String, String> {
+        self.app.live.as_mut().ok_or_else(|| String::from("the page is not running"))?.evaluate(script)
+    }
+
     // アプリの console に出た文（エラーも含む）
     pub fn console(&self) -> String {
         self.app.live.as_ref().map_or_else(String::new, crate::live::Live::console_text)

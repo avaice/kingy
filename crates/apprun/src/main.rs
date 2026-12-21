@@ -6,12 +6,13 @@
 //! --disk-size: ユーザー領域の大きさ（MB。既定は 256）。空き容量は、これから <out>/disk の中身を引いたもの
 //!   手順: "wait 500" "key Tab" "key Ctrl+s" "key Down 3" "text abc" "hold Ctrl" "release Ctrl" "click 120 80" "shot 名前"
 //! --window: Mac の窓に出して手で操作する（手順・時間切れはない。時刻は実際のもの）
+//! --test: アプリの test.json を流す（手順・--size は渡さない）。--wifi の既定は none。期待どおりなら status: test ok で終わる
 //! 時刻は仮のもの（アプリが入力を待つたびに進む）。ファイルは <out>/disk（毎回 default_user_space から作り直す）
 use apprun::{host, script};
 use std::path::{Path, PathBuf};
 
 fn usage() -> ! {
-    eprintln!("usage: apprun <webapps/name> [steps...] [--size WxH] [--scale %] [--lang en|ja] [--out dir] [--timeout s] [--usb dir] [--seed dir] [--arg path] [--disk-size MB] [--wifi none|no-firmware|ready] [--block host,host] [--window]");
+    eprintln!("usage: apprun <webapps/name> [steps...] [--size WxH] [--scale %] [--lang en|ja] [--out dir] [--timeout s] [--usb dir] [--seed dir] [--arg path] [--disk-size MB] [--wifi none|no-firmware|ready] [--block host,host] [--window] [--test]");
     std::process::exit(2);
 }
 
@@ -64,7 +65,8 @@ fn main() {
     let (mut app, mut steps) = (None, Vec::new());
     let (mut size, mut lang, mut out, mut timeout) = ((800, 600), 0, root.join("build/apprun"), 60);
     let mut window = false;
-    let mut wifi = host::Wifi::Ready;
+    let mut test = false;
+    let mut wifi = None;
     let mut block = Vec::new();
     let mut usb = None; // 外部の USB メモリ（usb1:）にするフォルダ
     let mut seed: Option<PathBuf> = None; // ファイルに足すフォルダ
@@ -87,20 +89,34 @@ fn main() {
             "--seed" => seed = Some(PathBuf::from(value())),
             "--arg" => argument = Some(value()),
             "--disk-size" => disk_size = value().parse().unwrap_or_else(|_| usage()),
-            "--wifi" => wifi = match value().as_str() {
+            "--wifi" => wifi = Some(match value().as_str() {
                 "none" => host::Wifi::None,
                 "no-firmware" => host::Wifi::NoFirmware,
                 "ready" => host::Wifi::Ready,
                 _ => usage(),
-            },
+            }),
             "--block" => block = value().split(',').map(String::from).collect(),
             "--window" => window = true,
+            "--test" => test = true,
             _ if arg.starts_with("--") => usage(),
             _ if app.is_none() => app = Some(PathBuf::from(arg)),
             _ => steps.push(script::parse(&arg).unwrap_or_else(|e| fail(&format!("{arg}: {e}")))),
         }
     }
     let app = app.unwrap_or_else(|| usage());
+    if test && (window || !steps.is_empty()) {
+        usage();
+    }
+    let test = test.then(|| {
+        let path = app.join(webview::test::FILE);
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
+        webview::test::parse(&text).unwrap_or_else(|e| fail(&e))
+    });
+    if let Some(test) = &test {
+        size = test.size;
+    }
+    // test.json は、Wi-Fi のない QEMU（./dev.sh check）と同じ画面になるように、既定を none にする
+    let wifi = wifi.unwrap_or(if test.is_some() { host::Wifi::None } else { host::Wifi::Ready });
     let name = app.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| usage());
 
     let mut files = Vec::new();
@@ -119,6 +135,14 @@ fn main() {
             fail(&format!("{space}: {e}"));
         }
     }
+    // Kingy の上（./dev.sh check）と同じく、test.json と test/ を tests/<名前>/ に置く
+    if test.is_some() {
+        let dir = disk.join(webview::test::DIR).join(&name);
+        let copied = std::fs::create_dir_all(&dir).and_then(|()| std::fs::copy(app.join(webview::test::FILE), dir.join(webview::test::FILE))).and_then(|_| copy_dir(&app.join("test"), &dir.join("test")));
+        if let Err(e) = copied {
+            fail(&format!("{}: {e}", dir.display()));
+        }
+    }
     if let Some(seed) = &seed {
         if let Err(e) = copy_dir(seed, &disk) {
             fail(&format!("{}: {e}", seed.display()));
@@ -126,7 +150,7 @@ fn main() {
     }
     std::fs::create_dir_all(disk.join("apps")).unwrap();
 
-    host::start(host::Setup { root, out, disk, usb, name: name.clone(), package: bytes.clone(), size, scale, lang, steps, timeout, window, browser: false, wifi, block, disk_size: disk_size << 20 });
+    host::start(host::Setup { root, out, disk, usb, name: name.clone(), package: bytes.clone(), size, scale, lang, steps, timeout, window, test: test.is_some(), browser: false, wifi, block, disk_size: disk_size << 20 });
     if name == "desktop" {
         kingy::apply_settings(); // apps/webapp と同じく、シェルは画面を作る前に設定を渡す
     }
@@ -134,6 +158,14 @@ fn main() {
         kingy::set_argument(argument.leak());
     }
     webview::net::mount(&name, bytes);
+    if let Some(test) = test {
+        let load = |path: &str| std::fs::read(app.join(path)).ok();
+        let (outcome, _view) = webview::test::run(&name, test, &load, true).unwrap_or_else(|e| host::finish(&format!("error: {e}"), 1));
+        let shots: Vec<_> = outcome.shots.iter().map(|s| (s.name.clone(), (s.width, s.height), &s.pixels[..])).collect();
+        host::test_result(&shots, outcome.console.clone());
+        let code = if outcome.failures.is_empty() { 0 } else { 1 };
+        host::finish(&format!("test {}", outcome.summary()), code);
+    }
     match webview::view::View::open(&format!("apps/{name}/index.html")) {
         Ok(view) => view.run(),
         Err(e) => host::finish(&format!("error: {e}"), 1),

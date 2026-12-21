@@ -26,6 +26,7 @@ pub mod preview;
 pub mod reader;
 pub mod script;
 pub mod style;
+pub mod test;
 pub mod styled;
 pub mod unpack;
 pub mod update;

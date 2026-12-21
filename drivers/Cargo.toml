@@ -13,3 +13,9 @@ panic = "abort" # パニックしたらその場で止まる
 opt-level = "z" # 速度よりサイズ圧縮を優先
 lto = true      # 使わない部分をリンク時に除く
 codegen-units = 1
+
+# ./dev.sh が使う（--release でないとき）。変更後の再ビルドが短い
+[profile.fast]
+inherits = "release"
+lto = "off"
+codegen-units = 16

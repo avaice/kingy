@@ -31,6 +31,8 @@ fn main() {
         eprintln!("{dir}: {e}");
         std::process::exit(1);
     }
+    // test.json と test/（./dev.sh check と apprun --test が使う）は、パッケージに入れない
+    files.retain(|(path, _)| path != "test.json" && !path.starts_with("test/"));
     match package::pack(&files) {
         Ok(bytes) => std::fs::write(out, bytes).unwrap_or_else(|e| {
             eprintln!("{out}: {e}");

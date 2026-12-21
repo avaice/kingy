@@ -39,6 +39,7 @@ pub struct Setup {
     pub steps: Vec<Step>,
     pub timeout: u64,
     pub window: bool,
+    pub test: bool, // test.json を流す（手順は webview::test が渡す）
     pub browser: bool,
     pub block: Vec<String>, // 名前を引かないホスト（サブドメインも）
     pub disk_size: u64,     // ユーザー領域の大きさ（バイト）。使っている分は <out>/disk の中身
@@ -89,6 +90,7 @@ struct Shared {
     clock: u64,
     unsupported: BTreeMap<String, usize>,
     shots: Vec<String>,
+    console: Option<String>, // test.json を流したときの console（console.txt の代わり）
 }
 
 static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
@@ -107,7 +109,8 @@ fn shared<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
 pub fn start(mut setup: Setup) {
     let (width, height) = setup.size;
     let pixels = vec![0xFFFFFF; width * height];
-    let epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    // test.json を流すときは、決まった時刻から始める（./dev.sh check と同じ）
+    let epoch = if setup.test { webview::test::EPOCH } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) };
     let timeout = setup.timeout;
     let window = setup.window;
     let browser = setup.browser;
@@ -117,7 +120,9 @@ pub fn start(mut setup: Setup) {
         std::process::exit(1);
     }));
     let mut steps: VecDeque<Step> = std::mem::take(&mut setup.steps).into();
-    steps.push_back(Step::Wait(LAST_MS));
+    if !setup.test {
+        steps.push_back(Step::Wait(LAST_MS));
+    }
     *SHARED.lock().unwrap() = Some(Shared {
         out: setup.out.clone(),
         disk: setup.disk.clone(),
@@ -127,6 +132,7 @@ pub fn start(mut setup: Setup) {
         clock: 0,
         unsupported: BTreeMap::new(),
         shots: Vec::new(),
+        console: None,
     });
     unsafe {
         *(&raw mut HOST) = Some(Host {
@@ -157,6 +163,9 @@ pub fn start(mut setup: Setup) {
             kept: u8::MAX,
         });
         host().load_timezone();
+        if host().setup.test {
+            host().timezone = "UTC".into(); // Kingy のまっさらなディスクと同じ
+        }
     }
     if browser {
         return;
@@ -188,9 +197,11 @@ pub fn finish(status: &str, code: i32) -> ! {
     }
     let mut report = String::new();
     shared(|s| {
-        let pixels = unsafe { std::slice::from_raw_parts(s.pixels as *const u32, s.size.0 * s.size.1) };
-        let last = png(&s.out.join("last.png"), pixels, s.size);
-        s.shots.push(last);
+        if s.console.is_none() {
+            let pixels = unsafe { std::slice::from_raw_parts(s.pixels as *const u32, s.size.0 * s.size.1) };
+            let last = png(&s.out.join("last.png"), pixels, s.size);
+            s.shots.push(last);
+        }
         let memory = crate::resident() as f64 / 1048576.0;
         let _ = writeln!(report, "status: {status}");
         let _ = writeln!(report, "time: {}ms real, {}ms virtual", s.started.elapsed().as_millis(), s.clock / 1_000_000);
@@ -200,13 +211,24 @@ pub fn finish(status: &str, code: i32) -> ! {
             let list: Vec<String> = s.unsupported.iter().map(|(n, c)| format!("{n} x{c}")).collect();
             let _ = writeln!(report, "unsupported: {}", list.join(", "));
         }
-        let console = std::fs::read_to_string(s.disk.join("console.txt")).unwrap_or_default();
+        let console = s.console.clone().unwrap_or_else(|| std::fs::read_to_string(s.disk.join("console.txt")).unwrap_or_default());
         if !console.is_empty() {
             let _ = write!(report, "console:\n{console}");
         }
     });
     print!("{report}");
     std::process::exit(code);
+}
+
+// test.json を流した結果を、finish の報告に入れる。shots は (名前, 画素の幅・高さ・中身)
+pub fn test_result(shots: &[(String, (usize, usize), &[u32])], console: String) {
+    shared(|s| {
+        for (name, size, pixels) in shots {
+            let path = png(&s.out.join(format!("{name}.png")), pixels, *size);
+            s.shots.push(path);
+        }
+        s.console = Some(console);
+    });
 }
 
 // dir の中のファイルの大きさの合計
@@ -272,6 +294,7 @@ impl Host {
         shared(|s| s.clock = self.clock);
         while self.clock >= self.until {
             match self.steps.pop_front() {
+                None if self.setup.test => self.until = u64::MAX, // webview::test が進める
                 None => finish("ok", 0),
                 Some(Step::Wait(ms)) => self.until = self.clock + ms * 1_000_000,
                 Some(Step::Keys(codes)) => {
@@ -282,6 +305,7 @@ impl Host {
                     self.pointers.extend(events);
                     self.until = self.clock + SETTLE_MS * 1_000_000;
                 }
+                Some(Step::Press(..)) => finish("error: click <selector> needs --test", 2),
                 Some(Step::Shot(name)) => {
                     let path = png(&self.setup.out.join(format!("{name}.png")), &self.pixels, self.setup.size);
                     shared(|s| s.shots.push(path));
@@ -771,6 +795,11 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             60 => {
                 let update = if h.setup.name == "sysinfo" { 8 } else { 0 }; // 更新アプリ
                 ((h.setup.package.get(16).copied().unwrap_or(0) & 7 | 0x80 | update) & h.kept) as u64
+            }
+            // LOG: システムログの代わりに標準エラーに出す
+            109 => {
+                eprintln!("{}: {}", h.setup.name, String::from_utf8_lossy(bytes(a[0], a[1])).lines().next().unwrap_or(""));
+                0
             }
             // DROP_PERMISSIONS
             108 => {

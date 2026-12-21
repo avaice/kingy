@@ -34,6 +34,7 @@ DRIVER_NAMES = sorted(
     path.stem for path in (ROOT / "drivers/src/bin").iterdir() if path.is_dir() or path.suffix == ".rs"
 )
 DRIVER_TARGET = "i586-unknown-linux-musl" if X86 else "x86_64-unknown-none"
+DRIVER_PROFILE = os.environ.get("KINGY_PROFILE", "release")  # dev.sh が渡す（release か fast）
 AREA_LIMIT = 224 * 1024 * 1024  # shared/remote_update.rs と同じ
 
 
@@ -85,20 +86,36 @@ def sign(binary, message):
     return signature
 
 
-def prepare_drivers():
-    """Write the public key and the signed drivers."""
+def write_public_key():
     binary, public_key = prepare_key()
     # 同じ鍵なら書かない（書くとカーネルが作り直される）
     public = BUILD / "update-public.bin"
     if not public.exists() or public.read_bytes() != public_key:
         public.write_bytes(public_key)
+    return binary, public_key
+
+
+def prepare_drivers():
+    """Write the public key and the signed drivers."""
+    binary, public_key = write_public_key()
     directory = BUILD / "drivers"
-    shutil.rmtree(directory, ignore_errors=True)
-    directory.mkdir()
+    # 同じ鍵で署名した中身と変わらなければ、署名し直さない
+    signed_with = directory / ".key"
+    same_key = signed_with.exists() and signed_with.read_bytes() == public_key
+    if not same_key:
+        shutil.rmtree(directory, ignore_errors=True)
+    directory.mkdir(exist_ok=True)
+    for path in directory.iterdir():
+        if path.name not in DRIVER_NAMES and path != signed_with:
+            path.unlink()
     for name in DRIVER_NAMES:
-        driver = pack((ROOT / "drivers/target" / DRIVER_TARGET / "release" / name).read_bytes())
-        (directory / name).write_bytes(driver + sign(binary, b"KNGYDRV1" + sha256(driver).digest()))
-    return binary
+        driver = pack((ROOT / "drivers/target" / DRIVER_TARGET / DRIVER_PROFILE / name).read_bytes())
+        path = directory / name
+        if same_key and path.exists() and path.read_bytes()[:-64] == driver:
+            continue
+        path.write_bytes(driver + sign(binary, b"KNGYDRV1" + sha256(driver).digest()))
+    signed_with.write_bytes(public_key)
+    return binary, public_key
 
 
 def pack_parts(*parts):
@@ -271,6 +288,7 @@ def serve(bind, port):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="action", required=True)
+    subparsers.add_parser("key", help="write the public key only")
     subparsers.add_parser("prepare")
     subparsers.add_parser("drivers", help="sign the drivers only")
     install = subparsers.add_parser("install-area")
@@ -279,15 +297,20 @@ def main():
     server.add_argument("--bind", default="0.0.0.0")
     server.add_argument("--port", type=int, default=8080)
     args = parser.parse_args()
-    if args.action == "drivers":
+    if args.action == "key":
+        write_public_key()
+    elif args.action == "drivers":
         prepare_drivers()
     elif args.action == "prepare":
-        binary = prepare_drivers()
-        # 更新アプリ（システム）のパッケージと、それを動かすランタイムの組に署名する
+        binary, public_key = prepare_drivers()
+        # 更新アプリ（システム）のパッケージと、それを動かすランタイムの組に署名する（変わらなければそのまま）
         message = b"KNGYAPP2" + b"".join(
             sha256((BUILD / name).read_bytes()).digest() for name in ("sysinfo", "webapp.bin")
         )
-        (BUILD / "KNGYUPD.SIG").write_bytes(sign(binary, message))
+        signature, signed = BUILD / "KNGYUPD.SIG", BUILD / "KNGYUPD.SIG.src"
+        if not (signature.exists() and signed.exists() and signed.read_bytes() == public_key + message):
+            signature.write_bytes(sign(binary, message))
+            signed.write_bytes(public_key + message)
     elif args.action == "install-area":
         install_area(args.image)
     else:

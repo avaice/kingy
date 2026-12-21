@@ -186,9 +186,18 @@ pub fn fade_out(show: impl FnOnce()) {
         unsafe { BOOT_SCREEN = BootScreen::Fading(crate::entropy::rdtsc()) };
         show();
     } else {
+        let boot = booting();
         finish_boot();
         show();
+        if boot {
+            ready();
+        }
     }
+}
+
+// 起動画面が消えて、デスクトップが出た（./dev.sh check はこの行を待つ）
+fn ready() {
+    crate::log::text(b"home: ready");
 }
 
 // フェードを進める。終わったら true。ホームのタスクから呼ぶ
@@ -200,6 +209,7 @@ pub fn fade_step() -> bool {
         return false;
     }
     finish_boot();
+    ready();
     true
 }
 

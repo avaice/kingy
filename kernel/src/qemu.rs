@@ -92,6 +92,25 @@ pub fn serial_write(byte: u8) {
     unsafe { outb(COM1, byte) };
 }
 
+// ログを通さずに COM1 に書く（パニックのときに使う）
+pub fn serial_text(text: &[u8]) {
+    text.iter().for_each(|&byte| serial_write(byte));
+}
+
+pub fn serial_number(mut n: u64) {
+    let mut digits = [0u8; 20];
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    serial_text(&digits[at..]);
+}
+
 // 自動起動の指示を一度だけ返す（アプリの名前, 引数）
 pub fn take_autorun() -> Option<(&'static [u8], &'static [u8])> {
     let len = unsafe { AUTORUN_LEN };

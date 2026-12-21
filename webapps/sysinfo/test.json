@@ -1,0 +1,4 @@
+{
+  "steps": ["wait 1000", "click text=Update", "wait 500", "shot update"],
+  "expect": [{"shot": "update"}]
+}

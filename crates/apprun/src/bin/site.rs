@@ -171,7 +171,7 @@ fn main() {
     let _ = std::fs::remove_dir_all(&disk);
     std::fs::create_dir_all(disk.join("system/storage")).unwrap();
     let no_steps: Vec<script::Step> = Vec::new();
-    host::start(host::Setup { root, out: out.clone(), disk: disk.clone(), usb: None, name: "site".into(), package: Vec::new(), size, scale: 100, lang: 1, steps: no_steps, timeout: 0, window: false, browser: true, wifi: host::Wifi::None, block, disk_size: 256 << 20 });
+    host::start(host::Setup { root, out: out.clone(), disk: disk.clone(), usb: None, name: "site".into(), package: Vec::new(), size, scale: 100, lang: 1, steps: no_steps, timeout: 0, window: false, test: false, browser: true, wifi: host::Wifi::None, block, disk_size: 256 << 20 });
 
     let view = Viewport { screen: (size.0 as u64, size.1 as u64), outer: None };
     let mut page = Page::new(100);
