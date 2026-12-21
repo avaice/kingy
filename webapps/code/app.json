@@ -21,6 +21,13 @@
       "description": "Build a Kingy app folder (with app.json) into a .kpkg package that can be installed.",
       "parameters": { "type": "object", "properties": { "path": { "type": "string", "description": "Path of the app folder." }, "out": { "type": "string", "description": "Path of the .kpkg file to write." } }, "required": ["path", "out"] },
       "label": { "en": "Build package: {out}|Built package: {out}|Could not build package: {out}", "ja": "パッケージを作ります: {out}|パッケージを作りました: {out}|パッケージを作れませんでした: {out}" }
+    },
+    "preview_app": {
+      "permissions": ["Read", "Write", "External"],
+      "app_argument": "path",
+      "description": "Run an HTML app folder without a window, do the steps, and return a screenshot and the console output.",
+      "parameters": { "type": "object", "properties": { "path": { "type": "string" }, "steps": { "type": "array", "items": { "type": "string" }, "description": "wait 500, key Ctrl+s 2, text abc, click x y, wheel x y n" }, "width": { "type": "number" }, "height": { "type": "number" } }, "required": ["path"] },
+      "label": { "en": "Run app: {path}|Ran app: {path}|Could not run app: {path}", "ja": "アプリを動かします: {path}|アプリを動かしました: {path}|アプリを動かせませんでした: {path}" }
     }
   }
 }

@@ -3,7 +3,7 @@
   "connecting": "Connecting...", "thinking": "Thinking...",
   "today": "Today", "yesterday": "Yesterday", "week": "Previous 7 days", "older": "Older",
   "delete": "Delete", "cancel": "Cancel", "allow": "Allow", "deny": "Deny",
-  "deleteTitle": "Delete chat?", "askDelete": "\"{name}\" will be deleted.", "askTool": "Allow this tool?",
+  "deleteTitle": "Delete chat?", "askDelete": "\"{name}\" will be deleted.", "askTool": "Allow this tool?", "appPermissions": "Permissions for the app: {list}",
   "saveFailed": "Could not save the chat", "openFailed": "Could not open the chat",
   "tooMany": "Too many tool calls"
 }

@@ -11,6 +11,7 @@ declare const kingy: {
   createDir(path: string): boolean;
   size(path: string): number | null;
   pack(dir: string, out: string): string | null;
+  preview(dir: string, steps?: string[], size?: { width?: number; height?: number }): { image?: string; console?: string; permissions?: string[]; error?: string };
 };
 
 // AI に見せない場所。system/ には API キーがある
@@ -62,4 +63,21 @@ kingy.connector("pack", (request: string) => {
   if (kingy.size(`${dir}/app.json`) === null) return "error: app.json is missing";
   const reason = kingy.pack(dir, out);
   return reason === null ? `created ${out}` : `error: ${reason}`;
+});
+
+const MAX_CONSOLE = 4000;
+
+kingy.connector("preview_app", (request: string) => {
+  const dir = pathOf(request, "path");
+  if (!dir) return "error: not allowed";
+  if (kingy.size(`${dir}/app.json`) === null) return "error: app.json is missing";
+  const args = JSON.parse(request) as { steps?: unknown; width?: unknown; height?: unknown };
+  const steps = Array.isArray(args.steps) ? args.steps.map(String) : [];
+  const size = { width: typeof args.width === "number" ? args.width : 800, height: typeof args.height === "number" ? args.height : 600 };
+  const result = kingy.preview(dir, steps, size);
+  if (result.error) return `error: ${result.error}`;
+  const log = result.console ?? "";
+  const shown = log.length > MAX_CONSOLE ? `…${log.slice(-MAX_CONSOLE)}` : log;
+  // 画像を先に置く（chat は最初の image: の行を使う）
+  return [`image: ${result.image}`, `permissions: ${result.permissions?.join(", ") || "none"}`, `console:\n${shown || "(empty)"}`].join("\n");
 });

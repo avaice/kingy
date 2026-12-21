@@ -3,7 +3,7 @@
   "connecting": "接続しています...", "thinking": "考えています...",
   "today": "今日", "yesterday": "昨日", "week": "過去 7 日間", "older": "それ以前",
   "delete": "削除", "cancel": "キャンセル", "allow": "許可", "deny": "拒否",
-  "deleteTitle": "チャットを削除しますか？", "askDelete": "「{name}」を削除します。", "askTool": "このツールを使わせますか？",
+  "deleteTitle": "チャットを削除しますか？", "askDelete": "「{name}」を削除します。", "askTool": "このツールを使わせますか？", "appPermissions": "アプリに渡す権限: {list}",
   "saveFailed": "会話を保存できませんでした", "openFailed": "会話を開けませんでした",
   "tooMany": "ツールの呼び出しが多すぎます"
 }
