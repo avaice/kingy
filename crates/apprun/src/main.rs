@@ -159,8 +159,7 @@ fn main() {
     }
     webview::net::mount(&name, bytes);
     if let Some(test) = test {
-        let load = |path: &str| std::fs::read(app.join(path)).ok();
-        let (outcome, _view) = webview::test::run(&name, test, &load, true).unwrap_or_else(|e| host::finish(&format!("error: {e}"), 1));
+        let (outcome, _view) = webview::test::run(&name, test, true).unwrap_or_else(|e| host::finish(&format!("error: {e}"), 1));
         let shots: Vec<_> = outcome.shots.iter().map(|s| (s.name.clone(), (s.width, s.height), &s.pixels[..])).collect();
         host::test_result(&shots, outcome.console.clone());
         let code = outcome.exit_code();

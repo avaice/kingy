@@ -1,4 +1,4 @@
 {
-  "steps": ["text Hello", "shot typed", "click #secret", "wait 500", "shot secret"],
-  "expect": [{"shot": "typed"}, {"shot": "secret"}]
+  "steps": ["click #secret"],
+  "expect": [{"text": "#secret.on #secret-label", "is": "Secret"}]
 }

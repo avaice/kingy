@@ -1,5 +1,5 @@
 {
   "argument": "test/files",
-  "steps": ["wait 1000", "shot files", "click text=sub", "key Enter", "wait 500", "shot sub"],
-  "expect": [{"shot": "files", "only": "apprun"}, {"shot": "sub", "only": "apprun"}, {"text": "#s-count", "is": "1 items"}]
+  "steps": ["wait 1000", "click text=sub", "key Enter", "wait 500"],
+  "expect": [{"text": "#s-count", "is": "1 items"}, {"text": "#rows-in .label", "is": "b.html"}]
 }

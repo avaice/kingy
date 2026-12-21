@@ -28,4 +28,4 @@
 | i3engine本体／参照更新のみ | [i3engineの手順](i3engine/CLAUDE.md)に従い、該当WPT・Test262の回帰0件 ／ 参照更新のみは追加確認なし |
 
 - `dev.sh check` は `--arch x86_64` と `--arch x86` の両方。確認成立後も5秒間エラーがないこと。
-- `apprun` は `cd crates/apprun && cargo build --profile fast` でビルド。画像比較は `TZ=UTC`。書式は [test.rs](apps/webview/src/test.rs) と [Memoの例](webapps/memo/test.json)。
+- `apprun` は `cd crates/apprun && cargo build --profile fast` でビルド。画像は見た目の変更時に撮影して確認し、基準画像は管理しない。書式は [test.rs](apps/webview/src/test.rs) と [Memoの例](webapps/memo/test.json)。

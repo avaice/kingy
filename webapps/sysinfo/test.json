@@ -1,4 +1,4 @@
 {
-  "steps": ["wait 1000", "click text=Update", "wait 500", "shot update"],
-  "expect": [{"shot": "update"}]
+  "steps": ["click .tab[data-tab=\"update\"]"],
+  "expect": [{"text": ".tab.on[data-tab=\"update\"]", "is": "Update"}, {"text": ".panel.on[data-panel=\"update\"] #update", "is": "Update"}]
 }
