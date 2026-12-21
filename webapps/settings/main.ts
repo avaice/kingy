@@ -170,7 +170,7 @@ $("defaults").addEventListener("click", () => { showGlass(readGlass("")); update
 for (const e of [quality,tint,accent,flat,raised,...switches]) e.addEventListener("change", update);
 tint.addEventListener("input", update);
 
-interface Saved { glass: string; display: Display; wallpaper: string | null; language: string; timeZone: string; ai: string[]; prompt: string; access: string[] }
+interface Saved { glass: string; display: Display; wallpaper: string | null; language: string; timeZone: string; api: string; ai: string[]; prompt: string; access: string[] }
 let saved: Saved;
 
 function load(): Saved {
@@ -182,7 +182,8 @@ function load(): Saved {
     wallpaper: kingy.wallpaper(),
     language: kingy.language,
     timeZone: kingy.timeZone,
-    ai: aiFields.map((field: Value): string => configValue(ai, field.dataset.key as string) ?? field.dataset.default ?? ""),
+    api: configValue(ai, "api") === "claude" ? "claude" : "openai",
+    ai: aiFields.map((field: Value): string => configValue(ai, field.dataset.key as string) ?? ""),
     prompt: (kingy.readFile(PROMPT) ?? "").replace(/\r/g, ""),
     access: access.map((select: Value): string => {
       const key = select.dataset.key as string;
@@ -205,6 +206,8 @@ function show(): void {
   wallpaper.selected = Math.max(0, wallpapers.indexOf(saved.wallpaper));
   lang.value = saved.language;
   timezone.selected = zones.findIndex((zone: Zone): boolean => zone.id === saved.timeZone);
+  apiClaude.checked = saved.api === "claude";
+  apiOpenai.checked = !apiClaude.checked;
   aiFields.forEach((field: Value, i: number) => (field.value = saved.ai[i]));
   showModel(false);
   prompt.value = saved.prompt;
@@ -242,7 +245,7 @@ function wifiChanged(): boolean {
 }
 
 function aiChanged(): boolean {
-  return aiFields.some((field: Value, i: number): boolean => field.value !== saved.ai[i]) || prompt.value !== saved.prompt;
+  return apiValue() !== saved.api || aiFields.some((field: Value, i: number): boolean => field.value !== saved.ai[i]) || prompt.value !== saved.prompt;
 }
 
 function toolsChanged(): boolean {
@@ -258,19 +261,24 @@ function update(): void {
 
 for (const e of [resolution, scale, wallpaper, lang, timezone, ...access]) e.addEventListener("change", update);
 for (const e of [...aiFields, prompt, password]) e.addEventListener("input", update);
-for (const e of aiFields) e.addEventListener("change", update);
 
-// Claude の API のときは、モデルを一覧から選ぶ。選んだものは model の欄に入れて保存する
-const api = aiFields.find((field: Value): boolean => field.dataset.key === "api") as Value;
+// Claude の API のときは、モデルを一覧から選ぶ（選んだものは model の欄に入れて保存する）。Effort と Gateway は使わない
+const apiOpenai = $("api-openai") as HTMLElement & { checked: boolean };
+const apiClaude = $("api-claude") as HTMLElement & { checked: boolean };
+function apiValue(): string {
+  return apiClaude.checked ? "claude" : "openai";
+}
 const model = $("model") as Value;
 const claudeModel = $("claude-model") as Value;
 const DEFAULT_CLAUDE_MODEL = "claude-opus-5-5";
 
 // switched: API を Claude に切り替えた。一覧にないモデルなら、既定のモデルにする
 function showModel(switched: boolean): void {
-  const claude = api.value === "claude";
+  const claude = apiValue() === "claude";
   model.style.display = claude ? "none" : "";
   claudeModel.style.display = claude ? "" : "none";
+  $("effort-row").style.display = claude ? "none" : "";
+  $("gateway-row").style.display = claude ? "none" : "";
   if (!claude) return;
   const known = Array.from(claudeModel.querySelectorAll("option")).some((option: HTMLOptionElement): boolean => option.value === model.value);
   if (!known && (switched || model.value === "")) model.value = DEFAULT_CLAUDE_MODEL;
@@ -281,7 +289,7 @@ function showModel(switched: boolean): void {
   }
   claudeModel.value = model.value;
 }
-api.addEventListener("change", () => { showModel(true); update(); });
+for (const e of [apiOpenai, apiClaude]) e.addEventListener("change", () => { showModel(true); update(); });
 claudeModel.addEventListener("change", () => { model.value = claudeModel.value; update(); });
 
 // ---- 音量（動かすとすぐ変わる） ----
@@ -433,7 +441,7 @@ function applyTimeZone(): string | null {
 
 // AI を呼ぶアプリは呼ぶたびに読むので、反映はいらない
 function applyAi(): string | null {
-  const config = aiFields.map((field: Value): string => `${field.dataset.key}=${field.value.trim()}\n`).join("");
+  const config = `api=${apiValue()}\n` + aiFields.map((field: Value): string => `${field.dataset.key}=${field.value.trim()}\n`).join("");
   return save(AI, config) && save(PROMPT, prompt.value) ? null : t("saveFailed");
 }
 
@@ -577,7 +585,7 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
 });
 
 // ウィンドウの中身を width × height にする
-window.resizeTo(480 + window.outerWidth - window.innerWidth, 452 + window.outerHeight - window.innerHeight);
+window.resizeTo(480 + window.outerWidth - window.innerWidth, 476 + window.outerHeight - window.innerHeight);
 saved = load();
 show();
 showVolume();

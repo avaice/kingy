@@ -42,7 +42,7 @@ struct Config {
     endpoint: String, // "https://api.openai.com/v1" や "https://api.anthropic.com/v1"
     api_key: String,  // なければ空
     model: String,
-    effort: String, // "low" など。推論の強さ。なければ空で、送らない
+    effort: String, // "low" など。推論の強さ。なければ空で、送らない（Claude では送らない）
     gateway_only: String, // Vercel AI Gateway で使うプロバイダ。なければ空
     prompt: String, // ユーザーが設定アプリで書いた、AI への指示。なければ空
     vision: bool,   // 画像を送る。ai.ini に vision=off と書くと送らない（画像が読めないモデル用）
@@ -318,11 +318,6 @@ impl Chat {
         }
         let messages: Vec<String> = turns.iter().map(|(role, blocks)| format!("{{\"role\":\"{role}\",\"content\":[{}]}}", blocks.join(","))).collect();
         body += &format!(",\"messages\":[{}]", messages.join(","));
-        if !config.effort.is_empty() {
-            body += ",\"output_config\":{\"effort\":";
-            json::quote(&mut body, &config.effort);
-            body.push('}');
-        }
         if !self.tools.is_empty() {
             body += ",\"tools\":[";
             for (i, tool) in self.tools.iter().enumerate() {

@@ -44,12 +44,12 @@
       </div>
     </div>
     <div class="panel" data-panel="ai">
-      <div class="row"><label data-t="api"></label><k-select class="ai" data-key="api" data-default="openai"><option value="openai" data-t="openai"></option><option value="claude">Claude</option></k-select></div>
+      <div class="row"><label data-t="api"></label><k-radio name="api" id="api-openai" data-t="openai"></k-radio><k-radio name="api" id="api-claude">Claude</k-radio></div>
       <div class="row"><label data-t="endpoint"></label><k-field class="ai" data-key="endpoint"></k-field></div>
       <div class="row"><label data-t="apiKey"></label><k-field class="ai" data-key="api_key"></k-field></div>
       <div class="row"><label data-t="model"></label><k-field class="ai" data-key="model" id="model"></k-field><k-select id="claude-model"><option value="claude-haiku-5-5">Claude Haiku 5.5</option><option value="claude-sonnet-5-5">Claude Sonnet 5.5</option><option value="claude-opus-5-5">Claude Opus 5.5</option><option value="claude-fable-5-2">Claude Fable 5.2</option></k-select></div>
-      <div class="row"><label data-t="effort"></label><k-field class="ai" data-key="effort"></k-field></div>
-      <div class="row"><label data-t="gateway"></label><k-field class="ai" data-key="gateway_only"></k-field></div>
+      <div class="row" id="effort-row"><label data-t="effort"></label><k-field class="ai" data-key="effort"></k-field></div>
+      <div class="row" id="gateway-row"><label data-t="gateway"></label><k-field class="ai" data-key="gateway_only"></k-field></div>
       <div class="row top"><label data-t="prompt"></label><k-textarea id="prompt"></k-textarea></div>
       <div class="group"><span data-t="tools"></span><span class="line"></span></div>
       <div class="row"><label data-t="read"></label><k-select class="access" data-key="read"></k-select></div>
