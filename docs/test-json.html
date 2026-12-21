@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Web アプリの test.json 仕様</title>
+</head>
+<body>
+<nav aria-label="仕様書"><a href="specs.html">Kingy 仕様</a></nav>
+<main>
+<h1>Web アプリの test.json 仕様</h1>
+<p><code>webapps/&lt;アプリ名&gt;/test.json</code> に、操作と合格条件を書きます。<code>apprun --test</code> と <code>./dev.sh check</code> で同じ手順を実行できます。</p>
+<nav aria-label="目次">
+<ul>
+<li><a href="#example">実行例</a></li>
+<li><a href="#fields">項目</a></li>
+<li><a href="#steps">操作命令</a></li>
+<li><a href="#expect">合格条件</a></li>
+<li><a href="#output">結果とスクリーンショット</a></li>
+</ul>
+</nav>
+
+<h2 id="example">実行例</h2>
+<p>Memo に <code>hello</code> と入力して <code>note.txt</code> に保存し、表示とファイルの両方を確認します。</p>
+<pre><code class="language-json">{
+  "steps": ["text hello", "key Ctrl+s", "text note", "click #file-ok"],
+  "expect": [
+    {"text": "#s-name", "is": "note.txt"},
+    {"file": "memo/note.txt", "is": "hello"}
+  ]
+}</code></pre>
+<p>リポジトリのルートで実行します。</p>
+<pre><code>(cd crates/apprun &amp;&amp; cargo build --profile fast)
+crates/apprun/target/fast/apprun webapps/memo --test --out build/memo-test
+./dev.sh check memo --arch x86_64
+./dev.sh check memo --arch x86</code></pre>
+<p><code>--test</code> を指定するときは、コマンド行に操作命令や <code>--window</code> を併記しません。</p>
+
+<h2 id="fields">項目</h2>
+<table border="1">
+<thead><tr><th scope="col">キー</th><th scope="col">型・省略時</th><th scope="col">意味</th></tr></thead>
+<tbody>
+<tr><td><code>size</code></td><td><code>[幅, 高さ]</code>、既定 <code>[800, 600]</code></td><td>テスト画面の幅と高さ。各 16〜4096 ピクセル。</td></tr>
+<tr><td><code>argument</code></td><td>文字列、省略可</td><td><code>test/a.txt</code> のようなテスト用ファイルの相対パス。実行時は、アプリの <code>kingy.argument</code> に <code>tests/&lt;アプリ名&gt;/test/a.txt</code> が渡ります。</td></tr>
+<tr><td><code>steps</code></td><td>配列、既定 <code>[]</code></td><td>文字列の命令を先頭から実行します。<code>{"step":"key Enter","only":"apprun"}</code> は apprun だけで実行します。</td></tr>
+<tr><td><code>expect</code></td><td>配列、既定 <code>[]</code></td><td>全操作の後に調べる条件。各条件に <code>"only":"apprun"</code> を指定できます。</td></tr>
+</tbody>
+</table>
+<p>入力ファイルはアプリの <code>test/</code> に置きます。<code>test.json</code> と <code>test/</code> は配布パッケージには入りません。</p>
+
+<h2 id="steps">操作命令</h2>
+<table border="1">
+<thead><tr><th scope="col">書式</th><th scope="col">意味・例</th></tr></thead>
+<tbody>
+<tr><td><code>text &lt;文字列&gt;</code></td><td><code>text hello</code>。US 配列で入力できる ASCII 文字をキー操作として入力します。改行は <code>key Enter</code> を使います。</td></tr>
+<tr><td><code>key &lt;キー&gt; [回数]</code></td><td><code>key Ctrl+s</code>、<code>key Down 3</code>。回数は省略すると 1。修飾キーは <code>Ctrl</code>、<code>Shift</code>、<code>Alt</code> を <code>+</code> でつなぎます。</td></tr>
+<tr><td><code>hold &lt;修飾キー&gt;</code></td><td><code>hold Ctrl</code> のように修飾キーを押したままにします。</td></tr>
+<tr><td><code>release &lt;修飾キー&gt;</code></td><td><code>release Ctrl</code> のように、押した修飾キーを離します。</td></tr>
+<tr><td><code>click &lt;対象&gt;</code></td><td>左クリック。<code>click #file-ok</code>、<code>click text=Save</code>、<code>click 35 175</code> のように CSS セレクタ・表示文字・座標を指定します。</td></tr>
+<tr><td><code>rclick &lt;対象&gt;</code></td><td>右クリック。対象の指定は <code>click</code> と同じです。</td></tr>
+<tr><td><code>down &lt;x&gt; &lt;y&gt;</code></td><td>指定座標で左ボタンを押します。</td></tr>
+<tr><td><code>move &lt;x&gt; &lt;y&gt;</code></td><td>左ボタンを押した状態で指定座標へ移動します。ドラッグは <code>down</code> → <code>move</code> → <code>up</code>。</td></tr>
+<tr><td><code>up &lt;x&gt; &lt;y&gt;</code></td><td>指定座標で左ボタンを離します。</td></tr>
+<tr><td><code>wheel &lt;x&gt; &lt;y&gt; &lt;n&gt;</code></td><td><code>wheel 100 200 -3</code>。指定座標で符号付きのホイールイベントを送ります。</td></tr>
+<tr><td><code>wait &lt;ms&gt;</code></td><td><code>wait 500</code>。テスト内の時計を 500 ms 進めます。実時間の待機でも、通信完了の保証でもありません。</td></tr>
+<tr><td><code>shot &lt;名前&gt;</code></td><td><code>shot saved</code>。確認用の <code>saved.png</code> を出力します。合否には使いません。</td></tr>
+</tbody>
+</table>
+<p><code>key</code> は ASCII の1文字のほか、<code>Enter</code>、<code>Tab</code>、<code>Esc</code>（<code>Escape</code>）、<code>Backspace</code>、<code>Space</code>、<code>Delete</code>、<code>Up</code>、<code>Down</code>、<code>Left</code>、<code>Right</code>、<code>Home</code>、<code>End</code>、<code>PageUp</code>、<code>PageDown</code>、<code>Meta</code>、<code>F1</code>〜<code>F12</code> に対応します。</p>
+<p>クリックはできるだけ要素で指定します。<code>text=</code> は前後の空白を除いて完全一致する最も内側の要素を探します。要素指定の場合は最大 3 秒ぶんのテスト時間を進め、対象が見つからないか画面外なら失敗します。</p>
+
+<h2 id="expect">合格条件</h2>
+<table border="1">
+<thead><tr><th scope="col">形式</th><th scope="col">判定</th></tr></thead>
+<tbody>
+<tr><td><code>{"text":"#s-name","is":"note.txt"}</code></td><td>最初に一致する要素の <code>textContent</code> を、前後の空白を除いて比較します。要素がなければ不合格。入力欄の <code>value</code> ではありません。</td></tr>
+<tr><td><code>{"file":"memo/note.txt","is":"hello"}</code></td><td>ユーザー領域からの相対パスで、ファイルの内容を UTF-8 のバイト列として比較します。存在しない、読めない、改行を含む内容が異なる場合は不合格です。</td></tr>
+</tbody>
+</table>
+<p>条件は手順の途中ではなく、最後に判定します。保存テストでは画面の表示だけでなく、ファイルの内容も確かめます。画像を期待値にする書式はありません。</p>
+
+<h2 id="output">結果とスクリーンショット</h2>
+<ul>
+<li><strong>合格：</strong>すべての有効な期待値が一致。apprun は <code>status: test ok</code>、QEMU は <code>check: ok</code>（終了コード 0）。</li>
+<li><strong>不合格：</strong>操作または期待値の失敗、コンソールの <code>[error]</code>。QEMU はパニックや時間切れも失敗とし、合格条件成立後も 5 秒間ログを確認します。</li>
+<li><strong>スキップ：</strong>有効な期待値がない場合。apprun は <code>status: test skip</code>、QEMU は <code>check: skip</code>（終了コード 77）。合格には数えません。</li>
+</ul>
+<p><code>shot</code> を使った場合、画像は apprun の <code>--out</code> で指定したフォルダ、または QEMU の <code>build/check/&lt;アプリ名&gt;/</code>（x86 は <code>build/x86/check/&lt;アプリ名&gt;/</code>）に出力します。基準画像の登録や更新は不要です。</p>
+</main>
+</body>
+</html>
