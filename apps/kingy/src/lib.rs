@@ -131,6 +131,7 @@ const APPEARANCE: u64 = 105;
 const APPEND_FILE: u64 = 106;
 const RUN_FOLDER: u64 = 107;
 const DROP_PERMISSIONS: u64 = 108;
+const LOG: u64 = 109;
 const RESERVE: u64 = 70;
 const RELEASE: u64 = 71;
 const DISCARD: u64 = 72;
@@ -224,9 +225,31 @@ pub fn draw_kbmp(data: &[u8], x: u64, y: u64, scale: u64, transparent: bool) -> 
 // 押されたキーのスキャンコード。無ければ None
 pub fn get_key_code() -> Option<u8> {
     match syscall(GET_KEY_CODE, [0; 6]) {
-        ERROR => None,
+        ERROR => {
+            #[cfg(not(feature = "host"))]
+            if let Some((ns, _, _)) = unsafe { (*(&raw mut CLOCK)).as_mut() } {
+                *ns += CLOCK_STEP;
+            }
+            None
+        }
         code => Some(code as u8),
     }
+}
+
+// test.json を流すあいだの仮の時計（webview の test.rs）。apprun と同じく、時刻は epoch から始まり、
+// キーを待つたびに 10ms 進む。(進んだ ns, ticks_per_second, epoch)。apprun は元から仮の時計なので、何もしない
+#[cfg(not(feature = "host"))]
+static mut CLOCK: Option<(u64, u64, u64)> = None;
+#[cfg(not(feature = "host"))]
+const CLOCK_STEP: u64 = 10_000_000;
+
+pub fn use_virtual_clock(epoch: u64) {
+    #[cfg(not(feature = "host"))]
+    unsafe {
+        CLOCK = Some((0, ticks_per_second(), epoch))
+    };
+    #[cfg(feature = "host")]
+    let _ = epoch;
 }
 
 /// 前面のウィンドウでクリックされた位置を、アプリ内の論理座標で返します。
@@ -427,6 +450,10 @@ pub fn fullscreen() -> bool {
 
 // 今の日時（1970年1月1日 0時からの秒）
 pub fn time() -> u64 {
+    #[cfg(not(feature = "host"))]
+    if let Some((ns, _, epoch)) = unsafe { *(&raw const CLOCK) } {
+        return epoch + ns / 1_000_000_000;
+    }
     syscall(TIME, [0; 6])
 }
 
@@ -1214,8 +1241,7 @@ pub fn argument() -> Option<&'static str> {
 
 static mut ARGUMENT: &str = "";
 
-// crates/apprun が、開くファイルを渡す
-#[cfg(feature = "host")]
+// crates/apprun と、test.json を流すとき（webview の test.rs）に、開くファイルを渡す
 pub fn set_argument(argument: &'static str) {
     unsafe { ARGUMENT = argument }
 }
@@ -1249,6 +1275,11 @@ pub fn permissions() -> u8 {
 // このタスクの権限を keep（Permission などを足したもの）にあるものだけにする。減らすだけで、戻せない。残った権限を返す
 pub fn drop_permissions(keep: u8) -> u8 {
     syscall(DROP_PERMISSIONS, [keep as u64, 0, 0, 0, 0, 0]) as u8
+}
+
+// システムログに「アプリの名前: text」の1行を書く。改行より後と 200 バイトより後は捨てる
+pub fn log(text: &str) {
+    syscall(LOG, [text.as_ptr() as u64, text.len() as u64, 0, 0, 0, 0]);
 }
 
 pub fn has(permission: Permission) -> bool {
@@ -1285,6 +1316,10 @@ pub fn drives(buf: &mut [u8]) -> Option<usize> {
 pub fn ticks() -> u64 {
     #[cfg(feature = "host")]
     return unsafe { kingy_host_ticks() };
+    #[cfg(not(feature = "host"))]
+    if let Some((ns, per_second, _)) = unsafe { *(&raw const CLOCK) } {
+        return (ns as u128 * per_second as u128 / 1_000_000_000) as u64;
+    }
     #[cfg(all(not(feature = "host"), target_arch = "x86"))]
     unsafe { core::arch::x86::_rdtsc() }
     #[cfg(all(not(feature = "host"), target_arch = "x86_64"))]

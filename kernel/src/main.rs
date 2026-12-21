@@ -185,8 +185,21 @@ pub extern "C" fn _start() -> ! {
 // }
 
 #[panic_handler]
-fn panic(_info: &PanicInfo) -> ! {
+fn panic(info: &PanicInfo) -> ! {
     unsafe { core::arch::asm!("cli") };
+    // QEMU でログを COM1 に出しているときは、理由も出す（./dev.sh check が見る）。
+    // core::fmt を使うとカーネルが 30KB 余り増えるので、決まった文の理由と場所だけを出す
+    if qemu::serial_enabled() {
+        qemu::serial_text(b"kernel panic: ");
+        qemu::serial_text(info.message().as_str().unwrap_or("(formatted message)").as_bytes());
+        if let Some(at) = info.location() {
+            qemu::serial_text(b" at ");
+            qemu::serial_text(at.file().as_bytes());
+            qemu::serial_text(b":");
+            qemu::serial_number(at.line() as u64);
+        }
+        qemu::serial_text(b"\n");
+    }
     graphics::clear(0);
     
     let left = (graphics::width() - 320) / 2;

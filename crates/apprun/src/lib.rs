@@ -14,9 +14,19 @@ const BIG: usize = 256 << 10;
 const PAGE: usize = 4096;
 const MAP_FIXED: i32 = 0x10;
 
+// MAP_PRIVATE | MAP_ANON。値は OS ごとに違う
+#[cfg(target_os = "macos")]
+const PRIVATE_ANON: i32 = 0x1002;
+#[cfg(not(target_os = "macos"))]
+const PRIVATE_ANON: i32 = 0x22;
+
 unsafe extern "C" {
     fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut u8;
     fn munmap(addr: *mut u8, len: usize) -> i32;
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
     fn getpid() -> i32;
     fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
 }
@@ -26,12 +36,13 @@ fn big(l: &Layout) -> bool {
 }
 
 fn map(addr: *mut u8, len: usize, flags: i32) -> *mut u8 {
-    // PROT_READ | PROT_WRITE、MAP_PRIVATE | MAP_ANON
-    let p = unsafe { mmap(addr, len, 3, 0x1002 | flags, -1, 0) };
+    // PROT_READ | PROT_WRITE
+    let p = unsafe { mmap(addr, len, 3, PRIVATE_ANON | flags, -1, 0) };
     if p as isize == -1 { std::ptr::null_mut() } else { p }
 }
 
 /// いま実際に使っているメモリ（byte）
+#[cfg(target_os = "macos")]
 pub fn resident() -> usize {
     // rusage_info_v0 の ri_phys_footprint は、16 byte の uuid のあとの 7 番目
     let mut info = [0u64; 16];
@@ -39,9 +50,19 @@ pub fn resident() -> usize {
     info[9] as usize
 }
 
-/// ページの中身を捨てる。次にさわると 0。Mac のページは 16KB なので、端数は 0 で埋める
+/// いま実際に使っているメモリ（byte）。Linux では RSS なので、Mac の値とは比べられない
+#[cfg(not(target_os = "macos"))]
+pub fn resident() -> usize {
+    let statm = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
+    statm.split_whitespace().nth(1).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0) * PAGE
+}
+
+/// ページの中身を捨てる。次にさわると 0。OS のページ（Mac は 16KB）に満たない端は 0 で埋める
 pub fn discard(addr: usize, len: usize) -> bool {
+    #[cfg(target_os = "macos")]
     const MAC_PAGE: usize = 16 << 10;
+    #[cfg(not(target_os = "macos"))]
+    const MAC_PAGE: usize = PAGE;
     let end = addr + len;
     let (from, to) = (addr.next_multiple_of(MAC_PAGE), end & !(MAC_PAGE - 1));
     let zero = |a: usize, b: usize| unsafe { std::ptr::write_bytes(a as *mut u8, 0, b - a) };

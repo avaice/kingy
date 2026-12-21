@@ -1,0 +1,4 @@
+{
+  "steps": ["text hello", "key Ctrl+s", "text note", "click #file-ok"],
+  "expect": [{"text": "#s-name", "is": "note.txt"}, {"file": "memo/note.txt", "is": "hello"}]
+}

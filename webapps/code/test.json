@@ -1,0 +1,4 @@
+{
+  "steps": ["text const a = 1;", "key Enter", "text // hi", "key Ctrl+s", "wait 500", "text a.js", "click #file-ok", "wait 500"],
+  "expect": [{"text": "#s-name", "is": "a.js"}, {"text": "#s-lang", "is": "JavaScript"}, {"file": "code/a.js", "is": "const a = 1;\n// hi\n"}]
+}

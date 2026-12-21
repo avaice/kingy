@@ -813,6 +813,13 @@ impl Live {
     }
 
     // console に出た文
+    // ページの中でスクリプトを動かし、値を文字列にして返す（test.rs が要素を探すのに使う）
+    pub fn evaluate(&mut self, script: &str) -> Result<String, String> {
+        let value = self.vm.eval_script(script, "test")?;
+        let text = self.vm.to_string(value).map_err(|_| String::from("cannot convert the result"))?;
+        Ok(self.vm.to_rust(text))
+    }
+
     pub fn console_text(&self) -> String {
         self.shared.borrow().console.clone()
     }

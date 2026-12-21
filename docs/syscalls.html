@@ -716,6 +716,12 @@ int 0x80
       <td>動いているタスクの権限を、keep にあるものだけにする。減らすだけで、戻せない</td>
     </tr>
     <tr>
+      <td>109</td><td>LOG</td><td>-</td>
+      <td>addr, len</td>
+      <td>0</td>
+      <td>システムログに「アプリの名前: 文」の1行を書く。改行より後と 200 バイトより後は捨てる</td>
+    </tr>
+    <tr>
       <td>u64::MAX - 1</td><td>EXIT</td><td>-</td>
       <td>code</td>
       <td>戻らない</td>

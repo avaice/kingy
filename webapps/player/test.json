@@ -1,0 +1,6 @@
+{
+  "size": [360, 80],
+  "argument": "test/tone.wav",
+  "steps": [],
+  "expect": [{"text": "#s-name", "is": "tone.wav"}]
+}

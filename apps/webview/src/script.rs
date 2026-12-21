@@ -9,6 +9,28 @@ pub enum Step {
     Keys(Vec<u8>),
     Pointer(Vec<u64>),
     Shot(String),
+    // 要素を探して、その真ん中を押す（click #id・click text=保存）。button は 1 が左、2 が右。
+    // 探すのはページの中なので、画面に出さずに動かすとき（test.json・kingy.preview）だけ使える
+    Press(Target, u8),
+}
+
+pub enum Target {
+    Selector(String), // CSS セレクタ
+    Text(String),     // 中の文字（前後の空白を除く）がこれと同じ要素のうち、いちばん内側のもの
+}
+
+impl Target {
+    fn parse(text: &str) -> Target {
+        match text.strip_prefix("text=") {
+            Some(text) => Target::Text(String::from(text)),
+            None => Target::Selector(String::from(text)),
+        }
+    }
+}
+
+// (x, y) を押して離す
+pub fn click(button: u8, x: i64, y: i64) -> Vec<u64> {
+    vec![pointer(1, 0, 0, x, y), pointer(2, button, button, x, y), pointer(3, button, 0, x, y)]
 }
 
 // (スキャンコード, そのまま, Shift)。shared/keymap.rs と同じ US 配列
@@ -144,9 +166,14 @@ pub fn parse(step: &str) -> Result<Step, String> {
             Ok(Step::Keys(out))
         }
         "click" | "rclick" => {
-            let [x, y] = numbers()?[..] else { return Err(format!("{verb} <x> <y>")) };
             let button = if verb == "click" { 1 } else { 2 };
-            Ok(Step::Pointer(vec![pointer(1, 0, 0, x, y), pointer(2, button, button, x, y), pointer(3, button, 0, x, y)]))
+            if let Ok([x, y]) = numbers().as_deref() {
+                return Ok(Step::Pointer(click(button, *x, *y)));
+            }
+            match rest.trim() {
+                "" => Err(format!("{verb} <x> <y> | {verb} <selector> | {verb} text=<text>")),
+                target => Ok(Step::Press(Target::parse(target), button)),
+            }
         }
         // 左ボタンを押す・押したまま動かす・離す（ドラッグ）
         "down" | "move" | "up" => {

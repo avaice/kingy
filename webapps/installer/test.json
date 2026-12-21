@@ -1,0 +1,6 @@
+{
+  "size": [360, 150],
+  "argument": "test/hello.kpkg",
+  "steps": ["wait 500", {"step": "key Enter", "only": "apprun"}, "wait 1000"],
+  "expect": [{"text": "#name", "is": "hello"}, {"text": "#primary", "is": "Open", "only": "apprun"}]
+}

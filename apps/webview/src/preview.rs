@@ -16,7 +16,7 @@ use web::binding::str_arg;
 const MAX_IMAGE: usize = 256 * 1024; // AI に送れる画像の大きさ（ai.rs と同じ）
 const MAX_SIDE: usize = 1600;
 const SETTLE_MS: u64 = 150; // 入力のあと、描き終えるまで待つ時間
-const START_MS: u64 = 500; // 開いてから、最初の手順まで待つ時間
+pub(crate) const START_MS: u64 = 500; // 開いてから、最初の手順まで待つ時間
 const MAX_WAIT_MS: u64 = 30_000; // 手順で待つ時間の合計の上限
 
 fn json(out: &mut String, key: &str, value: &str) {
@@ -40,7 +40,7 @@ fn now_ms() -> u64 {
 }
 
 // ms のあいだ、入力を渡して進める
-fn settle(view: &mut View, ms: u64) {
+pub(crate) fn settle(view: &mut View, ms: u64) {
     let end = now_ms() + ms;
     loop {
         view.input();
@@ -49,6 +49,75 @@ fn settle(view: &mut View, ms: u64) {
             break;
         }
         let _ = kingy::get_key_code(); // 他のタスクに順番を譲る
+    }
+}
+
+// 手順を1つ進める。Wait はそのまま待ち、Shot は何もしない（test.rs も使う）。
+// Press で要素が FIND_MS 待っても見つからないとき、画面の外にあるときは Err
+pub(crate) fn play(view: &mut View, step: Step) -> Result<(), String> {
+    match step {
+        Step::Wait(ms) => settle(view, ms),
+        Step::Keys(codes) => {
+            view.feed_keys(&codes);
+            settle(view, SETTLE_MS);
+        }
+        Step::Pointer(events) => pointer(view, events),
+        Step::Press(target, button) => {
+            let (x, y) = find(view, &target)?;
+            pointer(view, script::click(button, x, y));
+        }
+        Step::Shot(_) => {}
+    }
+    Ok(())
+}
+
+fn pointer(view: &mut View, events: Vec<u64>) {
+    for event in events {
+        view.feed_pointer(event);
+        view.input();
+        view.tick();
+    }
+    settle(view, SETTLE_MS);
+}
+
+const FIND_MS: u64 = 3000; // 要素が出てくるのを待つ時間
+const FIND_STEP_MS: u64 = 50;
+
+// 要素の真ん中（ページの座標）。出てくるまで FIND_MS 待つ
+fn find(view: &mut View, target: &script::Target) -> Result<(i64, i64), String> {
+    let (want, text) = match target {
+        script::Target::Selector(s) => (s, false),
+        script::Target::Text(t) => (t, true),
+    };
+    let mut quoted = String::new();
+    ai::json::quote(&mut quoted, want);
+    // 見えている要素のうち最初のもの（文字なら、いちばん内側のもの）。見つからなければ ""、画面の外なら "out"、あれば "x y"
+    let script = format!(
+        "(() => {{ const want = {quoted};
+          const shown = (c) => {{ const r = c.getBoundingClientRect(); return r.width > 0 && r.height > 0; }};
+          let all = Array.from(document.querySelectorAll({text} ? 'body *' : want)).filter(shown);
+          if ({text}) {{
+            all = all.filter((c) => c.textContent.trim() === want);
+            all = all.filter((c) => !all.some((d) => d !== c && c.contains(d)));
+          }}
+          if (all.length === 0) return '';
+          const r = all[0].getBoundingClientRect();
+          const x = Math.floor(r.left + r.width / 2), y = Math.floor(r.top + r.height / 2);
+          return x < 0 || y < 0 || x >= innerWidth || y >= innerHeight ? 'out' : x + ' ' + y; }})()"
+    );
+    let label = if text { format!("text={want}") } else { want.clone() };
+    let mut waited = 0;
+    loop {
+        let found = view.evaluate(&script).map_err(|e| format!("{label}: {e}"))?;
+        let mut numbers = found.split(' ').filter_map(|n| n.parse::<i64>().ok());
+        if let (Some(x), Some(y)) = (numbers.next(), numbers.next()) {
+            return Ok((x, y));
+        }
+        if waited >= FIND_MS {
+            return Err(if found == "out" { format!("{label} is outside the screen") } else { format!("{label} is not found") });
+        }
+        settle(view, FIND_STEP_MS);
+        waited += FIND_STEP_MS;
     }
 }
 
@@ -127,19 +196,12 @@ fn preview(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
                 waited += ms;
                 settle(&mut view, ms);
             }
-            Step::Keys(codes) => {
-                view.feed_keys(&codes);
-                settle(&mut view, SETTLE_MS);
-            }
-            Step::Pointer(events) => {
-                for event in events {
-                    view.feed_pointer(event);
-                    view.input();
-                    view.tick();
-                }
-                settle(&mut view, SETTLE_MS);
-            }
             Step::Shot(_) => shot = view.pixels().map(|(w, h, pixels)| png(w, h, pixels)),
+            step => {
+                if let Err(e) = play(&mut view, step) {
+                    return Ok(failure(vm, &e));
+                }
+            }
         }
     }
     let image = match shot {

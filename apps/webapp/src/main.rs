@@ -73,6 +73,16 @@ fn main() {
         }
         webview::page::run();
     }
+    // ./dev.sh check <名前> が開いたとき: test.json を流して、結果をシステムログに出す
+    if kingy::argument() == Some(webview::test::ARGUMENT) {
+        match package() {
+            Ok((name, bytes)) => webview::test::main(&name, bytes),
+            Err(e) => {
+                kingy::log(&alloc::format!("test fail: {e}"));
+                kingy::exit(1);
+            }
+        }
+    }
     match open() {
         Ok(view) => view.run(),
         Err(message) => {

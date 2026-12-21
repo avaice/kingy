@@ -1,0 +1,4 @@
+{
+  "steps": ["text 1 + 2", "key Enter", "text [1, 2, 3].map((n) => n * 2)", "key Enter", "wait 500"],
+  "expect": [{"text": "#log > div:nth-child(2)", "is": "3"}, {"text": "#log > div:last-child", "is": "[ 2, 4, 6 ]"}]
+}

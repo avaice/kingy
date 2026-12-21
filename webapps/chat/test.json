@@ -1,0 +1,4 @@
+{
+  "steps": ["click #secret"],
+  "expect": [{"text": "#secret.on #secret-label", "is": "Secret"}]
+}
