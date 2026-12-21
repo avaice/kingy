@@ -3,7 +3,7 @@ import { Scroller } from "./scroll.ts";
 
 type Vars = Record<string, string | number>;
 interface Entry { name: string; dir: boolean }
-interface ToolInfo { app: string; name: string; description: string; parameters: string; label: string; permissions: string[]; appArgument: string | null }
+interface ToolInfo { app: string; name: string; description: string; parameters: string; label: string; permissions: string[]; appArgument: string | null; permissionArgument: string | null }
 interface Call { id: string; name: string; arguments: string }
 interface Message { role: string; content: string; tool_calls?: { type: string; id: string; function: { name: string; arguments: string } }[]; tool_call_id?: string; blocks?: unknown[]; usage?: Usage }
 interface Usage { model: string; input: number; cache_write: number; cache_read: number; output: number }
@@ -110,18 +110,28 @@ function skillTool(history = false): Tool | null {
 }
 
 // コネクタの権限のうち、いちばん厳しい扱い。引数のアプリを動かすコネクタは、フォルダーを読めればよい
+// 引数で権限を決めるコネクタは、権限なしで呼べる（渡す権限は呼ぶたびに grantedOf で決める）
 function accessOf(tool: Tool | undefined): string {
   if (!tool) return "restrict";
-  return strictest((tool.info.appArgument ? ["Read"] : tool.info.permissions).map(p => kingy.access(p)));
+  const needs = tool.info.appArgument ? ["Read"] : tool.info.permissionArgument ? [] : tool.info.permissions;
+  return strictest(needs.map(p => kingy.access(p)));
 }
 
-// 引数のアプリに渡す権限: app.json の権限のうち、コネクタが持ち、AI に禁止していないもの（webview の preview.rs と同じ）
-function appPermissions(tool: Tool, call: Call): string[] {
-  const dir = parse(call.arguments)?.[tool.info.appArgument ?? ""];
-  if (typeof dir !== "string") return [];
-  const app = parse(kingy.readFile(`${dir.replace(/\/+$/, "")}/app.json`) ?? "");
-  const declared = Array.isArray(app?.permissions) ? app.permissions.map(p => String(p).toLowerCase()) : [];
-  return tool.info.permissions.filter(p => declared.includes(p.toLowerCase()) && kingy.access(p) !== "restrict");
+// 呼ぶたびに渡す権限: 引数のアプリの app.json か、引数 permissions の権限のうち、コネクタが持ち、AI に禁止していないもの
+// （webview の preview.rs・connector.rs と同じ）。引数で権限を決めないコネクタは null
+function grantedOf(tool: Tool, call: Call): string[] | null {
+  const args = parse(call.arguments);
+  let wanted: unknown;
+  if (tool.info.appArgument) {
+    const dir = args?.[tool.info.appArgument];
+    wanted = typeof dir === "string" ? parse(kingy.readFile(`${dir.replace(/\/+$/, "")}/app.json`) ?? "")?.permissions : null;
+  } else if (tool.info.permissionArgument) {
+    wanted = args?.[tool.info.permissionArgument];
+  } else {
+    return null;
+  }
+  const names = Array.isArray(wanted) ? wanted.map(p => String(p).toLowerCase()) : [];
+  return tool.info.permissions.filter(p => names.includes(p.toLowerCase()) && kingy.access(p) !== "restrict");
 }
 
 function parse(json: string): Record<string, unknown> | null {
@@ -548,11 +558,11 @@ async function receive(turn: Turn, image: string, skill: Tool | null): Promise<C
 async function runCall(turn: Turn, tool: Tool | undefined, call: Call): Promise<string> {
   const said = sentences(tool, call);
   const name = tool?.call ?? call.name;
-  const granted = tool?.info.appArgument ? appPermissions(tool, call) : [];
-  const access = strictest([accessOf(tool), ...granted.map(p => kingy.access(p))]);
+  const granted = tool ? grantedOf(tool, call) : null;
+  const access = strictest([accessOf(tool), ...(granted ?? []).map(p => kingy.access(p))]);
   if (access === "ask") {
     let args = call.arguments.length > ASK_TEXT ? `${call.arguments.slice(0, ASK_TEXT)}…` : call.arguments;
-    if (tool?.info.appArgument) args = `${args}\n${t("appPermissions", { list: granted.join(", ") || "-" })}`;
+    if (granted) args = `${args}\n${t("grantedPermissions", { list: granted.join(", ") || "-" })}`;
     if (!(await turn.ask(said[0], args))) {
       const result = "error: the user denied this tool";
       turn.step(failed(said, result), "fail", name, call.arguments, result);

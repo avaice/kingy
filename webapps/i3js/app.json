@@ -2,11 +2,13 @@
   "name": { "en": "I3JS", "ja": "I3JS" },
   "icon": "icon.png",
   "small_icon": "small_icon.png",
-  "permissions": ["Read", "Write"],
+  "permissions": ["Read", "Write", "External"],
   "connectors": {
     "run_js": {
-      "description": "Run JavaScript to calculate or test code. Returns console output and the last value. No files or network.",
-      "parameters": { "type": "object", "properties": { "code": { "type": "string" } }, "required": ["code"] },
+      "permissions": ["Read", "Write", "External"],
+      "permission_argument": "permissions",
+      "description": "Run JavaScript. Returns the last value and console output. List permissions for fetch (External) and kingy.readFile/writeFile.",
+      "parameters": { "type": "object", "properties": { "code": { "type": "string" }, "permissions": { "type": "array", "items": { "enum": ["Read", "Write", "External"] }, "description": "What the code needs. Omit for none." } }, "required": ["code"] },
       "label": { "en": "Run JavaScript|Ran JavaScript|Could not run JavaScript", "ja": "JavaScript を実行します|JavaScript を実行しました|JavaScript を実行できませんでした" }
     }
   }

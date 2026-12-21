@@ -1504,6 +1504,11 @@ impl Streams {
         });
     }
 
+    // 終わっていない通信があるか
+    pub fn busy(&self) -> bool {
+        !self.waiting.is_empty() || !self.jobs.is_empty() || !self.ready.is_empty()
+    }
+
     // 始められなかった
     pub fn fail(&mut self, id: u32) {
         self.ready.push((id, Delivery::Done(Some(String::from("net::ERR_INVALID_URL")))));

@@ -178,8 +178,26 @@ fn origin_of(url: &str) -> Option<String> {
     })
 }
 
+/// Math.random などの種
+pub(crate) fn random_seed() -> u64 {
+    let mut buf = [0u8; 256];
+    kingy::entropy(&mut buf);
+    let mut h: u64 = kingy::ticks() ^ 0x9E37_79B9_7F4A_7C15;
+    for chunk in buf.chunks(8) {
+        let mut word = [0u8; 8];
+        word[..chunk.len()].copy_from_slice(chunk);
+        h = (h ^ u64::from_le_bytes(word)).wrapping_mul(0xbf58_476d_1ce4_e5b9).rotate_left(31);
+    }
+    h | 1
+}
+
 // JS の fetch を、通信の層に渡す
 pub(crate) fn start_fetch(streams: &mut Streams, id: u32, req: &NetRequest) {
+    start_fetch_as(streams, id, req, true);
+}
+
+// start_fetch の、cookies でなければ Cookie を送らず受け取らないもの
+pub(crate) fn start_fetch_as(streams: &mut Streams, id: u32, req: &NetRequest, cookies: bool) {
     let Ok(url) = Url::parse(&req.url, None) else { return streams.fail(id) };
     let page_origin = origin_of(&req.referrer);
     let same = page_origin.is_some() && page_origin == origin_of(&req.url);
@@ -201,7 +219,7 @@ pub(crate) fn start_fetch(streams: &mut Streams, id: u32, req: &NetRequest) {
         crate::net::Referrer::new(Url::parse(&req.referrer, None).ok(), &req.referrer_policy).apply(&mut request, req.dest, req.mode);
     }
     request.body = req.body.clone();
-    let cookies = match req.credentials {
+    let cookies = cookies && match req.credentials {
         Credentials::Omit => false,
         Credentials::SameOrigin => same,
         Credentials::Include => true,
@@ -368,15 +386,7 @@ impl web::Embedder for Host {
     }
 
     fn random(&mut self) -> u64 {
-        let mut buf = [0u8; 256];
-        kingy::entropy(&mut buf);
-        let mut h: u64 = kingy::ticks() ^ 0x9E37_79B9_7F4A_7C15;
-        for chunk in buf.chunks(8) {
-            let mut word = [0u8; 8];
-            word[..chunk.len()].copy_from_slice(chunk);
-            h = (h ^ u64::from_le_bytes(word)).wrapping_mul(0xbf58_476d_1ce4_e5b9).rotate_left(31);
-        }
-        h | 1
+        random_seed()
     }
 
     fn line_boxes(&mut self, _doc: &Document, node: NodeId) -> Vec<[f64; 4]> {
