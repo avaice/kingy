@@ -85,6 +85,7 @@ fn run(name: &str, bytes: &[u8], connector: &str, request: &[u8]) -> Result<Stri
     let errors = Rc::new(RefCell::new(Vec::new()));
     let mut vm = Vm::new(HEAP);
     vm.host = Some(Box::new(Host(errors.clone())));
+    unsafe { i3engine_js::builtins::date::NOW = crate::live::wall_ms }; // 既定は 0（1970 年）
     api::install(&mut vm, &format!("apps/{name}/"), false);
     let id = load(&mut vm, &pkg, entry, &mut BTreeMap::new())?;
     vm.module_link(id)?;

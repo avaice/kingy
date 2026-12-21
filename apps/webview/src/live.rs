@@ -33,7 +33,7 @@ pub fn now_ms() -> f64 {
 }
 
 // Date.now()（1970 年からのミリ秒）
-fn wall_ms() -> f64 {
+pub fn wall_ms() -> f64 {
     static mut BASE: Option<(f64, f64)> = None;
     let base = unsafe { *(&raw mut BASE).as_mut().unwrap().get_or_insert_with(|| (kingy::time() as f64 * 1000.0, now_ms())) };
     base.0 + now_ms() - base.1
