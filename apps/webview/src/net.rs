@@ -1367,6 +1367,7 @@ struct Waiting {
     low: bool, // ほかの通信のあとでよい
     request: Request,
     cookies: bool,
+    follow: bool, // リダイレクトを追う。追わないなら 3xx をそのまま渡す
     feed: Option<Feed>,
 }
 
@@ -1419,6 +1420,11 @@ impl Streams {
 
     // 始める。cookies なら cookie を送り、受け取る。low は急がない。keep なら、結果を次の同じ通信のために覚えておく
     pub fn start(&mut self, id: u32, request: Request, cookies: bool, low: bool, keep: bool) {
+        self.start_with(id, request, cookies, low, keep, true);
+    }
+
+    // start の、follow でなければリダイレクトを追わないもの（fetch() と XMLHttpRequest。追うのはエンジン）
+    pub fn start_with(&mut self, id: u32, request: Request, cookies: bool, low: bool, keep: bool, follow: bool) {
         if request.url.scheme() == "file" {
             let url = String::from(request.url.as_str());
             match local(&request.url) {
@@ -1441,7 +1447,7 @@ impl Streams {
         let key = (String::from(bare(request.url.as_str())), request.headers.get_str("Sec-Fetch-Dest").map_or(String::new(), String::from), cookies);
         if keep {
             self.kept.push(Kept { id, key, log: Vec::new(), size: 0, done: false, to: Vec::new() });
-        } else if request.method == "GET" && let Some(at) = self.kept.iter().position(|k| k.key == key) {
+        } else if follow && request.method == "GET" && let Some(at) = self.kept.iter().position(|k| k.key == key) {
             let kept = &mut self.kept[at];
             self.ready.extend(kept.log.iter().map(|part| (id, part.clone())));
             if kept.done {
@@ -1454,7 +1460,7 @@ impl Streams {
             return;
         }
         let feed = Feed::new(&request);
-        self.waiting.push_back(Waiting { id, low, request, cookies, feed });
+        self.waiting.push_back(Waiting { id, low, request, cookies, follow, feed });
     }
 
     // 文書の中のスクリプトや画像を、ページが頼む前に読み始める。ページが同じものを頼んだら、その結果を渡す
@@ -1524,7 +1530,7 @@ impl Streams {
             let at = self.waiting.iter().position(|w| wanted(w) && free(&w.request))
                 .or_else(|| self.waiting.iter().position(|w| !w.low && free(&w.request)))
                 .or_else(|| self.waiting.iter().position(|w| w.low && free(&w.request)));
-            let Some(Waiting { id, mut request, cookies, feed, .. }) = at.and_then(|at| self.waiting.remove(at)) else { break };
+            let Some(Waiting { id, mut request, cookies, follow, feed, .. }) = at.and_then(|at| self.waiting.remove(at)) else { break };
             let style = request.method == "GET" && request.headers.get_str("Sec-Fetch-Dest") == Some("style") && request.headers.get_str("Origin").is_none();
             if style && let Some(sheet) = Sheet::take(false, request.url.as_str()) {
                 let url = String::from(request.url.as_str());
@@ -1538,6 +1544,7 @@ impl Streams {
                 request.headers.remove("Cookie");
             }
             let mut job = if cookies { Job::with_request(request, true) } else { Job::without_cookies(request) };
+            job.loader.follow_redirects = follow;
             job.stream = true;
             job.preview = None;
             self.jobs.push(Streaming { id, job, head: false, feed, sheet });

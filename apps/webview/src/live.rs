@@ -17,7 +17,7 @@ use web::events::{self, KeyInit, MouseInit, Target};
 use web::geometry::LayoutBox;
 use web::host::Point;
 use web::location::Environment;
-use web::net::{Credentials, NetRequest};
+use web::net::{Credentials, NetRequest, Redirect};
 
 // JS のヒープの上限。番地を予約するだけでメモリは使わない（さわったページだけが物理メモリになる）ので、空きを見ずに固定にする
 pub const HEAP_LIMIT: usize = 256 << 20;
@@ -183,17 +183,19 @@ pub(crate) fn start_fetch(streams: &mut Streams, id: u32, req: &NetRequest) {
     let Ok(url) = Url::parse(&req.url, None) else { return streams.fail(id) };
     let page_origin = origin_of(&req.referrer);
     let same = page_origin.is_some() && page_origin == origin_of(&req.url);
+    // Manual は fetch() と XMLHttpRequest。リダイレクトを1段ずつ追い、各段の Origin を付けるのはエンジン
+    let manual = req.redirect == Redirect::Manual;
     let mut request = Request::new(&req.method, url);
     request.headers.set("User-Agent", web::location::DEFAULT_USER_AGENT.as_bytes());
     request.headers.set("Accept-Language", crate::net::accept_language());
     const SKIP: [&str; 9] = ["host", "content-length", "connection", "cookie", "accept-encoding", "transfer-encoding", "user-agent", "origin", "referer"];
     for (name, value) in &req.headers {
-        if !SKIP.iter().any(|skip| name.eq_ignore_ascii_case(skip)) {
+        if !SKIP.iter().any(|skip| name.eq_ignore_ascii_case(skip)) || manual && name.eq_ignore_ascii_case("origin") {
             request.headers.set(name, value.as_bytes());
         }
     }
     if let Some(origin) = &page_origin {
-        if !same || !matches!(req.method.as_str(), "GET" | "HEAD") {
+        if !manual && (!same || !matches!(req.method.as_str(), "GET" | "HEAD")) {
             request.headers.set("Origin", origin.as_bytes());
         }
         crate::net::Referrer::new(Url::parse(&req.referrer, None).ok(), &req.referrer_policy).apply(&mut request, req.dest, req.mode);
@@ -204,7 +206,7 @@ pub(crate) fn start_fetch(streams: &mut Streams, id: u32, req: &NetRequest) {
         Credentials::SameOrigin => same,
         Credentials::Include => true,
     };
-    streams.start(id, request, cookies, req.low, req.keep);
+    streams.start_with(id, request, cookies, req.low, req.keep, !manual);
 }
 
 /// 組み込みの JS のコンパイル結果（このプロセスのページと Worker で使い回す）
