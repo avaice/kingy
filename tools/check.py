@@ -4,6 +4,7 @@
 
 成功: home: ready と --expect の行が出る。--app なら、そのアプリが開く（--test なら「名前: test ok」が出る）。
       そのあと --hold 秒のあいだ、悪い行が出ない
+未検証: 有効な期待値がないときは check: skip（終了コード77）
 失敗: 悪い行（パニック・crash・out of memory・ドライバの拒否・アプリの終了など）、「名前: test fail」、時間切れ
 """
 
@@ -60,6 +61,9 @@ def main():
                     process.kill()
             # check.py が止めたときの「terminating on signal」は出さない
             error = "\n".join(line for line in process.stderr.read().decode(errors="replace").splitlines() if "terminating on signal" not in line).strip()
+    if ok is None:
+        print(f"check: skip ({reason})")
+        return 77
     if ok:
         print(f"check: ok ({reason})")
         return 0
@@ -76,6 +80,7 @@ def watch(process, log, args):
     ready = False
     opened = args.app is None
     tested = not args.test
+    skipped = False
     passed_at = None
     lines = []
     with open(log, errors="replace") as serial:
@@ -99,7 +104,9 @@ def watch(process, log, args):
                     if args.app and text == f"open {args.app}":
                         opened = True
                     if args.app and text.startswith(f"{args.app}: test "):
-                        if text != f"{args.app}: test ok":
+                        if text == f"{args.app}: test skip: no applicable expectations":
+                            skipped = True
+                        elif text != f"{args.app}: test ok":
                             return False, text, lines
                         tested = True
                     expected = [e for e in expected if e not in text]
@@ -107,6 +114,8 @@ def watch(process, log, args):
             if passed_at is None and ready and opened and tested and not expected:
                 passed_at = elapsed
             if passed_at is not None and elapsed - passed_at >= args.hold:
+                if skipped:
+                    return None, f"{args.app}: no applicable expectations", lines
                 return True, f"passed at {passed_at:.1f}s" + (f", then {args.hold:g}s without errors" if args.hold else ""), lines
             if process.poll() is not None:
                 return False, f"QEMU exited ({process.returncode})", lines

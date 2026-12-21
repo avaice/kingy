@@ -7,6 +7,7 @@
 //     {"step": "key Enter", "only": "apprun"} は apprun でだけ流す（ユーザーの確認を待つものなど、QEMU では先に進めないもの）
 //   expect: {"shot": "名前"} は、手順「shot 名前」の画面が、test.json の隣の test/名前.png と一致すること。
 //     {"text": "#status", "is": "保存しました"} は、手順を流し終えたとき、セレクタの要素の文字（前後の空白を除く）がそれであること。
+//     {"file": "memo/note.txt", "is": "hello"} は、手順のあとでユーザー領域のファイルがその UTF-8 バイト列と一致すること。
 //     "only": "apprun" を付けると、apprun でだけ確かめる（CPU やディスクの中身など、QEMU では違うものが映るとき）
 // console にエラー（[error] の行）が出たら、expect によらず失敗にする
 // 時刻は、どちらで流しても 2026-01-01 00:00 UTC から始まる仮の時計で、入力を待つたびに 10ms 進む
@@ -41,6 +42,7 @@ pub struct Test {
 enum Expect {
     Shot(String),
     Text(String, String), // セレクタ、文字
+    File(String, String), // ユーザー領域からの道すじ、内容
 }
 
 pub struct Shot {
@@ -53,13 +55,21 @@ pub struct Shot {
 pub struct Outcome {
     pub shots: Vec<Shot>,
     pub console: String,
-    pub failures: Vec<String>,
+    failures: Vec<String>,
+    checked: usize,
 }
 
 impl Outcome {
-    // ログに出す1行（"ok" か "fail: 理由; 理由"）
     pub fn summary(&self) -> String {
-        if self.failures.is_empty() { String::from("ok") } else { format!("fail: {}", self.failures.join("; ")) }
+        match self.exit_code() {
+            0 => String::from("ok"),
+            77 => String::from("skip: no applicable expectations"),
+            _ => format!("fail: {}", self.failures.join("; ")),
+        }
+    }
+
+    pub fn exit_code(&self) -> i32 {
+        if !self.failures.is_empty() { 1 } else if self.checked == 0 { 77 } else { 0 }
     }
 }
 
@@ -98,12 +108,23 @@ pub fn parse(text: &str) -> Result<Test, String> {
             Expect::Shot(String::from(name))
         } else if let (Some(selector), Some(is)) = (expect.get("text").and_then(|v| v.as_str()), expect.get("is").and_then(|v| v.as_str())) {
             Expect::Text(String::from(selector), String::from(is))
+        } else if let Some(path) = expect.get("file") {
+            let path = path.as_str().filter(|p| user_path(p))
+                .ok_or(format!("{FILE}: expect.file must be relative to the user disk"))?;
+            let is = expect.get("is").and_then(|v| v.as_str())
+                .ok_or(format!("{FILE}: expect.file needs a string in is"))?;
+            Expect::File(String::from(path), String::from(is))
         } else {
-            return Err(format!("{FILE}: expect is {{\"shot\": name}} or {{\"text\": selector, \"is\": text}}"));
+            return Err(format!("{FILE}: expect needs shot, text+is, or file+is"));
         };
         expects.push((parsed, only_apprun(expect)?));
     }
     Ok(Test { size, argument, steps, expects })
+}
+
+fn user_path(path: &str) -> bool {
+    !path.chars().any(|c| c.is_control() || c == ':' || c == '\\')
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
 fn only_apprun(item: &ai::json::Value) -> Result<bool, String> {
@@ -144,17 +165,21 @@ pub fn run(name: &str, test: Test, load: &dyn Fn(&str) -> Option<Vec<u8>>, appru
             }
         }
     }
+    let mut checked = 0;
     for (expect, only_apprun) in &test.expects {
         if *only_apprun && !apprun || !failures.is_empty() {
             continue;
         }
+        checked += 1;
         let result = match expect {
             Expect::Shot(name) => {
                 let path = format!("test/{name}.png");
-                let Some(shot) = shots.iter().rev().find(|s| &s.name == name) else { continue };
-                match load(&path) {
-                    Some(png) => compare(shot, &png),
-                    None => Err(String::from("missing")),
+                match shots.iter().rev().find(|s| &s.name == name) {
+                    Some(shot) => match load(&path) {
+                        Some(png) => compare(shot, &png),
+                        None => Err(String::from("reference missing")),
+                    },
+                    None => Err(String::from("shot not taken")),
                 }
                 .map_err(|e| format!("{path}: {e}"))
             }
@@ -163,6 +188,7 @@ pub fn run(name: &str, test: Test, load: &dyn Fn(&str) -> Option<Vec<u8>>, appru
                 Some(got) if &got == is => Ok(()),
                 Some(got) => Err(format!("{selector} is \"{got}\", not \"{is}\"")),
             }),
+            Expect::File(path, is) => check_file(path, is.as_bytes()),
         };
         if let Err(e) = result {
             failures.push(e);
@@ -172,7 +198,17 @@ pub fn run(name: &str, test: Test, load: &dyn Fn(&str) -> Option<Vec<u8>>, appru
     if let Some(line) = console.lines().find(|line| line.starts_with("[error] ")) {
         failures.push(format!("console: {line}"));
     }
-    Ok((Outcome { shots, console, failures }, view))
+    Ok((Outcome { shots, console, failures, checked }, view))
+}
+
+fn check_file(path: &str, expected: &[u8]) -> Result<(), String> {
+    let mut got = alloc::vec![0; expected.len()];
+    match kingy::read_file(path, &mut got) {
+        None => Err(format!("{path}: missing or unreadable")),
+        Some(size) if size != expected.len() => Err(format!("{path}: {size} bytes, expected {}", expected.len())),
+        Some(_) if got != expected => Err(format!("{path}: contents differ")),
+        Some(_) => Ok(()),
+    }
 }
 
 // セレクタの要素の文字（前後の空白を除く）。なければ None
@@ -205,7 +241,7 @@ fn compare(shot: &Shot, png: &[u8]) -> Result<(), String> {
 }
 
 // Kingy の上で、引数が ARGUMENT のときに HTML アプリのランタイムが呼ぶ。
-// tests/<name>/test.json を流して「test ok」か「test fail: …」をシステムログに出し、そのあとは閉じられるまで動かし続ける
+// tests/<name>/test.json を流して「test ok」「test fail: …」「test skip: …」をシステムログに出し、そのあとは閉じられるまで動かし続ける
 pub fn main(name: &str, package: Vec<u8>) -> ! {
     let dir = format!("{DIR}/{name}");
     let read = |path: &str| {

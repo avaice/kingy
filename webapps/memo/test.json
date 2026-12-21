@@ -1,4 +1,4 @@
 {
   "steps": ["text hello", "shot typed", "key Ctrl+s", "shot save", "text note", "click #file-ok", "shot saved"],
-  "expect": [{"shot": "typed"}, {"shot": "save"}, {"shot": "saved"}, {"text": "#s-name", "is": "note.txt"}]
+  "expect": [{"shot": "typed"}, {"shot": "save"}, {"shot": "saved"}, {"text": "#s-name", "is": "note.txt"}, {"file": "memo/note.txt", "is": "hello"}]
 }

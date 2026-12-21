@@ -163,7 +163,7 @@ fn main() {
         let (outcome, _view) = webview::test::run(&name, test, &load, true).unwrap_or_else(|e| host::finish(&format!("error: {e}"), 1));
         let shots: Vec<_> = outcome.shots.iter().map(|s| (s.name.clone(), (s.width, s.height), &s.pixels[..])).collect();
         host::test_result(&shots, outcome.console.clone());
-        let code = if outcome.failures.is_empty() { 0 } else { 1 };
+        let code = outcome.exit_code();
         host::finish(&format!("test {}", outcome.summary()), code);
     }
     match webview::view::View::open(&format!("apps/{name}/index.html")) {

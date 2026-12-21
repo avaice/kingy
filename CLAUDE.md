@@ -48,6 +48,9 @@
 - panic・crash・exit・out of memory・ドライバの拒否・時間切れで失敗し、ログの末尾を出す
 
 ### test.json
+- 保存を確かめる場合は `{"file": "memo/note.txt", "is": "hello"}` でユーザー領域のファイルを確認する。内容は改行も含めて一致させる。
+- 有効な expect がない場合は `test skip`（QEMU は `check: skip`）、終了コードは77。合格に数えない。
+- 端末のタイムゾーンで基準画像が変わる場合は `TZ=UTC` を付けて apprun を実行する。
 - webapps/<名前>/test.json に、手順と期待する結果を書く。expect の画像は webapps/<名前>/test/<shot の名前>.png
   `{"argument": "test/a.txt", "steps": ["text abc", "click #file-ok", "shot saved"], "expect": [{"shot": "saved"}, {"text": "#s-name", "is": "a.txt"}]}`
 - 押す所は、なるべく要素で書く（`click #id`・`click text=保存`）。座標は、要素で指せないとき（WebTraveler が開いたページの中、kingy.dialog のダイアログなど）だけにする
