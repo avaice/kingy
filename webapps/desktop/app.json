@@ -12,13 +12,13 @@
       "label": { "en": "List apps|Listed apps|Could not list apps", "ja": "アプリを調べます|アプリを調べました|アプリを調べられませんでした" }
     },
     "pin_app": {
-      "permissions": ["Write"],
+      "permissions": ["Read", "Write"],
       "description": "Pin an app to the taskbar and the start menu.",
       "parameters": { "type": "object", "properties": { "name": { "type": "string", "description": "App name from list_apps, like memo." } }, "required": ["name"] },
       "label": { "en": "Pin: {name}|Pinned: {name}|Could not pin: {name}", "ja": "固定します: {name}|固定しました: {name}|固定できませんでした: {name}" }
     },
     "unpin_app": {
-      "permissions": ["Write"],
+      "permissions": ["Read", "Write"],
       "description": "Unpin an app from the taskbar and the start menu.",
       "parameters": { "type": "object", "properties": { "name": { "type": "string", "description": "App name from list_apps, like memo." } }, "required": ["name"] },
       "label": { "en": "Unpin: {name}|Unpinned: {name}|Could not unpin: {name}", "ja": "固定を外します: {name}|固定を外しました: {name}|固定を外せませんでした: {name}" }
