@@ -41,8 +41,12 @@
 //!   apps() → [{ name, title }]（一覧に出すアプリ） / reserve(height) → 画面の下に height だけ取る（ほかの窓はその上に置く）
 //!   netLights() → [0〜2] × 8（TCP の接続。0 使っていない・1 つながっている・2 送受信中） / battery() → { ac, percent } か null
 //!   power(restart) → 電源を切るか、再起動する
-//! tools() → AI が呼べるコネクタ [{ app, name, description, parameters, label, permissions: ["Read", …] }]
+//! tools() → AI が呼べるコネクタ [{ app, name, description, parameters, label, permissions: ["Read", …], appArgument }]
+//!   appArgument が "path" なら、引数 path のフォルダーのアプリを動かすコネクタ。使う権限は、そのアプリの権限のうち permissions にあるもの
 //! access(permission) → AI にその権限を使わせるか（設定アプリで決める）。"always"・"ask"・"restrict"（Read がなければ例外）
+//! preview(dir, steps, { width, height }) → { image, console, permissions }（コネクタだけ。preview.rs）
+//!   dir のフォルダー（app.json のあるところ）のアプリを、画面に出さずに動かし、steps（apprun と同じ手順）をしてから絵を撮る。
+//!   image は PNG の data URL。アプリの権限は、app.json の権限のうち、このタスクが持ち AI に禁止していないものにする（このタスクの権限もそれだけになる）
 //! readPage(url) → { url, title, text }。http・https のページを取ってきて、読める文字にする（コネクタだけ。reader.rs。External がなければ例外）
 //! ai.send({ system, messages, tools, image }) → 返事を少しずつ返す async iterator（ai.rs。Read・External がなければ例外）
 //!   messages は API の messages と同じ形。tools は [{ name, description, parameters }]。image はツールの結果に付ける画像（PNG・JPEG・GIF・WebP）のパス
@@ -208,6 +212,7 @@ const PRELUDE: &str = r#"(() => {
             return JSON.parse(n.system());
         },
         readPage: n.readPage && (url => JSON.parse(n.readPage(String(url)))),
+        preview: n.preview && ((dir, steps = [], { width = 800, height = 600 } = {}) => JSON.parse(n.preview(String(dir), JSON.stringify(Array.from(steps, String)), Number(width), Number(height)))),
         get language() {
             return language;
         },
@@ -334,9 +339,26 @@ const PRELUDE: &str = r#"(() => {
 })();"#;
 
 // このタスクが permission を持っているか。持たない権限の要るシステムコールを呼ぶと止められるので、先に確かめる
+static PERMISSIONS: Static<Option<u8>> = Static(UnsafeCell::new(None)); // drop_permissions のほかでは変わらない
+
 pub fn allowed(permission: kingy::Permission) -> bool {
-    static PERMISSIONS: Static<Option<u8>> = Static(UnsafeCell::new(None)); // 起動したあとに変わらない
     *PERMISSIONS.get().get_or_insert_with(kingy::permissions) & permission as u8 != 0
+}
+
+// このタスクの権限を keep にあるものだけにする（戻せない）
+pub(crate) fn drop_permissions(keep: u8) {
+    *PERMISSIONS.get() = Some(kingy::drop_permissions(keep));
+}
+
+static PREVIEW: Static<bool> = Static(UnsafeCell::new(false));
+
+// kingy.preview でアプリを動かしている（console をファイルに書かない、電源を切らせない）
+pub fn previewing() -> bool {
+    *PREVIEW.get()
+}
+
+pub(crate) fn set_previewing() {
+    *PREVIEW.get() = true;
 }
 
 // permission がなければ、JS の例外にする
@@ -735,7 +757,7 @@ fn strings(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
 }
 
 // dir の下のファイルを、dir から見たパスで集める
-fn collect(dir: &str, rel: &str, files: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
+pub(crate) fn collect(dir: &str, rel: &str, files: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
     let path = if rel.is_empty() { String::from(dir) } else { alloc::format!("{dir}/{rel}") };
     let mut buf = vec![0u8; DIR_BUF];
     let entries = kingy::read_dir(&path, &mut buf).ok_or_else(|| alloc::format!("cannot read {path}"))?;
@@ -1037,6 +1059,9 @@ fn shell_battery(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
 }
 
 fn shell_power(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    if previewing() {
+        return Ok(Value::FALSE);
+    }
     let restart = vm.to_boolean(builtins::arg(args, 0));
     kingy::power(if restart { kingy::Power::Restart } else { kingy::Power::Shutdown })
 }
@@ -1066,7 +1091,7 @@ fn call(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     Ok(vm.new_str(&String::from_utf8_lossy(&buf[..size])))
 }
 
-fn permission_name(permission: kingy::Permission) -> &'static str {
+pub(crate) fn permission_name(permission: kingy::Permission) -> &'static str {
     match permission {
         kingy::Permission::Read => "Read",
         kingy::Permission::Write => "Write",
@@ -1097,7 +1122,7 @@ fn tools(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
         out.push_str(",\"permissions\":[");
         let names: Vec<String> = kingy::Permission::ALL.into_iter().filter(|&p| tool.permissions & p as u8 != 0).map(|p| alloc::format!("\"{}\"", permission_name(p))).collect();
         out.push_str(&names.join(","));
-        out.push_str("]}");
+        out.push_str(if tool.app_argument { "],\"appArgument\":\"path\"}" } else { "],\"appArgument\":null}" });
     }
     out.push(']');
     Ok(vm.new_str(&out))
@@ -1195,6 +1220,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
         crate::unpack::install(vm, natives);
     } else {
         crate::reader::install(vm, natives);
+        crate::preview::install(vm, natives);
     }
     builtins::method(vm, natives, "strings", 1, strings);
     builtins::method(vm, natives, "connector", 2, connector);

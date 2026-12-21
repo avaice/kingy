@@ -6,6 +6,7 @@ use crate::net::{self, Url};
 use crate::page::{self, Page, State, message};
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::collections::VecDeque;
 use alloc::vec;
 use alloc::vec::Vec;
 use engine::{NodeId, NodeKind, names};
@@ -53,6 +54,14 @@ pub struct View {
     buf: Vec<u8>,                // 子からの知らせを受け取る所
     focused: bool,               // 最後に見た、ウィンドウが前面かどうか
     overlays: (Vec<[u32; 4]>, u8), // 最後にカーネルに渡した、最前面の矩形と透かすもの
+    headless: Option<Headless>,    // 画面に出さずに動かしている（kingy.preview）
+}
+
+// 画面に出さずに動かすときの、描く場所と入力。surface は pixels を指す
+pub struct Headless {
+    pixels: Vec<u32>,
+    keys: VecDeque<u8>,     // スキャンコード
+    pointers: VecDeque<u64>, // ポインタのイベント（POLL_POINTER と同じ形）
 }
 
 fn send(child: u64, kind: u8, body: &[u8]) -> bool {
@@ -173,15 +182,27 @@ impl Embed {
 impl View {
     // path は USB メモリの中の HTML ファイル（net::mount したパッケージの中身も）。strings/ は同じフォルダから読む
     pub fn open(path: &str) -> Result<View, String> {
+        let surface = kingy::surface().ok_or("no surface")?;
+        View::start(path, surface, None)
+    }
+
+    // 画面に出さずに開く。大きさは画素（倍率 100%）。入力は keys・pointer で渡す
+    pub fn open_headless(path: &str, width: usize, height: usize) -> Result<View, String> {
+        let mut pixels = vec![0xFFFFFF; width * height];
+        let surface = Surface::memory(&mut pixels, width, height, 100);
+        View::start(path, surface, Some(Headless { pixels, keys: VecDeque::new(), pointers: VecDeque::new() }))
+    }
+
+    fn start(path: &str, surface: Surface, headless: Option<Headless>) -> Result<View, String> {
         let url = net::local_url(path).ok_or_else(|| format!("cannot open {path}"))?;
         let path = path.trim().trim_start_matches('/');
         let base = String::from(&path[..path.rfind('/').map_or(0, |i| i + 1)]);
-        let surface = kingy::surface().ok_or("no surface")?;
         let rect = [0, 0, surface.width as i32, surface.height as i32];
         let app = Frame::new(url.clone(), rect, surface.scale as u32, Some(base));
+        let logical = (surface.width as u64 * 100 / surface.scale as u64, surface.height as u64 * 100 / surface.scale as u64);
         let mut view = View {
-            size: kingy::screen_size(),
-            outer: kingy::window_size(),
+            size: if headless.is_some() { logical } else { kingy::screen_size() },
+            outer: if headless.is_some() { None } else { kingy::window_size() },
             surface,
             keyboard: Keyboard::new(),
             app,
@@ -191,8 +212,9 @@ impl View {
             hover: None,
             held: None,
             buf: vec![0; 64 << 10],
-            focused: kingy::focused(),
+            focused: headless.is_some() || kingy::focused(),
             overlays: (Vec::new(), 0),
+            headless,
         };
         view.load(url)?;
         Ok(view)
@@ -213,6 +235,9 @@ impl View {
 
     // ウィンドウの大きさが変わっていたら、新しい大きさで並べ直す
     fn resize(&mut self) {
+        if self.headless.is_some() {
+            return;
+        }
         let size = kingy::screen_size();
         if size == self.size {
             return;
@@ -234,7 +259,7 @@ impl View {
     // JS・画像の読み込みを進め、変わっていれば描く。入力がない間、繰り返し呼ぶ
     pub fn tick(&mut self) {
         self.resize();
-        let focused = kingy::focused();
+        let focused = self.headless.is_some() || kingy::focused();
         if focused != self.focused {
             self.focused = focused;
             if let Some(live) = self.app.live.as_mut() {
@@ -244,7 +269,7 @@ impl View {
         let view = self.viewport();
         if let Some(requests) = self.app.tick(&view) {
             let ratio = self.app.ratio();
-            if let Some((width, height)) = requests.resize_to {
+            if let Some((width, height)) = requests.resize_to.filter(|_| self.headless.is_none()) {
                 let logical = |v: f64| (v.max(0.0) * ratio * 100.0 / self.surface.scale as f64) as u64;
                 self.outer = kingy::resize_window(logical(width), logical(height)).or(self.outer);
             }
@@ -296,6 +321,9 @@ impl View {
     // ダイアログと kingy.overlay の矩形をカーネルに伝える。画面に出した後で呼ぶ。
     // early なら描く前で、新しく透かす矩形があるときだけ伝える（カーネルが、まだ描いていない後ろの絵を写せるように）
     fn sync_overlays(&mut self, early: bool) {
+        if self.headless.is_some() {
+            return;
+        }
         let ratio = self.app.ratio();
         let pixels = |v: f64| (v * ratio).max(0.0) as u32;
         let list = &api::overlays()[..api::overlays().len().min(7)]; // 8 つのうち 1 つはダイアログの分
@@ -418,7 +446,7 @@ impl View {
             let index = match self.pages.iter().position(|embed| embed.node == node) {
                 Some(index) => index,
                 None => {
-                    let kind = match Remote::spawn() {
+                    let kind = match Remote::spawn().filter(|_| self.headless.is_none()) {
                         Some(remote) => Kind::Remote(remote),
                         None => Kind::Local(Page::new(scale)),
                     };
@@ -551,13 +579,13 @@ impl View {
 
     // たまっているキーとマウスの入力を渡す
     pub fn input(&mut self) {
-        while let Some(code) = kingy::get_key_code() {
+        while let Some(code) = self.headless.as_mut().map_or_else(kingy::get_key_code, |h| h.keys.pop_front()) {
             if let Some(key) = self.keyboard.process(code) {
                 self.key(key);
             }
         }
         let mut moved = None;
-        while let Some(pointer) = kingy::poll_pointer() {
+        while let Some(pointer) = self.headless.as_mut().map_or_else(kingy::poll_pointer, |h| h.pointers.pop_front().and_then(kingy::pointer_event)) {
             let px = |v: i64| (v * self.surface.scale as i64 / 100) as i32;
             let at = Point { x: px(pointer.x), y: px(pointer.y) };
             let buttons = i32::from(pointer.left) | i32::from(pointer.right) << 1;
@@ -643,7 +671,9 @@ impl View {
             Kind::Remote(remote) => remote.child,
             Kind::Local(_) => None,
         });
-        kingy::focus_child(child.unwrap_or(0));
+        if self.headless.is_none() {
+            kingy::focus_child(child.unwrap_or(0));
+        }
         if let Some(i) = target {
             let node = self.pages[i].node;
             self.app.focus_node(Some(node));
@@ -661,6 +691,29 @@ impl View {
         self.app.key(key, mods);
         // キーで頼まれた編集は、次のキーより先にする
         self.app.edits(api::take_edits());
+    }
+
+    // 画面に出さずに動かしているときの入力。次の input で渡す
+    pub fn feed_keys(&mut self, codes: &[u8]) {
+        if let Some(h) = self.headless.as_mut() {
+            h.keys.extend(codes);
+        }
+    }
+
+    pub fn feed_pointer(&mut self, event: u64) {
+        if let Some(h) = self.headless.as_mut() {
+            h.pointers.push_back(event);
+        }
+    }
+
+    // 画面に出さずに動かしているときの絵（幅・高さ・0x00RRGGBB の画素）
+    pub fn pixels(&self) -> Option<(usize, usize, &[u32])> {
+        self.headless.as_ref().map(|h| (self.surface.width, self.surface.height, &h.pixels[..]))
+    }
+
+    // アプリの console に出た文（エラーも含む）
+    pub fn console(&self) -> String {
+        self.app.live.as_ref().map_or_else(String::new, crate::live::Live::console_text)
     }
 
     // 閉じられるまで動かす

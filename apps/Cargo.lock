@@ -96,6 +96,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
 
 [[package]]
+name = "canvas"
+version = "0.1.0"
+
+[[package]]
 name = "cc"
 version = "1.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1145,6 +1149,7 @@ name = "webview"
 version = "0.1.0"
 dependencies = [
  "ai",
+ "canvas",
  "engine",
  "fetch",
  "font",

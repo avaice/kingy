@@ -157,14 +157,15 @@ if (result.button === &quot;save&quot;) console.log(result.text);</code></pre>
 <tbody>
 <tr><td><code>connector(name, handler)</code></td><td><code>connectors.ts</code> / <code>connectors.js</code> で受信ハンドラーを登録する。要求は文字列。戻り値または解決した Promise は、文字列ならそのまま、その他は JSON 化して返す。例外は <code>error: …</code> 形式の返信。</td><td>対応する宣言</td></tr>
 <tr><td><code>call(&quot;app.connector&quot;, request = &quot;&quot;)</code></td><td>コネクタを呼び出し、返信の文字列を得る。文字列以外の要求は JSON 化。対象が見つからないなど、呼べない場合は <code>null</code>。呼び出し側にもコネクタの権限が必要。返信が 1 MiB を超えると <code>RangeError</code>。</td><td>OS が判定</td></tr>
-<tr><td><code>tools()</code></td><td>AI から使えるコネクタ定義 <code>[{app, name, description, parameters, label, permissions}]</code>。<code>parameters</code> は JSON が入った文字列、<code>permissions</code> は権限名の配列。</td><td>—</td></tr>
+<tr><td><code>tools()</code></td><td>AI から使えるコネクタ定義 <code>[{app, name, description, parameters, label, permissions, appArgument}]</code>。<code>parameters</code> は JSON が入った文字列、<code>permissions</code> は権限名の配列、<code>appArgument</code> は <code>app_argument</code> の値か <code>null</code>。</td><td>—</td></tr>
 <tr><td><code>access(permission)</code></td><td>指定権限の AI 利用設定。<code>&quot;always&quot;</code>、<code>&quot;ask&quot;</code>、<code>&quot;restrict&quot;</code>。引数は <code>Read</code>・<code>Write</code>・<code>External</code> のいずれか（表記どおり）。</td><td>Read</td></tr>
 <tr><td><code>ai.send(options?)</code></td><td>AI の応答を async iterator として得る。接続先は Kingy の AI 設定。</td><td>Read + External</td></tr>
 <tr><td><code>readPage(url)</code></td><td>http・https のページを取得し、<code>{url, title, text}</code> を返す。<code>url</code> はリダイレクト後のもの。HTML は本文を読める文字にし、リンクは「文字 (URL)」、見出しは <code>#</code>、項目は <code>-</code> で表す。取得できなければ例外。コネクタ（画面なし）でだけ使える。</td><td>External</td></tr>
+<tr><td><code>preview(dir, steps?, {width, height}?)</code></td><td>フォルダー <code>dir</code> のアプリを画面に出さずに動かし、<code>{image, console, permissions}</code> を返す。<code>steps</code> は apprun と同じ手順の文字列の配列。<code>image</code> は PNG の data URL（最大 256 KiB）。アプリの権限は <code>app.json</code> の権限のうち、呼び出し元が持ち AI に禁止していないもので、呼び出し元の権限も同じに減る。1 回のコネクタ呼び出しで 1 度だけ。失敗は <code>{error}</code>。コネクタ（画面なし）でだけ使える。</td><td>Read</td></tr>
 </tbody>
 </table>
 
-<p><code>send</code> のオプションは <code>system</code>（文字列）、<code>messages</code>（<code>{role, content}</code> の会話など）、<code>tools</code>（<code>{name, description, parameters}</code> の配列）、<code>image</code>（任意の PNG・JPEG・GIF・WebP のパス、最大 256 KiB）。<code>parameters</code> は JSON Schema オブジェクトまたは JSON 文字列。イベントは <code>{type:&quot;text&quot;, text}</code>、<code>{type:&quot;thinking&quot;, on}</code>、<code>{type:&quot;tool&quot;, id, name, arguments}</code>。<code>tool</code> イベントは実行要求で、自動実行ではありません。処理失敗は例外、ループを途中で抜けるとイテレーターが要求を中止します。</p>
+<p><code>send</code> のオプションは <code>system</code>（文字列）、<code>messages</code>（<code>{role, content}</code> の会話など）、<code>tools</code>（<code>{name, description, parameters}</code> の配列）、<code>image</code>（任意の PNG・JPEG・GIF・WebP のパスか data URL、最大 256 KiB）。<code>parameters</code> は JSON Schema オブジェクトまたは JSON 文字列。イベントは <code>{type:&quot;text&quot;, text}</code>、<code>{type:&quot;thinking&quot;, on}</code>、<code>{type:&quot;tool&quot;, id, name, arguments}</code>。<code>tool</code> イベントは実行要求で、自動実行ではありません。処理失敗は例外、ループを途中で抜けるとイテレーターが要求を中止します。</p>
 
 <pre><code class="language-js">// connectors.js
 kingy.connector(&quot;echo&quot;, request =&gt; ({ request }));
