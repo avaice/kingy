@@ -97,9 +97,17 @@ kingy.connector("read_text", (request: string) => {
   return content.slice(offset as number, (offset as number) + MAX_TEXT);
 });
 
+// apps/ の中はカーネルが書かせない（パッケージのインストールだけが書く）
+const IN_APPS = "error: apps/ holds the installed apps and cannot be written. Use another folder, like projects/";
+const inApps = (path: string): boolean => path.split("/")[0].toLowerCase() === "apps";
+
 kingy.connector("write_text", (request: string) => {
   const path = pathOf(request);
   if (!path) return "error: not allowed";
+  if (inApps(path)) return IN_APPS;
+  // 途中のフォルダーがなければ作る（すでにあれば何も起きない）
+  const parts = path.split("/");
+  for (let i = 1; i < parts.length; i++) kingy.createDir(parts.slice(0, i).join("/"));
   return kingy.writeFile(path, text(request, "content")) ? "ok" : "error: could not write";
 });
 
@@ -121,6 +129,7 @@ kingy.connector("edit_text", (request: string) => {
 kingy.connector("create_dir", (request: string) => {
   const path = pathOf(request);
   if (!path) return "error: not allowed";
+  if (inApps(path)) return IN_APPS;
   const parts = path.split("/");
   if (parts.some(badName)) return "error: bad name";
   for (let i = 1; i <= parts.length; i++) {

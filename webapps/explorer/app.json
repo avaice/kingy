@@ -29,13 +29,13 @@
       "label": { "en": "Edit file: {path}|Edited file: {path}|Could not edit file: {path}", "ja": "ファイルを編集します: {path}|ファイルを編集しました: {path}|ファイルを編集できませんでした: {path}" }
     },
     "create_dir": {
-      "permissions": ["Write"],
+      "permissions": ["Read", "Write"],
       "description": "Create a folder, and its parent folders if they are missing.",
       "parameters": { "type": "object", "properties": { "path": { "type": "string", "description": "Path from the root of the USB drive." } }, "required": ["path"] },
       "label": { "en": "Create folder: {path}|Created folder: {path}|Could not create folder: {path}", "ja": "フォルダを作ります: {path}|フォルダを作りました: {path}|フォルダを作れませんでした: {path}" }
     },
     "delete": {
-      "permissions": ["Write"],
+      "permissions": ["Read", "Write"],
       "description": "Delete a file, or a folder with everything in it.",
       "parameters": { "type": "object", "properties": { "path": { "type": "string", "description": "Path from the root of the USB drive." } }, "required": ["path"] },
       "label": { "en": "Delete: {path}|Deleted: {path}|Could not delete: {path}", "ja": "削除します: {path}|削除しました: {path}|削除できませんでした: {path}" }
@@ -89,13 +89,13 @@
       "label": { "en": "List favorites|Listed favorites|Could not list favorites", "ja": "お気に入りを調べます|お気に入りを調べました|お気に入りを調べられませんでした" }
     },
     "add_favorite": {
-      "permissions": ["Write"],
+      "permissions": ["Read", "Write"],
       "description": "Add a folder to the favorites in Explorer.",
       "parameters": { "type": "object", "properties": { "path": { "type": "string", "description": "Path from the root of the USB drive." } }, "required": ["path"] },
       "label": { "en": "Add to favorites: {path}|Added to favorites: {path}|Could not add to favorites: {path}", "ja": "お気に入りに追加します: {path}|お気に入りに追加しました: {path}|お気に入りに追加できませんでした: {path}" }
     },
     "remove_favorite": {
-      "permissions": ["Write"],
+      "permissions": ["Read", "Write"],
       "description": "Remove a folder from the favorites in Explorer.",
       "parameters": { "type": "object", "properties": { "path": { "type": "string", "description": "Path from the root of the USB drive." } }, "required": ["path"] },
       "label": { "en": "Remove from favorites: {path}|Removed from favorites: {path}|Could not remove: {path}", "ja": "お気に入りから外します: {path}|お気に入りから外しました: {path}|お気に入りから外せませんでした: {path}" }

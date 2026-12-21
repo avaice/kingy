@@ -48,6 +48,8 @@ kingy.connector("format", (request: string) => {
 kingy.connector("new_app", (request: string) => {
   const dir = pathOf(request, "path");
   if (!dir) return "error: not allowed";
+  // apps/ の中はカーネルが書かせない（パッケージのインストールだけが書く）
+  if (dir.split("/")[0].toLowerCase() === "apps") return "error: apps/ holds the installed apps and cannot be written. Use another folder, like projects/";
   const name = dir.slice(dir.lastIndexOf("/") + 1);
   if (!APP_NAME.test(name)) return "error: the name must be up to 32 letters, digits, - or _";
   if (exists(dir)) return "error: already exists";
