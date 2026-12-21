@@ -13,7 +13,8 @@ declare const kingy: {
   t(key: string, vars?: Vars): string;
   language: string;
   readFile(path: string): string | null;
-  writeFile(path: string, text: string): boolean;
+  writeFile(path: string, data: string | Uint8Array): boolean;
+  copy(from: string, to: string): boolean;
   remove(path: string): boolean;
   readDir(path: string): Entry[] | null;
   createDir(path: string): boolean;
@@ -21,15 +22,20 @@ declare const kingy: {
   call(name: string, request?: string): string | null;
   tools(): ToolInfo[];
   access(permission: string): "always" | "ask" | "restrict";
-  ai: { send(request: { system?: string; messages?: Message[]; tools?: { name: string; description: string; parameters: string }[]; image?: string }): AsyncIterableIterator<AiEvent> };
+  ai: { send(request: { system?: string; messages?: Message[]; tools?: ToolDef[] }): AsyncIterableIterator<AiEvent> };
 };
+
+interface ToolDef { name: string; description: string; parameters: string }
+// 会話の間は変えないもの。途中で変えると、Claude の推論（thinking）とキャッシュが使えなくなる
+interface Setup { system: string; tools: ToolDef[] }
 
 const t = (key: string, vars?: Vars): string => kingy.t(key, vars);
 const SYSTEM = "You are the assistant built into Kingy, a small operating system. " +
   "Reply in plain text without Markdown and keep it short. " +
   "The user's files are on a USB drive. Paths start from its root, like memo/todo.txt. " +
   "apps/ holds the installed apps and cannot be written.";
-const DIR = "chat"; // 会話の保存先。会話ごとに 1 つのファイルで、1 行目が題、2 行目が messages の JSON
+const DIR = "chat"; // 会話の保存先。会話ごとに 1 つのファイルで、1 行目が題、2 行目が { setup, messages } の JSON
+const IMAGES = `${DIR}/images`; // ツールの結果の画像。名前は「会話のファイル名-番号.拡張子」
 const MEMORY = `${DIR}/memory.txt`; // remember のコネクタで AI が覚えたこと（connectors.ts）
 const MAX_ROUNDS = 24; // 1 回の質問で、ツールの結果を送り返せる回数
 const MAX_HISTORY = 64;
@@ -358,7 +364,8 @@ function userBubble(text: string): void {
 // ---- 会話 ----
 const send = $("send");
 let messages: Message[] = [];
-let file: string | null = null; // この会話の保存先。まだ保存していなければ null
+let setup: Setup | null = null; // 最初に送ったときに決める
+let file: string | null = null; // この会話の保存先。まだ決めていなければ null
 let secret = false; // シークレット（会話を保存しない）
 let busy = false; // 返事を待っている
 let stopped = false;
@@ -469,12 +476,21 @@ function titleOf(text: string): string {
   return out;
 }
 
+function fileOf(): string {
+  file ??= `${DIR}/${Math.floor(Date.now() / 1000)}.json`;
+  return file;
+}
+
+// 会話のファイル名から .json を除いたもの
+function stemOf(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1).replace(/\.json$/, "");
+}
+
 function save(turn: Turn): void {
   const first = messages.find(m => m.role === "user");
   if (secret || !first || !messages.some(m => m.role === "assistant")) return; // 返事が 1 つもなければ残さない
-  file ??= `${DIR}/${Math.floor(Date.now() / 1000)}.json`;
   kingy.createDir(DIR);
-  if (!kingy.writeFile(file, `${titleOf(first.content)}\n${JSON.stringify(messages)}`)) {
+  if (!kingy.writeFile(fileOf(), `${titleOf(first.content)}\n${JSON.stringify({ setup, messages })}`)) {
     turn.error(t("saveFailed"));
     return;
   }
@@ -484,6 +500,7 @@ function save(turn: Turn): void {
 function reset(secretMode = false): void {
   secret = secretMode;
   messages = [];
+  setup = null;
   file = null;
   render();
   renderHistory();
@@ -492,17 +509,20 @@ function reset(secretMode = false): void {
 
 function open(path: string): void {
   const text = kingy.readFile(path);
-  let list: unknown = null;
+  let data: unknown = null;
   try {
-    list = text === null ? null : JSON.parse(text.slice(text.indexOf("\n") + 1));
+    data = text === null ? null : JSON.parse(text.slice(text.indexOf("\n") + 1));
   } catch {
-    list = null;
+    data = null;
   }
-  if (!Array.isArray(list)) {
+  // 古い形式は messages の配列だけ
+  const saved = Array.isArray(data) ? { setup: null, messages: data } : (data as { setup?: Setup | null; messages?: unknown } | null);
+  if (!saved || !Array.isArray(saved.messages)) {
     void confirm(t("openFailed"), "", [{ label: "OK", cls: "default", value: "" }]);
     return;
   }
-  messages = list as Message[];
+  messages = saved.messages as Message[];
+  setup = saved.setup ?? null;
   file = path;
   secret = false;
   render();
@@ -511,21 +531,19 @@ function open(path: string): void {
 }
 
 // 返事を 1 回受け取る。頼まれたツールの呼び出しを返す（失敗・中止は null）
-async function receive(turn: Turn, image: string, skill: Tool | null): Promise<Call[] | null> {
-  const list = tools().filter(tool => accessOf(tool) !== "restrict");
-  if (skill && accessOf(skill) !== "restrict") list.push(skill);
+async function receive(turn: Turn, skill: Tool | null): Promise<Call[] | null> {
+  if (!setup) {
+    const list = tools().filter(tool => accessOf(tool) !== "restrict");
+    if (skill && accessOf(skill) !== "restrict") list.push(skill);
+    setup = { system: system(), tools: list.map(tool => ({ name: tool.name, description: tool.info.description, parameters: tool.info.parameters })) };
+  }
   turn.status(t("connecting"));
   let text = "";
   let blocks: unknown[] = [];
   let usage: Usage | null = null;
   const calls: Call[] = [];
   try {
-    reply = kingy.ai.send({
-      system: system(),
-      messages,
-      tools: list.map(tool => ({ name: tool.name, description: tool.info.description, parameters: tool.info.parameters })),
-      image,
-    });
+    reply = kingy.ai.send({ system: setup.system, messages, tools: setup.tools });
     turn.status(t("thinking"));
     for await (const e of reply) {
       if (e.type === "text") {
@@ -581,12 +599,27 @@ async function runCall(turn: Turn, tool: Tool | undefined, call: Call): Promise<
   return result;
 }
 
-// 頼まれたツールを順に動かして、結果を会話に足す。結果にあった画像（パスか data URL）を返す
-// data URL は次に送るときだけ使い、会話には残さない
-async function runCalls(turn: Turn, calls: Call[], skill: Tool | null): Promise<string> {
+// 結果にあった画像（パスか data URL）を、この時点の中身で会話に残せるもの（パスか data URL）にする。
+// 保存する会話では images/ に写す。シークレットでは何も書かず、そのまま使う
+// n はこの会話で何枚目か
+function keepImage(image: string, n: number): string | null {
+  if (secret) return image;
+  const data = /^data:image\/(png|jpeg|gif|webp);base64,(.*)$/s.exec(image);
+  const ext = data ? data[1] : (/\.(png|jpe?g|gif|webp)$/i.exec(image)?.[1].toLowerCase() ?? "png");
+  const to = `${IMAGES}/${stemOf(fileOf())}-${n}.${ext}`;
+  kingy.createDir(DIR);
+  kingy.createDir(IMAGES);
+  if (data) return kingy.writeFile(to, Uint8Array.from(atob(data[2]), c => c.charCodeAt(0))) ? to : null;
+  if (image.startsWith("data:")) return null;
+  return kingy.copy(image, to) ? to : null;
+}
+
+// 頼まれたツールを順に動かして、結果を会話に足す。結果にあった画像は、そのあとに image として足す
+// （tool の結果は続けて置く必要がある）
+async function runCalls(turn: Turn, calls: Call[], skill: Tool | null): Promise<void> {
   const list = tools();
   if (skill) list.push(skill);
-  let image = "";
+  const images: string[] = [];
   for (const call of calls) {
     const result = await runCall(turn, list.find(x => x.name === call.name), call);
     if (call.name === "load_skill") {
@@ -596,12 +629,13 @@ async function runCalls(turn: Turn, calls: Call[], skill: Tool | null): Promise<
     const lines = result.split("\n");
     const at = lines.findIndex(line => line.startsWith("image: "));
     if (at >= 0) {
-      image = lines[at].slice(7).trim();
-      if (image.startsWith("data:")) lines[at] = "image: (attached)";
+      const image = keepImage(lines[at].slice(7).trim(), messages.filter(m => m.role === "image").length + images.length + 1);
+      if (image) images.push(image);
+      if (lines[at].startsWith("image: data:")) lines[at] = "image: (attached)";
     }
     messages.push({ role: "tool", content: lines.join("\n"), tool_call_id: call.id });
   }
-  return image;
+  for (const image of images) messages.push({ role: "image", content: image });
 }
 
 async function submit(): Promise<void> {
@@ -615,16 +649,15 @@ async function submit(): Promise<void> {
   userBubble(text);
   const turn = new Turn();
   logBox.end();
-  let image = "";
   const skill = skillTool();
   for (let round = 0; ; round++) {
-    const calls = await receive(turn, image, skill);
+    const calls = await receive(turn, skill);
     if (calls === null || calls.length === 0 || stopped) break;
     if (round === MAX_ROUNDS) {
       turn.error(t("tooMany"));
       break;
     }
-    image = await runCalls(turn, calls, skill);
+    await runCalls(turn, calls, skill);
     if (stopped) break;
   }
   busy = false;
@@ -701,6 +734,10 @@ async function remove(path: string, title: string): Promise<void> {
   ]);
   if (answer !== "yes") return;
   kingy.remove(path);
+  const stem = `${stemOf(path)}-`;
+  for (const e of kingy.readDir(IMAGES) ?? []) {
+    if (!e.dir && e.name.startsWith(stem)) kingy.remove(`${IMAGES}/${e.name}`);
+  }
   if (path === file) reset();
   else renderHistory();
 }

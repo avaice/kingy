@@ -229,12 +229,12 @@ const PRELUDE: &str = r#"(() => {
         },
         access: n.access,
         ai: Object.freeze({
-            send({ system = "", messages = [], tools = [], image = "" } = {}) {
+            send({ system = "", messages = [], tools = [] } = {}) {
                 const queue = [];
                 let wake = null;
                 let over = false;
                 const list = tools.map(t => ({ name: String(t.name), description: String(t.description ?? ""), parameters: typeof t.parameters === "string" ? t.parameters : JSON.stringify(t.parameters ?? { type: "object", properties: {} }) }));
-                const id = n.aiSend(String(system), JSON.stringify(messages), JSON.stringify(list), String(image ?? ""), s => {
+                const id = n.aiSend(String(system), JSON.stringify(messages), JSON.stringify(list), s => {
                     queue.push(JSON.parse(s));
                     if (wake) {
                         const w = wake;
