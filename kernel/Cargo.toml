@@ -7,12 +7,17 @@ edition = "2024"
 ed25519-dalek = { version = "3.0.0", default-features = false }
 sha2 = { version = "0.11", default-features = false }
 driver = { path = "../crates/driver" }
+pixel = { path = "../crates/pixel" }
 
 [profile.release]
 panic = "abort" # パニックしたらその場で止まる
 opt-level = "z" # 速度よりサイズ圧縮を優先
 lto = true         # 使わない部分をリンク時に除く
 codegen-units = 1
+
+# 画素の計算は速度を優先する。カーネル全体をこうすると、読み込めるサイズを超える
+[profile.release.package.pixel]
+opt-level = 3
 
 # ./dev.sh が使う（--release でないとき）。変更後の再ビルドが短い。LTO を外すと kernel.bin が上限に近づくので残す
 [profile.fast]
