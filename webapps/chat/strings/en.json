@@ -8,5 +8,6 @@
   "saveFailed": "Could not save the chat", "openFailed": "Could not open the chat",
   "skill": "Load skill: {name}|Loaded skill: {name}|Could not load skill: {name}",
   "usage": "Input {input} · Output {output} · Cache {cache}%", "cost": "~${cost}",
+  "rawArgs": "Arguments", "rawResult": "Result",
   "tooMany": "Too many tool calls"
 }

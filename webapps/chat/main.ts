@@ -35,6 +35,7 @@ const MAX_ROUNDS = 24; // 1 回の質問で、ツールの結果を送り返せ�
 const MAX_HISTORY = 64;
 const TITLE_BYTES = 96;
 const ASK_TEXT = 240; // 許可を求めるときに見せる引数の長さ
+const RAW_TEXT = 4000; // ツールの行を開いたときに見せる引数・結果の長さ
 const DAY = 24 * 60 * 60 * 1000;
 
 function $(id: string): HTMLElement {
@@ -200,22 +201,30 @@ class Turn {
     follow(() => (node.textContent += text));
   }
 
-  // ツールの呼び出しの行。返す関数で結果に変える
-  step(text: string, kind: string): (text: string, kind: string) => void {
+  // ツールの呼び出しの行。開くと引数と生の結果が見える。返す関数で結果に変える
+  step(text: string, kind: string, args: string, result?: string): (text: string, kind: string, result?: string) => void {
     if (!this.steps) {
       this.steps = make("div", "steps");
       this.text = null;
       this.put(this.steps);
     }
-    const row = make("div", "step");
-    const set = (s: string, k: string): void => {
+    const row = document.createElement("details");
+    const head = document.createElement("summary");
+    const raw = make("div", "raw");
+    row.append(head, raw);
+    row.addEventListener("toggle", () => logBox.render());
+    const cut = (v: string): string => (v.length > RAW_TEXT ? `${v.slice(0, RAW_TEXT)}…` : v);
+    const set = (s: string, k: string, r?: string): void => {
       row.className = k === "fail" ? "step fail" : "step";
-      row.replaceChildren(icon(k), make("span", "", s));
+      head.replaceChildren(icon(k), make("span", "", s));
+      const parts = [make("div", "raw-name", t("rawArgs")), make("pre", "", cut(args))];
+      if (r !== undefined) parts.push(make("div", "raw-name", t("rawResult")), make("pre", "", cut(r)));
+      raw.replaceChildren(...parts);
     };
-    set(text, kind);
+    set(text, kind, result);
     const steps = this.steps;
     follow(() => steps.append(row));
-    return (s, k) => follow(() => set(s, k));
+    return (s, k, r) => follow(() => set(s, k, r));
   }
 
   error(text: string): void {
@@ -362,9 +371,9 @@ function render(): void {
       const call = { id: c.id, name: c.function.name, arguments: c.function.arguments };
       const result = messages.find(r => r.role === "tool" && r.tool_call_id === c.id)?.content ?? null;
       const said = sentences(list.find(x => x.name === call.name), call);
-      if (result === null) turn.step(said[0], "wait");
-      else if (result.startsWith("error: ")) turn.step(failed(said, result), "fail");
-      else turn.step(said[1], "done");
+      if (result === null) turn.step(said[0], "wait", call.arguments);
+      else if (result.startsWith("error: ")) turn.step(failed(said, result), "fail", call.arguments, result);
+      else turn.step(said[1], "done", call.arguments, result);
     }
   }
   logBox.end();
@@ -485,19 +494,19 @@ async function runCall(turn: Turn, tool: Tool | undefined, call: Call): Promise<
     if (tool?.info.appArgument) args = `${args}\n${t("appPermissions", { list: granted.join(", ") || "-" })}`;
     if (!(await turn.ask(said[0], args))) {
       const result = "error: the user denied this tool";
-      turn.step(failed(said, result), "fail");
+      turn.step(failed(said, result), "fail", call.arguments, result);
       return result;
     }
   }
   if (access === "restrict") {
     const result = "error: this tool is not allowed";
-    turn.step(failed(said, result), "fail");
+    turn.step(failed(said, result), "fail", call.arguments, result);
     return result;
   }
-  const set = turn.step(said[0], "wait");
+  const set = turn.step(said[0], "wait", call.arguments);
   const result = runTool(tool, call);
-  if (result.startsWith("error: ")) set(failed(said, result), "fail");
-  else set(said[1], "done");
+  if (result.startsWith("error: ")) set(failed(said, result), "fail", result);
+  else set(said[1], "done", result);
   return result;
 }
 
