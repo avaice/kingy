@@ -5,19 +5,19 @@ body { font: 12px/16px sans-serif; color: #222222; background: #fff; cursor: def
 * { box-sizing: border-box; }
 
 /* ---- 一覧 ---- */
-#side, #main { font-size: 9px; }
-#side { position: absolute; left: 0; top: 0; bottom: 0; width: 156px; background: #f7f7f8; }
-#side-head { padding: 5px; }
-.tool { display: flex; align-items: center; gap: 6px; padding: 0 6px; height: 24px; border-radius: 6px; cursor: pointer; }
+#side { position: absolute; left: 0; top: 0; bottom: 0; width: 166px; background: #f7f7f8; }
+#side, #main { font: 13px/18px sans-serif; }
+#side-head { padding: 6px; }
+.tool { display: flex; align-items: center; gap: 6px; padding: 0 6px; height: 26px; border-radius: 6px; cursor: pointer; }
 .tool:hover, .item:hover { background: #ededee; }
 .tool:active, .item.sel, .item.sel:hover { background: #e4e4e7; }
 #history { position: absolute; left: 5px; right: 5px; top: 34px; bottom: 5px; overflow: hidden; }
 #history .in { padding-bottom: 4px; }
 #history.bar-on .in { padding-right: 16px; }
 .group { margin: 8px 6px 3px; color: #717178; }
-.item { position: relative; height: 24px; line-height: 24px; padding: 0 24px 0 6px; border-radius: 5px; cursor: pointer; }
+.item { position: relative; height: 26px; line-height: 26px; padding: 0 24px 0 6px; border-radius: 5px; cursor: pointer; }
 .item .name { display: block; white-space: nowrap; overflow: hidden; }
-.item .del { display: none; position: absolute; right: 2px; top: 2px; width: 20px; height: 20px; padding: 4px; border-radius: 5px; }
+.item .del { display: none; position: absolute; right: 2px; top: 3px; width: 20px; height: 20px; padding: 3px; border-radius: 5px; }
 .item:hover .del, .item.sel .del { display: block; }
 .item .del:hover { background: #fff; }
 
@@ -29,17 +29,17 @@ body { font: 12px/16px sans-serif; color: #222222; background: #fff; cursor: def
 #usage { flex: none; margin-left: 8px; color: #6b6f7b; white-space: nowrap; }
 #secret { flex: none; padding: 0 8px; margin-left: 8px; border-radius: 17px; }
 #secret.on { background: #e7e8ee; font-weight: 600; }
-#log { position: absolute; left: 0; top: 34px; right: 0; bottom: 54px; overflow: hidden; font: 9px/14px sans-serif; }
+#log { position: absolute; left: 0; top: 34px; right: 0; bottom: 58px; overflow: hidden; font: 13px/20px sans-serif; }
 #log .in { max-width: 704px; margin: 0 auto; padding: 2px 12px; }
 #log.bar-on .in { padding-right: 28px; }
 #hello { display: none; position: absolute; left: 0; right: 0; text-align: center; }
 #hello.on { display: block; }
-#hello-text { line-height: 14px; font-weight: 600; }
+#hello-text { font-size: 17px; line-height: 24px; font-weight: 600; }
 
 .user { display: flex; justify-content: flex-end; margin: 10px 0; }
 .user .bubble { max-width: 80%; padding: 5px 10px; background: #f2f2f3; border-radius: 13px; }
 .bot { margin: 10px 0 16px; }
-.user .bubble, .bot .text { font: 11px/16px sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; }
+.user .bubble, .bot .text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .text + .steps, .steps + .text, .text + .text { margin-top: 4px; }
 .step { display: flex; align-items: center; gap: 6px; min-height: 20px; color: #666c78; }
 .step img { flex: none; }
@@ -51,7 +51,7 @@ body { font: 12px/16px sans-serif; color: #222222; background: #fff; cursor: def
 .ask { margin-top: 4px; padding: 8px 10px; background: #ffffff; border: 1px solid #aaaaaa; }
 .ask-head { display: flex; align-items: center; gap: 6px; font-weight: 600; }
 .ask-what { margin: 2px 0 0 26px; }
-.ask-args { margin: 4px 0 0 26px; padding: 3px 6px; font: 9px/14px monospace; color: #222222; background: #fff; border: 1px solid #bcbcbc; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask-args { margin: 4px 0 0 26px; padding: 3px 6px; font: 12px/18px monospace; color: #222222; background: #fff; border: 1px solid #bcbcbc; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ask-buttons { display: flex; gap: 8px; margin: 8px 0 0 26px; }
 
 /* ボタン（k-button と同じ見た目）。default は Enter で押される青い枠 */
@@ -63,11 +63,11 @@ body { font: 12px/16px sans-serif; color: #222222; background: #fff; cursor: def
 
 /* 入力欄 */
 #composer { position: absolute; left: 0; right: 0; height: 40px; padding: 0 12px; }
-#box { display: flex; align-items: center; gap: 6px; max-width: 680px; margin: 0 auto; height: 40px; padding: 6px; border-radius: 16px; border: 1px solid #d6d6da; background: #fff; }
-#input, #measure { margin: 0; padding: 0 2px; border: 0; font: 9px/14px sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; }
+#box { display: flex; align-items: center; gap: 6px; max-width: 680px; margin: 0 auto; height: 40px; padding: 7px; border-radius: 16px; border: 1px solid #d6d6da; background: #fff; }
+#input, #measure { margin: 0; padding: 0 2px; border: 0; font: 13px/20px sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; }
 #input { flex: 1; min-width: 0; background: #fff; }
 #measure { position: absolute; right: 100%; visibility: hidden; }
-#send { flex: none; display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 13px; background: #202022; cursor: pointer; }
+#send { flex: none; display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 14px; background: #202022; cursor: pointer; }
 #send:hover { background: #464649; }
 #send.off { background: #ceced2; cursor: default; }
 
