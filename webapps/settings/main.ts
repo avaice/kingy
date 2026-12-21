@@ -182,7 +182,7 @@ function load(): Saved {
     wallpaper: kingy.wallpaper(),
     language: kingy.language,
     timeZone: kingy.timeZone,
-    ai: aiFields.map((field: Value): string => configValue(ai, field.dataset.key as string) ?? ""),
+    ai: aiFields.map((field: Value): string => configValue(ai, field.dataset.key as string) ?? field.dataset.default ?? ""),
     prompt: (kingy.readFile(PROMPT) ?? "").replace(/\r/g, ""),
     access: access.map((select: Value): string => {
       const key = select.dataset.key as string;
@@ -206,6 +206,7 @@ function show(): void {
   lang.value = saved.language;
   timezone.selected = zones.findIndex((zone: Zone): boolean => zone.id === saved.timeZone);
   aiFields.forEach((field: Value, i: number) => (field.value = saved.ai[i]));
+  showModel(false);
   prompt.value = saved.prompt;
   access.forEach((select: Value, i: number) => (select.value = saved.access[i]));
   update();
@@ -257,6 +258,31 @@ function update(): void {
 
 for (const e of [resolution, scale, wallpaper, lang, timezone, ...access]) e.addEventListener("change", update);
 for (const e of [...aiFields, prompt, password]) e.addEventListener("input", update);
+for (const e of aiFields) e.addEventListener("change", update);
+
+// Claude の API のときは、モデルを一覧から選ぶ。選んだものは model の欄に入れて保存する
+const api = aiFields.find((field: Value): boolean => field.dataset.key === "api") as Value;
+const model = $("model") as Value;
+const claudeModel = $("claude-model") as Value;
+const DEFAULT_CLAUDE_MODEL = "claude-opus-5-5";
+
+// switched: API を Claude に切り替えた。一覧にないモデルなら、既定のモデルにする
+function showModel(switched: boolean): void {
+  const claude = api.value === "claude";
+  model.style.display = claude ? "none" : "";
+  claudeModel.style.display = claude ? "" : "none";
+  if (!claude) return;
+  const known = Array.from(claudeModel.querySelectorAll("option")).some((option: HTMLOptionElement): boolean => option.value === model.value);
+  if (!known && (switched || model.value === "")) model.value = DEFAULT_CLAUDE_MODEL;
+  else if (!known) {
+    const option = document.createElement("option");
+    option.value = option.textContent = model.value;
+    claudeModel.append(option);
+  }
+  claudeModel.value = model.value;
+}
+api.addEventListener("change", () => { showModel(true); update(); });
+claudeModel.addEventListener("change", () => { model.value = claudeModel.value; update(); });
 
 // ---- 音量（動かすとすぐ変わる） ----
 function showVolume(): void {

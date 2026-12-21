@@ -1,7 +1,7 @@
 // kingy.ai: 設定アプリで決めた AI（system/config/ai.ini）と話す。中身は ai クレート
 //
 // aiSend(system, messages, tools, image, onEvent) → 番号。messages・tools は JSON、image は画像（PNG・JPEG・GIF・WebP）のパスか data URL（なければ空）
-// 返事は pump のたびに onEvent に JSON の文字列で渡す: text・thinking・tool・done・error
+// 返事は pump のたびに onEvent に JSON の文字列で渡す: text・thinking・blocks・usage・tool・done・error
 use crate::api::{Static, require};
 use ai::json::{self, Value as Json};
 use ai::{Chat, Event, Reply, Tool};
@@ -120,6 +120,18 @@ pub fn pump(vm: &mut Vm) -> bool {
                 Ok(Event::Text(text)) => out.push(event("text", &[("text", &text)])),
                 Ok(Event::Done) => {
                     let reply = sending.reply.take().unwrap();
+                    if let Some(usage) = reply.usage() {
+                        let mut model = String::new();
+                        json::quote(&mut model, &reply.model);
+                        out.push(format!(
+                            r#"{{"type":"usage","model":{model},"input":{},"cache_write":{},"cache_read":{},"output":{}}}"#,
+                            usage.input, usage.cache_write, usage.cache_read, usage.output,
+                        ));
+                    }
+                    let blocks = reply.blocks();
+                    if !blocks.is_empty() {
+                        out.push(format!(r#"{{"type":"blocks","blocks":{blocks}}}"#));
+                    }
                     for call in sending.chat.finish(reply) {
                         out.push(event("tool", &[("id", &call.id), ("name", &call.name), ("arguments", &call.arguments)]));
                     }

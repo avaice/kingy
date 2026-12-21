@@ -1,4 +1,4 @@
-// OpenAI 互換の API（/chat/completions）で AI と会話する。つなぎ先は設定アプリが system/config/ai.ini に書く
+// OpenAI 互換の API（/chat/completions）か Claude の API（/messages）で AI と会話する。つなぎ先は設定アプリが system/config/ai.ini に書く
 //
 //   let mut chat = ai::Chat::new();
 //   chat.user("hello");
@@ -28,16 +28,18 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use http::{Decoder, Url};
 use sse::Answer;
-pub use sse::ToolCall;
+pub use sse::{ToolCall, Usage};
 use stream::Stream;
 
 const CONFIG: &str = "system/config/ai.ini";
 const PROMPT: &str = "system/config/ai_prompt.txt";
 const TIMEOUT: u64 = 120; // 何も届かないまま待つ時間（秒）
 const WRITE: usize = 8 * 1024; // 1回に送る量
+const MAX_TOKENS: u32 = 32000; // Claude の返事の長さの上限（Claude では必ず送る）
 
 struct Config {
-    endpoint: String, // "https://api.openai.com/v1"
+    claude: bool,     // api=claude。Claude の API で話す
+    endpoint: String, // "https://api.openai.com/v1" や "https://api.anthropic.com/v1"
     api_key: String,  // なければ空
     model: String,
     effort: String, // "low" など。推論の強さ。なければ空で、送らない
@@ -56,6 +58,7 @@ impl Config {
         let len = kingy::read_file(PROMPT, &mut prompt).unwrap_or(0).min(prompt.len());
         let prompt = String::from_utf8_lossy(&prompt[..len]).trim().to_string();
         let config = Config {
+            claude: value("api") == "claude",
             endpoint: value("endpoint"),
             api_key: value("api_key"),
             model: value("model"),
@@ -78,7 +81,7 @@ pub struct Tool {
 enum Message {
     System(String),
     User(String),
-    Assistant { text: String, calls: Vec<ToolCall> },
+    Assistant { text: String, calls: Vec<ToolCall>, blocks: String }, // blocks: Claude の返事の content（JSON の配列）。推論がなければ空
     Tool { id: String, result: String },
     Image(Vec<u8>), // ツールの結果に付ける画像（PNG・JPEG・GIF・WebP）。保存しない
 }
@@ -122,18 +125,23 @@ impl Chat {
     pub fn send(&self) -> Result<Reply, String> {
         let config = Config::load().ok_or_else(|| kingy::tr("Set up AI in Settings", "設定アプリで AI を設定してください").to_string())?;
         let url = Url::parse(&config.endpoint).ok_or_else(|| kingy::tr("The AI endpoint must start with http:// or https://", "AI のエンドポイントは http:// か https:// で始めてください").to_string())?;
-        let body = self.body(&config, &url);
+        let body = if config.claude { self.claude_body(&config) } else { self.body(&config, &url) };
         let mut request = format!(
-            "POST {}/chat/completions HTTP/1.1\r\nHost: {}\r\nUser-Agent: Kingy\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n",
-            url.path, url.authority, body.len(),
+            "POST {}/{} HTTP/1.1\r\nHost: {}\r\nUser-Agent: Kingy\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n",
+            url.path, if config.claude { "messages" } else { "chat/completions" }, url.authority, body.len(),
         );
-        if !config.api_key.is_empty() {
+        if config.claude {
+            request += "anthropic-version: 2023-06-01\r\n";
+            if !config.api_key.is_empty() {
+                request += &format!("x-api-key: {}\r\n", config.api_key);
+            }
+        } else if !config.api_key.is_empty() {
             request += &format!("Authorization: Bearer {}\r\n", config.api_key);
         }
         request += "\r\n";
         request += &body;
 
-        let mut reply = Reply { stream: Some(Stream::connect(&url)?), decoder: Decoder::new(), answer: Answer::new(), error: Vec::new(), heard: kingy::time() };
+        let mut reply = Reply { model: config.model, stream: Some(Stream::connect(&url)?), decoder: Decoder::new(), answer: Answer::new(), error: Vec::new(), heard: kingy::time() };
         for part in request.as_bytes().chunks(WRITE) {
             reply.stream.as_mut().unwrap().write_all(part)?;
         }
@@ -142,6 +150,7 @@ impl Chat {
 
     // 終わった返事を会話に足して、AI が頼んできたツールの呼び出しを返す
     pub fn finish(&mut self, mut reply: Reply) -> Vec<ToolCall> {
+        let blocks = reply.answer.blocks();
         let text = core::mem::take(&mut reply.answer.text);
         let mut calls = core::mem::take(&mut reply.answer.calls);
         for call in &mut calls {
@@ -149,13 +158,14 @@ impl Chat {
                 call.arguments += "{}";
             }
         }
-        self.messages.push(Message::Assistant { text, calls: calls.clone() });
+        self.messages.push(Message::Assistant { text, calls: calls.clone(), blocks });
         calls
     }
 
-    // system 以外のやりとりを JSON（API の messages と同じ形の配列）にする。load で戻せる
+    // system 以外のやりとりを JSON（OpenAI 互換の API の messages と同じ形の配列）にする。load で戻せる
+    // Claude の推論は、assistant の blocks に入れる
     pub fn save(&self) -> String {
-        let messages: Vec<String> = self.messages.iter().filter(|message| !matches!(message, Message::System(_) | Message::Image(_))).map(Message::json).collect();
+        let messages: Vec<String> = self.messages.iter().filter(|message| !matches!(message, Message::System(_) | Message::Image(_))).map(|message| message.json(true)).collect();
         format!("[{}]", messages.join(","))
     }
 
@@ -176,7 +186,11 @@ impl Chat {
                             arguments: string(function.and_then(|function| function.get("arguments"))),
                         }
                     });
-                    Message::Assistant { text, calls: calls.collect() }
+                    let mut blocks = String::new();
+                    if let Some(value @ json::Value::Array(_)) = message.get("blocks") {
+                        json::write(&mut blocks, value);
+                    }
+                    Message::Assistant { text, calls: calls.collect(), blocks }
                 }
                 _ => return None,
             });
@@ -189,20 +203,20 @@ impl Chat {
         let mut prompt = config.prompt.as_str();
         let mut messages = Vec::new();
         if !prompt.is_empty() && !matches!(self.messages.first(), Some(Message::System(_))) {
-            messages.push(Message::System(core::mem::take(&mut prompt).to_string()).json());
+            messages.push(Message::System(core::mem::take(&mut prompt).to_string()).json(false));
         }
         for message in &self.messages {
             if matches!(message, Message::Image(_)) && !config.vision {
                 continue;
             }
             messages.push(match message {
-                Message::System(text) if !prompt.is_empty() => Message::System(format!("{text}\n\n{}", core::mem::take(&mut prompt))).json(),
-                _ => message.json(),
+                Message::System(text) if !prompt.is_empty() => Message::System(format!("{text}\n\n{}", core::mem::take(&mut prompt))).json(false),
+                _ => message.json(false),
             });
         }
         let mut body = String::from("{\"model\":");
         json::quote(&mut body, &config.model);
-        body += &format!(",\"stream\":true,\"messages\":[{}]", messages.join(","));
+        body += &format!(",\"stream\":true,\"stream_options\":{{\"include_usage\":true}},\"messages\":[{}]", messages.join(","));
         if !config.effort.is_empty() {
             body += ",\"reasoning_effort\":";
             json::quote(&mut body, &config.effort);
@@ -229,6 +243,103 @@ impl Chat {
         body.push('}');
         body
     }
+
+    // Claude の API に送る JSON。system は1つにまとめ、ツールの結果は user の tool_result にする
+    fn claude_body(&self, config: &Config) -> String {
+        let mut system: Vec<&str> = self.messages.iter().filter_map(|message| if let Message::System(text) = message { Some(text.as_str()) } else { None }).collect();
+        if !config.prompt.is_empty() {
+            system.push(&config.prompt);
+        }
+        // (role, content の中身)。同じ role が続いたら1つにまとめる
+        let mut turns: Vec<(&str, Vec<String>)> = Vec::new();
+        // 足したブロックの場所を返す
+        let mut add = |role: &'static str, block: String| {
+            match turns.last_mut() {
+                Some((last, blocks)) if *last == role => blocks.push(block),
+                _ => turns.push((role, alloc::vec![block])),
+            }
+            (turns.len() - 1, turns.last().unwrap().1.len() - 1)
+        };
+        let text = |text: &str| {
+            let mut json = String::from("{\"type\":\"text\",\"text\":");
+            json::quote(&mut json, text);
+            json.push('}');
+            json
+        };
+        // キャッシュの区切りを置く、画像より前の最後のブロック。画像は次の送信では消えるので、区切りより後ろに置く
+        let mut last = None;
+        for message in &self.messages {
+            match message {
+                Message::System(_) => {}
+                Message::User(content) if content.is_empty() => {}
+                Message::User(content) => last = Some(add("user", text(content))),
+                Message::Assistant { blocks, .. } if blocks.len() > 2 => last = Some(add("assistant", blocks[1..blocks.len() - 1].to_string())),
+                Message::Assistant { text: content, calls, .. } => {
+                    if !content.is_empty() {
+                        last = Some(add("assistant", text(content)));
+                    }
+                    for call in calls {
+                        let mut json = String::new();
+                        sse::tool_use(&mut json, call);
+                        json.push('}');
+                        last = Some(add("assistant", json));
+                    }
+                }
+                Message::Tool { id, result } => {
+                    let mut json = String::from("{\"type\":\"tool_result\",\"tool_use_id\":");
+                    json::quote(&mut json, id);
+                    json += ",\"content\":";
+                    json::quote(&mut json, result);
+                    json.push('}');
+                    last = Some(add("user", json));
+                }
+                Message::Image(_) if !config.vision => {}
+                Message::Image(bytes) => {
+                    add("user", text("The image from the tool result above."));
+                    let mut json = format!("{{\"type\":\"image\",\"source\":{{\"type\":\"base64\",\"media_type\":\"{}\",\"data\":\"", image_type(bytes));
+                    base64(&mut json, bytes);
+                    json += "\"}}";
+                    add("user", json);
+                }
+            }
+        }
+        if let Some((turn, block)) = last {
+            let block = &mut turns[turn].1[block];
+            block.pop(); // 閉じる }
+            *block += ",\"cache_control\":{\"type\":\"ephemeral\"}}";
+        }
+
+        let mut body = String::from("{\"model\":");
+        json::quote(&mut body, &config.model);
+        body += &format!(",\"max_tokens\":{MAX_TOKENS},\"stream\":true");
+        if !system.is_empty() {
+            body += ",\"system\":";
+            json::quote(&mut body, &system.join("\n\n"));
+        }
+        let messages: Vec<String> = turns.iter().map(|(role, blocks)| format!("{{\"role\":\"{role}\",\"content\":[{}]}}", blocks.join(","))).collect();
+        body += &format!(",\"messages\":[{}]", messages.join(","));
+        if !config.effort.is_empty() {
+            body += ",\"output_config\":{\"effort\":";
+            json::quote(&mut body, &config.effort);
+            body.push('}');
+        }
+        if !self.tools.is_empty() {
+            body += ",\"tools\":[";
+            for (i, tool) in self.tools.iter().enumerate() {
+                if i > 0 {
+                    body.push(',');
+                }
+                body += "{\"name\":";
+                json::quote(&mut body, &tool.name);
+                body += ",\"description\":";
+                json::quote(&mut body, &tool.description);
+                body += &format!(",\"input_schema\":{}}}", tool.parameters);
+            }
+            body.push(']');
+        }
+        body.push('}');
+        body
+    }
 }
 
 // 画像の種類（先頭のバイトで見分ける）
@@ -245,8 +356,8 @@ fn image_type(bytes: &[u8]) -> &'static str {
 }
 
 impl Message {
-    // API の messages に入れる形の JSON
-    fn json(&self) -> String {
+    // OpenAI 互換の API の messages に入れる形の JSON。save なら、assistant に Claude の blocks も入れる
+    fn json(&self, save: bool) -> String {
         if let Message::Image(bytes) = self {
             let mut json = format!("{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"The image from the tool result above.\"}},{{\"type\":\"image_url\",\"image_url\":{{\"url\":\"data:{};base64,", image_type(bytes));
             base64(&mut json, bytes);
@@ -284,6 +395,13 @@ impl Message {
                 json::quote(&mut json, id);
             }
             _ => {}
+        }
+        if let Message::Assistant { blocks, .. } = self
+            && save
+            && !blocks.is_empty()
+        {
+            json += ",\"blocks\":";
+            json += blocks;
         }
         json.push('}');
         json
@@ -335,6 +453,7 @@ pub enum Event {
 
 // 届いている途中の返事。捨てると、そこで受け取るのをやめる
 pub struct Reply {
+    pub model: String, // 設定のモデル名
     stream: Option<Stream>, // 終わったら閉じて None にする（カーネルの接続の枠は限られているので、すぐに返す）
     decoder: Decoder,
     answer: Answer,
@@ -386,6 +505,16 @@ impl Reply {
     // 推論中（返事の本文より前に、考えている）
     pub fn thinking(&self) -> bool {
         self.answer.thinking
+    }
+
+    // 使ったトークンの数。サーバーが知らせてこなければ None
+    pub fn usage(&self) -> Option<Usage> {
+        self.answer.usage
+    }
+
+    // Claude の返事の content（JSON の配列）。推論がなければ空。assistant の blocks に入れて送り返す
+    pub fn blocks(&self) -> String {
+        self.answer.blocks()
     }
 
     // 返事が終わるまで待って、全文を返す（画面を持たないサービス向け。待つ間に届いたキーは捨てる）

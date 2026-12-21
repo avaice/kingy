@@ -7,7 +7,7 @@
   "off": "未接続", "scanning": "探しています…", "scanFailed": "ネットワークを探せません", "connecting": "{ssid} に接続しています…", "connected": "{ssid} に接続済み",
   "wrongPassword": "{ssid} のパスワードが違います", "notFound": "{ssid} が見つかりません", "failed": "{ssid} に接続できません", "passwordLength": "パスワードは 8 文字以上です",
   "noFirmware": "Kingyに対応した無線ネットワークデバイスが見つかりました。ファームウェアをインストールするとWi-Fiが使用できます。",
-  "endpoint": "エンドポイント:", "apiKey": "API キー:", "model": "モデル:", "effort": "Effort:", "gateway": "Gateway のプロバイダ:", "prompt": "プロンプト:",
+  "api": "API:", "openai": "OpenAI 互換", "endpoint": "エンドポイント:", "apiKey": "API キー:", "model": "モデル:", "effort": "Effort:", "gateway": "Gateway のプロバイダ:", "prompt": "プロンプト:",
   "tools": "ツールの権限", "read": "ファイルを読む:", "write": "ファイルや設定を書く:", "external": "ネットワークを使う:",
   "always": "常に許可", "ask": "確認する", "restrict": "禁止",
   "apply": "適用", "ok": "OK", "cancel": "キャンセル", "keep": "使う", "revert": "元に戻す",

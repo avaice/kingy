@@ -4,8 +4,9 @@ type Vars = Record<string, string | number>;
 interface Entry { name: string; dir: boolean }
 interface ToolInfo { app: string; name: string; description: string; parameters: string; label: string; permissions: string[]; appArgument: string | null }
 interface Call { id: string; name: string; arguments: string }
-interface Message { role: string; content: string; tool_calls?: { type: string; id: string; function: { name: string; arguments: string } }[]; tool_call_id?: string }
-type AiEvent = { type: "text"; text: string } | { type: "thinking"; on: boolean } | ({ type: "tool" } & Call);
+interface Message { role: string; content: string; tool_calls?: { type: string; id: string; function: { name: string; arguments: string } }[]; tool_call_id?: string; blocks?: unknown[]; usage?: Usage }
+interface Usage { model: string; input: number; cache_write: number; cache_read: number; output: number }
+type AiEvent = { type: "text"; text: string } | { type: "thinking"; on: boolean } | { type: "blocks"; blocks: unknown[] } | ({ type: "usage" } & Usage) | ({ type: "tool" } & Call);
 
 declare const kingy: {
   t(key: string, vars?: Vars): string;
@@ -258,7 +259,50 @@ let busy = false; // 返事を待っている
 let stopped = false;
 let reply: AsyncIterableIterator<AiEvent> | null = null;
 
+// Claude の料金（100 万トークンあたりのドル。入力・キャッシュの書き込み・読み出し・出力）。over を超える入力の回は long の料金
+const PRICES: { model: string; price: number[]; over?: number; long?: number[] }[] = [
+  { model: "claude-haiku-5-5", price: [0.1, 0.125, 0.01, 0.5], over: 100_000, long: [0.5, 0.625, 0.05, 2.5] },
+  { model: "claude-sonnet-5-5", price: [2, 2.5, 0.1, 10] },
+  { model: "claude-opus-5-5", price: [4, 5, 0.2, 20] },
+  { model: "claude-fable-5-2", price: [8, 10, 0.2, 40] },
+];
+
+// 1 回の返事の料金（ドル）。知らないモデルなら null
+function cost(u: Usage): number | null {
+  const entry = PRICES.find(p => u.model === p.model || u.model.endsWith("/" + p.model));
+  if (!entry) return null;
+  const prompt = u.input + u.cache_write + u.cache_read;
+  const price = entry.over !== undefined && prompt > entry.over ? entry.long! : entry.price;
+  return (u.input * price[0] + u.cache_write * price[1] + u.cache_read * price[2] + u.output * price[3]) / 1_000_000;
+}
+
+function grouped(n: number): string {
+  return String(n).replace(/\B(?=(\d{3})+$)/g, ",");
+}
+
+// この会話で使ったトークン・キャッシュから読んだ割合・料金
+function renderUsage(): void {
+  const list = messages.flatMap(m => (m.usage ? [m.usage] : []));
+  const box = $("usage");
+  if (list.length === 0) {
+    box.textContent = "";
+    return;
+  }
+  let input = 0, read = 0, output = 0, dollars: number | null = 0;
+  for (const u of list) {
+    input += u.input + u.cache_write + u.cache_read;
+    read += u.cache_read;
+    output += u.output;
+    const c = cost(u);
+    dollars = dollars === null || c === null ? null : dollars + c;
+  }
+  const parts = [t("usage", { input: grouped(input), output: grouped(output), cache: input > 0 ? Math.round((read / input) * 100) : 0 })];
+  if (dollars !== null) parts.push(t("cost", { cost: dollars.toFixed(dollars < 10 ? 3 : 2) }));
+  box.textContent = parts.join(" · ");
+}
+
 function renderChrome(): void {
+  renderUsage();
   const first = messages.find(m => m.role === "user");
   $("chat-title").textContent = first ? titleOf(first.content) : t("title");
   $("hello").className = messages.length === 0 ? "on" : "";
@@ -363,6 +407,8 @@ async function receive(turn: Turn, image: string): Promise<Call[] | null> {
   const list = tools().filter(tool => accessOf(tool) !== "restrict");
   turn.status(t("connecting"));
   let text = "";
+  let blocks: unknown[] = [];
+  let usage: Usage | null = null;
   const calls: Call[] = [];
   try {
     reply = kingy.ai.send({
@@ -377,7 +423,9 @@ async function receive(turn: Turn, image: string): Promise<Call[] | null> {
         turn.status("");
         text += e.text;
         turn.say(e.text);
-      } else if (e.type === "tool") calls.push({ id: e.id, name: e.name, arguments: e.arguments || "{}" });
+      } else if (e.type === "blocks") blocks = e.blocks;
+      else if (e.type === "usage") usage = { model: e.model, input: e.input, cache_write: e.cache_write, cache_read: e.cache_read, output: e.output };
+      else if (e.type === "tool") calls.push({ id: e.id, name: e.name, arguments: e.arguments || "{}" });
     }
   } catch (error) {
     turn.status("");
@@ -389,8 +437,11 @@ async function receive(turn: Turn, image: string): Promise<Call[] | null> {
   turn.status("");
   if (stopped) return null;
   const m: Message = { role: "assistant", content: text };
+  if (blocks.length > 0) m.blocks = blocks; // Claude の推論。次に送るとき、そのまま返す
+  if (usage) m.usage = usage;
   if (calls.length > 0) m.tool_calls = calls.map(c => ({ type: "function", id: c.id, function: { name: c.name, arguments: c.arguments } }));
   messages.push(m);
+  renderUsage();
   return calls;
 }
 

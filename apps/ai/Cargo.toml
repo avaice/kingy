@@ -3,7 +3,7 @@ name = "ai"
 version = "0.1.0"
 edition = "2024"
 
-# OpenAI 互換の API で AI と会話するためのライブラリ
+# OpenAI 互換の API か Claude の API で AI と会話するためのライブラリ
 [dependencies]
 kingy = { path = "../kingy", features = ["heap"] }
 tls = { path = "../tls" }
