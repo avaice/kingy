@@ -3,5 +3,55 @@
   "icon": "icon.png",
   "small_icon": "small_icon.png",
   "permissions": ["Read", "Write"],
-  "resizable": false
+  "resizable": false,
+  "connectors": {
+    "get_settings": {
+      "permissions": ["Read"],
+      "description": "Get the language, time zone, display, wallpaper (and those available) and appearance.",
+      "parameters": { "type": "object", "properties": {} },
+      "label": { "en": "Check settings|Checked settings|Could not check settings", "ja": "設定を調べます|設定を調べました|設定を調べられませんでした" }
+    },
+    "list_time_zones": {
+      "permissions": ["Read"],
+      "description": "List the time zones (UTC offset and ID).",
+      "parameters": { "type": "object", "properties": {} },
+      "label": { "en": "List time zones|Listed time zones|Could not list time zones", "ja": "タイムゾーンを調べます|タイムゾーンを調べました|タイムゾーンを調べられませんでした" }
+    },
+    "set_time_zone": {
+      "permissions": ["Write"],
+      "description": "Set the time zone.",
+      "parameters": { "type": "object", "properties": { "id": { "type": "string", "description": "ID like Asia/Tokyo." } }, "required": ["id"] },
+      "label": { "en": "Set time zone: {id}|Set time zone: {id}|Could not set time zone: {id}", "ja": "タイムゾーンを変えます: {id}|タイムゾーンを変えました: {id}|タイムゾーンを変えられませんでした: {id}" }
+    },
+    "set_wallpaper": {
+      "permissions": ["Read", "Write"],
+      "description": "Set the desktop wallpaper to an image file (PNG, JPEG, GIF or WebP).",
+      "parameters": { "type": "object", "properties": { "path": { "type": "string", "description": "Path of the image. Empty for none." } }, "required": ["path"] },
+      "label": { "en": "Set wallpaper: {path}|Set wallpaper: {path}|Could not set wallpaper: {path}", "ja": "背景を変えます: {path}|背景を変えました: {path}|背景を変えられませんでした: {path}" }
+    },
+    "set_appearance": {
+      "permissions": ["Read", "Write"],
+      "description": "Change the look; give only what changes. accent: blue, green, violet, gray. glass: 0-100. quality: auto, basic, standard, full.",
+      "parameters": { "type": "object", "properties": { "accent": { "type": "string" }, "buttons": { "enum": ["raised", "flat"] }, "glass": { "type": "integer" }, "shadow": { "type": "boolean" }, "gloss": { "type": "boolean" }, "motion": { "type": "boolean" }, "quality": { "type": "string" } } },
+      "label": { "en": "Change appearance|Changed appearance|Could not change appearance", "ja": "外観を変えます|外観を変えました|外観を変えられませんでした" }
+    },
+    "wifi_status": {
+      "permissions": ["Read"],
+      "description": "Get the Wi-Fi state and the networks found by the last scan.",
+      "parameters": { "type": "object", "properties": {} },
+      "label": { "en": "Check Wi-Fi|Checked Wi-Fi|Could not check Wi-Fi", "ja": "Wi-Fi を調べます|Wi-Fi を調べました|Wi-Fi を調べられませんでした" }
+    },
+    "wifi_scan": {
+      "permissions": ["Read"],
+      "description": "Start looking for Wi-Fi networks.",
+      "parameters": { "type": "object", "properties": {} },
+      "label": { "en": "Scan Wi-Fi|Started scanning Wi-Fi|Could not scan Wi-Fi", "ja": "Wi-Fi を探します|Wi-Fi を探し始めました|Wi-Fi を探せませんでした" }
+    },
+    "wifi_disconnect": {
+      "permissions": ["Write"],
+      "description": "Disconnect from Wi-Fi and forget the network.",
+      "parameters": { "type": "object", "properties": {} },
+      "label": { "en": "Disconnect Wi-Fi|Disconnected Wi-Fi|Could not disconnect Wi-Fi", "ja": "Wi-Fi を切断します|Wi-Fi を切断しました|Wi-Fi を切断できませんでした" }
+    }
+  }
 }

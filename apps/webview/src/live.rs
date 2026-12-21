@@ -812,9 +812,14 @@ impl Live {
         }
     }
 
+    // console に出た文
+    pub fn console_text(&self) -> String {
+        self.shared.borrow().console.clone()
+    }
+
     fn flush_console(&mut self) {
         let mut shared = self.shared.borrow_mut();
-        if core::mem::take(&mut shared.console_dirty) && crate::api::allowed(kingy::Permission::Write) {
+        if core::mem::take(&mut shared.console_dirty) && crate::api::allowed(kingy::Permission::Write) && !crate::api::previewing() {
             kingy::write_file(CONSOLE_FILE, shared.console.as_bytes());
         }
     }

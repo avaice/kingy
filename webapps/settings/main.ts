@@ -1,3 +1,5 @@
+import { GLASS, configValue, glassText, readGlass as parseGlass } from "./config.ts";
+
 type Vars = Record<string, string | number>;
 interface Size { width: number; height: number }
 interface Display extends Size { scale: number }
@@ -52,17 +54,6 @@ function $(id: string): HTMLElement {
 
 function all<T extends HTMLElement>(selector: string): T[] {
   return Array.from(document.querySelectorAll(selector)) as T[];
-}
-
-// 「key=値」を 1 行ずつ書いた設定ファイルから、key の値を取り出す（apps/kingy の config_value と同じ）
-function configValue(text: string, key: string): string | null {
-  for (const line of text.split("\n")) {
-    const rest = line.trim();
-    if (!rest.startsWith(key)) continue;
-    const after = rest.slice(key.length).trimStart();
-    if (after.startsWith("=")) return after.slice(1).trim();
-  }
-  return null;
 }
 
 function save(path: string, text: string): boolean {
@@ -147,7 +138,6 @@ for (const zone of zones) {
 }
 
 // ---- 保存してある設定 ----
-const GLASS = CONFIG + "/glass.ini";
 const accent = $("accent") as Value;
 const flat = $("flat") as HTMLElement & { checked:boolean };
 const raised = $("raised") as HTMLElement & { checked:boolean };
@@ -155,12 +145,7 @@ const quality = $("quality") as Value;
 const tint = $("tint") as Slider;
 const switches = ["shadow","gloss","motion"].map(id => $(id) as HTMLElement & { checked: boolean; disabled: boolean });
 function readGlass(text: string): string {
-  const q = configValue(text,"quality") ?? "auto";
-  const level = ["basic","standard","full"].includes(q) ? q : "auto";
-  const n = Number(configValue(text,"tint") ?? "62");
-  const density = Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : 62;
-  const color = configValue(text, "accent") ?? "blue";
-  return [level, String(density), ["green","violet","gray"].includes(color) ? color : "blue", configValue(text,"flat")==="1" ? "1" : "0", ...switches.map(s => configValue(text,s.id) === "0" ? "0" : "1")].join("/");
+  return parseGlass(text).join("/");
 }
 
 function showGlass(settings: string): void {
@@ -178,9 +163,7 @@ function glassValues(): string {
 }
 
 function applyGlass(): string | null {
-  const values = glassValues().split("/");
-  const text = ["quality","tint","accent","flat","shadow","gloss","motion"].map((key,i) => key + "=" + values[i]).join("\n");
-  return save(GLASS, text + "\n") ? null : t("saveFailed");
+  return save(GLASS, glassText(glassValues().split("/"))) ? null : t("saveFailed");
 }
 
 $("defaults").addEventListener("click", () => { showGlass(readGlass("")); update(); });

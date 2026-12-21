@@ -74,10 +74,11 @@
 <tr><td><code>description</code></td><td>文字列</td><td>なし</td><td>AI ツールの英語説明。ASCII のみ、最大 128 バイト。</td></tr>
 <tr><td><code>parameters</code></td><td>JSON 値</td><td>なし</td><td>AI ツールの引数を記述する JSON Schema オブジェクトを指定。パッカーは JSON に再シリアライズした長さ（最大 256 バイト）を検証するが、スキーマの構造は検証しない。</td></tr>
 <tr><td><code>label</code></td><td>オブジェクト</td><td>なし</td><td>UI 用の説明。<code>en</code>・<code>ja</code> の値はそれぞれ UTF-8 で 160 バイト以下。</td></tr>
+<tr><td><code>app_argument</code></td><td>文字列</td><td>なし</td><td><code>"path"</code> のみ。引数 <code>path</code> のフォルダーのアプリを動かす AI ツールであることを示す。AI に使わせるかは、そのアプリの <code>permissions</code> のうち、コネクタが持ち AI に禁止していないもので判定する。</td></tr>
 </tbody>
 </table>
 
-<p>AI ツールとして公開するには空でない <code>description</code> と <code>parameters</code> の両方が必要です。通常のコネクタのみなら両方を省略できます。引数を受け取ったハンドラー側でも入力を検証してください。</p>
+<p>AI ツールとして公開するには空でない <code>description</code> と <code>parameters</code> の両方が必要です。AI ツールになるのは、1 アプリにつき先頭の 32 件、全体で 64 件までです。通常のコネクタのみなら両方を省略できます。引数を受け取ったハンドラー側でも入力を検証してください。</p>
 
 <pre><code class="language-json">{
   &quot;name&quot;: { &quot;en&quot;: &quot;Notes&quot;, &quot;ja&quot;: &quot;メモ&quot; },

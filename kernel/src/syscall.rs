@@ -141,6 +141,7 @@ const FRAME_STYLE: u64 = 101;
 const APPEARANCE: u64 = 105;
 const APPEND_FILE: u64 = 106;
 const RUN_FOLDER: u64 = 107;
+const DROP_PERMISSIONS: u64 = 108;
 const INSTALL_APP: u64 = 102;
 const REMOVE_APP: u64 = 103;
 const RESTART_SHELL: u64 = 104;
@@ -214,7 +215,7 @@ pub fn name(number: u64) -> &'static [u8] {
         SPAWN_CHILD => b"SPAWN_CHILD", PLACE_CHILD => b"PLACE_CHILD", SEND => b"SEND", RECEIVE => b"RECEIVE",
         CHILD_FOCUS => b"CHILD_FOCUS", PARENT => b"PARENT", TIMEZONE => b"TIMEZONE", SET_TIMEZONE => b"SET_TIMEZONE",
         WIFI_STATUS => b"WIFI_STATUS", WIFI_SCAN => b"WIFI_SCAN", SET_WIFI => b"SET_WIFI",
-        INSTALL_APP => b"INSTALL_APP", REMOVE_APP => b"REMOVE_APP", RESTART_SHELL => b"RESTART_SHELL", RUN_FOLDER => b"RUN_FOLDER",
+        INSTALL_APP => b"INSTALL_APP", REMOVE_APP => b"REMOVE_APP", RESTART_SHELL => b"RESTART_SHELL", RUN_FOLDER => b"RUN_FOLDER", DROP_PERMISSIONS => b"DROP_PERMISSIONS",
         EXIT => b"EXIT",
         _ => b"?",
     }
@@ -474,6 +475,10 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         }
         POWER => power(args[0]),
         PERMISSIONS => process::permissions() as u64,
+        DROP_PERMISSIONS => {
+            process::drop_permissions(args[0] as u8);
+            process::permissions() as u64
+        }
         FONT => font(args[0], args[1], args[2]),
         FULLSCREEN => fullscreen(args[0]),
         WINDOW_SIZE => crate::desktop::outer_size(process::current()).map_or(ERROR, pack_size),

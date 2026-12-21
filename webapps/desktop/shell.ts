@@ -527,6 +527,13 @@ setInterval(() => {
     revision = now;
     loadAppearance();
     checkVolume();
+    // ほかのアプリ（AI のコネクタなど）が固定を変えたとき
+    const before = `${pinned}/${recent}`;
+    loadStart();
+    if (`${pinned}/${recent}` !== before) {
+      renderBar();
+      if (startMenu.classList.contains("open")) fillRows();
+    }
   }
   if (tick % 10 === 0) updateSlow();
 }, 100);

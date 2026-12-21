@@ -1,5 +1,6 @@
 import { type Kind, type Lang, type State, COMMENT, NAME, SCRIPT, STYLE, TAG, TEXT, VAL, VALUE, langOf, lex, paint, same, start } from "./lex.ts";
 import { format } from "./format.ts";
+import { APP_NAME, appFiles, guessUnit } from "./project.ts";
 import { CSS_PROPS, HTML_TAGS, JS_WORDS, TS_WORDS, VOID_TAGS, cssValues, htmlAttrs } from "./words.ts";
 
 type Vars = Record<string, string | number>;
@@ -213,17 +214,6 @@ function setDirty(value: boolean): void {
 // 入力欄が受け付けない字（\r と制御文字）を落とす
 function clean(s: string): string {
   return s.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
-}
-
-// 字下げの単位を、行頭の空白から決める
-function guessUnit(s: string): string {
-  let tabs = 0, least = 0;
-  for (const m of s.matchAll(/^([ \t]+)\S/gm)) {
-    if (m[1][0] === "\t") tabs++;
-    else if (least === 0 || m[1].length < least) least = m[1].length;
-  }
-  if (tabs > 0 && (least === 0 || tabs > 2)) return "\t";
-  return " ".repeat(least >= 2 && least <= 8 ? least : 2);
 }
 
 function show(content: string, file: string | null): void {
@@ -1191,14 +1181,7 @@ async function newApp(): Promise<void> {
   const dir = await fileDialog("app", project() ? parent(root) : root, "");
   if (dir === null) return;
   const name = baseName(dir);
-  const files: [string, string][] = [
-    ["app.json", `{\n  "name": { "en": "${name}", "ja": "${name}" },\n  "permissions": []\n}\n`],
-    ["index.html", `<!doctype html>\n<meta charset="utf-8">\n<title>${name}</title>\n<link rel="stylesheet" href="style.css">\n<h1 id="hello"></h1>\n<script type="module" src="main.ts"></script>\n`],
-    ["main.ts", `declare const kingy: { t(key: string): string };\n\ndocument.getElementById("hello")!.textContent = kingy.t("hello");\n`],
-    ["style.css", `body { margin: 0; padding: 16px; font: 14px sans-serif; }\n`],
-    ["strings/en.json", `{ "hello": "Hello, Kingy!" }\n`],
-    ["strings/ja.json", `{ "hello": "こんにちは、Kingy！" }\n`],
-  ];
+  const files = appFiles(name);
   const made = kingy.createDir(dir) && kingy.createDir(join(dir, "strings")) && files.every(([file, body]) => kingy.writeFile(join(dir, file), body));
   if (!made) return void message(t("saveFailed"));
   root = dir;
@@ -1298,7 +1281,7 @@ function validName(file: string): boolean {
 async function confirmFile(): Promise<void> {
   if (mode === "app") {
     const typed = fileField.value.trim();
-    if (!/^[A-Za-z0-9_-]{1,32}$/.test(typed)) return void message(t("badAppName"));
+    if (!APP_NAME.test(typed)) return void message(t("badAppName"));
     if (entries.some(e => e.name.toLowerCase() === typed.toLowerCase())) return void message(t("appExists", { name: typed }));
     return answerFile?.(join(dialogDir, typed));
   }

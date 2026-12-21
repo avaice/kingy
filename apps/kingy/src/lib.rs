@@ -130,6 +130,7 @@ const FRAME_STYLE: u64 = 101;
 const APPEARANCE: u64 = 105;
 const APPEND_FILE: u64 = 106;
 const RUN_FOLDER: u64 = 107;
+const DROP_PERMISSIONS: u64 = 108;
 const RESERVE: u64 = 70;
 const RELEASE: u64 = 71;
 const DISCARD: u64 = 72;
@@ -261,7 +262,11 @@ pub struct Pointer {
 
 /// 前面のウィンドウでのマウスの動きを、古い順に受け取ります。
 pub fn poll_pointer() -> Option<Pointer> {
-    let event = syscall(POLL_POINTER, [0; 6]);
+    pointer_event(syscall(POLL_POINTER, [0; 6]))
+}
+
+/// カーネルが渡すポインタのイベント（POLL_POINTER の値）を読みます。
+pub fn pointer_event(event: u64) -> Option<Pointer> {
     let button = if event >> 40 & 2 != 0 { MouseButton::Right } else { MouseButton::Left };
     Some(Pointer {
         kind: match event >> 48 {
@@ -772,7 +777,7 @@ pub fn processes(buf: &mut [Process]) -> &[Process] {
 
 // タスクを終わらせる
 pub fn kill(id: u8) -> bool {
-    ok(syscall(KILL, [u64::from(id), 0, 0, 0, 0, 0])).is_some()
+    interactive() && ok(syscall(KILL, [u64::from(id), 0, 0, 0, 0, 0])).is_some()
 }
 
 // メモリの (使用中, 全体) のバイト数
@@ -849,9 +854,17 @@ pub struct Surface {
     pub height: usize,
     pub stride: usize, // 1行の画素数（width 以上）
     pub scale: usize,  // 倍率（%）
+    memory: bool,      // Surface::memory で作った
 }
 
 impl Surface {
+    // メモリの上の画素（width × height。stride は width）を面にする。カーネルに出さず、present は何もしない。
+    // pixels は面を使い終わるまで動かさない
+    pub fn memory(pixels: &mut [u32], width: usize, height: usize, scale: usize) -> Surface {
+        assert!(pixels.len() >= width * height);
+        Surface { pixels: pixels.as_mut_ptr(), width, height, stride: width, scale, memory: true }
+    }
+
     // 座標 v の画素の位置（rect や print と同じ丸め方）
     pub fn px(&self, v: usize) -> usize {
         v * self.scale / 100
@@ -864,6 +877,9 @@ impl Surface {
 
     // (x, y) から width × height 画素を画面に出す。画面の大きさが変わっていたら false（surface で借り直す）
     pub fn present(&self, x: usize, y: usize, width: usize, height: usize) -> bool {
+        if self.memory {
+            return true;
+        }
         syscall(PRESENT, [x as u64, y as u64, width as u64, height as u64, 0, 0]) == 0
     }
 }
@@ -916,7 +932,7 @@ const GONE: u64 = u64::MAX - 2;
 pub fn surface() -> Option<Surface> {
     let mut info = [0u64; 5];
     ok(syscall(SURFACE, [info.as_mut_ptr() as u64, 0, 0, 0, 0, 0]))?;
-    Some(Surface { pixels: info[0] as *mut u32, width: info[1] as usize, height: info[2] as usize, stride: info[4] as usize, scale: info[3] as usize })
+    Some(Surface { pixels: info[0] as *mut u32, width: info[1] as usize, height: info[2] as usize, stride: info[4] as usize, scale: info[3] as usize, memory: false })
 }
 
 // 音。48kHz・16bit・ステレオ（1サンプル 4byte）で渡す。同時に鳴らせるのは1つのアプリだけ
@@ -925,6 +941,9 @@ pub const AUDIO_RATE: usize = 48_000;
 
 // まだ鳴っていない音の後ろに足す。足せた量（byte。いっぱいなら data より少ない）を返す。音源がなければ None
 pub fn audio_write(data: &[u8]) -> Option<usize> {
+    if !interactive() {
+        return None;
+    }
     ok(syscall(AUDIO_WRITE, [data.as_ptr() as u64, data.len() as u64, 0, 0, 0, 0])).map(|bytes| bytes as usize)
 }
 
@@ -935,6 +954,9 @@ pub fn audio_queued() -> Option<usize> {
 
 // まだ鳴っていない音を捨てて、すぐに静かにする。捨てた量（byte）を返す
 pub fn audio_stop() -> Option<usize> {
+    if !interactive() {
+        return None;
+    }
     ok(syscall(AUDIO_STOP, [0; 6])).map(|bytes| bytes as usize)
 }
 
@@ -1166,6 +1188,9 @@ pub fn focused() -> bool {
 
 // apps/ の name のアプリを、引数を渡して起動する
 pub fn launch(name: &str, argument: &str) -> Result<(), OpenError> {
+    if !interactive() {
+        return Err(OpenError::Failed);
+    }
     match syscall(LAUNCH, [name.as_ptr() as u64, name.len() as u64, argument.as_ptr() as u64, argument.len() as u64, 0, 0]) {
         0 => Ok(()),
         2 => Err(OpenError::Denied),
@@ -1176,6 +1201,9 @@ pub fn launch(name: &str, argument: &str) -> Result<(), OpenError> {
 // フォルダーのままの HTML アプリ（path はその index.html）を、permissions（Permission を足したもの）で動かす。
 // 初めての組み合わせなら、カーネルがユーザーに確認する。断られたら Err
 pub fn run_folder(path: &str, permissions: u8) -> Result<(), ()> {
+    if !interactive() {
+        return Err(());
+    }
     (syscall(RUN_FOLDER, [path.as_ptr() as u64, path.len() as u64, permissions as u64, 0, 0, 0]) == 0).then_some(()).ok_or(())
 }
 
@@ -1205,9 +1233,22 @@ pub fn font(name: &str) -> Option<&'static [u8]> {
     Some(unsafe { core::slice::from_raw_parts(addr as *const u8, size as usize) })
 }
 
+// 画面を持つアプリだけが持つ権限（アプリを開く・音を出す・ほかのタスクを終わらせる・クリップボード）。
+// 持たないタスク（コネクタなど）が呼ぶとカーネルに止められるので、その関数は呼ばずに失敗を返す
+const INTERACTIVE: u8 = 0x80;
+
+fn interactive() -> bool {
+    permissions() & INTERACTIVE != 0
+}
+
 // このタスクが持つ権限（Permission などを足したもの）
 pub fn permissions() -> u8 {
     syscall(PERMISSIONS, [0; 6]) as u8
+}
+
+// このタスクの権限を keep（Permission などを足したもの）にあるものだけにする。減らすだけで、戻せない。残った権限を返す
+pub fn drop_permissions(keep: u8) -> u8 {
+    syscall(DROP_PERMISSIONS, [keep as u64, 0, 0, 0, 0, 0]) as u8
 }
 
 pub fn has(permission: Permission) -> bool {
@@ -1221,11 +1262,14 @@ pub fn read_self(buf: &mut [u8]) -> Option<usize> {
 
 // クリップボード（アプリの間で共有する文字）を text にする。画面のあるアプリだけ
 pub fn write_clipboard(text: &str) -> bool {
-    ok(syscall(CLIPBOARD_WRITE, [text.as_ptr() as u64, text.len() as u64, 0, 0, 0, 0])).is_some()
+    interactive() && ok(syscall(CLIPBOARD_WRITE, [text.as_ptr() as u64, text.len() as u64, 0, 0, 0, 0])).is_some()
 }
 
 // クリップボードの文字を buf に入るだけ写し、全体の長さを返す。画面のあるアプリだけ
 pub fn read_clipboard(buf: &mut [u8]) -> Option<usize> {
+    if !interactive() {
+        return None;
+    }
     ok(syscall(CLIPBOARD_READ, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0])).map(|n| n as usize)
 }
 
@@ -1344,6 +1388,7 @@ pub struct ToolInfo<'a> {
     pub description: &'a str,
     pub parameters: &'a str, // 引数の JSON Schema
     pub label: &'a str,      // 今の言語の、チャットに出す文（なければ空）。「する|した|できなかった」を | で区切る
+    pub app_argument: bool,  // 引数 path のフォルダーのアプリを動かす（使う権限は、そのアプリの権限のうち permissions にあるもの）
 }
 
 impl ToolInfo<'_> {
@@ -1371,6 +1416,7 @@ pub fn tools(buf: &mut [u8]) -> impl Iterator<Item = ToolInfo<'_>> {
             description: text(&tool[40..168]),
             parameters: text(&tool[168..424]),
             label: if japanese && !japanese_label.is_empty() { japanese_label } else { english },
+            app_argument: tool[33] != 0,
         }
     })
 }

@@ -1666,6 +1666,7 @@ name = "webview"
 version = "0.1.0"
 dependencies = [
  "ai",
+ "canvas",
  "engine",
  "fetch",
  "font",

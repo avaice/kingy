@@ -49,6 +49,7 @@ pub const SHARED_END: usize = SHARED_BASE + SHARED_SLOTS * SHARED_SLOT;
 //   104: ウィンドウの中身の最小の幅・高さ、最大の幅・高さ（論理。u16 × 4。0 は決めない）
 //   112〜: コネクタ × 数。1つは 736byte
 //     0: 名前（16byte）   16: 呼ばれる番地（8byte）   24: 権限（READ などを足したもの）
+//     25: 1 なら、引数 path のフォルダーのアプリを動かす（AI に使わせるかは、そのアプリの権限で決める）
 //     32: 英語の説明（128byte。空なら AI のツールにしない）   160: 引数の JSON Schema（256byte）
 //     416: チャットに出す文（160byte × 言語の数。language::Language の順）。「する|した|できなかった」を | で区切る
 const MAGIC: &[u8] = b"KNGY";
@@ -78,7 +79,7 @@ pub const SYSTEM: u8 = 0x10;   // 電源を切る・再起動する（シェル�
 pub const ALL: u8 = READ | WRITE | EXTERNAL | INTERACTIVE | SYSTEM;
 pub const DECLARED: u8 = READ | WRITE | EXTERNAL;
 
-// ツール1つの記録。アプリ名 16byte, コネクタ名 16byte, 権限 8byte, 説明 128byte, 引数 256byte, 文 320byte
+// ツール1つの記録。アプリ名 16byte, コネクタ名 16byte, 権限 8byte（1byte 目が権限、2byte 目がコネクタの表の 25）, 説明 128byte, 引数 256byte, 文 320byte
 pub const TOOL_SIZE: usize = 744;
 
 // エラーで止められたときの終了コード
@@ -180,6 +181,7 @@ pub fn tools(prefix: &[u8], app: &[u8], mut each: impl FnMut(&[u8; TOOL_SIZE]) -
         tool[..app.len()].copy_from_slice(app);
         tool[16..32].copy_from_slice(&connector[..NAME_SIZE]);
         tool[32] = connector[PERMISSIONS] & DECLARED;
+        tool[33] = connector[PERMISSIONS + 1];
         tool[40..168].copy_from_slice(&connector[DESCRIPTION]);
         tool[168..424].copy_from_slice(&connector[PARAMETERS]);
         tool[424..].copy_from_slice(&connector[LABELS]);

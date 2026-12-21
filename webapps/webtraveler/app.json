@@ -2,5 +2,37 @@
   "name": { "en": "WebTraveler", "ja": "WebTraveler" },
   "icon": "icon.png",
   "small_icon": "small_icon.png",
-  "permissions": ["Read", "Write", "External"]
+  "permissions": ["Read", "Write", "External"],
+  "connectors": {
+    "web_fetch": {
+      "permissions": ["External"],
+      "description": "Read a web page as plain text. Links are shown as text (URL).",
+      "parameters": { "type": "object", "properties": { "url": { "type": "string", "description": "http:// or https:// URL." }, "start": { "type": "integer", "description": "Character to start from, for long pages." } }, "required": ["url"] },
+      "label": { "en": "Read page: {url}|Read page: {url}|Could not read page: {url}", "ja": "ページを読みます: {url}|ページを読みました: {url}|ページを読めませんでした: {url}" }
+    },
+    "web_search": {
+      "permissions": ["External"],
+      "description": "Search the web with DuckDuckGo. Returns the results with their URLs.",
+      "parameters": { "type": "object", "properties": { "query": { "type": "string" } }, "required": ["query"] },
+      "label": { "en": "Search the web: {query}|Searched the web: {query}|Could not search: {query}", "ja": "Web を検索します: {query}|Web を検索しました: {query}|Web を検索できませんでした: {query}" }
+    },
+    "list_bookmarks": {
+      "permissions": ["Read"],
+      "description": "List the bookmarks of WebTraveler (title, tab, URL).",
+      "parameters": { "type": "object", "properties": {} },
+      "label": { "en": "List bookmarks|Listed bookmarks|Could not list bookmarks", "ja": "ブックマークを調べます|ブックマークを調べました|ブックマークを調べられませんでした" }
+    },
+    "add_bookmark": {
+      "permissions": ["Write"],
+      "description": "Add a bookmark to WebTraveler.",
+      "parameters": { "type": "object", "properties": { "url": { "type": "string", "description": "http:// or https:// URL." }, "title": { "type": "string" } }, "required": ["url"] },
+      "label": { "en": "Add bookmark: {url}|Added bookmark: {url}|Could not add bookmark: {url}", "ja": "ブックマークに追加します: {url}|ブックマークに追加しました: {url}|ブックマークに追加できませんでした: {url}" }
+    },
+    "remove_bookmark": {
+      "permissions": ["Write"],
+      "description": "Remove a bookmark from WebTraveler.",
+      "parameters": { "type": "object", "properties": { "url": { "type": "string", "description": "http:// or https:// URL." } }, "required": ["url"] },
+      "label": { "en": "Remove bookmark: {url}|Removed bookmark: {url}|Could not remove bookmark: {url}", "ja": "ブックマークを外します: {url}|ブックマークを外しました: {url}|ブックマークを外せませんでした: {url}" }
+    }
+  }
 }

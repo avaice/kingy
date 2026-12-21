@@ -1,3 +1,5 @@
+import { BOOKMARKS, type Bookmark, formatBookmarks, parseBookmarks } from "./bookmarks.ts";
+
 type Vars = Record<string, string | number>;
 interface Field extends HTMLElement { value: string }
 interface Progress extends HTMLElement { value: number }
@@ -17,13 +19,13 @@ declare const kingy: {
   readFile(path: string): string | null;
   size(path: string): number | null;
   writeFile(path: string, text: string): boolean;
+  revision(): string;
   dialog(options: { title?: string; text: string; icon?: string; buttons: { label: string; value: string }[] }): Promise<{ button: string; text: string }>;
 };
 
 const t = (key: string, vars?: Vars): string => kingy.t(key, vars);
 const HOME = new URL("home.html", location.href).href;
 const SEARCH = "https://lite.duckduckgo.com/lite/?q=";
-const BOOKMARKS = "system/config/bookmarks.txt"; // 1 行に 1 つ。URL、タブ、題名（題名はなくてもよい）
 
 function $(id: string): HTMLElement {
   return document.getElementById(id) as HTMLElement;
@@ -69,18 +71,12 @@ function hostOf(url: string): string {
 }
 
 // ---- 状態 ----
-interface Bookmark { url: string; title: string }
-
 function loadBookmarks(): Bookmark[] {
-  return (kingy.readFile(BOOKMARKS) ?? "").split("\n").map(line => line.trim()).filter(Boolean).map(line => {
-    const [url, ...title] = line.split("\t");
-    return { url, title: title.join(" ") || url };
-  });
+  return parseBookmarks(kingy.readFile(BOOKMARKS) ?? "");
 }
 
 function saveBookmarks(): void {
-  const text = bookmarks.map(b => `${b.url}\t${b.title.replace(/[\t\n]/g, " ")}\n`).join("");
-  if (!kingy.writeFile(BOOKMARKS, text)) void kingy.dialog({ text: t("saveFailed"), icon: "warning", buttons: [{ label: "OK", value: "" }] });
+  if (!kingy.writeFile(BOOKMARKS, formatBookmarks(bookmarks))) void kingy.dialog({ text: t("saveFailed"), icon: "warning", buttons: [{ label: "OK", value: "" }] });
 }
 
 let bookmarks: Bookmark[] = loadBookmarks();
@@ -341,3 +337,15 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
 
 renderAll();
 page.src = kingy.argument ? argumentUrl(kingy.argument) : HOME;
+
+// ほかのアプリ（AI のコネクタなど）がブックマークを変えたら映す
+let revision = kingy.revision();
+setInterval(() => {
+  const now = kingy.revision();
+  if (now === revision) return;
+  revision = now;
+  const next = loadBookmarks();
+  if (JSON.stringify(next) === JSON.stringify(bookmarks)) return;
+  bookmarks = next;
+  renderAll();
+}, 1000);

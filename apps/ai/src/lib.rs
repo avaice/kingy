@@ -80,7 +80,7 @@ enum Message {
     User(String),
     Assistant { text: String, calls: Vec<ToolCall> },
     Tool { id: String, result: String },
-    Image(Vec<u8>), // PNG。ツールの結果に付ける画像。保存しない
+    Image(Vec<u8>), // ツールの結果に付ける画像（PNG・JPEG・GIF・WebP）。保存しない
 }
 
 // 会話。これまでのやりとりを覚えていて、send のたびに全部送る
@@ -112,10 +112,10 @@ impl Chat {
         self.messages.push(Message::Tool { id: id.to_string(), result: result.to_string() });
     }
 
-    // ツールの結果に付ける画像（PNG）。直前の画像は捨てる（送る量を増やさないため）
-    pub fn image(&mut self, png: Vec<u8>) {
+    // ツールの結果に付ける画像（PNG・JPEG・GIF・WebP）。直前の画像は捨てる（送る量を増やさないため）
+    pub fn image(&mut self, bytes: Vec<u8>) {
         self.messages.retain(|message| !matches!(message, Message::Image(_)));
-        self.messages.push(Message::Image(png));
+        self.messages.push(Message::Image(bytes));
     }
 
     // これまでのやりとりを送る。返事は Reply の poll で少しずつ受け取る
@@ -231,12 +231,25 @@ impl Chat {
     }
 }
 
+// 画像の種類（先頭のバイトで見分ける）
+fn image_type(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        "image/jpeg"
+    } else if bytes.starts_with(b"GIF8") {
+        "image/gif"
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        "image/png"
+    }
+}
+
 impl Message {
     // API の messages に入れる形の JSON
     fn json(&self) -> String {
-        if let Message::Image(png) = self {
-            let mut json = String::from("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"The screenshot from the tool result above.\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,");
-            base64(&mut json, png);
+        if let Message::Image(bytes) = self {
+            let mut json = format!("{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"The image from the tool result above.\"}},{{\"type\":\"image_url\",\"image_url\":{{\"url\":\"data:{};base64,", image_type(bytes));
+            base64(&mut json, bytes);
             json += "\"}}]}";
             return json;
         }
@@ -277,7 +290,31 @@ impl Message {
     }
 }
 
-fn base64(out: &mut String, data: &[u8]) {
+// base64 を戻す。正しくなければ None
+pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut bits, mut n) = (0u32, 0);
+    for c in text.bytes().filter(|c| !c.is_ascii_whitespace()) {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            _ => return None,
+        };
+        bits = bits << 6 | v as u32;
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            out.push((bits >> n) as u8);
+        }
+    }
+    Some(out)
+}
+
+pub fn base64(out: &mut String, data: &[u8]) {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     for chunk in data.chunks(3) {
         let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;

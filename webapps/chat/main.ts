@@ -2,7 +2,7 @@ import { Scroller } from "./scroll.ts";
 
 type Vars = Record<string, string | number>;
 interface Entry { name: string; dir: boolean }
-interface ToolInfo { app: string; name: string; description: string; parameters: string; label: string; permissions: string[] }
+interface ToolInfo { app: string; name: string; description: string; parameters: string; label: string; permissions: string[]; appArgument: string | null }
 interface Call { id: string; name: string; arguments: string }
 interface Message { role: string; content: string; tool_calls?: { type: string; id: string; function: { name: string; arguments: string } }[]; tool_call_id?: string }
 type AiEvent = { type: "text"; text: string } | { type: "thinking"; on: boolean } | ({ type: "tool" } & Call);
@@ -27,6 +27,7 @@ const SYSTEM = "You are the assistant built into Kingy, a small operating system
   "Reply in plain text without Markdown and keep it short. " +
   "The user's files are on a USB drive. Paths start from its root, like memo/todo.txt.";
 const DIR = "chat"; // 会話の保存先。会話ごとに 1 つのファイルで、1 行目が題、2 行目が messages の JSON
+const MEMORY = `${DIR}/memory.txt`; // remember のコネクタで AI が覚えたこと（connectors.ts）
 const MAX_ROUNDS = 24; // 1 回の質問で、ツールの結果を送り返せる回数
 const MAX_HISTORY = 64;
 const TITLE_BYTES = 96;
@@ -76,10 +77,23 @@ function tools(): Tool[] {
   return kingy.tools().map(info => ({ call: `${info.app}.${info.name}`, name: `${info.app}_${info.name}`, info }));
 }
 
-// コネクタの権限のうち、いちばん厳しい扱い
+function strictest(accesses: string[]): string {
+  return accesses.reduce((a, b) => (ORDER.indexOf(b) > ORDER.indexOf(a) ? b : a), "always");
+}
+
+// コネクタの権限のうち、いちばん厳しい扱い。引数のアプリを動かすコネクタは、フォルダーを読めればよい
 function accessOf(tool: Tool | undefined): string {
   if (!tool) return "restrict";
-  return tool.info.permissions.map(p => kingy.access(p)).reduce((a, b) => (ORDER.indexOf(b) > ORDER.indexOf(a) ? b : a), "always");
+  return strictest((tool.info.appArgument ? ["Read"] : tool.info.permissions).map(p => kingy.access(p)));
+}
+
+// 引数のアプリに渡す権限: app.json の権限のうち、コネクタが持ち、AI に禁止していないもの（webview の preview.rs と同じ）
+function appPermissions(tool: Tool, call: Call): string[] {
+  const dir = parse(call.arguments)?.[tool.info.appArgument ?? ""];
+  if (typeof dir !== "string") return [];
+  const app = parse(kingy.readFile(`${dir.replace(/\/+$/, "")}/app.json`) ?? "");
+  const declared = Array.isArray(app?.permissions) ? app.permissions.map(p => String(p).toLowerCase()) : [];
+  return tool.info.permissions.filter(p => declared.includes(p.toLowerCase()) && kingy.access(p) !== "restrict");
 }
 
 function parse(json: string): Record<string, unknown> | null {
@@ -281,7 +295,9 @@ function render(): void {
 }
 
 function system(): string {
-  return kingy.language === "ja" ? `${SYSTEM} Reply in Japanese.` : SYSTEM;
+  const text = kingy.language === "ja" ? `${SYSTEM} Reply in Japanese.` : SYSTEM;
+  const memory = (kingy.readFile(MEMORY) ?? "").trim();
+  return memory ? `${text}\n\nWhat you remember about the user:\n${memory}` : text;
 }
 
 // 題（最初の質問）を UTF-8 で TITLE_BYTES バイトまでにする
@@ -377,9 +393,11 @@ async function receive(turn: Turn, image: string): Promise<Call[] | null> {
 // ツールを 1 つ動かして（要れば許可を聞いて）、結果を返す
 async function runCall(turn: Turn, tool: Tool | undefined, call: Call): Promise<string> {
   const said = sentences(tool, call);
-  const access = accessOf(tool);
+  const granted = tool?.info.appArgument ? appPermissions(tool, call) : [];
+  const access = strictest([accessOf(tool), ...granted.map(p => kingy.access(p))]);
   if (access === "ask") {
-    const args = call.arguments.length > ASK_TEXT ? `${call.arguments.slice(0, ASK_TEXT)}…` : call.arguments;
+    let args = call.arguments.length > ASK_TEXT ? `${call.arguments.slice(0, ASK_TEXT)}…` : call.arguments;
+    if (tool?.info.appArgument) args = `${args}\n${t("appPermissions", { list: granted.join(", ") || "-" })}`;
     if (!(await turn.ask(said[0], args))) {
       const result = "error: the user denied this tool";
       turn.step(failed(said, result), "fail");
@@ -398,15 +416,19 @@ async function runCall(turn: Turn, tool: Tool | undefined, call: Call): Promise<
   return result;
 }
 
-// 頼まれたツールを順に動かして、結果を会話に足す。結果にあった画像のパスを返す
+// 頼まれたツールを順に動かして、結果を会話に足す。結果にあった画像（パスか data URL）を返す
+// data URL は次に送るときだけ使い、会話には残さない
 async function runCalls(turn: Turn, calls: Call[]): Promise<string> {
   const list = tools();
   let image = "";
   for (const call of calls) {
-    const result = await runCall(turn, list.find(x => x.name === call.name), call);
-    messages.push({ role: "tool", content: result, tool_call_id: call.id });
-    const shot = result.split("\n").find(line => line.startsWith("image: "));
-    if (shot) image = shot.slice(7).split(" ")[0];
+    const lines = (await runCall(turn, list.find(x => x.name === call.name), call)).split("\n");
+    const at = lines.findIndex(line => line.startsWith("image: "));
+    if (at >= 0) {
+      image = lines[at].slice(7).trim();
+      if (image.startsWith("data:")) lines[at] = "image: (attached)";
+    }
+    messages.push({ role: "tool", content: lines.join("\n"), tool_call_id: call.id });
   }
   return image;
 }
