@@ -170,11 +170,49 @@ function follow(change: () => void): void {
   else logBox.render();
 }
 
+const SLIDE_MS = 180; // details の開閉の長さ
+
+// details の開閉に高さの動きをつける。見出し（summary）を押すと、中身（最後の子）の高さを動かしてから open を切り替える
+function slide(d: HTMLDetailsElement): void {
+  const head = d.firstElementChild as HTMLElement;
+  const body = d.lastElementChild as HTMLElement;
+  let frame = 0;
+  head.addEventListener("click", (e: MouseEvent) => {
+    e.preventDefault();
+    cancelAnimationFrame(frame);
+    const opening = !d.open || body.dataset.closing === "1";
+    const from = d.open ? body.offsetHeight : 0;
+    body.dataset.closing = opening ? "" : "1";
+    d.open = true;
+    body.style.height = "";
+    const to = opening ? body.offsetHeight : 0;
+    body.style.overflow = "hidden";
+    const start = performance.now();
+    const tick = (): void => {
+      const t = Math.min(1, (performance.now() - start) / SLIDE_MS);
+      follow(() => (body.style.height = `${Math.round(to + (from - to) * (1 - t) ** 3)}px`));
+      if (t < 1) {
+        frame = requestAnimationFrame(tick);
+        return;
+      }
+      body.dataset.closing = "";
+      follow(() => {
+        body.style.height = "";
+        body.style.overflow = "";
+        if (!opening) d.open = false;
+      });
+    };
+    tick();
+  });
+}
+
 // AI の返事（文・ツールの呼び出し・許可を聞く欄が並ぶ）
 class Turn {
   readonly body: HTMLElement;
   private text: HTMLElement | null = null;
   private steps: HTMLElement | null = null;
+  private head: HTMLElement | null = null;
+  private count = 0;
   private state: HTMLElement | null = null;
 
   constructor() {
@@ -201,29 +239,50 @@ class Turn {
     follow(() => (node.textContent += text));
   }
 
-  // ツールの呼び出しの行。開くと引数と生の結果が見える。返す関数で結果に変える
-  step(text: string, kind: string, args: string, result?: string): (text: string, kind: string, result?: string) => void {
+  // ツールの呼び出しの行。まとめた枠の中に並び、開くとツール名・引数・結果が見える。返す関数で結果に変える
+  step(text: string, kind: string, name: string, args: string, result?: string): (text: string, kind: string, result?: string) => void {
     if (!this.steps) {
-      this.steps = make("div", "steps");
+      const group = document.createElement("details");
+      group.className = "steps";
+      group.open = true;
+      this.head = document.createElement("summary");
+      this.steps = make("div", "list");
+      const fold = make("div", "fold");
+      fold.append(this.steps);
+      group.append(this.head, fold);
+      slide(group);
+      this.count = 0;
       this.text = null;
-      this.put(this.steps);
+      this.put(group);
     }
     const row = document.createElement("details");
     const head = document.createElement("summary");
-    const raw = make("div", "raw");
-    row.append(head, raw);
-    row.addEventListener("toggle", () => logBox.render());
+    const card = make("div", "card");
+    const fold = make("div", "fold");
+    fold.append(card);
+    row.append(head, fold);
+    slide(row);
     const cut = (v: string): string => (v.length > RAW_TEXT ? `${v.slice(0, RAW_TEXT)}…` : v);
+    const end = (k: string): HTMLElement => {
+      const e = make("div", "card-end");
+      e.append(icon(k === "fail" ? "fail" : "done", 12), make("span", "", t(k === "fail" ? "failure" : "success")));
+      return e;
+    };
     const set = (s: string, k: string, r?: string): void => {
       row.className = k === "fail" ? "step fail" : "step";
-      head.replaceChildren(icon(k), make("span", "", s));
-      const parts = [make("div", "raw-name", t("rawArgs")), make("pre", "", cut(args))];
-      if (r !== undefined) parts.push(make("div", "raw-name", t("rawResult")), make("pre", "", cut(r)));
-      raw.replaceChildren(...parts);
+      head.replaceChildren(icon(k), make("span", "", s), make("span", "chev"));
+      const parts = [make("div", "card-name", name), make("pre", "", cut(args))];
+      if (r !== undefined) parts.push(make("pre", "", cut(r)), end(k));
+      card.replaceChildren(...parts);
     };
     set(text, kind, result);
     const steps = this.steps;
-    follow(() => steps.append(row));
+    const group = this.head;
+    const n = ++this.count;
+    follow(() => {
+      group?.replaceChildren(icon("terminal"), make("span", "", t("toolsUsed", { n: String(n) })), make("span", "chev"));
+      steps.append(row);
+    });
     return (s, k, r) => follow(() => set(s, k, r));
   }
 
@@ -371,9 +430,10 @@ function render(): void {
       const call = { id: c.id, name: c.function.name, arguments: c.function.arguments };
       const result = messages.find(r => r.role === "tool" && r.tool_call_id === c.id)?.content ?? null;
       const said = sentences(list.find(x => x.name === call.name), call);
-      if (result === null) turn.step(said[0], "wait", call.arguments);
-      else if (result.startsWith("error: ")) turn.step(failed(said, result), "fail", call.arguments, result);
-      else turn.step(said[1], "done", call.arguments, result);
+      const name = list.find(x => x.name === call.name)?.call ?? call.name;
+      if (result === null) turn.step(said[0], "wait", name, call.arguments);
+      else if (result.startsWith("error: ")) turn.step(failed(said, result), "fail", name, call.arguments, result);
+      else turn.step(said[1], "done", name, call.arguments, result);
     }
   }
   logBox.end();
@@ -487,6 +547,7 @@ async function receive(turn: Turn, image: string, skill: Tool | null): Promise<C
 // ツールを 1 つ動かして（要れば許可を聞いて）、結果を返す
 async function runCall(turn: Turn, tool: Tool | undefined, call: Call): Promise<string> {
   const said = sentences(tool, call);
+  const name = tool?.call ?? call.name;
   const granted = tool?.info.appArgument ? appPermissions(tool, call) : [];
   const access = strictest([accessOf(tool), ...granted.map(p => kingy.access(p))]);
   if (access === "ask") {
@@ -494,16 +555,16 @@ async function runCall(turn: Turn, tool: Tool | undefined, call: Call): Promise<
     if (tool?.info.appArgument) args = `${args}\n${t("appPermissions", { list: granted.join(", ") || "-" })}`;
     if (!(await turn.ask(said[0], args))) {
       const result = "error: the user denied this tool";
-      turn.step(failed(said, result), "fail", call.arguments, result);
+      turn.step(failed(said, result), "fail", name, call.arguments, result);
       return result;
     }
   }
   if (access === "restrict") {
     const result = "error: this tool is not allowed";
-    turn.step(failed(said, result), "fail", call.arguments, result);
+    turn.step(failed(said, result), "fail", name, call.arguments, result);
     return result;
   }
-  const set = turn.step(said[0], "wait", call.arguments);
+  const set = turn.step(said[0], "wait", name, call.arguments);
   const result = runTool(tool, call);
   if (result.startsWith("error: ")) set(failed(said, result), "fail", result);
   else set(said[1], "done", result);

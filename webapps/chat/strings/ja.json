@@ -8,6 +8,6 @@
   "saveFailed": "会話を保存できませんでした", "openFailed": "会話を開けませんでした",
   "skill": "スキルを読み込みます: {name}|スキルを読み込みました: {name}|スキルを読み込めませんでした: {name}",
   "usage": "入力 {input} · 出力 {output} · キャッシュ {cache}%", "cost": "約 ${cost}",
-  "rawArgs": "引数", "rawResult": "結果",
+  "toolsUsed": "{n} 個のツールを使いました", "success": "成功", "failure": "失敗",
   "tooMany": "ツールの呼び出しが多すぎます"
 }
