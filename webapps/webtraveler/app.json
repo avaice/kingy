@@ -23,13 +23,13 @@
       "label": { "en": "List bookmarks|Listed bookmarks|Could not list bookmarks", "ja": "ブックマークを調べます|ブックマークを調べました|ブックマークを調べられませんでした" }
     },
     "add_bookmark": {
-      "permissions": ["Write"],
+      "permissions": ["Read", "Write"],
       "description": "Add a bookmark to WebTraveler.",
       "parameters": { "type": "object", "properties": { "url": { "type": "string", "description": "http:// or https:// URL." }, "title": { "type": "string" } }, "required": ["url"] },
       "label": { "en": "Add bookmark: {url}|Added bookmark: {url}|Could not add bookmark: {url}", "ja": "ブックマークに追加します: {url}|ブックマークに追加しました: {url}|ブックマークに追加できませんでした: {url}" }
     },
     "remove_bookmark": {
-      "permissions": ["Write"],
+      "permissions": ["Read", "Write"],
       "description": "Remove a bookmark from WebTraveler.",
       "parameters": { "type": "object", "properties": { "url": { "type": "string", "description": "http:// or https:// URL." } }, "required": ["url"] },
       "label": { "en": "Remove bookmark: {url}|Removed bookmark: {url}|Could not remove bookmark: {url}", "ja": "ブックマークを外します: {url}|ブックマークを外しました: {url}|ブックマークを外せませんでした: {url}" }

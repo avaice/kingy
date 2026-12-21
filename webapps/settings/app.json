@@ -18,7 +18,7 @@
       "label": { "en": "List time zones|Listed time zones|Could not list time zones", "ja": "タイムゾーンを調べます|タイムゾーンを調べました|タイムゾーンを調べられませんでした" }
     },
     "set_time_zone": {
-      "permissions": ["Write"],
+      "permissions": ["Read", "Write"],
       "description": "Set the time zone.",
       "parameters": { "type": "object", "properties": { "id": { "type": "string", "description": "ID like Asia/Tokyo." } }, "required": ["id"] },
       "label": { "en": "Set time zone: {id}|Set time zone: {id}|Could not set time zone: {id}", "ja": "タイムゾーンを変えます: {id}|タイムゾーンを変えました: {id}|タイムゾーンを変えられませんでした: {id}" }
@@ -48,7 +48,7 @@
       "label": { "en": "Scan Wi-Fi|Started scanning Wi-Fi|Could not scan Wi-Fi", "ja": "Wi-Fi を探します|Wi-Fi を探し始めました|Wi-Fi を探せませんでした" }
     },
     "wifi_disconnect": {
-      "permissions": ["Write"],
+      "permissions": ["Read", "Write"],
       "description": "Disconnect from Wi-Fi and forget the network.",
       "parameters": { "type": "object", "properties": {} },
       "label": { "en": "Disconnect Wi-Fi|Disconnected Wi-Fi|Could not disconnect Wi-Fi", "ja": "Wi-Fi を切断します|Wi-Fi を切断しました|Wi-Fi を切断できませんでした" }

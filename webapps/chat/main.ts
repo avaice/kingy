@@ -27,7 +27,8 @@ declare const kingy: {
 const t = (key: string, vars?: Vars): string => kingy.t(key, vars);
 const SYSTEM = "You are the assistant built into Kingy, a small operating system. " +
   "Reply in plain text without Markdown and keep it short. " +
-  "The user's files are on a USB drive. Paths start from its root, like memo/todo.txt.";
+  "The user's files are on a USB drive. Paths start from its root, like memo/todo.txt. " +
+  "apps/ holds the installed apps and cannot be written.";
 const DIR = "chat"; // 会話の保存先。会話ごとに 1 つのファイルで、1 行目が題、2 行目が messages の JSON
 const MEMORY = `${DIR}/memory.txt`; // remember のコネクタで AI が覚えたこと（connectors.ts）
 const MAX_ROUNDS = 24; // 1 回の質問で、ツールの結果を送り返せる回数
