@@ -69,6 +69,7 @@ struct Host {
     wifi: (String, String), // SET_WIFI で渡された名前とパスワード
     windows: Vec<Window>,   // 起動したことにしたアプリの窓（奥から手前）。シェルの確認用
     next_task: u64,
+    kept: u8, // DROP_PERMISSIONS で残した権限
 }
 
 // 仮の窓。LAUNCH で開いたことにして、WINDOWS・WINDOW で見せる
@@ -153,6 +154,7 @@ pub fn start(mut setup: Setup) {
             wifi: (String::new(), String::new()),
             windows: Vec::new(),
             next_task: 2,
+            kept: u8::MAX,
         });
         host().load_timezone();
     }
@@ -764,11 +766,16 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             }
             67 => copy_out(&h.clipboard, bytes_mut(a[0], a[1])),
             68 => copy_out(if h.setup.usb.is_some() { b"usb1:\tAPPRUN\n" } else { b"" }, bytes_mut(a[0], a[1])), // DRIVES
-            60 if h.bare() => kingy::Permission::External as u64,
-            60 if h.setup.browser => 0x87,
+            60 if h.bare() => (kingy::Permission::External as u8 & h.kept) as u64,
+            60 if h.setup.browser => (0x87 & h.kept) as u64,
             60 => {
                 let update = if h.setup.name == "sysinfo" { 8 } else { 0 }; // 更新アプリ
-                (h.setup.package.get(16).copied().unwrap_or(0) & 7 | 0x80 | update) as u64
+                ((h.setup.package.get(16).copied().unwrap_or(0) & 7 | 0x80 | update) & h.kept) as u64
+            }
+            // DROP_PERMISSIONS
+            108 => {
+                h.kept &= a[0] as u8;
+                kingy_host_syscall(60, a)
             }
             53 => unsupported(String::from("apply_update")),
             // INSTALL_APP・REMOVE_APP は、ユーザーが許したものとして <out>/disk/apps/ に書く

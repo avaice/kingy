@@ -814,6 +814,11 @@ pub fn permissions() -> u8 {
     tasks()[unsafe { CURRENT }].permissions
 }
 
+// 動いているタスクの権限を keep にあるものだけにする。減らすだけで、戻せない
+pub fn drop_permissions(keep: u8) {
+    tasks()[unsafe { CURRENT }].permissions &= keep;
+}
+
 // 持っていない権限を使おうとしたタスクを止める。呼んだタスクには、呼び出しの失敗として返る
 pub fn deny() -> ! {
     exit(user::KILLED, None)

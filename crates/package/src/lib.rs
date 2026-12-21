@@ -9,6 +9,7 @@
 //!     "min_width": 320, "min_height": 240, "max_width": 800, "max_height": 600,
 //!     "connectors": { "add": { "permissions": ["Write"], "description": "...", "parameters": { ... },
 //!                              "label": { "en": "...", "ja": "..." } } } }
+//!   コネクタの "app_argument": "path" は、引数 path のフォルダーのアプリを動かすことを表す（AI に使わせるかは、そのアプリの権限で決める）
 #![no_std]
 
 extern crate alloc;
@@ -58,6 +59,7 @@ struct Connector {
     description: String,
     parameters: String,
     labels: [String; 2],
+    app_argument: bool, // 引数 path のフォルダーのアプリを動かす
 }
 
 fn text<'a>(v: &'a Json, what: &str) -> Result<&'a str, String> {
@@ -130,7 +132,15 @@ fn connectors(v: Option<&Json>) -> Result<Vec<Connector>, String> {
             Some(l) => per_language(l, LABEL_LEN, "label")?,
             None => [String::new(), String::new()],
         };
-        out.push(Connector { name: name.clone(), permissions, description, parameters, labels });
+        let app_argument = match c.get("app_argument") {
+            None => false,
+            Some(v) if text(v, "app_argument")? == "path" => true,
+            Some(_) => return Err(format!("{MANIFEST}: {what}: app_argument must be \"path\"")),
+        };
+        if app_argument && description.is_empty() {
+            return Err(format!("{MANIFEST}: {what}: app_argument is for an AI tool (it needs description and parameters)"));
+        }
+        out.push(Connector { name: name.clone(), permissions, description, parameters, labels, app_argument });
     }
     Ok(out)
 }
@@ -271,6 +281,7 @@ pub fn pack(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
         let at = HEADER_SIZE + i * CONNECTOR_SIZE;
         put(&mut out, at, CONNECTOR_NAME_LEN, c.name.as_bytes());
         out[at + 24] = c.permissions;
+        out[at + 25] = c.app_argument as u8;
         put(&mut out, at + 32, DESCRIPTION_LEN, c.description.as_bytes());
         put(&mut out, at + 160, PARAMETERS_LEN, c.parameters.as_bytes());
         for (l, label) in c.labels.iter().enumerate() {
