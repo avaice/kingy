@@ -1206,6 +1206,8 @@ fn association<'a>(path: &str, buf: &'a mut [u8]) -> Option<&'a str> {
         "txt" | "ini" | "json" => Some("memo"),
         "html" | "htm" => Some("webtraveler"),
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "mp4" | "m4v" => Some("webtraveler"),
+        // アプリストアから入れるアプリ
+        "xlsx" | "xlsm" | "csv" | "tsv" => read_file("apps/spreadsheet", &mut [0]).map(|_| "spreadsheet"),
         _ => None,
     }
 }
