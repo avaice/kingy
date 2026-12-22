@@ -1,14 +1,14 @@
 /* 色は crates/ui/src/skin.rs。並びはメモ帳と同じ。ダークは body.dark */
 :root {
   --ui: #f2f2f2; --ui-text: #222222; --ui-line: #d4d4d4; --ui-hover: #d9eeff; --ui-dim: #666c78; --ui-off: #9aa0aa;
-  --pick: #2460b9; --pick-text: #fff; --pop: #f5f6f8; --pop-line: #454b57; --rule-light: #fff;
+  --accent: #1375bf; --pick: #cfe9ff; --pick-text: #092740; --pop: #f5f6f8; --pop-line: #14161a; --rule-light: #fff;
   --page: #fff; --text: #1f1f1f; --caret: #000; --gutter: #f5f6f8; --gutter-line: #e2e4e8; --num: #9aa0aa;
   --com: #6a8a5a; --str: #a5401b; --num-lit: #0f7f6f; --kw: #1550c8; --type: #1d7f98; --fn: #7a5a10; --re: #b0306a;
   --attr: #8a3fb0; --val: #0f5fa0;
 }
 body.dark {
   --ui: #2b2d31; --ui-text: #dcdee2; --ui-line: #3c3f45; --ui-hover: #3d4148; --ui-dim: #9aa0aa; --ui-off: #6a7078;
-  --pick: #2f6bd0; --pick-text: #fff; --pop: #2f3237; --pop-line: #1a1b1e; --rule-light: #3c3f45;
+  --accent: #2f6bd0; --pick: #2f6bd0; --pick-text: #fff; --pop: #2f3237; --pop-line: #1a1b1e; --rule-light: #3c3f45;
   --page: #1e1f22; --text: #d4d6da; --caret: #e8e8e8; --gutter: #232427; --gutter-line: #303236; --num: #6a7078;
   --com: #7f9a6e; --str: #e0a07a; --num-lit: #8fd0b8; --kw: #6ea8ff; --type: #5fc8d8; --fn: #e2c77a; --re: #e07aa8;
   --attr: #c39ae6; --val: #7cc0f0;
@@ -31,7 +31,6 @@ body { font: 12px/16px sans-serif; color: var(--ui-text); background: var(--ui);
 body.dark .item.on { background-image: url(icons/check-white.png); }
 .item kbd { margin-left: auto; padding-left: 24px; font: inherit; color: var(--ui-dim); }
 .item:hover { background-color: var(--pick); color: var(--pick-text); }
-.item.on:hover { background-image: url(icons/check-white.png); }
 .item:hover kbd { color: var(--pick-text); }
 .item.off, .item.off:hover { color: var(--ui-off); background-color: transparent; }
 .item.off kbd { color: var(--ui-off); }
@@ -54,7 +53,7 @@ body.dark .item.on { background-image: url(icons/check-white.png); }
 #tabs { position: absolute; left: 0; top: 0; right: 0; height: 26px; display: flex; overflow: hidden; border-bottom: 1px solid var(--ui-line); }
 .tab { display: flex; align-items: center; flex: 0 1 auto; min-width: 64px; max-width: 180px; height: 26px; padding: 0 4px 0 10px; white-space: nowrap; border-right: 1px solid var(--ui-line); }
 .tab:hover { background: var(--ui-hover); }
-.tab.on { background: var(--page); box-shadow: inset 0 2px 0 var(--pick); }
+.tab.on { background: var(--page); box-shadow: inset 0 2px 0 var(--accent); }
 .tab-name { overflow: hidden; }
 .tab-x { width: 18px; height: 18px; margin-left: 4px; line-height: 17px; text-align: center; color: var(--ui-dim); border-radius: 3px; }
 .tab-x:hover { background: var(--ui-line); color: var(--ui-text); }
@@ -95,10 +94,10 @@ body.dark .item.on { background-image: url(icons/check-white.png); }
 /* ファイルのダイアログは、Kingy の部品に合わせてライトのまま */
 .veil { color: #222222; display: none; position: absolute; left: 0; top: 0; right: 0; bottom: 0; z-index: 10; align-items: center; justify-content: center; }
 .veil.open { display: flex; }
-.dialog { padding: 1px; background: #eef1f5; border: 1px solid #14161a; border-radius: 4px; }
+.dialog { padding: 1px; background: #8292a2; border: 1px solid #14161a; border-radius: 4px; }
 #file-dlg { width: 360px; }
 .dlg-in { background: #f2f2f2; border-radius: 3px; overflow: hidden; }
-.dlg-title { display: flex; align-items: center; height: 24px; padding: 0 3px 0 8px; font-weight: 600; color: #fff; background: #1c4a93; }
+.dlg-title { display: flex; align-items: center; height: 24px; padding: 0 3px 0 8px; color: #fff; background: #172639; }
 .dlg-title span:first-child { flex: 1; }
 .dlg-x { width: 20px; height: 18px; line-height: 18px; text-align: center; color: #fff; background: #cf3a2b; border: 1px solid #7d1a10; border-radius: 3px; }
 .dlg-x:hover { background: #e04a3a; }
