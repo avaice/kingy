@@ -1,0 +1,18 @@
+{
+  "size": [400, 320],
+  "steps": [
+    "shot clock",
+    "click .tab[data-tab=\"alarm\"]", "click #add", "key Ctrl+a", "text 0:01", "click #name", "text tea", "shot edit", "click #save", "shot alarm",
+    "wait 60000", "shot ring", "key Enter",
+    "click #add", "key Ctrl+a", "text 730", "click #days k-checkbox:nth-child(2)", "click #days k-checkbox:nth-child(4)", "click #save", "shot alarms",
+    "click .tab[data-tab=\"timer\"]", "click #minutes", "key Ctrl+a", "text 1", "click #timer-run", "wait 30000", "shot timer", "wait 31000", "shot timeup", "key Enter",
+    "click .tab[data-tab=\"stopwatch\"]", "click #watch-run", "wait 1000", "click #lap", "wait 500", "click #lap", "click #watch-run", "shot stopwatch"
+  ],
+  "expect": [
+    {"text": "#date", "is": "2026/1/1 (Th)"},
+    {"text": "#timer-run", "is": "Start"},
+    {"text": "#watch-run", "is": "Resume"},
+    {"text": "#laps .lap:last-child span", "is": "1"},
+    {"file": "appdata/clock/alarms.json", "is": "[{\"time\":\"00:01\",\"days\":[],\"name\":\"tea\",\"on\":false},{\"time\":\"07:30\",\"days\":[1,3],\"name\":\"\",\"on\":true}]"}
+  ]
+}
