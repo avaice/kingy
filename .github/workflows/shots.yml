@@ -1,0 +1,183 @@
+# 変えた画面を撮り、変更前と変更後を PR の説明に貼る
+name: shots
+ 
+on:
+  pull_request:
+    paths:
+      - webapps/**
+      - apps/kingy/**
+      - apps/webview/**
+      - assets/fonts/**
+      - crates/**
+      - i3engine
+      - shared/**
+      - tools/fonts/**
+      - tools/balance_font.py
+ 
+permissions: {}
+ 
+concurrency:
+  group: shots-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+ 
+jobs:
+  # PR のコードを動かす。秘密の値は渡さない
+  shoot:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      # マージ後の状態を、マージ先（HEAD^1）と比べる
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          submodules: true
+          persist-credentials: false
+ 
+      - id: tree
+        run: echo "key=$(git rev-parse HEAD:apps HEAD:assets/fonts HEAD:crates HEAD:i3engine HEAD:shared HEAD:tools/fonts HEAD:tools/balance_font.py | sha256sum | cut -c1-40)" >> "$GITHUB_OUTPUT"
+ 
+      - uses: actions/cache@v6
+        with:
+          path: |
+            crates/apprun/target/fast/apprun
+            build
+          key: apprun-${{ runner.os }}-${{ steps.tree.outputs.key }}
+ 
+      - run: rustup toolchain install stable --profile minimal
+ 
+      - run: python3 tools/pr_shots.py HEAD^1 "$RUNNER_TEMP/shots"
+ 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: shots
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 1
+ 
+  # PR のコードは動かさない。画像だけを受け取る
+  attach:
+    needs: shoot
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+    env:
+      GH_REPO: ${{ github.repository }}
+      NUMBER: ${{ github.event.pull_request.number }}
+    steps:
+      # 撮った画像がないときは、ファイルもない
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: shots
+          path: shots
+          merge-multiple: true
+ 
+      # Actions のトークンでは添付できない。--attach は gh 2.99 から
+      - name: Install gh
+        run: |
+          curl -fsSL -o gh.tar.gz https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_amd64.tar.gz
+          echo "09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e  gh.tar.gz" | sha256sum -c
+          tar xzf gh.tar.gz --strip-components=2 gh_2.108.0_linux_amd64/bin/gh
+ 
+      - name: Attach
+        env:
+          GH_TOKEN: ${{ secrets.SHOTS_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::secret SHOTS_TOKEN がないので、画像を貼りません"
+            exit 0
+          fi
+          cat > body.py <<'PY'
+          # PR の説明の、画面の部分を書き換え、貼る画像を書き出す。画像は信用せず、名前・形式・大きさを確かめる
+          import re
+          import struct
+          import sys
+          from pathlib import Path
+ 
+          NAME = re.compile(r"([a-z0-9_-]{1,32}?)--([A-Za-z0-9_-]{1,32}?)--(ja|en)--(before|after)\.png")
+          LIMIT = 48  # gh が1回で貼れるのは 50 まで
+          BYTES = 5 << 20
+          PIXELS = 4096
+          START, END = "<!-- shots -->", "<!-- /shots -->"
+ 
+ 
+          def check(path):
+              """名前の組を返す。だめなら None"""
+              match = NAME.fullmatch(path.name)
+              if not match or path.is_symlink() or not path.is_file() or path.stat().st_size > BYTES:
+                  return None
+              head = path.read_bytes()[:24]
+              if len(head) < 24 or head[:16] != b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR":
+                  return None
+              if not all(0 < n <= PIXELS for n in struct.unpack(">II", head[16:24])):
+                  return None
+              return match.groups()
+ 
+ 
+          def table(keys, shots):
+              lines = ["| | 変更前 | 変更後 |", "|---|---|---|"]
+              for app, name in keys:
+                  cells = [f"![{app} {name}](./{shots[app, name, side]})" if (app, name, side) in shots else "" for side in ["before", "after"]]
+                  lines.append(f"| {app}<br>{name} | {cells[0]} | {cells[1]} |")
+              return "\n".join(lines)
+ 
+ 
+          def main():
+              folder, current, output = map(Path, sys.argv[1:])
+              found, langs = [], {"ja": {}, "en": {}}
+              for path in sorted(folder.iterdir(), key=lambda p: ("--ja--" not in p.name, p.name)) if folder.is_dir() else []:
+                  groups = check(path)
+                  if groups:
+                      found.append((path, groups))
+                  else:
+                      print(f"使えない画像: {path.name!r}", file=sys.stderr)
+              # 前と後を分けないように、組の途中では切らない
+              kept = found[:LIMIT]
+              if len(found) > LIMIT and found[LIMIT][1][:3] == found[LIMIT - 1][1][:3]:
+                  kept.pop()
+              for path, (app, name, lang, side) in kept:
+                  langs[lang][app, name, side] = path.name
+ 
+              parts = []
+              if kept:
+                  parts = [START, "## 画面"]
+                  for lang, shots in langs.items():
+                      if not shots:
+                          continue
+                      text = table(sorted({key[:2] for key in shots}), shots)
+                      parts.append(text if lang == "ja" else f"<details><summary>English</summary>\n\n{text}\n\n</details>")
+                  if len(found) > len(kept):
+                      parts.append(f"ほか {len(found) - len(kept)} 枚")
+                  parts.append(END)
+              section = "\n\n".join(parts)
+ 
+              body = current.read_text().replace("\r\n", "\n")
+              start = body.find(START)
+              end = body.find(END, start) if start >= 0 else -1
+              if end >= 0:
+                  body = body[:start] + section + body[end + len(END):]
+              elif section:
+                  body = body.rstrip() + "\n\n" + section + "\n"
+              output.write_text(body)
+              print(*(path.name for path, _ in kept), sep="\n", end="\n" if kept else "")
+ 
+ 
+          if __name__ == "__main__":
+              main()
+          PY
+          mkdir -p shots
+          ./gh pr view "$NUMBER" --json body --jq .body | tr -d '\r' > current.md
+          python3 body.py shots current.md new.md > list.txt
+          attach=()
+          while IFS= read -r name; do
+            attach+=(--attach "./$name")
+          done < list.txt
+          if cmp -s current.md new.md; then
+            exit 0
+          fi
+          cd shots
+          ../gh pr edit "$NUMBER" --body-file ../new.md "${attach[@]}"
+ 

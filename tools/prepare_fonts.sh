@@ -1,5 +1,5 @@
 #!/bin/bash
-# build/ にフォントを用意する（dev.sh、apprun.sh、デザインレビューの shots.py が使う）
+# build/ にフォントを用意する（dev.sh と apprun.sh が使う）
 #   KINGY_FONT=TTFのパス、KINGY_LATIN_FONT=半角用のTTFのパス
 set -e
 

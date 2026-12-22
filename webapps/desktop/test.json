@@ -1,5 +1,5 @@
 {
-  "steps": ["click #start-button", "rclick #start .row", "click #app-menu .entry"],
+  "steps": ["click #start-button", "wait 200", "shot start", "rclick #start .row", "wait 200", "shot menu", "click #app-menu .entry"],
   "expect": [
     {"text": "#start.open #start-search", "is": ""},
     {"file": "system/config/start.ini", "is": "pinned=explorer,chat\nrecent=\n"}
