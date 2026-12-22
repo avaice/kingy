@@ -20,9 +20,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 pub const FILE: &str = "test.json";
-// Kingy の上で流すときに、アプリに渡す引数（kingy.argument には出ない）
-pub const ARGUMENT: &str = "--test";
-// Kingy の上で流すとき、test.json と test/ を置くフォルダ（./dev.sh check が置く）
+// Kingy の上で流すときに、アプリに渡す引数の頭。後ろに test.json の中身が続く（ファイルを読む権限のないアプリでも流せるように）
+const ARGUMENT: &str = "--test ";
+// Kingy の上で流すとき、test/ を置くフォルダ（./dev.sh check が置く）
 pub const DIR: &str = "tests";
 // 時刻の始まり（2026-01-01 00:00:00 UTC）。dev.sh の -rtc base と同じ
 pub const EPOCH: u64 = 1_767_225_600;
@@ -195,30 +195,24 @@ fn text(view: &mut View, selector: &str) -> Result<Option<String>, String> {
     Ok((got != "\u{0}").then_some(got))
 }
 
-// Kingy の上で、引数が ARGUMENT のときに HTML アプリのランタイムが呼ぶ。
-// tests/<name>/test.json を流して「test ok」「test fail: …」「test skip: …」をシステムログに出し、そのあとは閉じられるまで動かし続ける
-pub fn main(name: &str, package: Vec<u8>) -> ! {
-    let dir = format!("{DIR}/{name}");
-    let read = |path: &str| {
-        let path = format!("{dir}/{path}");
-        let size = kingy::read_file(&path, &mut [])?;
-        let mut bytes = alloc::vec![0; size];
-        kingy::read_file(&path, &mut bytes)?;
-        Some(bytes)
-    };
+// Kingy の上で開いたアプリに渡された test.json の中身。普通に開いたときは None
+pub fn requested() -> Option<&'static str> {
+    kingy::argument()?.strip_prefix(ARGUMENT)
+}
+
+// requested があるときに HTML アプリのランタイムが呼ぶ。
+// test.json の中身（text）を流して「test ok」「test fail: …」「test skip: …」をシステムログに出し、そのあとは閉じられるまで動かし続ける
+pub fn main(name: &str, package: Vec<u8>, text: &str) -> ! {
     crate::net::mount(name, package);
-    let result = read(FILE)
-        .ok_or(format!("cannot read {dir}/{FILE}"))
-        .and_then(|bytes| String::from_utf8(bytes).map_err(|_| format!("{FILE}: not UTF-8")))
-        .and_then(|text| parse(&text))
-        .and_then(|test| run(name, test, false));
-    let mut view = match result {
+    let mut view = match parse(text).and_then(|test| run(name, test, false)) {
         Ok((outcome, view)) => {
-            // 撮った画面を tests/<name>/out/ に置く（./dev.sh check が取り出す）
-            let out = format!("{dir}/out");
-            kingy::create_dir(&out);
-            for shot in &outcome.shots {
-                kingy::write_file(&format!("{out}/{}.png", shot.name), &canvas::encode_png(shot.width, shot.height, &shot.pixels));
+            // 撮った画面を tests/<name>/out/ に置く（./dev.sh check が取り出す）。書く権限のないアプリでは置けない
+            if kingy::has(kingy::Permission::Write) {
+                let out = format!("{DIR}/{name}/out");
+                kingy::create_dir(&out);
+                for shot in &outcome.shots {
+                    kingy::write_file(&format!("{out}/{}.png", shot.name), &canvas::encode_png(shot.width, shot.height, &shot.pixels));
+                }
             }
             kingy::log(&format!("test {}", outcome.summary()));
             view

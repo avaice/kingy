@@ -74,9 +74,9 @@ fn main() {
         webview::page::run();
     }
     // ./dev.sh check <名前> が開いたとき: test.json を流して、結果をシステムログに出す
-    if kingy::argument() == Some(webview::test::ARGUMENT) {
+    if let Some(test) = webview::test::requested() {
         match package() {
-            Ok((name, bytes)) => webview::test::main(&name, bytes),
+            Ok((name, bytes)) => webview::test::main(&name, bytes, test),
             Err(e) => {
                 kingy::log(&alloc::format!("test fail: {e}"));
                 kingy::exit(1);

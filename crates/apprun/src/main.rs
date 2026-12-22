@@ -155,10 +155,10 @@ fn main() {
             fail(&format!("{space}: {e}"));
         }
     }
-    // Kingy の上（./dev.sh check）と同じく、test.json と test/ を tests/<名前>/ に置く
+    // Kingy の上（./dev.sh check）と同じく、test/ を tests/<名前>/ に置く
     if test.is_some() {
         let dir = disk.join(webview::test::DIR).join(&name);
-        let copied = std::fs::create_dir_all(&dir).and_then(|()| std::fs::copy(app.join(webview::test::FILE), dir.join(webview::test::FILE))).and_then(|_| copy_dir(&app.join("test"), &dir.join("test")));
+        let copied = std::fs::create_dir_all(&dir).and_then(|()| copy_dir(&app.join("test"), &dir.join("test")));
         if let Err(e) = copied {
             fail(&format!("{}: {e}", dir.display()));
         }
