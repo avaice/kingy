@@ -359,9 +359,10 @@ impl Kit {
         true
     }
 
-    // 描くもの（部品・ダイアログ）がない
+    // 描くもの（部品・ダイアログ）も、消すもの（前に描いた候補の一覧）もない
     pub fn is_empty(&self) -> bool {
         !self.slots.iter().any(|slot| slot.used) && !self.panel.dialog_open() && !self.panel.menu_open() && !self.menu && self.bar.is_none()
+            && self.candidate_box.w == 0
     }
 
     // ページのスクロールバーを rect に出す。total・page・top は同じ単位
