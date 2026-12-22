@@ -7,13 +7,14 @@
 
   tools/ime_lm_typing.py <chars.txt のフォルダ> <model.pt> <imeeval --typing の出力> <重み>
 """
+from functools import partial
 import heapq
 from pathlib import Path
 import sys
 
 import torch
 
-from ime_lm_score import letters, load, read
+from ime_lm_score import follow, letters, load, read
 
 EVER = float("inf")
 POLICIES = [(0.0, EVER), (0.0, 16), (0.0, 8), (0.0, 4), (0.0, 0), (-1.0, EVER), (-1.0, 8), (-2.0, EVER), (-2.0, 8), (-2.0, 4), (-2.0, 0)]
@@ -53,7 +54,7 @@ def main(data, saved, typing, weight):
                 texts = sorted({text for paths in keys for _, text in paths})
                 for policy in POLICIES:
                     slope, limit = policy
-                    known = dict(zip(texts, letters(model, table, context + written[policy], texts)))
+                    known = dict(zip(texts, letters(partial(follow, model), table, context + written[policy], texts)))
                     last, each, tree, _ = tallies[policy]
                     seen = set()
                     each += [search(paths, known, weight, slope, seen, limit)[1] for paths in keys[:-1]]
