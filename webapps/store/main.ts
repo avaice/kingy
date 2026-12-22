@@ -71,7 +71,7 @@ function record(app: App): boolean {
 
 // ---- 状態 ----
 type State = "none" | "update" | "installed";
-interface Job { app: App; step: "downloading" | "installing"; done: number; total: number; cancelled: boolean }
+interface Job { app: App; run: string; step: "downloading" | "installing"; done: number; total: number; cancelled: boolean }
 
 const HEADER_FORMAT = 4; // アプリのファイルで、形式の番号がある位置（crates/package）
 const packageFormat = kingy.readBytes("apps/store")?.[HEADER_FORMAT];
@@ -288,7 +288,6 @@ class Failure extends Error {
   }
 }
 
-const RUN = newRun();
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const pause = (): Promise<void> => new Promise(done => setTimeout(done, 20));
@@ -316,16 +315,16 @@ async function run(job: Job): Promise<string | null> {
   while (job.done < job.total) {
     await pause(); // 進み具合を描き、キャンセルを受ける
     if (job.cancelled) return "cancelled";
-    job.done += Number(call("download", { id: app.id, run: RUN, url, size: job.total, part: parts, from: job.done }, "download"));
+    job.done += Number(call("download", { id: app.id, run: job.run, url, size: job.total, part: parts, from: job.done }, "download"));
     parts++;
     renderProgress();
   }
   job.step = "installing";
   render();
   await pause();
-  call("join", { id: app.id, run: RUN, parts, size: job.total, sha256 }, "verify");
+  call("join", { id: app.id, run: job.run, parts, size: job.total, sha256 }, "verify");
 
-  const path = packagePath(app.id, RUN);
+  const path = packagePath(app.id, job.run);
   const info = kingy.packageInfo(path);
   if (info === null || info.name !== app.id) throw new Failure("package");
   needSpace(info.need, info.free);
@@ -345,7 +344,7 @@ async function run(job: Job): Promise<string | null> {
 
 async function install(app: App): Promise<void> {
   if (job !== null) return;
-  job = { app, step: "downloading", done: 0, total: app.package.size, cancelled: false };
+  job = { app, run: newRun(), step: "downloading", done: 0, total: app.package.size, cancelled: false };
   render();
   let failure: Failure | null = null;
   try {
@@ -362,11 +361,11 @@ async function install(app: App): Promise<void> {
   if (failure !== null) await fail(failure.reason, failure.vars);
 }
 
-// 途中のファイルを消す。ほかのストアのものは、使っているかもしれないので、1 日たつまで消さない
+// 今のインストールの途中のファイルを消す。ほかのものは、別のストアが使っているかもしれないので、1 日たつまで消さない
 function clean(): void {
   for (const { name } of kingy.readDir(DIR) ?? []) {
     const run = runOf(name);
-    if (run === RUN || run !== null && Math.abs(Date.now() - parseInt(run, 10)) > DAY_MS) kingy.remove(`${DIR}/${name}`);
+    if (run !== null && (run === job?.run || Math.abs(Date.now() - parseInt(run, 10)) > DAY_MS)) kingy.remove(`${DIR}/${name}`);
   }
 }
 
