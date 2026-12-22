@@ -1,6 +1,7 @@
 {
-  "steps": ["click #start-button", "wait 200", "shot start", "rclick #start .row", "wait 200", "shot menu", "click #app-menu .entry", "click #start-search", "text findme", "wait 3000", "shot search"],
+  "steps": ["key Ctrl+Shift+n", "wait 200", "text folder", "key Enter", "wait 200", "key Enter", "wait 500", "key Delete", "wait 200", "key Shift+Tab", "key Enter", "wait 200", "click #start-button", "wait 200", "shot start", "rclick #start .row", "wait 200", "shot menu", "click #app-menu .entry", "click #start-search", "text findme", "wait 3000", "shot search"],
   "expect": [
+    {"text": "#desk .item:last-child span", "is": "Settings"},
     {"text": "#start.open #start-search", "is": ""},
     {"text": "#start-list .row.hot", "is": "findme.txttests/desktop/test/a"},
     {"text": "#start-list .row:last-child", "is": "other.txttests/desktop/test/a/b"},
