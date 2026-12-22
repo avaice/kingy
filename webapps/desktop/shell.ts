@@ -1,6 +1,8 @@
 // シェル：画面の下のバー、スタートメニュー、アプリの右クリックのメニュー、音量の表示。
 // バーとメニューは、ほかのウィンドウより前に出す（overlay）。その上のポインターは、前面でなくてもここに届く
+import { isDialogOpen, showDialog } from "./dialog.ts";
 import { setOverlay } from "./overlay.ts";
+import { type Shot, cancelPick, copyScreen, isPicking, pick } from "./shot.ts";
 import { appearance, desktopIcon, updateFrames } from "./frames.ts";
 import { split } from "./fs.ts";
 import { type Found, closeSearch, searchFiles, stopSearch } from "./search.ts";
@@ -13,7 +15,6 @@ declare const kingy: {
   t(key: string, vars?: Vars): string;
   launch(app: string, argument?: string): boolean;
   open(path: string): number; // 0 開いた、1 アプリがない、2 開けなかった、3 開くアプリの権限がない
-  dialog(options: { title?: string; text: string; icon?: string; buttons: { label: string; value: string }[] }): Promise<{ button: string; text: string }>;
   readFile(path: string): string | null;
   writeFile(path: string, text: string): boolean;
   memory(): { used: number; total: number };
@@ -29,6 +30,7 @@ declare const kingy: {
     netLights(): number[];
     battery(): { ac: boolean; percent: number } | null;
     power(restart: boolean): void;
+    screenshot(): Shot | null; // キーが押されていれば、そのときの画面
   };
 };
 
@@ -147,7 +149,7 @@ function hold(): void {
 }
 
 function release(restore: boolean): void {
-  if (!holding || startMenu.classList.contains("open") || appMenu.classList.contains("open")) return;
+  if (!holding || startMenu.classList.contains("open") || appMenu.classList.contains("open") || isPicking()) return;
   holding = false;
   if (restore && back !== null) kingy.shell.focus(back);
   back = null;
@@ -474,7 +476,7 @@ function openFile({ path, dir }: Found): void {
   closeStart(false);
   release(false);
   const result = dir ? (kingy.launch("explorer", path) ? 0 : 2) : kingy.open(path);
-  if (result !== 0) void kingy.dialog({ title: t("title"), text: t(result === 1 ? "noApp" : "openFailed"), icon: "warning", buttons: [{ label: t("ok"), value: "" }] });
+  if (result !== 0) void showDialog({ title: t("title"), text: t(result === 1 ? "noApp" : "openFailed"), icon: "warning", buttons: [{ label: t("ok"), value: "" }] });
 }
 
 allRow.addEventListener("click", () => {
@@ -559,7 +561,20 @@ window.addEventListener("blur", () => {
   holding = false;
   closeStart(false);
   closeAppMenu(false);
+  cancelPick(false);
 });
+
+// ---- スクリーンショット ----
+function checkScreenshot(): void {
+  const shot = kingy.shell.screenshot();
+  if (shot === null) return;
+  if (!shot.select) return copyScreen(shot);
+  if (isPicking() || isDialogOpen()) return;
+  closeStart(false);
+  closeAppMenu(false);
+  hold();
+  pick(shot, release);
+}
 
 // ---- 始める ----
 for (const node of Array.from(document.querySelectorAll("[data-text]"))) node.textContent = t(node.getAttribute("data-text") ?? "");
@@ -579,6 +594,7 @@ let tick = 0;
 let revision = kingy.revision();
 setInterval(() => {
   updateWindows();
+  checkScreenshot();
   if (++tick % 3 === 0) updateTray();
   const now = kingy.revision();
   if (now !== revision) {

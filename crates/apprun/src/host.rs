@@ -61,7 +61,7 @@ struct Host {
     rng: u64,
     entropy: Option<std::fs::File>,
     log: String,
-    clipboard: Vec<u8>,
+    clipboard: [Vec<u8>; 2], // 形式（文字、PNG）ごとの中身
     view: Option<crate::window::View>,
     started: Instant,
     sockets: HashMap<u64, TcpStream>,
@@ -151,7 +151,7 @@ pub fn start(mut setup: Setup) {
             rng: 0x9E37_79B9_7F4A_7C15,
             entropy,
             log: String::new(),
-            clipboard: Vec::new(),
+            clipboard: Default::default(),
             view,
             started: Instant::now(),
             sockets: HashMap::new(),
@@ -585,7 +585,7 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 }
                 copy_out(text.as_bytes(), bytes_mut(a[0], a[1]))
             }
-            96 | 97 => 0, // RESERVE_AREA, NET_LIGHTS
+            96 | 97 | 110 => 0, // RESERVE_AREA, NET_LIGHTS, SCREENSHOT
             98 => 0,      // BATTERY（バッテリーはない）
             59 => unsupported(format!("power {}", a[0])),
             105 => 0,                                   // APPEARANCE: default theme without a running desktop
@@ -809,10 +809,13 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             }
             58 => copy_out(&h.setup.package, bytes_mut(a[0], a[1])),
             66 => {
-                h.clipboard = bytes(a[0], a[1]).to_vec();
+                if a[3] == 0 {
+                    h.clipboard = Default::default();
+                }
+                h.clipboard[a[2] as usize] = bytes(a[0], a[1]).to_vec();
                 0
             }
-            67 => copy_out(&h.clipboard, bytes_mut(a[0], a[1])),
+            67 => copy_out(&h.clipboard[a[2] as usize], bytes_mut(a[0], a[1])),
             68 => copy_out(if h.setup.usb.is_some() { b"usb1:\tAPPRUN\n" } else { b"" }, bytes_mut(a[0], a[1])), // DRIVES
             60 if h.bare() => (kingy::Permission::External as u8 & h.kept) as u64,
             60 if h.setup.browser => (0x87 & h.kept) as u64,

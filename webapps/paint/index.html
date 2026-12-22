@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Paint</title>
+<link rel="stylesheet" href="style.css">
+<div id="app">
+  <div id="menubar"></div>
+  <div id="toolbar">
+    <div class="tool" id="undo"></div><div class="tool" id="redo"></div>
+    <i class="sep"></i>
+    <div class="tool" id="select"></div><div class="tool" id="crop"></div>
+    <i class="sep"></i>
+    <div class="tool" id="pen"></div><div class="tool" id="eraser"></div><div class="tool" id="fill"></div><div class="tool" id="line"></div><div class="tool" id="rect"></div><div class="tool" id="ellipse"></div>
+    <i class="sep"></i>
+    <span id="width-label"></span><k-slider id="width" min="1" max="40"></k-slider><span id="width-value"></span>
+    <i class="sep"></i>
+    <div id="color"></div>
+    <div id="palette"></div>
+  </div>
+  <div id="body"><div id="paper"></div><div id="selection"></div></div>
+  <div id="status"><span id="s-name"></span><span id="s-pos"></span><span id="s-size"></span></div>
+</div>
+<div id="popup"></div>
+<div class="veil" id="file-veil"><div class="dialog" id="file-dlg"><div class="dlg-in">
+  <div class="dlg-title"><span id="file-cap"></span><span class="dlg-x" id="file-x">×</span></div>
+  <div id="file-where"><span id="file-path"></span><div class="tool" id="file-up"><img src="icons/up-16.png" width="16" height="16" alt=""></div></div>
+  <k-list id="file-list"></k-list>
+  <div id="file-name"><span id="file-label"></span><k-field id="file-field"></k-field></div>
+  <div class="dlg-buttons"><k-button id="file-ok"></k-button><k-button id="file-cancel"></k-button></div>
+</div></div></div>
+<script type="module" src="main.ts"></script>

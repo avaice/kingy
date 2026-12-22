@@ -575,6 +575,16 @@ pub fn front() -> Option<usize> {
     desktop.visible().last()
 }
 
+// 見えている窓の、画面の中の範囲（画素）。手前から
+pub fn window_areas() -> impl Iterator<Item = Rect> {
+    let desktop = desktop();
+    desktop
+        .visible()
+        .rev()
+        .filter(|&task| !desktop.windows[task].background)
+        .filter_map(|task| graphics::unshift(desktop.windows[task].bounds().pixels()))
+}
+
 impl Desktop {
     fn visible(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
         self.order
