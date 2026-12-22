@@ -84,7 +84,7 @@
 <li><strong>不合格：</strong>操作または期待値の失敗、コンソールの <code>[error]</code>。QEMU はパニックや時間切れも失敗とし、合格条件成立後も 5 秒間ログを確認します。</li>
 <li><strong>スキップ：</strong>有効な期待値がない場合。apprun は <code>status: test skip</code>、QEMU は <code>check: skip</code>（終了コード 77）。合格には数えません。</li>
 </ul>
-<p><code>shot</code> を使った場合、画像は apprun の <code>--out</code> で指定したフォルダ、または QEMU の <code>build/check/&lt;アプリ名&gt;/</code>（x86 は <code>build/x86/check/&lt;アプリ名&gt;/</code>）に出力します。基準画像の登録や更新は不要です。</p>
+<p><code>shot</code> を使った場合、画像は apprun の <code>--out</code> で指定したフォルダ、または QEMU の <code>build/check/&lt;アプリ名&gt;/</code>（x86 は <code>build/x86/check/&lt;アプリ名&gt;/</code>）に出力します。QEMU で出力できるのは、<code>Write</code> の権限があるアプリだけです。基準画像の登録や更新は不要です。</p>
 </main>
 </body>
 </html>
