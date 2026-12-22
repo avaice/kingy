@@ -1,7 +1,9 @@
 {
-  "steps": ["click #start-button", "wait 200", "shot start", "rclick #start .row", "wait 200", "shot menu", "click #app-menu .entry"],
+  "steps": ["click #start-button", "wait 200", "shot start", "rclick #start .row", "wait 200", "shot menu", "click #app-menu .entry", "click #start-search", "text findme", "wait 3000", "shot search"],
   "expect": [
     {"text": "#start.open #start-search", "is": ""},
+    {"text": "#start-list .row.hot", "is": "findme.txttests/desktop/test/a"},
+    {"text": "#start-list .row:last-child", "is": "other.txttests/desktop/test/a/b"},
     {"file": "system/config/start.ini", "is": "pinned=explorer,chat\nrecent=\n"}
   ]
 }
