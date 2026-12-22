@@ -485,7 +485,7 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
 // シェルの外（デスクトップの地）を押したら、メニューを閉じる。ほかの窓を押したときは blur で閉じる
 document.addEventListener("mousedown", (e: MouseEvent) => {
   const inside = (box: HTMLElement): boolean => box.contains(e.target as Node);
-  if (isStartOpen() && !inside(startMenu) && !inside(startButton)) closeStart(false);
+  if (isStartOpen() && !inside(startMenu) && !inside(startButton) && !inside(appMenu)) closeStart(false);
   if (appMenu.classList.contains("open") && !inside(appMenu)) closeAppMenu(false);
 }, true);
 

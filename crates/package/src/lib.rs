@@ -10,6 +10,7 @@
 //!     "connectors": { "add": { "permissions": ["Write"], "description": "...", "parameters": { ... },
 //!                              "label": { "en": "...", "ja": "..." } } } }
 //!   コネクタの "app_argument": "path" は、引数 path のフォルダーのアプリを動かすことを表す（AI に使わせるかは、そのアプリの権限で決める）
+//!   コネクタの "permission_argument": "permissions" は、引数 permissions の権限だけで動くことを表す（AI に使わせるかは、その権限で決める）
 #![no_std]
 
 extern crate alloc;
@@ -59,8 +60,16 @@ struct Connector {
     description: String,
     parameters: String,
     labels: [String; 2],
-    app_argument: bool, // 引数 path のフォルダーのアプリを動かす
+    argument: u8, // 権限を決める引数（ARGUMENT_*）
 }
+
+/// コネクタの表で、権限を決める引数の種類（コネクタの 25 byte 目）
+pub const ARGUMENT_NONE: u8 = 0;
+/// 引数 path のフォルダーのアプリを動かす（app_argument）
+pub const ARGUMENT_APP: u8 = 1;
+/// 引数 permissions の権限だけで動く（permission_argument）
+pub const ARGUMENT_PERMISSIONS: u8 = 2;
+const ARGUMENT: usize = 25;
 
 fn text<'a>(v: &'a Json, what: &str) -> Result<&'a str, String> {
     v.as_str().ok_or_else(|| format!("{MANIFEST}: {what} must be a string"))
@@ -132,15 +141,21 @@ fn connectors(v: Option<&Json>) -> Result<Vec<Connector>, String> {
             Some(l) => per_language(l, LABEL_LEN, "label")?,
             None => [String::new(), String::new()],
         };
-        let app_argument = match c.get("app_argument") {
-            None => false,
-            Some(v) if text(v, "app_argument")? == "path" => true,
-            Some(_) => return Err(format!("{MANIFEST}: {what}: app_argument must be \"path\"")),
-        };
-        if app_argument && description.is_empty() {
-            return Err(format!("{MANIFEST}: {what}: app_argument is for an AI tool (it needs description and parameters)"));
+        let mut argument = ARGUMENT_NONE;
+        for (key, value, kind) in [("app_argument", "path", ARGUMENT_APP), ("permission_argument", "permissions", ARGUMENT_PERMISSIONS)] {
+            let Some(v) = c.get(key) else { continue };
+            if text(v, key)? != value {
+                return Err(format!("{MANIFEST}: {what}: {key} must be \"{value}\""));
+            }
+            if argument != ARGUMENT_NONE {
+                return Err(format!("{MANIFEST}: {what}: app_argument and permission_argument cannot be used together"));
+            }
+            if description.is_empty() {
+                return Err(format!("{MANIFEST}: {what}: {key} is for an AI tool (it needs description and parameters)"));
+            }
+            argument = kind;
         }
-        out.push(Connector { name: name.clone(), permissions, description, parameters, labels, app_argument });
+        out.push(Connector { name: name.clone(), permissions, description, parameters, labels, argument });
     }
     Ok(out)
 }
@@ -281,7 +296,7 @@ pub fn pack(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
         let at = HEADER_SIZE + i * CONNECTOR_SIZE;
         put(&mut out, at, CONNECTOR_NAME_LEN, c.name.as_bytes());
         out[at + 24] = c.permissions;
-        out[at + 25] = c.app_argument as u8;
+        out[at + ARGUMENT] = c.argument;
         put(&mut out, at + 32, DESCRIPTION_LEN, c.description.as_bytes());
         put(&mut out, at + 160, PARAMETERS_LEN, c.parameters.as_bytes());
         for (l, label) in c.labels.iter().enumerate() {
@@ -350,6 +365,11 @@ pub fn icon_at(header: &[u8], size: usize) -> Option<(usize, usize)> {
     (len != 0).then_some((offset, len))
 }
 
+fn connector_name(c: &[u8]) -> &str {
+    let n = &c[..CONNECTOR_NAME_LEN];
+    core::str::from_utf8(&n[..n.iter().position(|&b| b == 0).unwrap_or(CONNECTOR_NAME_LEN)]).unwrap_or("")
+}
+
 /// ヘッダが web の種類か（中身までは確かめない）
 /// pack が作ったパッケージの、アプリの権限（app.json の permissions。Read=1, Write=2, External=4）
 pub fn app_permissions(bytes: &[u8]) -> u8 {
@@ -398,9 +418,15 @@ impl<'a> Package<'a> {
 
     /// コネクタの名前
     pub fn connectors(&self) -> impl Iterator<Item = &'a str> + '_ {
-        (0..self.bytes[6] as usize).map(|i| {
-            let n = &self.bytes[HEADER_SIZE + i * CONNECTOR_SIZE..][..CONNECTOR_NAME_LEN];
-            core::str::from_utf8(&n[..n.iter().position(|&b| b == 0).unwrap_or(CONNECTOR_NAME_LEN)]).unwrap_or("")
-        })
+        self.table().map(connector_name)
+    }
+
+    /// コネクタ name の、権限を決める引数の種類（ARGUMENT_*）。表にない名前は None
+    pub fn argument(&self, name: &str) -> Option<u8> {
+        self.table().find(|c| connector_name(c) == name).map(|c| c[ARGUMENT])
+    }
+
+    fn table(&self) -> impl Iterator<Item = &'a [u8]> + '_ {
+        (0..self.bytes[6] as usize).map(|i| &self.bytes[HEADER_SIZE + i * CONNECTOR_SIZE..][..CONNECTOR_SIZE])
     }
 }
