@@ -1,7 +1,9 @@
 {
   "argument": "test/files",
   "steps": [
-    "wait 1000", "rclick text=sub", "click text=Compress to ZIP", "wait 1000",
+    "wait 1000", "click text=sub", "shot files",
+    "rclick text=sample.zip", "shot menu", "key Esc",
+    "rclick text=sub", "click text=Compress to ZIP", "wait 1000",
     "key Ctrl+x", "click text=sub", "key Enter", "key Ctrl+v",
     "wait 500", "rclick text=sub.zip", "click text=Extract", "wait 1000",
     "key Backspace", "rclick text=sample.zip", "click text=Extract", "wait 1000"
