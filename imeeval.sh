@@ -5,7 +5,7 @@
 #     --words   辞書に全語彙がそのまま入っているかも確かめる
 #     --paths   上位の経路を書き出す（tools/ime_lm_score.py が読む）
 #     --typing  読みを一字ずつ打っていったときの上位の経路を書き出す
-#     --model   上位の経路を言語モデルで採点し直したときの正解も出す
+#     --model   上位の経路を言語モデルで並べ直したときの正解と、モデルが読む文字の数も出す（build/lm.bin）
 set -e
 
 cd "$(dirname "$0")"
@@ -13,6 +13,9 @@ cd "$(dirname "$0")"
 mkdir -p build
 if [ ! -f build/sentdict.bin ] || [ ! -f build/ime-licenses.txt ] || [ tools/bake_sentence_dict.py -nt build/sentdict.bin ] || [ tools/bake_dict.py -nt build/sentdict.bin ]; then
     python3 -B tools/bake_sentence_dict.py build/mozc-2b9916 build/sentdict.bin build/ime-licenses.txt
+fi
+if [ ! -f build/lm.bin ] || [ assets/ime/lm.bin -nt build/lm.bin ] || [ tools/bake_lm.py -nt build/lm.bin ]; then
+    python3 -B tools/bake_lm.py assets/ime/lm.bin build/lm.bin
 fi
 if [ ! -f build/ime-eval/vocab.tsv ] || [ tools/ime_eval_data.py -nt build/ime-eval/vocab.tsv ] || [ tools/bake_sentence_dict.py -nt build/ime-eval/vocab.tsv ] || [ tools/bake_dict.py -nt build/ime-eval/vocab.tsv ]; then
     python3 -B tools/ime_eval_data.py build/mozc-2b9916 build/ime-eval

@@ -8,20 +8,17 @@ mod ime {
     pub(crate) use crate::ime_protocol as protocol;
 }
 
-// 言語モデルの計算（製品に入れる前のもの）。
-#[allow(dead_code)]
-#[path = "../../lmbench/src/kernels.rs"]
-mod kernels;
-#[allow(dead_code)]
-#[path = "../../lmbench/src/lm.rs"]
-mod lm;
-
 // 製品の変換をそのまま取り込み、辺とコストを見るための子モジュールだけを足す。
 #[allow(dead_code)]
 mod sentence {
     include!("../../../apps/kingy/src/sentence.rs");
     pub mod lattice;
 }
+#[allow(dead_code)]
+#[path = "../../../apps/kingy/src/lm.rs"]
+mod lm;
+#[path = "../../../apps/kingy/src/rerank.rs"]
+mod rerank;
 
 use ime_protocol::{HEADER, MAX_READING, MAX_TOKENS, PACKET, UNKNOWN};
 use sentence::lattice::{self, Edge};
@@ -107,42 +104,6 @@ fn listing(dictionary: &Dictionary<'_>, scratch: &mut Scratch, piece: &str, prev
         true
     })?;
     Some((paths, search))
-}
-
-// 採点し直すときに、言語モデルの確からしさ（自然対数）に掛ける重みと、その 500 倍。
-const WEIGHTS: [(&str, i64); 2] = [("1", 500), ("1.5", 750)];
-
-// context に続けて candidates のそれぞれが書かれる確からしさの対数（1/64 単位）。
-// 文脈は、いちばん長い候補が入るだけ残す（tools/ime_lm_score.py の letters と同じ）。
-fn likelihoods(engine: &mut lm::Engine<i16>, context: &str, candidates: &[&str]) -> Vec<i64> {
-    let length = engine.model.length;
-    let longest = candidates.iter().map(|text| text.chars().count()).max().unwrap_or(0);
-    let mut before: Vec<u16> = context.chars().map(|ch| engine.model.id(ch)).collect();
-    before.drain(..before.len().saturating_sub(length.saturating_sub(longest)));
-    if before.is_empty() {
-        before.push(0);
-    }
-    engine.start(before[0]);
-    let mut end = 0;
-    for &id in &before[1..] {
-        end = engine.add(end, id);
-    }
-    // 候補の最後の一字は読ませず、その字が続く確からしさだけを見る。
-    let mut plans = Vec::new();
-    for text in candidates {
-        let ids: Vec<u16> = text.chars().take(length + 1 - before.len()).map(|ch| engine.model.id(ch)).collect();
-        let mut nodes = vec![end];
-        for &id in &ids[..ids.len().saturating_sub(1)] {
-            let parent = nodes[nodes.len() - 1];
-            nodes.push(engine.child(parent, id).unwrap_or_else(|| engine.add(parent, id)));
-        }
-        plans.push((nodes, ids.last().copied()));
-    }
-    engine.run(&mut || true);
-    plans.iter().map(|(nodes, last)| {
-        let read: i64 = nodes[1..].iter().map(|&node| engine.score[node as usize] as i64).sum();
-        read + last.map_or(0, |id| engine.follow(nodes[nodes.len() - 1], id) as i64)
-    }).collect()
 }
 
 // 切った読みごとに、製品の上位の経路から一つずつ選んで target を作るときの、いちばん下の順位。
@@ -399,7 +360,12 @@ struct Tally {
     causes: [usize; 4],
     within: [usize; 5], // RANKS の各順位までに正解が入る問題
     listed: [usize; 2], // 製品の上位の経路の、5 位までと LISTED 位までに正解が入る問題
-    rescored: [usize; 2], // 上位の経路を言語モデルで採点し直したときの正解（WEIGHTS ごと）
+    reranked: usize,      // 言語モデルで並べ直したときの正解
+    changed: usize,       // 打ちながら先読みしたときと、しないときで、選んだ候補が違う
+    last: Vec<u64>,       // 変換の時点でモデルが読む文字の数（先読みをしたとき）
+    each: Vec<u64>,       // 打鍵ごとに読む数
+    direct: Vec<u64>,     // 先読みをしないときに、変換の時点で読む数
+    held: usize,          // 覚えている文字の数の、最大
     unfaithful: usize,  // 製品の上位の経路のコストが、厳密な順位と違う
     full: usize,        // 製品が上位の経路を探しきれなかった
     kept: usize,        // 製品が伸ばした語の、最大
@@ -438,13 +404,17 @@ fn run() -> Result<bool, String> {
     // Scratch は全バイトが 0 で有効。
     let mut scratch: Box<Scratch> = unsafe { Box::from_raw(std::alloc::alloc_zeroed(std::alloc::Layout::new::<Scratch>()).cast()) };
 
-    let mut engine = match &model_path {
+    // 打ちながら先読みするものと、変換のときに初めて計算するもの。
+    let mut reranks = match &model_path {
         Some(path) => {
-            let size = 64 << 20;
-            let base = unsafe { std::alloc::alloc_zeroed(std::alloc::Layout::from_size_align(size, 4096).unwrap()) } as usize;
-            let mut arena = lm::Arena { base, size, used: 0 };
-            let model = lm::Model::open(read(path)?.leak(), &mut arena).ok_or_else(|| format!("{path}: 言語モデルでない"))?;
-            Some(lm::Engine::new(model, 4096, &mut arena))
+            let data: &'static [u8] = read(path)?.leak();
+            let mut open = || {
+                let model = lm::Model::open(data)?;
+                let size = rerank::Rerank::bytes(&model.shape);
+                let base = unsafe { std::alloc::alloc_zeroed(std::alloc::Layout::from_size_align(size, 4096).unwrap()) } as usize;
+                rerank::Rerank::new(model, &mut lm::Arena { base, size, used: 0 })
+            };
+            Some((open().ok_or_else(|| format!("{path}: 言語モデルでない"))?, open().ok_or_else(|| format!("{path}: 言語モデルでない"))?))
         }
         None => None,
     };
@@ -499,7 +469,7 @@ fn run() -> Result<bool, String> {
             let mut slow = Duration::ZERO;
             let mut previous = if opens(case.context) { 0 } else { UNKNOWN };
             let mut first = Vec::new();
-            let mut rewritten = [String::new(), String::new()];
+            let mut written = String::new();
             listed += &format!("Q\t{}\t{}\n", case.context, case.answers.join("\t"));
             if typing_path.is_some() {
                 typed += &format!("Q\t{}\t{}\n", case.context, case.answers.join("\t"));
@@ -526,29 +496,35 @@ fn run() -> Result<bool, String> {
                 tally.full += usize::from(search.full);
                 tally.kept = tally.kept.max(search.words);
                 tally.steps = tally.steps.max(search.steps);
+                let before = previous;
                 previous = if opens(part) { 0 } else { paths.first().map_or(0, |path| path.2) };
                 for (cost, text, _) in &paths {
                     listed += &format!("P\t{index}\t{cost}\t{}\n", String::from_utf8_lossy(text));
                 }
-                if let Some(engine) = &mut engine {
-                    let texts: Vec<&str> = paths.iter().take(LISTED).map(|(_, text, _)| std::str::from_utf8(text).unwrap_or("")).collect();
-                    for ((_, weight), written) in WEIGHTS.iter().zip(&mut rewritten) {
-                        let values = likelihoods(engine, &format!("{}{written}", case.context), &texts);
-                        let mut best = (i64::MAX, 0);
-                        for (rank, (value, path)) in values.iter().zip(&paths).enumerate() {
-                            let total = 64 * path.0 as i64 - weight * value;
-                            if total < best.0 {
-                                best = (total, rank);
-                            }
-                        }
-                        written.push_str(texts[best.1]);
+                if let Some((typed, direct)) = &mut reranks {
+                    let context = format!("{}{written}", case.context);
+                    let request = ime_protocol::sentence(before);
+                    // 一字ずつ打ち、打つたびに計算を終えておく。最後の一字のあとの分が、変換の時点で残る。
+                    let mut spent = Vec::new();
+                    for (offset, ch) in part.char_indices() {
+                        let start = typed.steps();
+                        typed.aim(context.as_bytes(), part[..offset + ch.len_utf8()].as_bytes(), request);
+                        typed.work(&dictionary, b"", &mut scratch, &mut || true);
+                        spent.push(typed.steps() - start);
                     }
+                    tally.last.extend(spent.pop());
+                    tally.each.extend(spent);
+                    tally.held = tally.held.max(typed.held());
+                    let start = direct.steps();
+                    direct.aim(context.as_bytes(), part.as_bytes(), request);
+                    direct.work(&dictionary, b"", &mut scratch, &mut || true);
+                    tally.direct.push(direct.steps() - start);
+                    tally.changed += usize::from(typed.result() != direct.result());
+                    written += &String::from_utf8_lossy(&crate::read(direct.result().unwrap_or_default()).0);
                 }
                 first = paths;
             }
-            for (count, written) in tally.rescored.iter_mut().zip(&rewritten) {
-                *count += usize::from(case.answers.contains(&written.as_str()));
-            }
+            tally.reranked += usize::from(case.answers.contains(&written.as_str()));
             tally.list_time += slow;
             tally.list_slowest = tally.list_slowest.max(slow);
 
@@ -608,9 +584,17 @@ fn run() -> Result<bool, String> {
         println!("  正解が上位の経路にある  {}", within.join("  "));
         println!("  製品の上位の経路  5位まで {}  {LISTED}位まで {}  厳密な順位とコストが違う {}  探しきれず {}",
             tally.listed[0], tally.listed[1], tally.unfaithful, tally.full);
-        if engine.is_some() {
-            let rescored: Vec<String> = WEIGHTS.iter().zip(tally.rescored).map(|((name, _), count)| format!("重み {name} で正解 {count}")).collect();
-            println!("  上位 {LISTED} 本を言語モデルで採点し直す  {}", rescored.join("  "));
+        if reranks.is_some() {
+            let spread = |values: &mut Vec<u64>| {
+                values.sort_unstable();
+                let at = |part: usize| values.get((values.len() * part / 100).min(values.len().saturating_sub(1))).copied().unwrap_or(0);
+                format!("平均 {:.1} 90% {} 最大 {}", values.iter().sum::<u64>() as f64 / values.len().max(1) as f64, at(90), at(100))
+            };
+            let (typed, direct) = reranks.as_ref().unwrap();
+            println!("  言語モデルで並べ直す  正解 {}  先読みで結果が変わる {}  木に入りきらず途中で選んだ {}（先読みなし {}）",
+                tally.reranked, tally.changed, typed.forced(), direct.forced());
+            println!("  モデルが読む文字  変換の時点 {}  打鍵ごと {}  先読みなし {}  覚える文字 最大 {}",
+                spread(&mut tally.last), spread(&mut tally.each), spread(&mut tally.direct), tally.held);
         }
         println!("  上位の経路の時間  平均 {:.0}µs  最大 {:.0}µs  語 最大 {}  途中の経路 最大 {}  作業領域 {}KB",
             tally.list_time.as_secs_f64() * 1e6 / items as f64, tally.list_slowest.as_secs_f64() * 1e6, tally.kept, tally.steps, size_of::<Scratch>() / 1024);
