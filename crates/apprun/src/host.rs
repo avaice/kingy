@@ -5,6 +5,7 @@ use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -354,6 +355,24 @@ impl Host {
             (Some(_), None) => PathBuf::from("/nonexistent"),
             _ => self.setup.disk.join(path),
         }
+    }
+
+    // CALL: コネクタを別のプロセス（main.rs の --connector）で動かし、返事を待つ
+    fn call(&self, name: &str, request: &[u8]) -> Option<Vec<u8>> {
+        let (app, connector) = name.split_once('.')?;
+        let package = self.read(&format!("apps/{app}"))?;
+        let permissions = package::Package::open(&package)?.connector_permissions(connector)?;
+        if permissions & !package::app_permissions(&self.setup.package) != 0 {
+            return None;
+        }
+        let file = self.setup.out.join(format!("{app}.app"));
+        std::fs::write(&file, package).ok()?;
+        let mut child = Command::new(std::env::current_exe().ok()?)
+            .arg("--connector").args([app, connector]).args([&file, &self.setup.disk]).args([self.setup.lang.to_string(), self.setup.disk_size.to_string(), self.setup.block.join(",")]).args(&self.setup.usb)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().ok()?;
+        child.stdin.take()?.write_all(request).ok()?;
+        let output = child.wait_with_output().ok()?;
+        output.status.success().then_some(output.stdout)
     }
 
     // アプリが書いてよい場所か。カーネルと同じく、apps/ は INSTALL_APP と REMOVE_APP だけが書く
@@ -848,7 +867,13 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             }
             EXIT if h.setup.browser => std::process::exit(a[0] as i32),
             EXIT => finish(&format!("exit {}", a[0]), if a[0] == 0 { 0 } else { 1 }),
-            26 => unsupported(format!("call {}", String::from_utf8_lossy(bytes(a[0], a[1])))),
+            26 => {
+                let name = String::from_utf8_lossy(bytes(a[0], a[1]));
+                match h.call(&name, bytes(a[2], a[3])) {
+                    Some(reply) => copy_out(&reply, bytes_mut(a[4], a[5])),
+                    None => unsupported(format!("call {name}")),
+                }
+            }
             _ => unsupported(format!("syscall {number}")),
         }
     }
