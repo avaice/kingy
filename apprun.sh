@@ -21,6 +21,7 @@ if [ "${1:-}" = "check" ]; then
 fi
 
 tools/prepare_fonts.sh
+bash tools/prepare_ime.sh
 
 if ! log="$(cd crates/apprun && cargo build --profile fast 2>&1)"; then
     echo "$log" >&2
