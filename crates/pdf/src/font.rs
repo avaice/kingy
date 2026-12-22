@@ -92,7 +92,7 @@ impl Font {
         let mut font = Font {
             program: Program::None,
             composite: None,
-            to_unicode: file.stream(dict, "ToUnicode").map(|s| CMap::parse(&file.decode(&s).data, None)),
+            to_unicode: file.stream(dict, "ToUnicode").map(|s| CMap::parse(&file.decode(&s), None)),
             base: None,
             names: BTreeMap::new(),
             symbolic: flags & 4 != 0,
@@ -362,7 +362,7 @@ fn program(file: &File, descriptor: &Dict) -> (Program, usize) {
     else {
         return (Program::None, 0);
     };
-    let data = file.decode(&stream).data.into_owned();
+    let data = file.decode(&stream).into_owned();
     let size = data.len();
     let type1 = |data: &[u8]| Type1::open(data).map_or(Program::None, Program::Type1);
     let cff = |data| Cff::open(data).map_or(Program::None, Program::Cff);
@@ -389,7 +389,7 @@ fn composite(file: &File, dict: &Dict, child: &Dict) -> Composite {
         Obj::Name(name) => CMap::named(&name),
         Obj::Stream(stream) => {
             let base = file.name(&stream.dict, "UseCMap").and_then(|name| CMap::named(&name));
-            let mut map = CMap::parse(&file.decode(&stream).data, base);
+            let mut map = CMap::parse(&file.decode(&stream), base);
             map.vertical |= file.int(&stream.dict, "WMode") == Some(1);
             Some(map)
         }
@@ -400,7 +400,7 @@ fn composite(file: &File, dict: &Dict, child: &Dict) -> Composite {
     let [height, advance] = file.floats::<2>(child, "DW2").unwrap_or([880.0, -1000.0]).map(|v| v as f32 / 1000.0);
     let mut out = Composite {
         cmap: cmap.unwrap_or_else(|| CMap::named(b"Identity-H").unwrap()),
-        to_glyph: file.stream(child, "CIDToGIDMap").map(|s| file.decode(&s).data.into_owned()),
+        to_glyph: file.stream(child, "CIDToGIDMap").map(|s| file.decode(&s).into_owned()),
         japanese: ordering.as_deref() == Some(b"Japan1"),
         default: file.num(child, "DW").unwrap_or(1000.0) as f32 / 1000.0,
         widths: BTreeMap::new(),

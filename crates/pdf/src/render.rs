@@ -24,8 +24,9 @@ const MAX_STEPS: u32 = 4_000_000; // 1 ページの命令の数
 const MAX_STATES: usize = 512; // q の入れ子
 const MAX_CELL: f32 = 2048.0; // 繰り返しのパターンの 1 つの大きさ
 const MAX_KEPT: usize = 32 << 20; // 覚えておく画像とパターンの量
+const MAX_IMAGE: f32 = 2_000_000.0; // これより大きく描く画像は、見える部分だけを読む（画素）
 const MAX_FONTS: usize = 32 << 20; // 次のページまで覚えておくフォントの量
-const FAR: f32 = 16000.0; // これより遠い点は、ここに寄せる
+const FAR: f32 = 30000.0; // これより遠い点は、ここに寄せる
 
 type Area = [i32; 4]; // 左、上、右、下
 type Key = (usize, u32, u32, Rgb); // 描いた画像とパターンの、ファイルの中の場所、幅、高さ、塗る色
@@ -310,7 +311,8 @@ pub struct Renderer<'a> {
     fonts: &'a mut font::Fonts,
     load: LoadFont,
     embedded: &'a mut Embedded,
-    kept: BTreeMap<Key, Rc<Pixmap>>,
+    patterns: BTreeMap<Key, Rc<Pixmap>>,
+    images: BTreeMap<(Key, [u32; 4]), Rc<image::Loaded>>, // 画像の、読んだ部分ごと
     kept_size: usize,
     unicode: &'a dyn Fn() -> Table,
     hidden_groups: &'a BTreeSet<u32>,
@@ -337,7 +339,8 @@ impl<'a> Renderer<'a> {
             fonts,
             load,
             embedded,
-            kept: BTreeMap::new(),
+            patterns: BTreeMap::new(),
+            images: BTreeMap::new(),
             kept_size: 0,
             unicode,
             hidden_groups,
@@ -797,14 +800,14 @@ impl<'a> Renderer<'a> {
             // まとめて描いてから、透明度などを 1 度だけ掛ける
             let inner = inner.moved(clip);
             self.base = inner.ctm;
-            let drawn = self.aside(layer, |r| r.run(&decoded.data, &resources, inner));
+            let drawn = self.aside(layer, |r| r.run(&decoded, &resources, inner));
             let mut outer = state.clone();
             outer.mask = None;
             outer.narrow(clip);
             self.lay(&drawn, (clip[0], clip[1]), clip, &outer);
         } else {
             self.base = inner.ctm;
-            self.run(&decoded.data, &resources, inner);
+            self.run(&decoded, &resources, inner);
         }
         self.depth -= 1;
         self.base = base;
@@ -962,7 +965,7 @@ impl<'a> Renderer<'a> {
         let place_cell = ts.pre_concat(cell.invert()?);
         let uncolored = file.int(&dict, "PaintType") == Some(2);
         let key = (stream.start, width as u32, height as u32, if uncolored { color } else { [0; 3] });
-        if let Some(drawn) = self.kept.get(&key) {
+        if let Some(drawn) = self.patterns.get(&key) {
             return Some((drawn.clone(), place_cell, SpreadMode::Repeat));
         }
         let out = Pixmap::new(width as u32, height as u32)?;
@@ -986,24 +989,26 @@ impl<'a> Renderer<'a> {
                         r.clip(&mut state, &path, FillRule::Winding);
                     }
                     r.base = ctm;
-                    r.run(&decoded.data, &resources, state);
+                    r.run(&decoded, &resources, state);
                 }
             }
         });
         self.depth -= 1;
         self.base = base;
         let drawn = Rc::new(drawn);
-        self.keep(key, &drawn);
+        self.make_room(&drawn);
+        self.patterns.insert(key, drawn.clone());
         Some((drawn, place_cell, SpreadMode::Repeat))
     }
 
-    fn keep(&mut self, key: Key, pixmap: &Rc<Pixmap>) {
+    // 覚える前に、多すぎれば前のものを忘れる
+    fn make_room(&mut self, pixmap: &Pixmap) {
         self.kept_size += pixmap.data().len();
         if self.kept_size > MAX_KEPT {
-            self.kept.clear();
+            self.patterns.clear();
+            self.images.clear();
             self.kept_size = pixmap.data().len();
         }
-        self.kept.insert(key, pixmap.clone());
     }
 
     fn image(&mut self, stream: &Rc<Stream>, state: &State, resources: &Rc<Dict>) {
@@ -1021,23 +1026,29 @@ impl<'a> Renderer<'a> {
             Ink::Pattern(..) => [0; 3],
             Ink::None => return,
         };
-        let (width, height) = state.ctm.get_scale();
-        let key = (stream.start, width as u32, height as u32, color);
-        let kept = if stream.inline.is_none() { self.kept.get(&key).cloned() } else { None };
-        let pixmap = match kept {
-            Some(pixmap) => pixmap,
+        let size = state.ctm.get_scale();
+        // 大きな画像は、見える部分だけを読む
+        let seen = cross(area, state.clip);
+        let part =
+            if size.0 * size.1 > MAX_IMAGE && seen != area { part_in(state.ctm, seen) } else { [0.0, 0.0, 1.0, 1.0] };
+        let key = ((stream.start, size.0 as u32, size.1 as u32, color), part.map(f32::to_bits));
+        let kept = if stream.inline.is_none() { self.images.get(&key).cloned() } else { None };
+        let image = match kept {
+            Some(image) => image,
             None => {
-                let Ok(pixmap) = image::load(self.file, stream, Some(resources), (width, height), color) else {
+                let Ok(image) = image::load(self.file, stream, Some(resources), size, part, color) else {
                     self.missing = true;
                     return;
                 };
-                let pixmap = Rc::new(pixmap);
+                let image = Rc::new(image);
                 if stream.inline.is_none() {
-                    self.keep(key, &pixmap);
+                    self.make_room(&image.pixmap);
+                    self.images.insert(key, image.clone());
                 }
-                pixmap
+                image
             }
         };
+        let pixmap = &image.pixmap;
         let ctm = state.ctm;
         let (w, h) = (pixmap.width() as f32, pixmap.height() as f32);
         let upright = ctm.kx.abs() < 0.01 && ctm.ky.abs() < 0.01;
@@ -1050,7 +1061,8 @@ impl<'a> Renderer<'a> {
         } else {
             ctm
         };
-        let ts = unit.pre_concat(Transform::from_row(1.0 / w, 0.0, 0.0, -1.0 / h, 0.0, 1.0));
+        let [x0, y0, x1, y1] = image.part;
+        let ts = unit.pre_concat(Transform::from_row((x1 - x0) / w, 0.0, 0.0, (y0 - y1) / h, x0, 1.0 - y0));
         if let (true, Ink::Pattern(pattern, base)) = (stencil, &state.inks[0]) {
             let seen = cross(area, state.clip);
             let Some((layer, pattern_ts, spread)) = self.pattern(pattern, *base, seen) else { return };
@@ -1114,7 +1126,7 @@ impl<'a> Renderer<'a> {
                         let resources = font.resources.clone().unwrap_or_else(|| m.resources.clone());
                         let decoded = self.file.decode(stream);
                         self.depth += 1;
-                        self.run(&decoded.data, &resources, inner);
+                        self.run(&decoded, &resources, inner);
                         self.depth -= 1;
                     }
                 }
@@ -1204,6 +1216,14 @@ fn upright(c: char) -> Transform {
         | 'ッ' | 'ャ' | 'ュ' | 'ョ' | 'ヮ' | 'ヵ' | 'ヶ' => Transform::from_translate(0.1, 0.1),
         _ => Transform::identity(),
     }
+}
+
+// 画像の中の、area に見える部分（画像の左上が 0, 0、右下が 1, 1）
+fn part_in(ctm: Transform, [x0, y0, x1, y1]: Area) -> image::Part {
+    let whole = [0.0, 0.0, 1.0, 1.0];
+    let Some(back) = ctm.invert() else { return whole };
+    let Some(rect) = bounds(back, [x0, y0, x1, y1].map(|v| v as f32)) else { return whole };
+    [rect.left(), 1.0 - rect.bottom(), rect.right(), 1.0 - rect.top()].map(|v| v.clamp(0.0, 1.0))
 }
 
 fn draw(out: &mut Pixmap, image: PixmapRef, ts: Transform, opacity: f32, blend_mode: BlendMode, mask: Option<&Mask>) {

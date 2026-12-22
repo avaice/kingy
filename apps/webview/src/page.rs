@@ -93,9 +93,6 @@ impl Receiving {
     fn poll(&mut self) -> Option<Result<(), String>> {
         let result = self.file.poll(&mut self.buf);
         self.body.append(&mut self.file.take());
-        if self.body.len() > pdf_view::MAX_SIZE {
-            return Some(Err(String::from(kingy::tr("The file is too large.", "ファイルが大きすぎます"))));
-        }
         result
     }
 }
@@ -203,17 +200,9 @@ fn error_page(url: &Url, message: &str) -> String {
     )
 }
 
-// 開けないファイルのときに出すページ。name は HTML に直したもの
-fn file_error_page(name: &str, message: &str) -> String {
-    format!(
-        "<!doctype html><meta charset=utf-8><title>{name}</title>\
-<style>body{{margin:0;padding:40vh 20px 0;text-align:center;font:12px/16px sans-serif;background:#f2f2f2;color:#cf3a2b}}</style>\
-<p role=alert>{message}</p>"
-    )
-}
-
-// 開いたのがページではないファイルなら、downloads/ に保存するか聞く。保存するなら slot に置いて、受け取り始める
-fn save_dialog(file: Download, slot: Rc<RefCell<Option<download::Saving>>>) -> DialogRequest {
+// 開いたのがページではないファイルなら、downloads/ に保存するか聞く。保存するなら slot に置いて、受け取り始める。
+// head は、もう受け取った分
+fn save_dialog(file: Download, head: Vec<u8>, slot: Rc<RefCell<Option<download::Saving>>>) -> DialogRequest {
     let size = file.size.map_or(String::new(), |size| format!(" ({})", download::size_text(size)));
     let text = if kingy::language() == kingy::Language::Japanese {
         format!("{}{size} を保存しますか？", file.name)
@@ -230,7 +219,7 @@ fn save_dialog(file: Download, slot: Rc<RefCell<Option<download::Saving>>>) -> D
             if button != 0 {
                 return;
             }
-            match download::Saving::start(file) {
+            match download::Saving::start(file, &head) {
                 Ok(saving) => *slot.borrow_mut() = Some(saving),
                 Err(message) => frame.dialogs(vec![save_failed(message)]),
             }
@@ -477,11 +466,13 @@ impl Page {
                 None => self.load = Some(Load::Fetching(visit, url, scroll)),
             },
             Some(Load::Receiving(mut receiving, url, scroll)) => match receiving.poll() {
+                // 大きさが分からないまま受け取っていたら、大きすぎた
+                _ if receiving.body.len() > pdf_view::MAX_SIZE => self.ask_to_save(view, url, receiving.file, receiving.body),
                 Some(result) => {
                     let Receiving { file, body, .. } = *receiving;
                     let (shown, name) = (file.url().clone(), file.name.clone());
                     match file.finish(result) {
-                        Ok(()) => self.open_pdf(view, shown, &name, body, Some(name.clone()), scroll),
+                        Ok(()) => self.open_pdf(view, shown, &name, pdf::Source::whole(body), Some(name.clone()), scroll),
                         Err(message) => self.show_error(view, url.clone(), &error_page(&url, &message), scroll),
                     }
                 }
@@ -491,15 +482,27 @@ impl Page {
         }
     }
 
-    fn open_pdf(&mut self, view: &Viewport, url: Url, name: &str, data: Vec<u8>, save: Option<String>, scroll: Option<u32>) {
-        match Viewer::open(data, save, scroll) {
-            Ok(viewer) => {
-                self.frame.pdf = Some(viewer.clone());
-                self.show(view, url, viewer.page(name).as_bytes(), None);
-                self.pdf = Some(viewer);
-            }
-            Err(message) => self.show_error(view, url, &file_error_page(name, &message), scroll),
+    fn open_pdf(&mut self, view: &Viewport, url: Url, name: &str, source: pdf::Source, save: Option<String>, scroll: Option<u32>) {
+        let viewer = Viewer::open(source, save, scroll);
+        self.frame.pdf = Some(viewer.clone());
+        self.show(view, url, viewer.page(name).as_bytes(), None);
+        self.pdf = Some(viewer);
+    }
+
+    // ページは変えずに、保存するか聞く
+    fn ask_to_save(&mut self, view: &Viewport, url: Url, file: Download, head: Vec<u8>) {
+        let first = self.before.as_ref().map_or(&self.current, |before| &before.0).is_none();
+        self.stop_document_at(url.clone());
+        if first {
+            // ダイアログは文書の上に出す
+            self.show(view, url, b"", None);
         }
+        let dialog = if self.saving.borrow().is_some() {
+            save_failed(String::from(kingy::tr("Another file is being downloaded.", "ほかのファイルをダウンロードしています")))
+        } else {
+            save_dialog(file, head, self.saving.clone())
+        };
+        self.frame.dialogs(vec![dialog]);
     }
 
     // ホストが明示的に開いたファイルだけをトップレベルの文書として渡せるようにする。
@@ -519,7 +522,7 @@ impl Page {
                 Ok(Opened::Page(response)) if response.html => (response.url, response.body),
                 Ok(Opened::Page(response)) => {
                     if let Some(("application/pdf", name)) = &preview {
-                        return self.open_pdf(view, response.url, name, response.body, None, scroll);
+                        return self.open_pdf(view, response.url, name, pdf::Source::whole(response.body), None, scroll);
                     }
                     let html = if let Some((_, name)) = &preview {
                         image_page(&response.url, name, &response.body)
@@ -533,16 +536,10 @@ impl Page {
                     self.load = Some(Load::Receiving(Box::new(receiving), url, scroll));
                     return;
                 }
-                Ok(Opened::File(file)) => {
-                    // ページは変えずに、保存するか聞く
-                    self.stop_document_at(url);
-                    let dialog = if self.saving.borrow().is_some() {
-                        save_failed(String::from(kingy::tr("Another file is being downloaded.", "ほかのファイルをダウンロードしています")))
-                    } else {
-                        save_dialog(file, self.saving.clone())
-                    };
-                    self.frame.dialogs(vec![dialog]);
-                    return;
+                Ok(Opened::File(file)) => return self.ask_to_save(view, url, file, Vec::new()),
+                Ok(Opened::Pdf(shown, source)) => {
+                    let name = preview.map_or(String::new(), |(_, name)| name);
+                    return self.open_pdf(view, shown, &name, source, None, scroll);
                 }
                 Err(message) => return self.show_error(view, url.clone(), &error_page(&url, &message), scroll),
             }

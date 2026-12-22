@@ -8,12 +8,13 @@ use core::cell::{Cell, RefCell, UnsafeCell};
 use i3engine_js::builtins::{self, typed};
 use i3engine_js::shape::{CONFIGURABLE, WRITABLE};
 use i3engine_js::{R, Value, Vm};
-use pdf::{Document, Error, Target};
+use pdf::{Document, Error, Source, Target};
 
-pub const MAX_SIZE: usize = 64 << 20; // 開ける大きさの上限
+pub const MAX_SIZE: usize = 64 << 20; // Web から受け取りながら開く大きさの上限。超えれば、保存するか聞く
 
 pub struct Viewer {
-    doc: RefCell<Document>,
+    source: Rc<Source>,
+    doc: RefCell<Result<Document, Error>>,
     save: Option<String>, // Web から開いたら、保存するときの名前
     pub place: Cell<Option<u32>>, // 見ている所（ページの番号 × 1000 ＋ ページの中の割合）。まだ決まっていなければ None
 }
@@ -24,23 +25,24 @@ unsafe impl Sync for Shown {} // アプリは1つの流れでしか動かない
 static SHOWN: Shown = Shown(UnsafeCell::new(Vec::new()));
 
 impl Viewer {
-    pub fn open(data: Vec<u8>, save: Option<String>, place: Option<u32>) -> Result<Rc<Viewer>, String> {
-        let doc = Document::open(data, |name| crate::styled::read_font(name)).map_err(|error| {
-            String::from(match error {
-                Error::Password => kingy::tr("This PDF needs a password, which is not supported", "パスワードの付いた PDF は開けません"),
-                Error::NotPdf | Error::Broken => kingy::tr("This PDF is damaged and cannot be opened", "PDF が壊れているため開けません"),
-            })
-        })?;
-        Ok(Rc::new(Viewer { doc: RefCell::new(doc), save, place: Cell::new(place) }))
+    pub fn open(source: Source, save: Option<String>, place: Option<u32>) -> Rc<Viewer> {
+        let source = Rc::new(source);
+        let doc = RefCell::new(open(&source, ""));
+        Rc::new(Viewer { source, doc, save, place: Cell::new(place) })
+    }
+
+    // PDF に書かれた題名
+    fn title(&self) -> String {
+        self.doc.borrow().as_ref().map(|doc| crate::page::escape(&doc.title())).unwrap_or_default()
     }
 
     /// 画面の HTML。name（HTML に直したもの）は、題名がないときに使う
     pub fn page(&self, name: &str) -> String {
-        let title = self.doc.borrow().title();
-        let title = if title.is_empty() { String::from(name) } else { crate::page::escape(&title) };
+        let title = self.title();
+        let title = if title.is_empty() { name } else { title.as_str() };
         let mut html = String::from(include_str!("pdf_view.html"));
         let words = [
-            ("title", title.as_str()),
+            ("title", title),
             ("previous", kingy::tr("Previous page", "前のページ")),
             ("next", kingy::tr("Next page", "次のページ")),
             ("page", kingy::tr("Page", "ページ")),
@@ -50,6 +52,9 @@ impl Viewer {
             ("save", kingy::tr("Save", "保存")),
             ("saved", kingy::tr("Saved", "保存しました")),
             ("unsaved", kingy::tr("Could not save the file", "保存できませんでした")),
+            ("password", kingy::tr("Enter the password", "パスワードを入力してください")),
+            ("wrong", kingy::tr("The password is incorrect", "パスワードが違います")),
+            ("open", kingy::tr("Open", "開く")),
             ("missing", kingy::tr("Some images cannot be displayed", "表示できない画像があります")),
         ];
         for (key, word) in words {
@@ -59,14 +64,27 @@ impl Viewer {
     }
 
     fn info(&self) -> String {
+        let savable = self.save.is_some();
         let doc = self.doc.borrow();
+        let doc = match &*doc {
+            Ok(doc) => doc,
+            Err(Error::Password) => return format!(r#"{{"locked":true,"savable":{savable}}}"#),
+            Err(error) => {
+                let message = match error {
+                    Error::Unknown => kingy::tr("This PDF uses an unsupported kind of encryption", "対応していない方法で暗号化されているため開けません"),
+                    _ => kingy::tr("This PDF is damaged and cannot be opened", "PDF が壊れているため開けません"),
+                };
+                return format!(r#"{{"error":{},"savable":{savable}}}"#, crate::page::json_str(message));
+            }
+        };
         let sizes: Vec<String> = (0..doc.pages()).map(|i| doc.size(i)).map(|(w, h)| format!("[{w},{h}]")).collect();
         let place = self.place.get().map_or(String::from("null"), |place| format!("{place}"));
-        format!(r#"{{"sizes":[{}],"place":{place},"savable":{}}}"#, sizes.join(","), self.save.is_some())
+        let title = crate::page::json_str(&doc.title());
+        format!(r#"{{"sizes":[{}],"place":{place},"title":{title},"savable":{savable}}}"#, sizes.join(","))
     }
 
     fn links(&self, page: usize) -> String {
-        let links = self.doc.borrow().links(page);
+        let links = self.doc.borrow().as_ref().map(|doc| doc.links(page)).unwrap_or_default();
         let list = links.iter().map(|link| {
             let [x, y, w, h] = link.rect;
             let target = match &link.target {
@@ -77,6 +95,10 @@ impl Viewer {
         });
         format!("[{}]", list.collect::<Vec<_>>().join(","))
     }
+}
+
+fn open(source: &Rc<Source>, password: &str) -> Result<Document, Error> {
+    Document::open(source.clone(), password, |name| crate::styled::read_font(name))
 }
 
 fn viewer(vm: &mut Vm, args: &[Value]) -> R<Option<Rc<Viewer>>> {
@@ -100,11 +122,32 @@ fn links(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     Ok(vm.new_str(&viewer.links(page)))
 }
 
-// (画面, ページ, 1 pt の画素数) → { data: RGBA, width, missing: 描けないものがあったか }
+// (画面, パスワード) → 開けたか
+fn unlock(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let password = vm.to_rust_string(builtins::arg(args, 1))?;
+    let Some(viewer) = viewer(vm, args)? else { return Ok(Value::FALSE) };
+    let doc = open(&viewer.source, &password);
+    let opened = !matches!(doc, Err(Error::Password));
+    *viewer.doc.borrow_mut() = doc;
+    Ok(Value::bool(opened))
+}
+
+// (画面, ページ, 1 pt の画素数, 左, 上, 幅, 高さ) → { data: RGBA, width, missing: 描けないものがあったか }
+// 描く範囲は、ページの左上からの画素で、省けば全体
 fn render(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let (page, scale) = (number(vm, args, 1)? as usize, number(vm, args, 2)? as f32);
+    let area = if args.len() > 3 {
+        let mut area = [0; 4];
+        for (i, v) in area.iter_mut().enumerate() {
+            *v = number(vm, args, 3 + i)? as u32;
+        }
+        Some(area)
+    } else {
+        None
+    };
     let Some(viewer) = viewer(vm, args)? else { return Ok(Value::NULL) };
-    let Some(picture) = viewer.doc.borrow_mut().render(page, scale) else { return Ok(Value::NULL) };
+    let picture = viewer.doc.borrow_mut().as_mut().ok().and_then(|doc| doc.render(page, scale, area));
+    let Some(picture) = picture else { return Ok(Value::NULL) };
     let size = picture.rgba.len();
     let (array, data) = typed::new_uint8(vm, size)?;
     typed::mem_mut(data, size).copy_from_slice(&picture.rgba);
@@ -121,7 +164,7 @@ fn render(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
 
 fn save(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let Some(viewer) = viewer(vm, args)? else { return Ok(Value::bool(false)) };
-    let saved = viewer.save.as_ref().and_then(|name| download::save(name, viewer.doc.borrow().data()));
+    let saved = viewer.save.as_ref().and_then(|name| download::save(name, &viewer.source.get(0, usize::MAX)));
     Ok(Value::bool(saved.is_some()))
 }
 
@@ -145,6 +188,7 @@ pub fn install(live: &mut live::Live, viewer: &Rc<Viewer>) {
     vm.roots.push(natives);
     builtins::method(vm, natives, "info", 1, info);
     builtins::method(vm, natives, "links", 2, links);
+    builtins::method(vm, natives, "unlock", 2, unlock);
     builtins::method(vm, natives, "render", 3, render);
     builtins::method(vm, natives, "save", 1, save);
     builtins::method(vm, natives, "place", 2, place);

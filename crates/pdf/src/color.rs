@@ -99,7 +99,7 @@ impl Space {
                 top: items.get(2)?.int()?.clamp(0, 255) as usize,
                 table: match items.get(3)? {
                     Obj::Str(text) => text.to_vec(),
-                    Obj::Stream(stream) => file.decode(stream).data.into_owned(),
+                    Obj::Stream(stream) => file.decode(stream).into_owned(),
                     _ => return None,
                 },
             },

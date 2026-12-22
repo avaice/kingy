@@ -1,5 +1,6 @@
 //! 小さな PDF を組み立てて、読めること・描けることを確かめる
-use pdf::{Document, Error, Picture, Target};
+use pdf::{Document, Error, Picture, Source, Target};
+use std::rc::Rc;
 
 fn load(name: &str) -> Option<&'static [u8]> {
     let file = if name.contains("mono") { "NotoSansMono.ttf" } else { "NotoSansJP.ttf" };
@@ -19,8 +20,12 @@ fn build(page: &str, content: &str, rest: &[&str]) -> Vec<u8> {
     (out + "trailer << /Root 1 0 R >>\n%%EOF").into_bytes()
 }
 
+fn open(data: Vec<u8>, password: &str) -> Result<Document, Error> {
+    Document::open(Rc::new(Source::whole(data)), password, load)
+}
+
 fn draw(data: Vec<u8>) -> Picture {
-    Document::open(data, load).expect("open").render(0, 1.0).expect("render")
+    open(data, "").expect("open").render(0, 1.0, None).expect("render")
 }
 
 fn at(picture: &Picture, x: u32, y: u32) -> [u8; 3] {
@@ -72,7 +77,7 @@ fn finds_links() {
     let page = "/Annots [<< /Subtype /Link /Rect [10 150 30 170] /A << /S /URI /URI (https://example.com/) >> >> \
         << /Subtype /Link /Rect [0 0 10 10] /Dest [3 0 R /XYZ 0 150 0] >> \
         << /Subtype /Link /Rect [0 0 10 10] /A << /S /URI /URI (file:///secret) >> >>]";
-    let doc = Document::open(build(page, "", &[]), load).unwrap();
+    let doc = open(build(page, "", &[]), "").unwrap();
     let links = doc.links(0);
     assert_eq!(links.len(), 2);
     assert_eq!(links[0].rect, [10.0, 30.0, 20.0, 20.0]);
@@ -82,7 +87,7 @@ fn finds_links() {
 
 #[test]
 fn refuses_what_it_cannot_open() {
-    let open = |data: &[u8]| Document::open(data.to_vec(), load).err();
+    let open = |data: &[u8]| open(data.to_vec(), "").err();
     assert_eq!(open(b"hello"), Some(Error::NotPdf));
     assert_eq!(open(b"%PDF-1.7\n%%EOF"), Some(Error::Broken));
     let mut locked = build("", "", &["<< /Filter /Standard /V 2 /R 3 /Length 128 /P -4 /O (x) /U (y) >>"]);
@@ -120,7 +125,7 @@ fn reads_reversed_lab_ranges() {
 fn stops_at_endless_page_trees() {
     let data = String::from_utf8(build("", "", &["[<< /Kids 5 0 R >> << /Kids 5 0 R >>]"])).unwrap();
     let data = data.replace("/Kids [3 0 R]", "/Kids 5 0 R");
-    assert_eq!(Document::open(data.into_bytes(), load).err(), Some(Error::Broken));
+    assert_eq!(open(data.into_bytes(), "").err(), Some(Error::Broken));
 }
 
 #[test]
@@ -141,7 +146,7 @@ fn prefers_the_last_object_when_rebuilding() {
     };
     let page = |width: u32| packed(&format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} 50] >>"));
     // 3 0 obj（ページ）を、後ろの 2 つのまとまりが順に書き換える
-    let doc = Document::open(build("", "", &[&page(70), &page(80)]), load).unwrap();
+    let doc = open(build("", "", &[&page(70), &page(80)]), "").unwrap();
     assert_eq!(doc.size(0), (80.0, 50.0));
 }
 
@@ -153,7 +158,7 @@ fn finds_named_destinations() {
         "<< /Kids [<< /Names [(a) [3 0 R /XYZ 0 180 0]] >> << /Names [(b) << /D [3 0 R /XYZ 0 150 0] >>] >>] >>";
     let data = String::from_utf8(build(page, "", &[names])).unwrap();
     let data = data.replace("/Catalog", "/Catalog /Names << /Dests 5 0 R >>");
-    let links = Document::open(data.into_bytes(), load).unwrap().links(0);
+    let links = open(data.into_bytes(), "").unwrap().links(0);
     assert!(matches!(links[..], [ref link] if matches!(link.target, Target::Page(0, top) if top == 50.0)));
 }
 
@@ -175,4 +180,136 @@ fn draws_groups_and_patterns_inside_the_clip() {
     // 同じパターンを 2 色で塗る
     assert_eq!([at(&picture, 2, 90), at(&picture, 7, 90)], [[0, 255, 0], [255, 255, 255]]);
     assert_eq!([at(&picture, 22, 90), at(&picture, 27, 90)], [[0, 0, 255], [255, 255, 255]]);
+}
+
+// 32 × 32 画素の画像を、ページの左下に 1 画素 1 pt で描く
+fn image(extra: &str, hex: &str) -> Picture {
+    let image = format!(
+        "<< /Type /XObject /Subtype /Image /Width 32 /Height 32 {extra} /Length {} >> stream\n{hex}>\nendstream",
+        hex.len() + 1
+    );
+    let picture = draw(build("/Resources << /XObject << /I 5 0 R >> >>", "32 0 0 32 0 0 cm /I Do", &[&image]));
+    assert!(!picture.missing);
+    picture
+}
+
+#[test]
+fn reads_scans() {
+    let fax = "3502ffff93505ffffffffffffffffff0010010";
+    let jbig2 = "000000003000010000001300000020000000200000000000000000010000000000012600010000002d000000200000002000 \
+        00000000000000000003fffdff02fefefeff212ba6312736103ff6de45e867fcff7fffac";
+    let gray = "/BitsPerComponent 1 /ColorSpace /DeviceGray";
+    let images = [
+        (
+            format!(
+                "{gray} /Filter [/ASCIIHexDecode /CCITTFaxDecode] /DecodeParms [null << /K -1 /Columns 32 /BlackIs1 true >>]"
+            ),
+            fax,
+        ),
+        (format!("{gray} /Filter [/ASCIIHexDecode /JBIG2Decode]"), jbig2),
+    ];
+    // 左上の 16 × 8 と、右下の 16 × 24 が黒
+    for (extra, hex) in images {
+        let picture = image(&extra, hex);
+        for (x, y) in (0..32).flat_map(|y| (0..32).map(move |x| (x, y))) {
+            let value = if (x < 16) == (y < 8) { 0 } else { 255 };
+            assert_eq!(at(&picture, x, 168 + y), [value; 3], "{extra} {x} {y}");
+        }
+    }
+}
+
+#[test]
+fn reads_photos() {
+    let jpx = "ff4fff51002f0000000000200000002000000000000000000000002000000020000000000000000000030701010701010701 \
+        01ff52000c00000001010104040001ff5c00074040484850ff90000a0000000000cc0001ff93cfb448115054aff4c8609380 \
+        00000000061212ff7fdf82203bb90f2bf9e6641d32a94f2761b0cc12f3fcd00e90ce03fca12d837447c7cfff74dc4df84ff1 \
+        6fdd8f1fb1e3f63c7fac06f63c7ec78fd8f1fe6fabd8f1fb1e3f63c7ff7fff1a60369e413b64b90d336104d17da00309097f \
+        bb2db601846b2598f55e7f999fe67f0fd6405a1f9a9f47cfff74dc4df84fe5acdd8f1fb1e3f63c7f9d1d763c7ec78fd8f1fe \
+        d749d8f1fb1e3f63bf80c7da0a0035f23faabdcfc018369e41e38d9fffd9";
+    let baseline = "ffd8ffe000104a46494600010100000100010000ffdb0043000302020302020303030304030304050805050404050a070706 \
+        080c0a0c0c0b0a0b0b0d0e12100d0e110e0b0b1016101113141515150c0f171816141812141514ffdb004301030404050405 \
+        09050509140d0b0d141414141414141414141414141414141414141414141414141414141414141414141414141414141414 \
+        1414141414141414ffc00011080020002003012200021101031101ffc4001600010101000000000000000000000000000007 \
+        08ffc40014100100000000000000000000000000000000ffc4001501010100000000000000000000000000000907ffc40014 \
+        110100000000000000000000000000000000ffda000c03010002110311003f00ce8021854d0200e30745f4007262d0200e30 \
+        747fffd9";
+    let progressive = "ffd8ffe000104a46494600010100000100010000ffdb0043000302020302020303030304030304050805050404050a070706 \
+        080c0a0c0c0b0a0b0b0d0e12100d0e110e0b0b1016101113141515150c0f171816141812141514ffdb004301030404050405 \
+        09050509140d0b0d141414141414141414141414141414141414141414141414141414141414141414141414141414141414 \
+        1414141414141414ffc20011080020002003012200021101031101ffc4001600010101000000000000000000000000000006 \
+        07ffc4001501010100000000000000000000000000000806ffda000c03010002100310000001ce442aa60438c757c038c581 \
+        0e31d7ffc40014100100000000000000000000000000000040ffda000801010001050207ffc4001411010000000000000000 \
+        0000000000000020ffda0008010301013f011fffc40014110100000000000000000000000000000020ffda0008010201013f \
+        011fffc40014100100000000000000000000000000000040ffda0008010100063f0207ffc400141001000000000000000000 \
+        00000000000040ffda0008010100013f2107ffda000c03010002000300000010fc2fc2ffc400141101000000000000000000 \
+        00000000000020ffda0008010301013f101fffc40014110100000000000000000000000000000020ffda0008010201013f10 \
+        1fffc40014100100000000000000000000000000000040ffda0008010100013f1007ffd9";
+    for (filter, hex) in [("JPXDecode", jpx), ("DCTDecode", baseline), ("DCTDecode", progressive)] {
+        let extra = format!("/BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter [/ASCIIHexDecode /{filter}]");
+        let picture = image(&extra, hex);
+        // 左が赤、右が青
+        for (x, y) in (0..32).flat_map(|y| (0..32).map(move |x| (x, y))).filter(|(x, _)| !(14..18).contains(x)) {
+            let [r, g, b] = at(&picture, x, 168 + y);
+            let (on, off) = if x < 16 { (r, b) } else { (b, r) };
+            assert!(on > 250 && off < 5 && g < 5, "{filter} {x} {y}: {r} {g} {b}");
+        }
+    }
+}
+
+#[test]
+fn draws_a_part_of_the_page() {
+    let mut doc = open(build("", "1 0 0 rg 7 11 m 90 60 l 20 190 l f", &[]), "").unwrap();
+    let whole = doc.render(0, 3.0, None).unwrap();
+    let part = doc.render(0, 3.0, Some([40, 200, 100, 150])).unwrap();
+    assert_eq!((part.width, part.height), (100, 150));
+    for (x, y) in (0..150).flat_map(|y| (0..100).map(move |x| (x, y))) {
+        // 縁のなめらかさは、わずかに違う
+        let near = at(&part, x, y).iter().zip(at(&whole, x + 40, y + 200)).all(|(a, b)| a.abs_diff(b) <= 24);
+        assert!(near, "{x} {y}");
+    }
+}
+
+#[test]
+fn reads_only_what_it_needs() {
+    // 途中に、読まなくてよい大きなものがある
+    let filler = format!("<< /Length 4000000 >> stream\n{}\nendstream", "x".repeat(4_000_000));
+    let mut data = build("", "1 0 0 rg 0 0 10 20 re f", &[&filler]);
+    let place = |n: usize| data.windows(8).position(|w| w == format!("\n{n} 0 obj").as_bytes()).unwrap() + 1;
+    let places: Vec<usize> = (1..=5).map(place).collect();
+    let table: String = places.iter().map(|at| format!("{at:010} 00000 n \n")).collect();
+    let start = data.len();
+    data.extend(
+        format!(
+            "\nxref\n0 6\n0000000000 65535 f \n{table}trailer << /Root 1 0 R /Size 6 >>\nstartxref\n{}\n%%EOF",
+            start + 1
+        )
+        .bytes(),
+    );
+    let count = Rc::new(std::cell::Cell::new(0));
+    let (size, seen) = (data.len(), count.clone());
+    let source = Source::parts(
+        size,
+        Box::new(move |at, out| {
+            let n = out.len().min(data.len().saturating_sub(at));
+            out[..n].copy_from_slice(&data[at..at + n]);
+            seen.set(seen.get() + n);
+            Some(n)
+        }),
+    );
+    let picture = Document::open(Rc::new(source), "", load).unwrap().render(0, 1.0, None).unwrap();
+    assert_eq!(at(&picture, 5, 185), [255, 0, 0]);
+    assert!(count.get() < 200_000, "{}", count.get());
+}
+
+#[test]
+fn opens_with_either_password() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../webapps/webtraveler/test/locked.pdf");
+    let data = std::fs::read(path).unwrap();
+    for wrong in ["", "Secret", "secret "] {
+        assert_eq!(open(data.clone(), wrong).err(), Some(Error::Password));
+    }
+    for right in ["secret", "owner"] {
+        let picture = open(data.clone(), right).unwrap().render(0, 1.0, None).unwrap();
+        assert!(dark(&picture) > 200);
+    }
 }
