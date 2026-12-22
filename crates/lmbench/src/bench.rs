@@ -79,17 +79,17 @@ impl core::fmt::Display for Tally {
 // 文を一字ずつ打ち、打つたびに先読みを終えてから次を打ったときの、打鍵ごとの計算と、変換のときに残る計算。
 // direct は、先読みなしで変換したとき。
 // next と resize は、変換のあとで、先頭の語の次の候補を出すときと、先頭の文節を一字伸ばすとき（ready は、先読みを終えていたとき）。
-pub fn typing(env: &Env, arena: &mut Arena, data: &[u8], model: &'static [u8]) {
+pub fn typing(env: &Env, arena: &mut Arena, data: &[u8], model: &'static [u8]) -> bool {
     let Some(dictionary) = sentence::Dictionary::open(data) else {
         say!(env, "type: no dictionary");
-        return;
+        return false;
     };
-    let Some(scratch) = arena.take::<u8>(size_of::<sentence::Scratch>()) else { return };
+    let Some(scratch) = arena.take::<u8>(size_of::<sentence::Scratch>()) else { return false };
     let scratch = unsafe { &mut *(scratch.as_mut_ptr() as *mut sentence::Scratch) };
     let mut open = || Rerank::new(Model::open(model)?, arena);
     let (Some(mut typed), Some(mut direct)) = (open(), open()) else {
         say!(env, "type: bad model");
-        return;
+        return false;
     };
     let (mut first, mut key, mut convert, mut whole) = (Tally::default(), Tally::default(), Tally::default(), Tally::default());
     let mut later = [(Tally::default(), Tally::default()), (Tally::default(), Tally::default())];
@@ -102,13 +102,9 @@ pub fn typing(env: &Env, arena: &mut Arena, data: &[u8], model: &'static [u8]) {
             // SLICE ずつ進める（合間に、キーが来ていないかを見る）。
             loop {
                 let slice = (env.now)();
-                let mut checked = slice;
-                let done = typed.work(&dictionary, b"", scratch, 1, false, &mut || {
-                    let now = (env.now)();
-                    gap = gap.max(now - checked);
-                    checked = now;
-                    now - slice < SLICE
-                });
+                let done = typed.work(&dictionary, b"", scratch, 1, false, &mut || (env.now)() - slice < SLICE);
+                // 入力を再確認できるのは work から戻ったとき。
+                gap = gap.max((env.now)() - slice);
                 if done {
                     break;
                 }
@@ -128,8 +124,9 @@ pub fn typing(env: &Env, arena: &mut Arena, data: &[u8], model: &'static [u8]) {
             records[..found.len()].copy_from_slice(found);
             found.len()
         });
-        if used < HEADER {
-            continue;
+        if used < HEADER || direct.result(0).is_none() {
+            say!(env, "type: missing conversion for {reading}");
+            return false;
         }
         let head = records[0] as usize;
         let mut rest = &records[HEADER + records[6] as usize..used];
@@ -169,23 +166,35 @@ pub fn typing(env: &Env, arena: &mut Arena, data: &[u8], model: &'static [u8]) {
     say!(env, "type: ready next {ready_next}");
     say!(env, "type: ready resize {ready_resize}");
     say!(env, "type: gap {} ms  held {} chars  differ {differ}  memory {} KB", Ms(gap), typed.held(), Rerank::bytes(&Model::open(model).unwrap().shape) / 1024);
+    differ == 0
 }
 
 // 計算した確からしさと文字の番号を、assets/ime/lm.check（tools/ime_lm_export.py が書いた値）と比べる。
-pub fn check(env: &Env, arena: &mut Arena, data: &'static [u8], expected: &str) {
+pub fn check(env: &Env, arena: &mut Arena, data: &'static [u8], expected: &str) -> bool {
     let Some(mut engine) = Model::open(data).and_then(|model| Engine::new(model, 128, arena)) else {
         say!(env, "check: bad model");
-        return;
+        return false;
     };
     let (mut scores, mut wrong, mut chars, mut other, mut spent) = (0u32, 0u32, 0u32, 0u32, 0u64);
     for line in expected.lines() {
         let mut fields = line.split('\t');
         let (kind, left, right) = (fields.next(), fields.next().unwrap_or(""), fields.next().unwrap_or(""));
+        if fields.next().is_some() || left.is_empty() || right.is_empty() {
+            return false;
+        }
         if kind == Some("T") {
-            let mut ids = left.split(' ').filter_map(|word| word.parse::<u16>().ok());
-            engine.start(ids.next().unwrap_or(0));
+            let size = engine.model.shape.classes * engine.model.shape.members;
+            let mut ids = left.split(' ').map(|word| {
+                word.parse::<u16>().ok().filter(|&id| usize::from(id) < size)
+            });
+            let Some(Some(first)) = ids.next() else { return false };
+            if ids.clone().count() >= engine.model.length || ids.clone().count() != right.split(' ').count() {
+                return false;
+            }
+            engine.start(first);
             let mut node = 0;
             for id in ids {
+                let Some(id) = id else { return false };
                 node = engine.add(node, id);
             }
             let start = (env.now)();
@@ -197,12 +206,20 @@ pub fn check(env: &Env, arena: &mut Arena, data: &'static [u8], expected: &str) 
                 wrong += (wanted.next() != Some(Some(engine.score[node]))) as u32;
             }
         } else if kind == Some("C") {
+            if left.split(' ').count() != right.split(' ').count() { return false; }
             let codes = left.split(' ').map(|word| u32::from_str_radix(word, 16).ok().and_then(char::from_u32));
             for (ch, id) in codes.zip(right.split(' ').map(|word| word.parse::<u16>().ok())) {
                 chars += 1;
                 other += (ch.map(|ch| engine.model.id(ch)) != id || id.is_none()) as u32;
             }
+        } else {
+            return false;
         }
     }
+    if scores == 0 || chars == 0 {
+        say!(env, "check: missing comparisons");
+        return false;
+    }
     say!(env, "check: scores {scores} wrong {wrong}  chars {chars} wrong {other}  {} ms per char", Ms(spent / (scores as u64 + 16).max(1)));
+    wrong == 0 && other == 0
 }

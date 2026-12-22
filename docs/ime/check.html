@@ -72,32 +72,32 @@ pre { overflow-x: auto; }
 <pre><code>./lmbench.sh mac check
 ./lmbench.sh x86_64 check
 ./lmbench.sh x86 check</code></pre>
-<p><code>lm.rs</code> の計算結果を、学習側で書き出した値（<code>assets/ime/lm.check</code>）と比較します。<code>wrong</code> が0なら合格です。<code>x86_64</code> と <code>x86</code> はQEMU上で動きます。</p>
+<p><code>lm.rs</code> の計算結果を、学習側で書き出した値（<code>assets/ime/lm.check</code>）と比較します。スコアと文字の両方を1件以上比較し、どちらも <code>wrong</code> が0なら合格です。<code>x86_64</code> と <code>x86</code> はQEMU上で動きます。</p>
 <pre><code>check: scores 2032 wrong 0  chars 17 wrong 0  0.1 ms per char</code></pre>
 
 <h2 id="speed">速度を測る</h2>
 <pre><code>./lmbench.sh x86 type
 ./lmbench.sh x86_64 type
 ./lmbench.sh mac type</code></pre>
-<p>20〜37文字の読み6文を1文字ずつ入力して変換し、次の候補を出して、先頭の文節を1文字長くします。時間はミリ秒単位で、平均／最大です。<code>x86</code> は <code>-cpu pentium3</code> を指定したQEMUです。</p>
+<p>20〜37文字の読み6文を1文字ずつ入力して変換し、次の候補を出して、先頭の文節を1文字長くします。候補一覧の作成・描画を除くエンジンの時間をミリ秒単位で示します（平均／最大）。<code>x86</code> は <code>-cpu pentium3</code> を指定したQEMUです。</p>
 <table border="1">
   <thead><tr><th>行</th><th>測るもの</th><th>x86</th><th>x86_64</th><th>mac</th></tr></thead>
   <tbody>
-    <tr><td><code>first key</code></td><td>最初の1文字（手前の38文字を読む）</td><td>494</td><td>226</td><td>6.9</td></tr>
-    <tr><td><code>key</code></td><td>1文字打つごとの先読み</td><td>72／977</td><td>35／482</td><td>1.2／15</td></tr>
-    <tr><td><code>convert</code></td><td>変換キーを押してから結果が出るまで</td><td>79／250</td><td>39／126</td><td>1.4／4.4</td></tr>
-    <tr><td><code>direct</code></td><td>先読みなしで変換した場合</td><td>1424／2710</td><td>682／1301</td><td>23／40</td></tr>
-    <tr><td><code>next</code></td><td>変換直後に次の候補を出す処理</td><td>56／151</td><td>27／73</td><td>0.8／2.4</td></tr>
-    <tr><td><code>resize</code></td><td>変換直後に文節を1文字長くする処理</td><td>1005／1578</td><td>491／790</td><td>16／25</td></tr>
-    <tr><td><code>ready next</code></td><td>先読み完了後に次の候補を出す処理</td><td>13／76</td><td>6.2／37</td><td>0.2／1.3</td></tr>
-    <tr><td><code>ready resize</code></td><td>先読み完了後に文節を1文字長くする処理</td><td>1.8／2.7</td><td>1.2／1.3</td><td>0.1／0.2</td></tr>
-    <tr><td><code>gap</code></td><td>キー入力を確認できない間隔の最大値</td><td>17</td><td>17</td><td>0.3</td></tr>
+    <tr><td><code>first key</code></td><td>最初の1文字（手前の38文字を読む）</td><td>494</td><td>206.5</td><td>4.3</td></tr>
+    <tr><td><code>key</code></td><td>1文字打つごとの先読み</td><td>72／977</td><td>31.4／426.7</td><td>1.1／15.6</td></tr>
+    <tr><td><code>convert</code></td><td>変換キーを押してから結果が出るまで</td><td>79／250</td><td>34.4／107.7</td><td>1.3／4.0</td></tr>
+    <tr><td><code>direct</code></td><td>先読みなしで変換した場合</td><td>1424／2710</td><td>612.0／1187.5</td><td>21.9／41.0</td></tr>
+    <tr><td><code>next</code></td><td>変換直後に次の候補を出す処理</td><td>56／151</td><td>23.9／64.4</td><td>0.8／2.3</td></tr>
+    <tr><td><code>resize</code></td><td>変換直後に文節を1文字長くする処理</td><td>1005／1578</td><td>438.3／707.2</td><td>15.8／25.3</td></tr>
+    <tr><td><code>ready next</code></td><td>先読み完了後に次の候補を出す処理</td><td>13／76</td><td>5.5／32.9</td><td>0.2／1.2</td></tr>
+    <tr><td><code>ready resize</code></td><td>先読み完了後に文節を1文字長くする処理</td><td>1.8／2.7</td><td>1.1／1.3</td><td>0.1／0.1</td></tr>
+    <tr><td><code>gap</code></td><td>先読み1回の最長時間</td><td>未計測</td><td>19.4</td><td>4.0</td></tr>
     <tr><td><code>differ</code></td><td>先読みの有無で結果が異なった数（0でなければ不具合）</td><td>0</td><td>0</td><td>0</td></tr>
     <tr><td><code>memory</code></td><td>並べ直しに使うメモリ</td><td colspan="3">1677KB</td></tr>
   </tbody>
 </table>
 <ul>
-  <li>先読みはキー入力で止まるため、<code>key</code> の時間だけ入力が待たされることはない。待たされるのは <code>gap</code> まで</li>
+  <li><code>gap</code> は先読みの <code>work</code> が戻るまでの時間です。計算の途中で4ミリ秒を過ぎたか確認するため、1回の処理は4ミリ秒を超えることがあります。x86の数値は以前の計測結果で、測り方を変更した gap は未計測です。</li>
   <li>QEMUの実行時間はMacの状態によって1.7倍ほど変動する。変更の前後は続けて計測して比較する</li>
   <li>実機では計測していない</li>
 </ul>

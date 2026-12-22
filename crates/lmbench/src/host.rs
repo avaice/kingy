@@ -29,9 +29,12 @@ fn main() {
     let base = unsafe { std::alloc::alloc_zeroed(std::alloc::Layout::from_size_align(size, 4096).unwrap()) } as usize;
     let mut arena = lm::Arena { base, size, used: 0 };
     let read = |path: &str| -> &'static [u8] { std::fs::read(path).expect(path).leak() };
-    match mode.as_str() {
+    let ok = match mode.as_str() {
         "type" => bench::typing(&env, &mut arena, read("build/sentdict.bin"), read("build/lm.bin")),
         "check" => bench::check(&env, &mut arena, read("build/lm.bin"), std::str::from_utf8(read("assets/ime/lm.check")).expect("lm.check")),
-        _ => eprintln!("usage: host <check|type>"),
+        _ => { eprintln!("usage: host <check|type>"); false }
+    };
+    if !ok {
+        std::process::exit(1);
     }
 }

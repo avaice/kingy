@@ -12,9 +12,7 @@ where="${1:-}"
 
 case "$where" in
     mac)
-        if [ ! -f build/lm.bin ] || [ assets/ime/lm.bin -nt build/lm.bin ] || [ tools/bake_lm.py -nt build/lm.bin ]; then
-            python3 -B tools/bake_lm.py assets/ime/lm.bin build/lm.bin
-        fi
+        bash tools/prepare_ime.sh "${1:-}"
         (cd crates/lmbench && cargo build --release --quiet --no-default-features --features host --bin host)
         exec crates/lmbench/target/release/host "$@"
         ;;

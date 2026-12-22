@@ -115,24 +115,23 @@ fn main() {
     say!("start {mode} {} bit", usize::BITS);
     let size = 48 << 20;
     let mut arena = lm::Arena { base: reserve(size).expect("reserve"), size, used: 0 };
-    let model = || {
-        let buffer: &'static mut [u8] = area(24 << 20);
-        let len = read_file("system/lm.bin", buffer).unwrap_or(0);
-        &buffer[..len]
-    };
-    match mode {
-        "type" => {
-            let data: &mut [u8] = area(24 << 20);
-            let len = read_file("system/sentdict.bin", data).unwrap_or(0);
-            bench::typing(&env, &mut arena, &data[..len], model());
-        }
+    let ok = match mode {
+        "type" => bench::typing(&env, &mut arena, file("system/sentdict.bin"), file("system/lm.bin")),
         "check" => {
-            let text: &mut [u8] = area(1 << 20);
-            let size = read_file("system/lm.check", text).unwrap_or(0);
-            bench::check(&env, &mut arena, model(), core::str::from_utf8(&text[..size]).unwrap_or(""));
+            let expected = core::str::from_utf8(file("system/lm.check")).expect("invalid lm.check");
+            bench::check(&env, &mut arena, file("system/lm.bin"), expected)
         }
-        _ => kernels(),
-    }
-    say!("done");
+        "kern" => { kernels(); true }
+        _ => false,
+    };
+    if ok { say!("done"); } else { say!("failed"); }
     pause();
+}
+
+fn file(path: &str) -> &'static [u8] {
+    // read_file は渡した領域より大きい場合も、ファイル全体の長さを返す。
+    let len = read_file(path, &mut [0]).filter(|&n| n > 0).expect("missing benchmark file");
+    let data = area(len);
+    assert_eq!(read_file(path, data), Some(len));
+    data
 }

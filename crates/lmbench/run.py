@@ -58,10 +58,12 @@ def main():
                     text = re.sub(r"^\[\d+\.\d+\] ", "", line.rstrip("\r"))
                     if text.startswith("lmbench: "):
                         print(text[len("lmbench: "):], flush=True)
+                        if text == "lmbench: failed":
+                            return 1
                         done = done or text == "lmbench: done"
                     elif re.match(r"kernel panic|panic |crash |exit |out of memory |autorun: ", text):
                         print(text, file=sys.stderr)
-                        done = True
+                        return 1
                 shown = len(lines)
         finally:
             if process.poll() is None:

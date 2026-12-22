@@ -101,7 +101,7 @@ pre { overflow-x: auto; }
     <tr><td><code>rerank.rs</code> <code>NODES</code>（保持する文字数）</td><td>1,024個</td><td>512個では200問のうち15回入りきらないが、1,024個では0回</td></tr>
     <tr><td><code>rerank.rs</code> <code>FRESH</code>・<code>LIMIT</code>（読ませる手前の文字数）</td><td>32〜64文字</td><td>16文字にすると正解が1問減る</td></tr>
     <tr><td><code>rerank.rs</code> <code>WEIGHT</code>（確からしさの重み）</td><td>500（コストと同じ単位）</td><td>1.5倍にしても正解数は変わらず141</td></tr>
-    <tr><td><code>dictionary.rs</code> <code>SLICE</code>（1回の先読み時間）</td><td>4ミリ秒</td><td>QEMUでキー入力を確認できない間隔は最大17ミリ秒</td></tr>
+    <tr><td><code>dictionary.rs</code> <code>SLICE</code>（1回の先読み時間）</td><td>4ミリ秒</td><td>QEMUの64ビット版で先読み1回の最長時間は19.4ミリ秒</td></tr>
   </tbody>
 </table>
 
