@@ -7,7 +7,6 @@ pub struct Edge {
     pub left: u16,
     pub right: u16,
     pub cost: i32,
-    pub leading: i32, // 文頭に置いたときに足すコスト
 }
 
 pub fn edges(dictionary: &Dictionary<'_>, user: &[u8], reading: &str) -> Vec<Vec<Edge>> {
@@ -25,15 +24,12 @@ pub fn edges(dictionary: &Dictionary<'_>, user: &[u8], reading: &str) -> Vec<Vec
                     left: token.left,
                     right: token.right,
                     cost: i32::from(token.cost),
-                    leading: token.leading_cost(),
                 });
             }
         };
         user_tokens(dictionary, user, &bytes[offset..], &mut emit);
         dictionary.prefixes(&bytes[offset..], &mut emit);
-        let len = offsets[pos + 1] - offset;
-        let punctuation = matches!(&bytes[offset..offset + len], b"\xe3\x80\x81" | b"\xe3\x80\x82" | b"\xef\xbc\x81" | b"\xef\xbc\x9f");
-        emit(len, Token::reading(if punctuation { 0 } else { 16000 }, punctuation));
+        emit(offsets[pos + 1] - offset, Token::reading(16000));
         all.push(out);
     }
     all

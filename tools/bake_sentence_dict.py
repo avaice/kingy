@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from itertools import groupby
 from pathlib import Path
+import re
 import shutil
 import struct
 import sys
@@ -19,8 +20,10 @@ TABLES = [f"dictionary{i:02}.txt" for i in range(10)]
 SOURCES = {name: f"src/data/dictionary_oss/{name}" for name in
            [*TABLES, "connection_single_column.txt", "id.def", "README.txt"]}
 SOURCES["LICENSE"] = "LICENSE"
+SOURCES["boundary.def"] = "src/data/rules/boundary.def"
 MAX_WORD = 96
-PUNCTUATION = "ー、。！？・"  # 読みの符号は、ひらがなが 1〜86、続けてこの並び
+PUNCTUATION = "ー、。！？・「」『』（）…〜"  # 読みの符号は、ひらがなが 1〜86、続けてこの並び
+TYPED = {"!": "！", "?": "？", "(": "（", ")": "）", "～": "〜"}  # 辞書の記号を、日本語入力で打つ字にする
 COMMON_NOUN = 1851  # 固定した版の id.def の 名詞,一般
 
 
@@ -51,7 +54,9 @@ def words(cache):
         with (cache / name).open(encoding="utf-8") as file:
             for line in file:
                 reading, left, right, cost, surface = line.rstrip("\n").split("\t", 5)[:5]
-                if not reading or not all("ぁ" <= c <= "ゖ" or c in "ー、。！？・" for c in reading):
+                if reading == surface:
+                    reading = surface = TYPED.get(reading, reading)
+                if not reading or not all("ぁ" <= c <= "ゖ" or c in PUNCTUATION for c in reading):
                     continue
                 if not surface or not all(map(fits_font, surface)):
                     continue
@@ -68,7 +73,7 @@ def vocabulary(cache):
         fields = label.split(",")
         attach = (fields[0] in ("助詞", "助動詞") or
                   fields[1] in ("接尾", "非自立") or
-                  fields[0] == "記号")
+                  fields[0] == "記号" and fields[1] != "括弧開")
         pos[int(ident)] = attach
 
     entries = {}
@@ -77,6 +82,20 @@ def vocabulary(cache):
         if cost < entries.get(key, 32768):
             entries[key] = cost
     return sorted((*key, cost, pos[key[2]]) for key, cost in entries.items())
+
+
+def boundaries(cache):
+    """品詞ごとの、入力の先頭と末尾に置いたときの加点（Mozc の boundary.def。先に合った規則を使う）。"""
+    rules = {"PREFIX": [], "SUFFIX": []}
+    for line in (cache / "boundary.def").read_text(encoding="utf-8").splitlines():
+        if line and not line.startswith("#"):
+            label, feature, cost = line.split()[:3]
+            pattern = "^" + feature.replace("*", "[^,]+")
+            rules[label].append((re.compile(pattern if pattern.endswith(",") else pattern + "(?:,|$)"), int(cost)))
+    for line in (cache / "id.def").read_text(encoding="utf-8").splitlines():
+        ident, feature = line.split(" ", 1)
+        yield (int(ident), *(next((cost for pattern, cost in rules[label] if pattern.match(feature)), 0)
+                             for label in rules))
 
 
 def section(data):
@@ -123,7 +142,7 @@ def louds(keys):
     return bits, labels, ends
 
 
-def matrix(source, entries):
+def matrix(source, entries, boundaries):
     left_ids = sorted({0, COMMON_NOUN, *(row[2] for row in entries)})
     right_ids = sorted({0, COMMON_NOUN, *(row[3] for row in entries)})
     with source.open() as file:
@@ -132,6 +151,11 @@ def matrix(source, entries):
     if len(costs) != size * size:
         raise ValueError("invalid Mozc connection matrix")
     costs[0] = 0
+    # 先頭・末尾の加点は、文頭（行 0）と文末（列 0）の連接コストに足しておく。
+    for ident, prefix, suffix in boundaries:
+        if ident:
+            costs[ident] += prefix
+            costs[ident * size] += suffix
 
     def intern(values):
         unique = {}
@@ -233,7 +257,7 @@ def dictionary(entries, left_ids, right_ids):
 def main(cache, output, notice):
     fetch(cache)
     entries = vocabulary(cache)
-    costs, left_ids, right_ids, columns, rows = matrix(cache / "connection_single_column.txt", entries)
+    costs, left_ids, right_ids, columns, rows = matrix(cache / "connection_single_column.txt", entries, boundaries(cache))
     sections, widths = dictionary(entries, left_ids, right_ids)
     sections = [section(data) for data in (*sections, *costs)]
     header = struct.pack("<4sHHHH4B12I", b"KIM4", columns, rows, left_ids[COMMON_NOUN], right_ids[COMMON_NOUN],

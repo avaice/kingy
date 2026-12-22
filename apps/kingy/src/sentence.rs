@@ -9,7 +9,7 @@ const AT_POSITION: usize = 64;
 const MAX_CLASSES: usize = 4096;
 const MAX_ALTERNATIVES: usize = 64;
 const MAX_WORD: usize = 96; // 読みと表記のバイト数の上限（tools/bake_sentence_dict.py と同じ）
-const PUNCTUATION: &str = "ー、。！？・"; // 読みの符号は、ひらがなが 1〜86、続けてこの並び
+const PUNCTUATION: &str = "ー、。！？・「」『』（）…〜"; // 読みの符号は、ひらがなが 1〜86、続けてこの並び
 
 fn u16_at(bytes: &[u8]) -> u16 {
     u16::from_le_bytes([bytes[0], bytes[1]])
@@ -289,13 +289,8 @@ struct Token {
 
 impl Token {
     // 読みをそのまま出す。
-    fn reading(cost: i16, attach: bool) -> Self {
-        Self { word: 0, len: 0, cost, attach, source: Source::Reading, left: NEUTRAL, right: NEUTRAL }
-    }
-
-    fn leading_cost(self) -> i32 {
-        // 文頭に助詞や助動詞が単独で出るのを抑える。
-        if self.attach && self.left != NEUTRAL { 3500 } else { 0 }
+    fn reading(cost: i16) -> Self {
+        Self { word: 0, len: 0, cost, attach: false, source: Source::Reading, left: NEUTRAL, right: NEUTRAL }
     }
 
     // span は、この語が受け持つ読み。
@@ -446,7 +441,7 @@ pub fn convert(
     for entry in &mut scratch.predecessors[..dictionary.columns] {
         entry.at = 0;
     }
-    let bos = Token { right: previous, ..Token::reading(0, false) };
+    let bos = Token { right: previous, ..Token::reading(0) };
     scratch.rows[0].offer(State { token: bos, score: 0, previous: 0 });
 
     for pos in 0..end {
@@ -475,18 +470,15 @@ pub fn convert(
                 }
                 *cached
             };
-            let initial = if pos == 0 && request as u16 == 0 { token.leading_cost() } else { 0 };
             future[stop - pos - 1].offer(State {
-                score: best.score + i32::from(token.cost) + initial,
+                score: best.score + i32::from(token.cost),
                 token,
                 previous: (pos * AT_POSITION + best.slot as usize) as u16,
             });
         };
         user_tokens(dictionary, user, tail, &mut emit);
         dictionary.prefixes(tail, &mut emit);
-        let bytes = offsets[pos + 1] - offset;
-        let punctuation = matches!(&reading[offset..offset + bytes], b"\xe3\x80\x81" | b"\xe3\x80\x82" | b"\xef\xbc\x81" | b"\xef\xbc\x9f");
-        emit(bytes, Token::reading(if punctuation { 0 } else { 16000 }, punctuation));
+        emit(offsets[pos + 1] - offset, Token::reading(16000));
     }
 
     let (mut slot, _) = scratch.rows[end].states().iter().enumerate()
@@ -508,10 +500,10 @@ pub fn convert(
     let mut from = 0;
     while let Some((mut pos, slot)) = path.next() {
         let mut token = scratch.rows[pos].states()[slot].token;
-        if matches!(token.source, Source::Reading) && !token.attach {
+        if matches!(token.source, Source::Reading) {
             while let Some(&(next_pos, next_slot)) = path.peek() {
                 let next = scratch.rows[next_pos].states()[next_slot].token;
-                if pos == boundary_pos || !matches!(next.source, Source::Reading) || next.attach {
+                if pos == boundary_pos || !matches!(next.source, Source::Reading) {
                     break;
                 }
                 pos = next_pos;
@@ -555,8 +547,7 @@ pub fn candidate(
         if end != reading.len() {
             return;
         }
-        let initial = if previous == 0 { token.leading_cost() } else { 0 };
-        let score = i32::from(token.cost) + dictionary.cost(previous, token.left) + dictionary.cost(token.right, next) + initial;
+        let score = i32::from(token.cost) + dictionary.cost(previous, token.left) + dictionary.cost(token.right, next);
         let prior = choices[..count].iter().position(|choice: &Option<(i32, Token)>| {
             choice.unwrap().1.same(token, dictionary, user, reading)
         });
@@ -591,7 +582,7 @@ pub fn candidate(
             continue;
         }
         if rank == index {
-            return write_token(out, reading.len(), Token::reading(0, false), word);
+            return write_token(out, reading.len(), Token::reading(0), word);
         }
         index += 1;
     }

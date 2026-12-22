@@ -118,7 +118,7 @@ fn best(dictionary: &Dictionary<'_>, lattice: &Lattice, target: Option<&[u8]>) -
                 let reached = *reached.entry(edge.left).or_insert_with(|| {
                     rights.iter().map(|(&right, &score)| score + lattice::connection(dictionary, right, edge.left)).min().unwrap()
                 });
-                let score = reached + edge.cost + if start { edge.leading } else { 0 };
+                let score = reached + edge.cost;
                 let slot = states[edge.end].entry(next).or_default().entry(edge.right).or_insert(score);
                 *slot = (*slot).min(score);
             }
