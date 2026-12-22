@@ -1,5 +1,6 @@
 """PR の自動レビュー（.github/workflows/review.yml が使う）
 python3 tools/review.py find    PR の説明・差分・前のやりとりを build/review/ に書き、懸念を上げる役への指示を出力する
+                                push のときは、前回「直す」があれば再レビューし、なければ何も出力しない
 python3 tools/review.py verify  懸念（環境変数 FOUND）を build/review/ に書き、検証する役への指示を出力する
 python3 tools/review.py post    検証（環境変数 VERIFIED）で残った指摘を PR に書く。「直す」があれば 1 で終わる"""
 import json
@@ -14,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / "build/review"
 BOT = "github-actions[bot]"
 MARK = "<!-- kingy-review -->"
-SCREEN = re.compile(r"webapps/[^/]+/(?!test\.json|test/|connectors\.ts).+\.(html|css|ts|js|json|png|svg)")
+SCREEN = re.compile(r'^diff --git "?a/webapps/[^/]+/(?!test\.json|test/|connectors\.ts).+\.(html|css|ts|js|json|png|svg)"? "?b/', re.M)
 FINDING = {
     "level": {"enum": ["直す", "相談"]},
     "path": {"type": "string", "description": "リポジトリのルートからのパス"},
@@ -49,6 +50,12 @@ FIND = """\
 kingy-review の Skill の「懸念を上げる役」として、この PR をレビューする。検証は別の役が行う。
 """ + COMMON + """
 前に指摘して直っていないものは、もう一度書く。作者が理由を書いて直さないと決めたものは書かない。"""
+AGAIN = """\
+kingy-review の Skill の「懸念を上げる役」として、修正された PR を再レビューする。検証は別の役が行う。
+""" + COMMON + """
+挙げるのは次の2つだけ。
+- 前回の「直す」のうち、直っていないもの。作者が理由を書いて直さないと決めたものは書かない。
+- 前回の後の変更で、新しく生じた問題。"""
 VERIFY = """\
 kingy-review の Skill の「検証する役」として、この PR に上がった懸念を検証する。すべての id に答える。
 """ + COMMON
@@ -100,7 +107,34 @@ def find():
     talk = [f"## {c['user']['login']}\n{c['body']}" for c in pages(f"issues/{number}/comments") if trusted(c)]
     (WORK / "comments.md").write_text("\n\n".join(reviews + lines + talk))
 
-    order(FIND, "", shape({"findings": {"type": "array", "items": shape(FINDING)}}))
+    more, prompt, model = "", FIND, "opus"
+    if os.environ["ACTION"] == "synchronize" and all(label["name"] != "review" for label in pr["labels"]):
+        last = previous(number)
+        if not last or not re.match(r"直す [1-9]", last["body"]):
+            return
+        comments = [f"## {c['path']}:{c.get('line') or c.get('original_line')}\n{c['body']}" for c in pages(f"pulls/{number}/comments") if c["pull_request_review_id"] == last["id"]]
+        (WORK / "previous.md").write_text("\n\n".join([last["body"], *comments]))
+        (WORK / "since.patch").write_text(since(last["commit_id"], base, head))
+        more = "- 前回の指摘: build/review/previous.md\n- 前回の後の変更: build/review/since.patch\n"
+        prompt, model = AGAIN, "sonnet"
+    output({"model": model})
+    order(prompt, model, more, shape({"findings": {"type": "array", "items": shape(FINDING)}}))
+
+
+def previous(number):
+    """最後に投稿した自動レビュー"""
+    mine = [r for r in pages(f"pulls/{number}/reviews") if (r["user"] or {}).get("login") == BOT and MARK in (r["body"] or "")]
+    return mine[-1] if mine else None
+
+
+def since(before, base, head):
+    """before より後の変更。main の取り込みで入った、PR と関係のないファイルは除く"""
+    if subprocess.run(["git", "-C", ROOT, "cat-file", "-e", before], capture_output=True).returncode:
+        # 履歴を書き換えると、前回のコミットは手元にない
+        if subprocess.run(["git", "-C", ROOT, "fetch", "--quiet", "origin", before]).returncode:
+            before = base
+    paths = [path for path in git("diff", "--name-only", "-z", base, head).split("\0") if path and not path.endswith("Cargo.lock")]
+    return git("diff", "--submodule=log", before, head, "--", *paths) if paths else ""
 
 
 def verify():
@@ -111,16 +145,17 @@ def verify():
         output({"none": json.dumps({"verdicts": [], "unchecked": ""})})
         return
     verdicts = {"type": "array", "items": shape(VERDICT), "minItems": len(findings), "maxItems": len(findings)}
-    order(VERIFY, "- 懸念: build/review/findings.json\n", shape({"verdicts": verdicts, "unchecked": {"type": "string", "description": UNCHECKED}}))
+    order(VERIFY, os.environ["MODEL"], "- 懸念: build/review/findings.json\n", shape({"verdicts": verdicts, "unchecked": {"type": "string", "description": UNCHECKED}}))
 
 
-def order(prompt, more, schema):
+def order(prompt, model, more, schema):
     """Claude に渡す指示と引数"""
     head = os.environ["HEAD"]
     base = git("merge-base", os.environ["BASE"], head).strip()
-    screen = any(SCREEN.fullmatch(path) for path in git("diff", "--name-only", base, head).splitlines())
+    changed = WORK / "since.patch" if (WORK / "since.patch").exists() else WORK / "diff.patch"
+    screen = SCREEN.search(changed.read_text())
     args = [
-        "--model opus",
+        f"--model {model}",
         "--max-turns 100",
         "--permission-mode default",
         f"--allowedTools '{','.join(TOOLS)}'",
