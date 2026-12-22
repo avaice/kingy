@@ -185,7 +185,10 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.5 }
   }
 
   $('previous').addEventListener('click', () => go(where()[1] > 0.01 ? where()[0] : where()[0] - 1));
-  $('next').addEventListener('click', () => go(where()[0] + 1));
+  $('next').addEventListener('click', () => {
+    const next = where()[0] + 1;
+    next < sizes.length ? go(next) : scroll(height);
+  });
   $('smaller').addEventListener('click', smaller);
   $('larger').addEventListener('click', larger);
   $('fit').addEventListener('click', () => setZoom(fitZoom(), true));
@@ -232,7 +235,7 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.5 }
   zoom = Math.min(fitZoom(), 100);
   fitted = zoom < 100;
   const asked = /[#&]page=(\d+)/.exec(location.hash);
-  const first = place ? [Math.floor(place / 1000), place % 1000 / 1000] : [asked ? asked[1] - 1 : 0, 0];
+  const first = place !== null ? [Math.floor(place / 1000), place % 1000 / 1000] : [asked ? asked[1] - 1 : 0, 0];
   arrange([clamp(first[0], 0, sizes.length - 1), first[1]]);
   view.focus({ preventScroll: true });
 })();

@@ -23,7 +23,7 @@ use ui::Point;
 struct Entry {
     url: Url,
     title: String,
-    scroll: u32,
+    scroll: Option<u32>, // 戻す位置。まだ決まっていなければ None
 }
 
 // ページの状態のうち、<k-webview> の属性に書くもの
@@ -341,7 +341,7 @@ impl Page {
     // 今のページを履歴に入れる形にする
     fn leave(&mut self) -> Option<Entry> {
         let mut entry = self.current.take()?;
-        entry.scroll = self.pdf.as_ref().map_or(self.frame.scroll, |pdf| pdf.place.get());
+        entry.scroll = self.pdf.as_ref().map_or(Some(self.frame.scroll), |pdf| pdf.place.get());
         Some(entry)
     }
 
@@ -372,7 +372,7 @@ impl Page {
         if let Some(now) = self.leave() {
             self.future.push(now);
         }
-        self.load = Some(Load::Waiting(entry.url, None, Some(entry.scroll)));
+        self.load = Some(Load::Waiting(entry.url, None, entry.scroll));
     }
 
     fn forward(&mut self) {
@@ -384,7 +384,7 @@ impl Page {
         if let Some(now) = self.leave() {
             self.past.push(now);
         }
-        self.load = Some(Load::Waiting(entry.url, None, Some(entry.scroll)));
+        self.load = Some(Load::Waiting(entry.url, None, entry.scroll));
     }
 
     fn reload(&mut self) {
@@ -393,7 +393,7 @@ impl Page {
         }
         self.remember();
         let Some(entry) = self.leave() else { return };
-        self.load = Some(Load::Waiting(entry.url, None, Some(entry.scroll)));
+        self.load = Some(Load::Waiting(entry.url, None, entry.scroll));
     }
 
     fn stop(&mut self) {
@@ -414,7 +414,7 @@ impl Page {
         }
         if self.current.is_none() {
             // まだ何も出していない。行き先だけ覚えておく
-            self.current = Some(Entry { url, title: String::new(), scroll: 0 });
+            self.current = Some(Entry { url, title: String::new(), scroll: None });
         }
     }
 
@@ -488,7 +488,7 @@ impl Page {
     }
 
     fn open_pdf(&mut self, view: &Viewport, url: Url, name: &str, data: Vec<u8>, save: Option<String>, scroll: Option<u32>) {
-        match Viewer::open(data, save, scroll.unwrap_or(0)) {
+        match Viewer::open(data, save, scroll) {
             Ok(viewer) => {
                 self.frame.pdf = Some(viewer.clone());
                 self.show(view, url, viewer.page(name).as_bytes(), None);
@@ -556,7 +556,7 @@ impl Page {
         }
         net::forget_ahead();
         let title = self.frame.screen.borrow().doc().map(title).unwrap_or_default();
-        self.current = Some(Entry { url: shown_url, title, scroll: 0 });
+        self.current = Some(Entry { url: shown_url, title, scroll: None });
         self.before = None;
         self.load = Some(Load::Images);
     }
@@ -573,7 +573,7 @@ impl Page {
             }
             self.future.clear();
             self.frame.url = url.clone();
-            self.current = Some(Entry { url, title: String::new(), scroll: 0 });
+            self.current = Some(Entry { url, title: String::new(), scroll: None });
         }
         if let Some((url, body)) = requests.open {
             return self.navigate(url, body, false);

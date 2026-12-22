@@ -15,7 +15,7 @@ pub const MAX_SIZE: usize = 64 << 20; // 開ける大きさの上限
 pub struct Viewer {
     doc: RefCell<Document>,
     save: Option<String>, // Web から開いたら、保存するときの名前
-    pub place: Cell<u32>, // 見ている所（ページの番号 × 1000 ＋ ページの中の割合）
+    pub place: Cell<Option<u32>>, // 見ている所（ページの番号 × 1000 ＋ ページの中の割合）。まだ決まっていなければ None
 }
 
 // 開いている画面。JS には番号で渡す
@@ -24,7 +24,7 @@ unsafe impl Sync for Shown {} // アプリは1つの流れでしか動かない
 static SHOWN: Shown = Shown(UnsafeCell::new(Vec::new()));
 
 impl Viewer {
-    pub fn open(data: Vec<u8>, save: Option<String>, place: u32) -> Result<Rc<Viewer>, String> {
+    pub fn open(data: Vec<u8>, save: Option<String>, place: Option<u32>) -> Result<Rc<Viewer>, String> {
         let doc = Document::open(data, |name| crate::styled::read_font(name)).map_err(|error| {
             String::from(match error {
                 Error::Password => kingy::tr("This PDF needs a password, which is not supported", "パスワードの付いた PDF は開けません"),
@@ -61,7 +61,8 @@ impl Viewer {
     fn info(&self) -> String {
         let doc = self.doc.borrow();
         let sizes: Vec<String> = (0..doc.pages()).map(|i| doc.size(i)).map(|(w, h)| format!("[{w},{h}]")).collect();
-        format!(r#"{{"sizes":[{}],"place":{},"savable":{}}}"#, sizes.join(","), self.place.get(), self.save.is_some())
+        let place = self.place.get().map_or(String::from("null"), |place| format!("{place}"));
+        format!(r#"{{"sizes":[{}],"place":{place},"savable":{}}}"#, sizes.join(","), self.save.is_some())
     }
 
     fn links(&self, page: usize) -> String {
@@ -127,7 +128,7 @@ fn save(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
 fn place(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let place = number(vm, args, 1)? as u32;
     if let Some(viewer) = viewer(vm, args)? {
-        viewer.place.set(place);
+        viewer.place.set(Some(place));
     }
     Ok(Value::UNDEFINED)
 }
