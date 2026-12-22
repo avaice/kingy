@@ -1,6 +1,6 @@
 //! JS から Kingy を使うための `kingy` オブジェクト
 //!
-//! readFile(path) → 文字列か null / writeFile(path, text) / remove(path) / createDir(path) → 真偽
+//! readFile(path) → 文字列か null / readBytes(path) → Uint8Array か null / writeFile(path, data) → data が ArrayBuffer・型付き配列・DataView ならそのバイト列、ほかは文字列にして書く。真偽 / remove(path) / createDir(path) → 真偽
 //! drives() → 外部の USB メモリ [{ path: "usb1:", label }]。ファイルの関数に "usb1:/a.txt" のように渡すと、その USB メモリを読み書きする
 //! copy(from, to) → 真偽（ファイル 1 つをそのまま写す） / size(path) → ファイルの大きさ（バイト）か null / readDir(path) → [{ name, dir }] か null / open(path) → 0 開いた / 1 関連付けられたアプリがない / 2 開けなかった / 3 開くアプリの権限がない / memory() → { used, total }（KB）
 //! appIcon(path, size) → アプリのファイルのアイコン（size は 16 か 32。省くと 16。PNG の data URL）か null（Read が要る）
@@ -123,6 +123,7 @@ const PRELUDE: &str = r#"(() => {
     sync();
     globalThis.kingy = Object.freeze({
         readFile: n.readFile,
+        readBytes: n.readBytes,
         writeFile: n.writeFile,
         remove: n.remove,
         size: n.size,
@@ -381,6 +382,14 @@ fn read_file(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
         return Ok(Value::NULL);
     }
     Ok(vm.new_str(&String::from_utf8_lossy(&data)))
+}
+
+fn read_bytes(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Read)?;
+    let path = str_arg(vm, args, 0)?;
+    let Some(size) = kingy::read_file(&path, &mut []) else { return Ok(Value::NULL) };
+    let (array, data) = builtins::typed::new_uint8(vm, size)?;
+    Ok(if kingy::read_file(&path, builtins::typed::mem_mut(data, size)).is_some() { array } else { Value::NULL })
 }
 
 fn write_file(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
@@ -1172,6 +1181,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
     let natives = vm.new_object(shape);
     vm.roots.push(natives);
     builtins::method(vm, natives, "readFile", 1, read_file);
+    builtins::method(vm, natives, "readBytes", 1, read_bytes);
     builtins::method(vm, natives, "writeFile", 2, write_file);
     builtins::method(vm, natives, "remove", 1, remove);
     builtins::method(vm, natives, "size", 1, size);
