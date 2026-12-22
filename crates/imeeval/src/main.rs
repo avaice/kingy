@@ -1,5 +1,5 @@
 // かな漢字変換の正解率を測り、誤りを原因ごとに数える。
-//   imeeval <文変換の辞書> <全語彙> <評価データ>... [--detail]
+//   imeeval <文変換の辞書> <全語彙> <評価データ>... [--detail] [--words]
 #[allow(dead_code)]
 #[path = "../../../shared/ime_protocol.rs"]
 mod ime_protocol;
@@ -213,9 +213,10 @@ struct Tally {
 
 fn run() -> Result<bool, String> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let detail = args.iter().position(|arg| arg == "--detail").map(|index| args.remove(index)).is_some();
+    let mut flag = |name: &str| args.iter().position(|arg| arg == name).map(|index| args.remove(index)).is_some();
+    let (detail, words) = (flag("--detail"), flag("--words"));
     if args.len() < 3 {
-        return Err("imeeval <文変換の辞書> <全語彙> <評価データ>... [--detail]".into());
+        return Err("imeeval <文変換の辞書> <全語彙> <評価データ>... [--detail] [--words]".into());
     }
     let read = |path: &String| std::fs::read(path).map_err(|error| format!("{path}: {error}"));
     let text = |path: &String| String::from_utf8(read(path)?).map_err(|error| format!("{path}: {error}"));
@@ -227,6 +228,15 @@ fn run() -> Result<bool, String> {
     let mut scratch: Box<Scratch> = unsafe { Box::from_raw(std::alloc::alloc_zeroed(std::alloc::Layout::new::<Scratch>()).cast()) };
 
     let mut sound = true;
+    if words {
+        // 辞書に、全語彙がそのまま入っているか。
+        let wrong = vocabulary.words.iter().filter(|&(reading, expected)| {
+            let found: BTreeSet<Vec<u8>> = lattice::words(&dictionary, reading).into_iter().collect();
+            found != expected.iter().map(|word| word.as_bytes().to_vec()).collect()
+        }).count();
+        println!("辞書  {} 読み  全語彙と違う読み {wrong}", vocabulary.words.len());
+        sound &= wrong == 0;
+    }
     for path in &args[2..] {
         let source = text(path)?;
         let mut tally = Tally::default();

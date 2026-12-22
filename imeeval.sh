@@ -1,6 +1,8 @@
 #!/bin/bash
 # かな漢字変換の正解率を Mac で測る
-#   ./imeeval.sh [--detail]  --detail は誤りを1行ずつ出す（原因・読み・出力・正解）
+#   ./imeeval.sh [--detail] [--words]
+#     --detail  誤りを1行ずつ出す（原因・読み・出力・正解）
+#     --words   辞書に全語彙がそのまま入っているかも確かめる
 set -e
 
 cd "$(dirname "$0")"

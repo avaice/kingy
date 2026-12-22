@@ -1,4 +1,4 @@
-// 圧縮トライから接頭辞を引き、Viterbi で読み全体を変換する。
+// 簡潔なトライから接頭辞を引き、Viterbi で読み全体を変換する。
 use crate::ime::protocol::{
     ALTERNATIVE, HEADER, MAX_READING, MAX_TEXT, MAX_TOKENS,
 };
@@ -8,52 +8,154 @@ const NEUTRAL: u16 = u16::MAX;
 const AT_POSITION: usize = 64;
 const MAX_CLASSES: usize = 4096;
 const MAX_ALTERNATIVES: usize = 64;
+const MAX_WORD: usize = 96; // 読みと表記のバイト数の上限（tools/bake_sentence_dict.py と同じ）
+const PUNCTUATION: &str = "ー、。！？・"; // 読みの符号は、ひらがなが 1〜86、続けてこの並び
 
 fn u16_at(bytes: &[u8]) -> u16 {
     u16::from_le_bytes([bytes[0], bytes[1]])
 }
 
-fn u24_at(bytes: &[u8]) -> usize {
-    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], 0]) as usize
+fn u32_at(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+}
+
+// ビット列。256 ビットごとに、そこまでの 1 の数が付いている。
+#[derive(Clone, Copy)]
+struct Bits<'a> {
+    len: usize,
+    words: &'a [u8],
+    ranks: &'a [u8],
+}
+
+impl<'a> Bits<'a> {
+    fn open(section: &'a [u8]) -> Option<Self> {
+        let len = u32_at(section.get(..4)?) as usize;
+        let (words, ranks) = section[4..].split_at_checked(4 * len.div_ceil(32))?;
+        (ranks.len() >= 4 * (len.div_ceil(32) / 8 + 1)).then_some(Self { len, words, ranks })
+    }
+
+    fn word(&self, index: usize) -> u32 {
+        self.words.get(4 * index..4 * index + 4).map_or(0, u32_at)
+    }
+
+    fn get(&self, index: usize) -> bool {
+        index < self.len && self.word(index / 32) >> (index % 32) & 1 != 0
+    }
+
+    // index より前にある 1 の数。
+    fn rank(&self, index: usize) -> usize {
+        let block = index / 256;
+        let mut count = self.ranks.get(4 * block..4 * block + 4).map_or(0, u32_at) as usize;
+        for word in block * 8..index / 32 {
+            count += self.word(word).count_ones() as usize;
+        }
+        count + (self.word(index / 32) & ((1 << (index % 32)) - 1)).count_ones() as usize
+    }
+
+    // index から続く 1 の数。
+    fn run(&self, start: usize) -> usize {
+        let mut index = start;
+        loop {
+            let room = 32 - index % 32;
+            let ones = (!(self.word(index / 32) >> (index % 32))).trailing_zeros() as usize;
+            index += ones;
+            if ones < room {
+                return index - start;
+            }
+        }
+    }
+
+    // 値が one のビットのうち、k 番目（0 から数える）の位置。
+    fn select(&self, one: bool, k: usize) -> Option<usize> {
+        let before = |block: usize| {
+            let ones = u32_at(&self.ranks[4 * block..]) as usize;
+            if one { ones } else { (256 * block).saturating_sub(ones) }
+        };
+        let (mut low, mut high) = (0, self.ranks.len() / 4);
+        while high - low > 1 {
+            let middle = (low + high) / 2;
+            if before(middle) <= k {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        let mut count = before(low);
+        for index in low * 8..low * 8 + 8 {
+            let mut word = if one { self.word(index) } else { !self.word(index) };
+            let ones = word.count_ones() as usize;
+            if k < count + ones {
+                for _ in count..k {
+                    word &= word - 1;
+                }
+                let position = index * 32 + word.trailing_zeros() as usize;
+                return (position < self.len).then_some(position);
+            }
+            count += ones;
+        }
+        None
+    }
 }
 
 pub struct Dictionary<'a> {
-    trie: &'a [u8],
-    words: &'a [u8],
-    index: &'a [u8],
-    tiles: &'a [u8],
-    tile_columns: usize,
+    keys: Bits<'a>, // 読みのトライ（LOUDS）。節は幅優先で数え、根が 0
+    key_labels: &'a [u8],
+    key_ends: Bits<'a>, // 読みの終わりの節
+    firsts: Bits<'a>,   // 読みごとの最初の語
+    tokens: &'a [u8],
+    pairs: &'a [u8],
+    values: Bits<'a>, // 表記のトライ
+    value_labels: &'a [u8],
+    defaults: &'a [u8], // 連接コストの、行ごとの既定値
+    starts: &'a [u8],
+    blocks: &'a [u8],
+    costs: &'a [u8],
+    widths: [u32; 3], // 語の中の、品詞の組・コスト・表記のビット数
     columns: usize,
     rows: usize,
+    stride: usize,
     noun_left: u16,
     noun_right: u16,
 }
 
 impl<'a> Dictionary<'a> {
     pub fn open(data: &'a [u8]) -> Option<Self> {
-        let header = data.get(..24)?;
-        if &header[..4] != b"KIM3" {
+        let (header, mut rest) = data.split_at_checked(64)?;
+        if &header[..4] != b"KIM4" {
             return None;
         }
-        let size = |start| u32::from_le_bytes(header[start..start + 4].try_into().unwrap()) as usize;
-        let (trie, data) = data[24..].split_at_checked(size(4))?;
-        let (words, costs) = data.split_at_checked(size(8))?;
-        let columns = u16_at(&header[16..]) as usize;
-        let rows = u16_at(&header[18..]) as usize;
-        let noun_left = u16_at(&header[20..]);
-        let noun_right = u16_at(&header[22..]);
-        if columns == 0 || rows == 0 || columns > MAX_CLASSES || rows > MAX_CLASSES
-            || noun_left as usize >= columns || noun_right as usize >= rows
-            || costs.len() != size(12)
-        {
-            return None;
-        }
-        let tile_columns = columns.div_ceil(2);
-        let (index, tiles) = costs.split_at_checked(3 * rows.div_ceil(4) * tile_columns)?;
-        if tiles.is_empty() || !tiles.len().is_multiple_of(16) {
-            return None;
-        }
-        Some(Self { trie, words, index, tiles, tile_columns, columns, rows, noun_left, noun_right })
+        let mut section = |index: usize| {
+            let (part, after) = rest.split_at_checked(u32_at(&header[16 + 4 * index..]) as usize)?;
+            rest = after;
+            Some(part)
+        };
+        let dictionary = Self {
+            keys: Bits::open(section(0)?)?,
+            key_labels: section(1)?,
+            key_ends: Bits::open(section(2)?)?,
+            firsts: Bits::open(section(3)?)?,
+            tokens: section(4)?,
+            pairs: section(5)?,
+            values: Bits::open(section(6)?)?,
+            value_labels: section(7)?,
+            defaults: section(8)?,
+            starts: section(9)?,
+            blocks: section(10)?,
+            costs: section(11)?,
+            widths: [header[12], header[13], header[14]].map(u32::from),
+            columns: u16_at(&header[4..]) as usize,
+            rows: u16_at(&header[6..]) as usize,
+            stride: (u16_at(&header[4..]) as usize).div_ceil(32),
+            noun_left: u16_at(&header[8..]),
+            noun_right: u16_at(&header[10..]),
+        };
+        let Self { columns, rows, stride, widths, .. } = dictionary;
+        (columns != 0 && rows != 0 && columns <= MAX_CLASSES && rows <= MAX_CLASSES
+            && (dictionary.noun_left as usize) < columns && (dictionary.noun_right as usize) < rows
+            && widths[1] <= 15 && widths.iter().sum::<u32>() <= 56
+            && dictionary.defaults.len() >= 2 * rows && dictionary.starts.len() >= 4 * rows
+            && dictionary.blocks.len() >= 6 * rows * stride)
+            .then_some(dictionary)
     }
 
     fn cost(&self, previous: u16, next: u16) -> i32 {
@@ -62,66 +164,109 @@ impl<'a> Dictionary<'a> {
         }
         let previous = previous as usize;
         let next = next as usize;
-        let index = 3 * (previous / 4 * self.tile_columns + next / 2);
-        let tile = u24_at(&self.index[index..]);
-        let offset = 16 * tile + 2 * (previous % 4 * 2 + next % 2);
-        self.tiles.get(offset..offset + 2).map_or(30000, |bytes| u16_at(bytes) as i16 as i32)
+        // 既定値と違う升だけ、ビットが立っている。値は、行の先頭から数えた順に並ぶ。
+        let block = 6 * (previous * self.stride + next / 32);
+        let Some(block) = self.blocks.get(block..block + 6) else { return 30000 };
+        let bits = u32_at(block);
+        let mask = 1 << (next % 32);
+        let value = if bits & mask == 0 {
+            self.defaults.get(2 * previous..2 * previous + 2)
+        } else {
+            let index = u32_at(&self.starts[4 * previous..]) as usize + u16_at(&block[4..]) as usize
+                + (bits & (mask - 1)).count_ones() as usize;
+            self.costs.get(2 * index..2 * index + 2)
+        };
+        value.map_or(30000, |bytes| u16_at(bytes) as i16 as i32)
+    }
+
+    fn token(&self, index: usize) -> Option<Token> {
+        let [pair_bits, cost_bits, word_bits] = self.widths;
+        let bit = index.checked_mul((pair_bits + cost_bits + word_bits) as usize)?;
+        let record = u64::from_le_bytes(self.tokens.get(bit / 8..bit / 8 + 8)?.try_into().unwrap()) >> (bit % 8);
+        let field = |shift: u32, bits: u32| (record >> shift & ((1 << bits) - 1)) as u32;
+        let pair = 4 * field(0, pair_bits) as usize;
+        let pair = self.pairs.get(pair..pair + 4)?;
+        let left = u16_at(pair) & 0x7fff;
+        let right = u16_at(&pair[2..]);
+        ((left as usize) < self.columns && (right as usize) < self.rows).then_some(Token {
+            word: field(pair_bits + cost_bits, word_bits),
+            left,
+            right,
+            cost: field(pair_bits, cost_bits) as i16,
+            len: 0,
+            attach: u16_at(pair) & 0x8000 != 0,
+            source: Source::Dictionary,
+        })
     }
 
     fn prefixes(&self, reading: &[u8], mut emit: impl FnMut(usize, Token)) {
-        let mut matched = 0;
-        let mut offset = 0;
-        while let Some(node) = self.trie.get(offset..).filter(|node| node.len() >= 3) {
-            let prefix = node[0] as usize;
-            let token_end = 3 + prefix + 10 * node[1] as usize;
-            let node_end = token_end + 4 * node[2] as usize;
-            let Some(node) = node.get(..node_end) else { break };
-            if !reading[matched..].starts_with(&node[3..3 + prefix]) {
-                break;
-            }
-            matched += prefix;
-            for entry in node[3 + prefix..token_end].chunks_exact(10) {
-                let word = u24_at(entry);
-                let left = u16_at(&entry[3..]);
-                let right = u16_at(&entry[5..]);
-                if (left as usize) < self.columns && (right as usize) < self.rows
-                    && let Some(&len) = self.words.get(word)
-                    && len > 0 && self.words.get(word + 1..word + 1 + len as usize).is_some()
-                {
-                    emit(matched, Token {
-                        word: (word + 1) as u32,
-                        len,
-                        left,
-                        right,
-                        cost: u16_at(&entry[7..]) as i16,
-                        attach: entry[9] != 0,
-                        source: Source::Dictionary,
-                    });
-                }
-            }
-            let Some(&label) = reading.get(matched) else { break };
-            let children = &node[token_end..];
-            let mut range = 0..children.len() / 4;
-            while range.start < range.end {
-                let mid = (range.start + range.end) / 2;
-                if children[mid * 4] < label {
-                    range.start = mid + 1;
-                } else {
-                    range.end = mid;
-                }
-            }
-            let Some(child) = children.get(range.start * 4..).filter(|child| child.first() == Some(&label)) else {
-                break;
+        let mut node = 0;
+        let mut children = 0; // 節の子が並ぶビットの位置
+        for (offset, ch) in core::str::from_utf8(reading).unwrap_or_default().char_indices() {
+            let label = match ch {
+                'ぁ'..='ゖ' => ch as usize - 0x3040,
+                _ => match PUNCTUATION.chars().position(|punctuation| punctuation == ch) {
+                    Some(index) => 87 + index,
+                    None => return,
+                },
             };
-            // Children always follow their parents in the file.
-            let child = u24_at(&child[1..]);
-            if child <= offset {
-                break;
+            // 位置 p のビットが表す子は、節 p - node + 1。ラベルは節 1 から並ぶ。
+            let first = children + 1 - node;
+            let Some(labels) = self.key_labels.get(first - 1..first - 1 + self.keys.run(children)) else { return };
+            let Ok(index) = labels.binary_search(&(label as u8)) else { return };
+            node = first + index;
+            let Some(end) = self.keys.select(false, node - 1) else { return };
+            children = end + 1;
+            if self.key_ends.get(node) {
+                let Some(mut index) = self.firsts.select(true, self.key_ends.rank(node)) else { return };
+                loop {
+                    if let Some(token) = self.token(index) {
+                        emit(offset + ch.len_utf8(), token);
+                    }
+                    index += 1;
+                    if index >= self.firsts.len || self.firsts.get(index) {
+                        break;
+                    }
+                }
             }
-            offset = child;
-            matched += 1;
         }
     }
+
+    // 表記のトライを節から根へたどり、字を前から並べ直す。
+    fn surface<'b>(&self, mut node: usize, out: &'b mut [u8; MAX_WORD]) -> &'b [u8] {
+        let mut units = [0; MAX_WORD];
+        let mut count = 0;
+        while node != 0 {
+            if node >= self.values.len || count == units.len() {
+                return &[];
+            }
+            let (Some(label), Some(position)) = (self.value_labels.get(2 * node - 2..2 * node), self.values.select(true, node - 1)) else {
+                return &[];
+            };
+            units[count] = u16_at(label);
+            count += 1;
+            // 節 node を表す 1 より前にある 0 の数が、親の番号。
+            node = position + 1 - node;
+        }
+        let mut len = 0;
+        for &unit in units[..count].iter().rev() {
+            let Some(ch) = char::from_u32(unit as u32).filter(|ch| len + ch.len_utf8() <= out.len()) else { return &[] };
+            len += ch.encode_utf8(&mut out[len..]).len();
+        }
+        &out[..len]
+    }
+}
+
+fn katakana<'b>(kana: &[u8], out: &'b mut [u8]) -> &'b [u8] {
+    let mut len = 0;
+    for ch in core::str::from_utf8(kana).unwrap_or_default().chars() {
+        let ch = if ('ぁ'..='ゖ').contains(&ch) { char::from_u32(ch as u32 + 0x60).unwrap_or(ch) } else { ch };
+        if len + ch.len_utf8() > out.len() {
+            break;
+        }
+        len += ch.encode_utf8(&mut out[len..]).len();
+    }
+    &out[..len]
 }
 
 #[derive(Clone, Copy)]
@@ -133,18 +278,19 @@ enum Source {
 
 #[derive(Clone, Copy)]
 struct Token {
-    word: u32,
+    word: u32, // 辞書の語は表記（0 が読みそのまま、1 が読みのカタカナ、ほかは表記のトライの節 + 1）。ユーザー辞書の語は user の中の位置
     left: u16,
     right: u16,
     cost: i16,
-    len: u8,
+    len: u8, // ユーザー辞書の語のバイト数
     attach: bool,
     source: Source,
 }
 
 impl Token {
-    fn neutral(source: Source, word: usize, len: usize, cost: i16, attach: bool) -> Self {
-        Self { word: word as u32, len: len as u8, cost, attach, source, left: NEUTRAL, right: NEUTRAL }
+    // 読みをそのまま出す。
+    fn reading(cost: i16, attach: bool) -> Self {
+        Self { word: 0, len: 0, cost, attach, source: Source::Reading, left: NEUTRAL, right: NEUTRAL }
     }
 
     fn leading_cost(self) -> i32 {
@@ -152,14 +298,23 @@ impl Token {
         if self.attach && self.left != NEUTRAL { 3500 } else { 0 }
     }
 
-    fn text<'a>(self, dictionary: &Dictionary<'a>, user: &'a [u8], reading: &'a [u8]) -> &'a [u8] {
-        let start = self.word as usize;
-        let bytes = match self.source {
-            Source::Dictionary => dictionary.words,
-            Source::User => user,
-            Source::Reading => reading,
-        };
-        &bytes[start..start + self.len as usize]
+    // span は、この語が受け持つ読み。
+    fn text<'b>(self, dictionary: &Dictionary<'_>, user: &'b [u8], span: &'b [u8], buffer: &'b mut [u8; MAX_WORD]) -> &'b [u8] {
+        match (self.source, self.word as usize) {
+            (Source::User, start) => user.get(start..start + self.len as usize).unwrap_or_default(),
+            (Source::Reading, _) | (Source::Dictionary, 0) => span,
+            (Source::Dictionary, 1) => katakana(span, buffer),
+            (Source::Dictionary, word) => dictionary.surface(word - 1, buffer),
+        }
+    }
+
+    // 同じ読みの語どうしで、表記が同じか。辞書の語は、表記が同じなら番号も同じ。
+    fn same(self, other: Self, dictionary: &Dictionary<'_>, user: &[u8], reading: &[u8]) -> bool {
+        if let (Source::Dictionary, Source::Dictionary) = (self.source, other.source) {
+            return self.word == other.word;
+        }
+        let (mut a, mut b) = ([0; MAX_WORD], [0; MAX_WORD]);
+        self.text(dictionary, user, reading, &mut a) == other.text(dictionary, user, reading, &mut b)
     }
 }
 
@@ -168,13 +323,16 @@ fn user_tokens(dictionary: &Dictionary<'_>, user: &[u8], reading: &[u8], mut emi
         let Some(space) = line.iter().position(|&c| c == b' ') else { continue };
         let word = line[space + 1..].trim_ascii();
         if space > 0 && reading.starts_with(&line[..space]) && !word.is_empty()
-            && word.len() <= 96 && core::str::from_utf8(word).is_ok()
+            && word.len() <= MAX_WORD && core::str::from_utf8(word).is_ok()
         {
-            let offset = word.as_ptr() as usize - user.as_ptr() as usize;
             emit(space, Token {
+                word: (word.as_ptr() as usize - user.as_ptr() as usize) as u32,
+                len: word.len() as u8,
                 left: dictionary.noun_left,
                 right: dictionary.noun_right,
-                ..Token::neutral(Source::User, offset, word.len(), -6000, false)
+                cost: -6000,
+                attach: false,
+                source: Source::User,
             });
         }
     }
@@ -288,7 +446,7 @@ pub fn convert(
     for entry in &mut scratch.predecessors[..dictionary.columns] {
         entry.at = 0;
     }
-    let bos = Token { right: previous, ..Token::neutral(Source::Reading, 0, 0, 0, false) };
+    let bos = Token { right: previous, ..Token::reading(0, false) };
     scratch.rows[0].offer(State { token: bos, score: 0, previous: 0 });
 
     for pos in 0..end {
@@ -328,7 +486,7 @@ pub fn convert(
         dictionary.prefixes(tail, &mut emit);
         let bytes = offsets[pos + 1] - offset;
         let punctuation = matches!(&reading[offset..offset + bytes], b"\xe3\x80\x81" | b"\xe3\x80\x82" | b"\xef\xbc\x81" | b"\xef\xbc\x9f");
-        emit(bytes, Token::neutral(Source::Reading, offset, bytes, if punctuation { 0 } else { 16000 }, punctuation));
+        emit(bytes, Token::reading(if punctuation { 0 } else { 16000 }, punctuation));
     }
 
     let (mut slot, _) = scratch.rows[end].states().iter().enumerate()
@@ -356,7 +514,6 @@ pub fn convert(
                 if pos == boundary_pos || !matches!(next.source, Source::Reading) || next.attach {
                     break;
                 }
-                token.len += next.len;
                 pos = next_pos;
                 path.next();
             }
@@ -364,8 +521,9 @@ pub fn convert(
         if boundary != 0 {
             token.attach = from != 0 && (from < boundary_pos || from > boundary_pos && token.attach);
         }
+        let mut buffer = [0; MAX_WORD];
+        let word = token.text(dictionary, user, &reading[offsets[from]..offsets[pos]], &mut buffer);
         from = pos;
-        let word = token.text(dictionary, user, reading);
         text_len += word.len();
         if text_len > MAX_TEXT {
             return None;
@@ -378,7 +536,7 @@ pub fn convert(
 pub fn candidate(
     dictionary: &Dictionary<'_>, user: &[u8], reading: &[u8], request: u64, out: &mut [u8],
 ) -> Option<usize> {
-    let kana = core::str::from_utf8(reading).ok()?;
+    core::str::from_utf8(reading).ok()?;
     if request >> 48 != ALTERNATIVE >> 48 || reading.is_empty() || reading.len() > MAX_READING {
         return None;
     }
@@ -397,11 +555,10 @@ pub fn candidate(
         if end != reading.len() {
             return;
         }
-        let word = token.text(dictionary, user, reading);
         let initial = if previous == 0 { token.leading_cost() } else { 0 };
         let score = i32::from(token.cost) + dictionary.cost(previous, token.left) + dictionary.cost(token.right, next) + initial;
         let prior = choices[..count].iter().position(|choice: &Option<(i32, Token)>| {
-            choice.unwrap().1.text(dictionary, user, reading) == word
+            choice.unwrap().1.same(token, dictionary, user, reading)
         });
         if let Some(prior) = prior {
             if choices[prior].unwrap().0 <= score {
@@ -419,26 +576,22 @@ pub fn candidate(
     };
     user_tokens(dictionary, user, reading, &mut emit);
     dictionary.prefixes(reading, &mut emit);
+    let mut buffer = [0; MAX_WORD];
     if let Some((_, token)) = choices.get(rank).copied().flatten() {
-        return write_token(out, reading.len(), token, token.text(dictionary, user, reading));
+        return write_token(out, reading.len(), token, token.text(dictionary, user, reading, &mut buffer));
     }
-    let neutral = Token::neutral(Source::Reading, 0, reading.len(), 0, false);
-    let mut katakana = [0; MAX_READING];
-    let mut len = 0;
-    for ch in kana.chars() {
-        let ch = if ('ぁ'..='ゖ').contains(&ch) { char::from_u32(ch as u32 + 0x60).unwrap_or(ch) } else { ch };
-        len += ch.encode_utf8(&mut katakana[len..]).len();
-    }
+    let mut wide = [0; MAX_READING];
+    let katakana = katakana(reading, &mut wide);
     let mut index = count;
-    let kana_choices = if count == 0 { [reading, &katakana[..len]] } else { [&katakana[..len], reading] };
+    let kana_choices = if count == 0 { [reading, katakana] } else { [katakana, reading] };
     for (i, word) in kana_choices.into_iter().enumerate() {
         if (i == 1 && word == kana_choices[0])
-            || choices[..count].iter().any(|choice| choice.unwrap().1.text(dictionary, user, reading) == word)
+            || choices[..count].iter().any(|choice| choice.unwrap().1.text(dictionary, user, reading, &mut buffer) == word)
         {
             continue;
         }
         if rank == index {
-            return write_token(out, reading.len(), neutral, word);
+            return write_token(out, reading.len(), Token::reading(0, false), word);
         }
         index += 1;
     }
