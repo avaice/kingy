@@ -37,8 +37,9 @@
 <table border="1">
 <thead><tr><th scope="col">API</th><th scope="col">結果と動作</th><th scope="col">条件</th></tr></thead>
 <tbody>
-<tr><td><code>readFile(path)</code></td><td>UTF-8 テキスト。読めなければ <code>null</code>。不正な UTF-8 は置換文字になる。バイナリ取得用ではない。</td><td>Read</td></tr>
-<tr><td><code>writeFile(path, text)</code></td><td>テキストを UTF-8 で書く。成功なら <code>true</code>。</td><td>Write</td></tr>
+<tr><td><code>readFile(path)</code></td><td>UTF-8 テキスト。読めなければ <code>null</code>。不正な UTF-8 は置換文字になる。</td><td>Read</td></tr>
+<tr><td><code>readBytes(path)</code></td><td>ファイルの中身の <code>Uint8Array</code>。読めなければ <code>null</code>。</td><td>Read</td></tr>
+<tr><td><code>writeFile(path, data)</code></td><td><code>ArrayBuffer</code>・型付き配列・<code>DataView</code> はバイト列のまま、ほかは文字列にして UTF-8 で書く。成功なら <code>true</code>。</td><td>Write</td></tr>
 <tr><td><code>size(path)</code></td><td>バイト数。取得できなければ <code>null</code>。</td><td>Read</td></tr>
 <tr><td><code>copy(from, to)</code></td><td>ファイル 1 件をバイト列として複製。成功なら <code>true</code>。ディレクトリの再帰コピーではない。</td><td>Read + Write</td></tr>
 <tr><td><code>remove(path)</code></td><td>ファイルシステムから削除。成功なら <code>true</code>。</td><td>Write</td></tr>
