@@ -166,6 +166,7 @@ impl<'a> TextArea<'a> {
         if self.ime.handle_key(key, self.buffer, &mut self.len, &mut self.cursor) {
             return true;
         }
+            self.ime.reset(); // 続けて打つ文は、確定した語につながない
         let text = &self.buffer[..self.len];
         match key {
             Key::Left | Key::ShiftLeft if self.cursor > 0 => self.cursor = previous_char(text, self.cursor),
