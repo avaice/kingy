@@ -378,12 +378,14 @@ impl Ime {
             let selected = self.tokens[self.active];
             let before = self.before(self.active);
             let context = self.context(left, before.text_end as usize);
+            let word = &self.reading[before.reading_end as usize..selected.reading_end as usize];
+            let dict_rank = self.next_rank.saturating_sub(symbol_choices(word).len() as u16);
             (self.prepare)(
                 0,
                 context,
-                &self.reading[before.reading_end as usize..selected.reading_end as usize],
+                word,
                 &self.sentence[selected.text_end as usize..self.before(self.token_count).text_end as usize],
-                protocol::alternative(before.right, self.next(self.active), self.next_rank),
+                protocol::alternative(before.right, self.next(self.active), dict_rank),
             );
             let reading = &self.reading[before.reading_end as usize..self.reading_len];
             for (index, request) in [true, false].into_iter().filter_map(|grow| self.resize(grow)).enumerate() {
@@ -561,6 +563,13 @@ impl Ime {
             }
             text[used..used + word.len()].copy_from_slice(word);
             used += word.len();
+            // 句読点も左右キーで単独で選べるようにする。長音は語の一部として残す。
+            if token.attach {
+                let part = &reading[before..end];
+                if part != "ー".as_bytes() && !punctuation(part).is_empty() {
+                    token.attach = false;
+                }
+            }
             token.reading_end += prefix.reading_end;
             token.text_end = (text_start + used) as u16;
             tokens[count] = token;
@@ -573,8 +582,15 @@ impl Ime {
         }
         // 手で区切った文節は、内部で何語に分かれていても一つの読みで候補を引く。
         // 文脈に使う品詞は先頭の左と末尾の右を残す。
-        if request >> 48 == protocol::RESIZE >> 48 {
-            let boundary = prefix.reading_end + (request >> 16) as u8;
+        let boundary = if request >> 48 == protocol::RESIZE >> 48 {
+            Some(prefix.reading_end + (request >> 16) as u8)
+        } else if !named_symbols(reading).is_empty() {
+            // 「さんてんりーだー」なども、記号の名前だけを打ったときは全体で引く。
+            Some(self.reading_len as u8)
+        } else {
+            None
+        };
+        if let Some(boundary) = boundary {
             let Some(last) = tokens[..count].iter().position(|t| t.reading_end == boundary) else { return false };
             tokens[last].left = tokens[0].left;
             tokens[last].attach = false;
@@ -625,6 +641,9 @@ impl Ime {
         let end = self.tokens[self.active].text_end as usize;
         let room = capacity.min(MAX_TEXT) - (self.shown - (end - start));
         let first = &self.first[..self.first_len];
+        let from = self.before(self.active).reading_end as usize;
+        let reading = &self.reading[from..self.tokens[self.active].reading_end as usize];
+        let symbols = symbol_choices(reading);
         let mut skip = 0;
         let mut rank = 0;
         if page == 0 {
@@ -636,8 +655,19 @@ impl Ime {
         }
         let mut packet = [0; HEADER + READING];
         while self.candidates.count < ROWS {
-            let Some((token, word)) = self.alternative(left, rank, &mut packet) else { break };
-            rank += 1;
+            // 記号は固定順で出し、その後ろに辞書の候補を重複なしで続ける。
+            let (token, word) = if let Some(symbol) = symbols.get(rank as usize) {
+                rank += 1;
+                (self.first_token, symbol.as_bytes())
+            } else {
+                let dict_rank = rank - symbols.len() as u16;
+                let Some(found) = self.alternative(left, dict_rank, &mut packet) else { break };
+                rank += 1;
+                if symbols.iter().any(|s| s.as_bytes() == found.1) {
+                    continue;
+                }
+                found
+            };
             if word == first || word.len() > room {
                 continue;
             }
@@ -705,13 +735,25 @@ impl Ime {
     fn lookup_word(&mut self, index: usize) -> Option<([u8; WORD], usize)> {
         let reading = &self.reading[..self.reading_len];
         let mut word = [0; WORD];
+        let symbols = punctuation(reading);
+        if !symbols.is_empty() {
+            let symbol = symbols.get(index)?;
+            word[..symbol.len()].copy_from_slice(symbol.as_bytes());
+            return Some((word, symbol.len()));
+        }
         if index < self.count {
             if let Some(len) = (self.lookup)(reading, index, &mut word) {
                 return Some((word, len));
             }
             self.count = index;
         }
-        match index - self.count {
+        let extra = index - self.count;
+        let symbols = named_symbols(reading);
+        if let Some(symbol) = symbols.get(extra) {
+            word[..symbol.len()].copy_from_slice(symbol.as_bytes());
+            return Some((word, symbol.len()));
+        }
+        match extra - symbols.len() {
             0 => {
                 let mut len = 0;
                 for c in core::str::from_utf8(reading).ok()?.chars() {
@@ -780,6 +822,59 @@ fn symbol(c: u8) -> Option<&'static str> {
         b'-' => "ー",
         _ => return None,
     })
+}
+
+// 先頭は入力した記号。対応する開き括弧と閉じ括弧は同じ番号にする。
+fn punctuation(reading: &[u8]) -> &'static [&'static str] {
+    match core::str::from_utf8(reading).unwrap_or_default() {
+        "「" => &["「", "【", "『", "（", "［", "〈", "《", "〔", "｛", "“", "["],
+        "」" => &["」", "】", "』", "）", "］", "〉", "》", "〕", "｝", "”", "]"],
+        "\"" => &["\"", "“", "”", "「", "」"],
+        "'" => &["'", "‘", "’", "′"],
+        "(" => &["(", "（", "「", "【", "『"],
+        ")" => &[")", "）", "」", "】", "』"],
+        "、" => &["、", "，", ",", "・", "；"],
+        "。" => &["。", "．", ".", "…", "‥", "……"],
+        "・" => &["・", "／", "/", "｜", "|", "…", "※"],
+        "ー" => &["ー", "−", "-", "―", "‐", "─", "→", "←"],
+        "〜" => &["〜", "~", "−", "―"],
+        "！" => &["！", "!", "！？", "！！"],
+        "？" => &["？", "?", "？！", "？？"],
+        ":" => &[":", "：", "；", "・", "…"],
+        ";" => &[";", "；", "：", "、"],
+        "_" => &["_", "＿", "─", "―"],
+        "\\" => &["\\", "￥", "／", "/"],
+        "|" => &["|", "｜", "／", "・", "│"],
+        "<" => &["<", "＜", "〈", "《", "≦", "←"],
+        ">" => &[">", "＞", "〉", "》", "≧", "→"],
+        "=" => &["=", "＝", "≠", "≒", "⇒"],
+        "+" => &["+", "＋", "±", "×", "÷"],
+        "*" => &["*", "＊", "※", "×", "★", "☆"],
+        _ => &[],
+    }
+}
+
+fn symbol_choices(reading: &[u8]) -> &'static [&'static str] {
+    let names = named_symbols(reading);
+    if names.is_empty() { punctuation(reading) } else { names }
+}
+
+fn named_symbols(reading: &[u8]) -> &'static [&'static str] {
+    match core::str::from_utf8(reading).unwrap_or_default() {
+        "かっこ" => &["（）", "「」", "【】", "『』", "［］", "〈〉", "《》", "〔〕", "｛｝", "()"],
+        "やじるし" => &["→", "←", "↑", "↓", "⇒", "⇔"],
+        "きごう" => &["※", "○", "●", "◎", "△", "▲", "□", "■", "◇", "◆", "☆", "★", "♪", "〒"],
+        "さんてんりーだー" => &["…", "……", "‥"],
+        "くてん" => &["。", "．", "."],
+        "とうてん" => &["、", "，", ","],
+        "すらっしゅ" => &["／", "/"],
+        "はいふん" => &["‐", "-", "−", "―"],
+        "なかぐろ" => &["・"],
+        "こめじるし" => &["※"],
+        "ほし" => &["☆", "★"],
+        "まる" => &["○", "●", "◎", "。"],
+        _ => &[],
+    }
 }
 
 fn ascii(c: &u8) -> &str {
