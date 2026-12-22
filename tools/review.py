@@ -164,7 +164,7 @@ def order(prompt, model, more, schema):
     screen = SCREEN.search(changed.read_text())
     args = [
         f"--model {model}",
-        "--max-turns 100",
+        "--max-turns 300",
         "--permission-mode default",
         f"--allowedTools '{','.join(TOOLS)}'",
         "--disallowedTools 'Edit,Write,NotebookEdit,WebFetch,WebSearch'",
