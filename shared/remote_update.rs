@@ -1,10 +1,11 @@
-pub const KERNEL_SECTORS: usize = 768;
-pub const KERNEL_LBA: u64 = 4;
+// ブート領域（MBR・stage2・kernel・起動USBを識別するID）のセクタ数。dev.sh も読む
+pub const BOOT_SECTORS: usize = 16384;
+pub const KERNEL_LBA: usize = 8;
 pub const SECTOR: usize = 512;
-pub const BOOT_ID_LBA: u64 = 2047;
+pub const BOOT_ID_LBA: u64 = BOOT_SECTORS as u64 - 1;
 pub const BOOT_ID_ADDR: usize = 0xA000;
 pub const BOOT_MAGIC: &[u8; 8] = b"KNGYUP1!";
-pub const KERNEL_LIMIT: usize = KERNEL_SECTORS * SECTOR;
+pub const KERNEL_LIMIT: usize = (BOOT_SECTORS - 1 - KERNEL_LBA) * SECTOR;
 pub const DICTIONARY_LIMIT: usize = 24 * 1024 * 1024;
 pub const AREA_LIMIT: usize = 224 * 1024 * 1024; // tools/remote_update.py と同じ
 pub const PACKAGE_LIMIT: usize = 8 + KERNEL_LIMIT + AREA_LIMIT;
@@ -27,7 +28,7 @@ pub struct Header<'a> {
 
 impl<'a> Header<'a> {
     pub fn parse(bytes: &'a [u8]) -> Option<Self> {
-        if bytes.len() != HEADER_SIZE || &bytes[..8] != b"KNGYPKG2" || bytes[8..12] != [cfg!(target_arch = "x86") as u8, 0, 0, 0] {
+        if bytes.len() != HEADER_SIZE || &bytes[..8] != b"KNGYPKG3" || bytes[8..12] != [cfg!(target_arch = "x86") as u8, 0, 0, 0] {
             return None;
         }
         let size = u32::from_le_bytes(bytes[12..16].try_into().ok()?) as usize;

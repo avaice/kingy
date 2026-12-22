@@ -245,15 +245,10 @@ pub fn fade(level: u32) -> bool {
     }
     let (width, line) = (pixel_width(), pixel_width() * BYTES_PER_PIXEL);
     let mixed = old + size;
-    let keep = 256 - level;
     for row in 0..pixel_height() {
-        for x in 0..width {
-            let offset = row * line + x * BYTES_PER_PIXEL;
-            let (a, b) = unsafe { (((old + offset) as *const u32).read(), ((new + offset) as *const u32).read()) };
-            let rb = ((a & 0xFF00FF) * keep + (b & 0xFF00FF) * level) >> 8 & 0xFF00FF;
-            let g = ((a & 0xFF00) * keep + (b & 0xFF00) * level) >> 8 & 0xFF00;
-            unsafe { ((mixed + x * BYTES_PER_PIXEL) as *mut u32).write(rb | g) };
-        }
+        let line_of = |base: usize| unsafe { core::slice::from_raw_parts((base + row * line) as *const u32, width) };
+        let out = unsafe { core::slice::from_raw_parts_mut(mixed as *mut u32, width) };
+        pixel::mix_row(out, line_of(old), line_of(new), level);
         put_row(mixed, row, 0, width);
     }
     true
@@ -433,6 +428,25 @@ pub fn blend(destination: Rect, area: Rect, color: impl Fn(usize, usize) -> u32)
             };
             unsafe { core::ptr::write_volatile(at, out) };
         }
+    }
+}
+
+// buffer（1行 stride 画素）の左上を destination の左上に合わせて、不透明度 alpha（0〜255）で重ねる（clip の中だけ）。
+// 描く先が画面なら混ぜずに置く
+pub fn blend_image(buffer: usize, stride: usize, destination: Rect, area: Rect, alpha: u32) {
+    let Some(area) = destination.intersect(area) else { return };
+    let Some(area) = clip(area.x, area.y, area.right(), area.bottom()) else { return };
+    let _cursor = hide_cursor_in(area);
+    let (base, line) = target();
+    let alpha = if unsafe { CANVAS } == 0 { 255 } else { alpha };
+    let left = area.x + unsafe { SHIFT } - destination.x;
+    for y in area.y..area.bottom() {
+        let from = buffer + ((y - destination.y) * stride + left) * BYTES_PER_PIXEL;
+        let to = base + y * line + area.x * BYTES_PER_PIXEL;
+        let (src, dst) = unsafe {
+            (core::slice::from_raw_parts(from as *const u32, area.w), core::slice::from_raw_parts_mut(to as *mut u32, area.w))
+        };
+        pixel::blend_row(dst, src, alpha);
     }
 }
 
@@ -663,5 +677,4 @@ pub fn set_cursor(pointer: Pointer) {
         paint_cursor(true);
     }
 }
-mod filter;
 pub mod glass;

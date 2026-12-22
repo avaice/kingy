@@ -163,22 +163,25 @@ trap - INT
 
 KINGY_PROFILE="$profile" python3 tools/remote_update.py prepare
 
-KERNEL_SECTORS=$(sed -n 's/^pub const KERNEL_SECTORS: usize = \([0-9]*\);$/\1/p' shared/remote_update.rs)
-BOOT_SECTORS=2048     # ブート領域（MBR・stage2・kernel）のセクタ数（1MiB）
+layout() { sed -n "s/^pub const $1: usize = \([0-9]*\);\$/\1/p" shared/remote_update.rs; }
+BOOT_SECTORS=$(layout BOOT_SECTORS)
+KERNEL_LBA=$(layout KERNEL_LBA)
+KERNEL_SECTORS=$((BOOT_SECTORS - 1 - KERNEL_LBA)) # kernel を置ける大きさ
 FAT_SECTORS=524288    # ユーザー領域（FAT32）のセクタ数（256MiB）
 
 kernel_size=$(wc -c < $out/kernel.bin)
 if [ "$kernel_size" -gt $((KERNEL_SECTORS * 512)) ]; then
-    echo "error: $out/kernel.bin が ${kernel_size} バイトあり、boot.asm が読み込める $((KERNEL_SECTORS * 512)) バイトを超えています" >&2
+    echo "error: $out/kernel.bin が ${kernel_size} バイトあり、ブート領域に入る $((KERNEL_SECTORS * 512)) バイトを超えています" >&2
     exit 1
 fi
 
-nasm -f bin -D KERNEL_SECTORS=$KERNEL_SECTORS -D BOOT_SECTORS=$BOOT_SECTORS -D FAT_SECTORS=$FAT_SECTORS bootloader/boot.asm -o $out/boot.bin
+nasm -f bin -D KERNEL_LBA=$KERNEL_LBA -D BOOT_SECTORS=$BOOT_SECTORS -D FAT_SECTORS=$FAT_SECTORS bootloader/boot.asm -o $out/boot.bin
 
 if [ "$mode" != "artifacts" ] && [ "$mode" != "build" ]; then
     # ゲストは 1400×1050 で起動し、QEMU で縦横比を維持して全画面表示する
     stage2_options+=(-D QEMU_WIDTH=1400 -D QEMU_HEIGHT=1050)
 fi
+stage2_options+=(-D KERNEL_LBA=$KERNEL_LBA -D BOOT_SECTORS=$BOOT_SECTORS)
 nasm -f bin "${stage2_options[@]}" bootloader/stage2.asm -o $out/stage2.bin
 
 if [ "$mode" = "artifacts" ]; then
@@ -214,7 +217,8 @@ disk_size=$(((BOOT_SECTORS + FAT_SECTORS) * 512))
 if [ "$(wc -c < "$image")" -ne $disk_size ]; then
     if [ -f "$disk" ]; then
         # UTF-8 でないと、mtools が名前を壊す
-        LC_ALL=en_US.UTF-8 mcopy -s -m -i "$fat" '::*' "$files/"
+        old_fat="$image@@$(($(od -An -t u4 -j 470 -N 4 "$image") * 512))" # 位置は MBR のパーティション2から
+        LC_ALL=en_US.UTF-8 mcopy -s -m -i "$old_fat" '::*' "$files/"
     fi
     : > "$image"
     dd if=/dev/zero of=$image bs=512 count=0 seek=$((BOOT_SECTORS + FAT_SECTORS)) 2>/dev/null
@@ -244,8 +248,8 @@ with open(sys.argv[2], "r+b") as image:
     image.write(marker)
 PYBOOT
 dd if=$out/boot.bin of=$image bs=512 seek=0 conv=notrunc 2>/dev/null   # LBA 0
-dd if=$out/stage2.bin of=$image bs=512 seek=1 conv=notrunc 2>/dev/null # LBA 1~3
-dd if=$out/kernel.bin of=$image bs=512 seek=4 conv=notrunc 2>/dev/null # LBA 4~
+dd if=$out/stage2.bin of=$image bs=512 seek=1 conv=notrunc 2>/dev/null # LBA 1~
+dd if=$out/kernel.bin of=$image bs=512 seek=$KERNEL_LBA conv=notrunc 2>/dev/null
 
 python3 tools/remote_update.py install-area "$fat"
 
