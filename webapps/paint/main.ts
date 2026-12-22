@@ -302,6 +302,8 @@ function drag(point: Point, straight: boolean): void {
 // ボタンを離した。描いたものを決めるか、keep が false なら取り消す
 function finish(keep: boolean): void {
   if (start === null) return;
+  // 図形は、動かさずに離したら何も描かない
+  if ((tool === "line" || tool === "rect" || tool === "ellipse") && start.x === end.x && start.y === end.y) keep = false;
   if (pending !== 0) {
     cancelAnimationFrame(pending);
     if (keep) drawShape();
@@ -318,8 +320,9 @@ function finish(keep: boolean): void {
 }
 
 paper.addEventListener("mousedown", (e: MouseEvent) => {
-  if (e.button !== 0 || busy || start !== null) return;
+  if (e.button !== 0 || busy || start !== null || menuOpen) return; // メニューが開いていたら、閉じるだけ
   e.preventDefault();
+  (document.activeElement as HTMLElement | null)?.blur(); // Enter をツールバーのボタンに渡さない
   press(pointOf(e));
 });
 document.addEventListener("mousemove", (e: MouseEvent) => {

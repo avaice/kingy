@@ -36,6 +36,7 @@ body { font: 12px/16px sans-serif; color: #222222; background: #f2f2f2; cursor: 
 #palette { display: grid; flex: none; grid-template-columns: repeat(10, 14px); gap: 2px; }
 .swatch { width: 14px; height: 13px; border: 1px solid #9c9c9c; border-radius: 3px; outline: none; transition: border-color 150ms; }
 .swatch:hover, .swatch:focus-visible { border-color: #1375bf; transition-duration: 100ms; }
+.swatch:active { border-color: #092740; }
 
 #body { position: absolute; z-index: 0; left: 0; top: 58px; right: 0; bottom: 22px; padding: 8px; overflow: auto; background: #d4d4d4; }
 #paper { background: #ffffff; cursor: crosshair; }

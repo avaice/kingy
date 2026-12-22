@@ -11,6 +11,13 @@ function near(a: number, b: number): boolean {
   return true;
 }
 
+// RGBA の差の合計
+function distance(a: number, b: number): number {
+  let sum = 0;
+  for (let shift = 0; shift < 32; shift += 8) sum += Math.abs((a >>> shift & 255) - (b >>> shift & 255));
+  return sum;
+}
+
 // 線の縁の、ぼかしの画素 pixel を塗り替える。pixel が地の色 ground と線の色 ink の間にあれば、地の分だけ color にする
 function blend(pixel: number, ground: number, ink: number, color: number): number {
   let [dot, length] = [0, 0];
@@ -86,25 +93,33 @@ export function fill(picture: Picture, x: number, y: number, color: string): voi
 
   function paintTile(left: number, top: number): void {
     const [w, h] = [Math.min(TILE, width - left), Math.min(TILE, height - top)];
-    const inside = (row: number): Uint8Array => mask.subarray(1 + row * stride + left, 1 + row * stride + left + w);
+    // 隣の canvas で塗った所の縁もあるので、左右を 1 列広く見る（絵の外は CLOSED）
+    const inside = (row: number): Uint8Array => mask.subarray(row * stride + left, row * stride + left + w + 2);
     let any = false;
     for (let row = Math.max(0, top - 1); row < Math.min(height, top + h + 1) && !any; row++) any = inside(row).includes(FILLED);
     if (!any) return;
 
-    // 縁の画素は、2 つ隣までの色を見て決める
-    const wide = w + 4;
-    const old = new Uint32Array(wide * (h + 4));
-    readPixels(before, { x: left - 2, y: top - 2, w: wide, h: h + 4 }, new Uint8Array(old.buffer), wide * 4);
+    // 縁の画素は、隣の色も見て決める
+    const wide = w + 2;
+    const old = new Uint32Array(wide * (h + 2));
+    readPixels(before, { x: left - 1, y: top - 1, w: wide, h: h + 2 }, new Uint8Array(old.buffer), wide * 4);
     picture.paint([{ x: left, y: top, w: 1, h: 1 }], c => {
       const image = c.getImageData(0, 0, w, h);
       const data = new Uint32Array(image.data.buffer);
 
-      // (px, py) が縁なら塗り替える。(dx, dy) は塗った所から見た向き
-      const edge = (px: number, py: number, dx: number, dy: number): void => {
+      // 塗った所の隣 (px, py) を塗り替える。線の色は、まわりで地の色から一番遠いもの
+      const edge = (px: number, py: number): void => {
         if (px < 0 || py < 0 || px >= w || py >= h) return;
-        const [far, near2] = [[left + px + dx, top + py + dy], (py + 2) * wide + px + 2];
-        if (far[0] < 0 || far[1] < 0 || far[0] >= width || far[1] >= height || data[py * w + px] !== old[near2]) return;
-        data[py * w + px] = blend(old[near2], ground, old[near2 + dy * wide + dx], value);
+        const at = (py + 1) * wide + px + 1;
+        let [ink, most] = [ground, 0];
+        for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+          const [x, y] = [left + px + dx, top + py + dy];
+          if (x < 0 || y < 0 || x >= width || y >= height) continue;
+          const pixel = old[at + dy * wide + dx];
+          const far = distance(pixel, ground);
+          if (far > most) [ink, most] = [pixel, far];
+        }
+        data[py * w + px] = blend(old[at], ground, ink, value);
       };
 
       for (let py = -1; py <= h; py++) {
@@ -113,14 +128,14 @@ export function fill(picture: Picture, x: number, y: number, color: string): voi
         const spans = inside(row);
         for (let from = spans.indexOf(FILLED); from >= 0; from = spans.indexOf(FILLED, from)) {
           const end = spans.indexOf(CLOSED, from);
-          const to = end < 0 ? w : end;
-          if (py >= 0 && py < h) data.fill(value, py * w + from, py * w + to);
-          edge(from - 1, py, -1, 0);
-          edge(to, py, 1, 0);
+          const to = end < 0 ? w + 2 : end;
+          if (py >= 0 && py < h) data.fill(value, py * w + Math.max(0, from - 1), py * w + Math.min(w, to - 1));
+          edge(from - 2, py);
+          edge(to - 1, py);
           for (const step of [-1, 1]) {
             if (py + step < 0 || py + step >= h) continue;
             const next = inside(row + step).subarray(from, to);
-            for (let i = next.indexOf(CLOSED); i >= 0; i = next.indexOf(CLOSED, i + 1)) edge(from + i, py + step, 0, step);
+            for (let i = next.indexOf(CLOSED); i >= 0; i = next.indexOf(CLOSED, i + 1)) edge(from + i - 1, py + step);
           }
           from = to;
         }
