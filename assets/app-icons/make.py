@@ -157,8 +157,14 @@ def web_(g):
     g.raw(f'<path d="M{x} {y} L{x+3} {y-3}" stroke="#e8432f" stroke-width="1.5" stroke-linecap="round"/>'
           f'<path d="M{x} {y} L{x-3} {y+3}" stroke="#fff" stroke-opacity=".9" stroke-width="1.5" stroke-linecap="round"/>')
 
+def clock(g):
+    g.shadow(16, 29.5, 11)
+    g.shape(circle((16, 15.5, 12.5)), '#ff8a5c', '#6b1e0a', sheen_to=11, deep='#d8401f')
+    g.shape(circle((16, 15.5, 9)), '#ffffff', '#6b1e0a', deep='#dfe6ee')
+    g.raw('<path d="M16 9.2 V15.5 L20.4 18" fill="none" stroke="#24344d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>')
+
 APPS = dict(webtraveler=web_, explorer=explorer_, chat=chat, memo=memo, player=player, settings=settings,
-            sysinfo=sysinfo, taskmgr=taskmgr, i3js=i3js, webapp=webapp, desktop=folder, code=code)
+            sysinfo=sysinfo, taskmgr=taskmgr, i3js=i3js, webapp=webapp, desktop=folder, code=code, clock=clock)
 OUT = D
 for name, draw in APPS.items():
     open(os.path.join(OUT, f'{name}-32.svg'), 'w').write(make('aero', False, draw))

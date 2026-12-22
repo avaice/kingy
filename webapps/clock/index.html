@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Clock</title>
+<link rel="stylesheet" href="style.css">
+<div id="app">
+  <div id="tabs">
+    <div class="tab on" data-tab="clock" tabindex="0"></div><div class="tab" data-tab="alarm" tabindex="-1"></div><div class="tab" data-tab="timer" tabindex="-1"></div><div class="tab" data-tab="stopwatch" tabindex="-1"></div>
+  </div>
+  <div id="panels">
+    <div class="panel on" data-panel="clock">
+      <canvas id="face"></canvas>
+      <div class="big" id="time"></div>
+      <div id="date"></div>
+    </div>
+    <div class="panel" data-panel="alarm">
+      <div id="alarms"></div>
+      <div class="buttons"><span id="note" data-t="closedNote"></span><k-button id="add" data-t="add"></k-button></div>
+      <div id="editor" hidden>
+        <div class="row"><label data-t="timeLabel"></label><k-field id="at"></k-field></div>
+        <div class="row"><label data-t="repeat"></label><div id="days"></div></div>
+        <div class="row"><label data-t="name"></label><k-field id="name"></k-field></div>
+        <div class="buttons"><k-button id="save" data-t="save"></k-button><k-button id="cancel" data-t="cancel"></k-button></div>
+      </div>
+    </div>
+    <div class="panel" data-panel="timer">
+      <div id="length"><k-field id="hours" value="0"></k-field><span data-t="hours"></span><k-field id="minutes" value="5"></k-field><span data-t="minutes"></span><k-field id="seconds" value="0"></k-field><span data-t="seconds"></span></div>
+      <div class="big" id="left"></div>
+      <k-progress id="progress" max="1000" value="0"></k-progress>
+      <div class="buttons center"><k-button id="timer-run"></k-button><k-button id="timer-reset" data-t="reset"></k-button></div>
+    </div>
+    <div class="panel" data-panel="stopwatch">
+      <div class="big" id="elapsed"></div>
+      <div class="buttons center"><k-button id="watch-run"></k-button><k-button id="lap" data-t="lap"></k-button><k-button id="watch-reset" data-t="reset"></k-button></div>
+      <div id="laps"></div>
+    </div>
+  </div>
+</div>
+<script type="module" src="main.ts"></script>

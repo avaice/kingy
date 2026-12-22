@@ -1,0 +1,13 @@
+{
+  "clock": "Clock", "alarm": "Alarm", "timer": "Timer", "stopwatch": "Stopwatch",
+  "date": "{y}/{m}/{d} ({w})", "days": "Su Mo Tu We Th Fr Sa",
+  "add": "Add...", "edit": "Edit...", "delete": "Delete", "save": "Save", "cancel": "Cancel", "ok": "OK",
+  "timeLabel": "Time:", "repeat": "Repeat:", "name": "Name:",
+  "once": "Once", "everyday": "Every day", "weekdays": "Weekdays", "weekend": "Weekends",
+  "closedNote": "Alarms ring only while Clock is open",
+  "hours": "h", "minutes": "min", "seconds": "s",
+  "start": "Start", "pause": "Pause", "resume": "Resume", "reset": "Reset", "lap": "Lap",
+  "timeUp": "Time is up", "snooze": "Snooze 5 min", "stop": "Stop",
+  "badTime": "Enter a time from 0:00 to 23:59", "saveFailed": "Could not save",
+  "askClose": "Closing stops the running timer and snoozed alarms.", "close": "Close"
+}
