@@ -179,6 +179,7 @@ impl Document {
     /// ファイルを読めなければ None
     pub fn render(&mut self, page: usize, scale: f32, area: Option<[u32; 4]>) -> Option<Picture> {
         self.file.source.retry();
+        self.images.start();
         let picture = self.draw(page, scale, area);
         if !self.file.source.failed() {
             return picture;

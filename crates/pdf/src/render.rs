@@ -23,7 +23,8 @@ const MAX_DEPTH: usize = 12; // フォームとパターンの入れ子
 const MAX_STEPS: u32 = 4_000_000; // 1 ページの命令の数
 const MAX_STATES: usize = 512; // q の入れ子
 const MAX_CELL: f32 = 2048.0; // 繰り返しのパターンの 1 つの大きさ
-const MAX_KEPT: usize = 32 << 20; // 覚えておく画像とパターンの量
+const MAX_KEPT: usize = 32 << 20; // 覚えておくパターンの量
+const MAX_IMAGES: usize = 48 << 20; // 覚えておく画像の量
 const MAX_IMAGE: f32 = 2_000_000.0; // これより大きく描く画像は、見える部分だけを読む（画素）
 const MAX_FONTS: usize = 32 << 20; // 次のページまで覚えておくフォントの量
 const FAR: f32 = 30000.0; // これより遠い点は、ここに寄せる
@@ -306,27 +307,41 @@ impl Embedded {
 
 /// 読んだ画像。拡大したページをスクロールしたときや、次のページでも使う
 #[derive(Default)]
-pub struct Images(Vec<(Key, Rc<image::Loaded>)>); // 後ろほど、最近使ったもの
+pub struct Images(Vec<Kept>); // 後ろほど、最近使ったもの
+
+struct Kept {
+    key: Key,
+    image: Rc<image::Loaded>,
+    used: bool, // 今のページで使った
+}
 
 impl Images {
-    // part が入っているもの。なければ、同じ画像の別の部分は忘れて、読む場所を空ける
-    fn get(&mut self, key: Key, part: image::Part) -> Option<Rc<image::Loaded>> {
-        let inside = |[a, b, c, d]: image::Part| a <= part[0] && b <= part[1] && c >= part[2] && d >= part[3];
-        let at = self.0.iter().rposition(|(k, image)| *k == key && inside(image.part));
-        let Some(at) = at else {
-            self.0.retain(|(k, _)| *k != key);
-            return None;
-        };
-        let found = self.0.remove(at);
-        self.0.push(found);
-        self.0.last().map(|(_, image)| image.clone())
+    /// ページを描き始める
+    pub fn start(&mut self) {
+        self.0.iter_mut().for_each(|kept| kept.used = false);
     }
 
+    // part が入っているもの。なければ、同じ画像の別の部分や大きさは忘れて、読む場所を空ける
+    fn get(&mut self, key: Key, part: image::Part) -> Option<Rc<image::Loaded>> {
+        let inside = |[a, b, c, d]: image::Part| a <= part[0] && b <= part[1] && c >= part[2] && d >= part[3];
+        let Some(at) = self.0.iter().rposition(|kept| kept.key == key && inside(kept.image.part)) else {
+            self.0.retain(|kept| kept.key.0 != key.0 || kept.used && kept.key != key);
+            return None;
+        };
+        let kept = self.0.remove(at);
+        let image = kept.image.clone();
+        self.0.push(Kept { used: true, ..kept });
+        Some(image)
+    }
+
+    // 多すぎれば、今のページで使っていない古いもの、小さいもの（すぐ読める）の順に忘れる
     fn keep(&mut self, key: Key, image: Rc<image::Loaded>) {
-        self.0.push((key, image));
-        let size = |list: &[(Key, Rc<image::Loaded>)]| list.iter().map(|(_, i)| i.pixmap.data().len()).sum::<usize>();
-        while self.0.len() > 1 && size(&self.0) > MAX_KEPT {
-            self.0.remove(0);
+        self.0.push(Kept { key, image, used: true });
+        let size = |kept: &Kept| kept.image.pixmap.data().len();
+        while self.0.iter().map(size).sum::<usize>() > MAX_IMAGES {
+            let smallest = || (0..self.0.len()).min_by_key(|&i| size(&self.0[i]));
+            let Some(at) = self.0.iter().position(|kept| !kept.used).or_else(smallest) else { break };
+            self.0.remove(at);
         }
     }
 }

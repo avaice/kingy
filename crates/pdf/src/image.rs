@@ -14,6 +14,7 @@ use tiny_skia::{IntSize, Pixmap};
 const MAX_SIDE: usize = 1 << 20;
 const MAX_BITMAP: usize = 96 << 23; // 白黒の画像の画素数（96 MB）
 const MAX_PIXELS: usize = 8 << 20; // 縮めた後の画素数
+const WIDE: usize = 4 << 20; // 見える所の周りも読むときの画素数
 
 /// 壊れているか、大きすぎる画像
 pub struct Unreadable;
@@ -244,8 +245,8 @@ impl Cells {
             let total = (width.div_ceil(by.0), height.div_ceil(by.1));
             let (x, y) = (range(total.0, part[0], part[2]), range(total.1, part[1], part[3]));
             if x.len() * y.len() <= MAX_PIXELS {
-                let y = if wide { widen(y, total.1, MAX_PIXELS / x.len()) } else { y };
-                let x = if wide { widen(x, total.0, MAX_PIXELS / y.len()) } else { x };
+                let y = if wide { widen(y, total.1, WIDE / x.len()) } else { y };
+                let x = if wide { widen(x, total.0, WIDE / y.len()) } else { x };
                 return Cells { by, total, x, y };
             }
             if x.len() >= y.len() { by.0 += 1 } else { by.1 += 1 }
