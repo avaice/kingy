@@ -32,7 +32,9 @@
 <p>リポジトリのルートで実行します。</p>
 <pre><code>./apprun.sh check memo --out build/memo-test
 ./dev.sh check memo --arch x86_64
-./dev.sh check memo --arch x86</code></pre>
+./dev.sh check memo --arch x86
+./dev.sh check memo calc
+./dev.sh check --all</code></pre>
 <p><code>apprun.sh check</code> は Cargo で必要な分だけビルドし、画面を開かずにテストします。<code>--out</code> などのオプションはアプリ名の後に指定します。操作は <code>test.json</code> に書き、コマンド行には操作命令や <code>--window</code> を併記しません。</p>
 
 <h2 id="fields">項目</h2>
@@ -84,7 +86,7 @@
 <li><strong>不合格：</strong>操作または期待値の失敗、コンソールの <code>[error]</code>。QEMU はパニックや時間切れも失敗とし、合格条件成立後も 5 秒間ログを確認します。</li>
 <li><strong>スキップ：</strong>有効な期待値がない場合。apprun は <code>status: test skip</code>、QEMU は <code>check: skip</code>（終了コード 77）。合格には数えません。</li>
 </ul>
-<p><code>shot</code> を使った場合、画像は apprun の <code>--out</code> で指定したフォルダ、または QEMU の <code>build/check/&lt;アプリ名&gt;/</code>（x86 は <code>build/x86/check/&lt;アプリ名&gt;/</code>）に出力します。基準画像の登録や更新は不要です。</p>
+<p><code>shot</code> を使った場合、画像は apprun の <code>--out</code> で指定したフォルダ、または QEMU の <code>build/check/&lt;アプリ名&gt;/</code>（x86 は <code>build/x86/check/&lt;アプリ名&gt;/</code>）に出力します。QEMU で出力できるのは、<code>Write</code> の権限があるアプリだけです。基準画像の登録や更新は不要です。</p>
 <p><code>python3 tools/shots.py webapps/memo</code> は、<code>shot</code> の所を日本語と英語で撮り、<code>build/shots/memo/</code> に出力します。<code>shot</code> がなければ、起動した画面を撮ります。</p>
 <p>PR では、CI が変更の前と後を同じ手順で撮り、違う画面を PR の説明に貼ります。変わった場所は赤い枠で囲みます。日本語でも動くように、<code>shot</code> より前の手順では <code>text=</code> に翻訳される文字を使いません。</p>
 </main>

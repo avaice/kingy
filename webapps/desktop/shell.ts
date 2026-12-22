@@ -3,6 +3,8 @@
 import { setOverlay } from "./overlay.ts";
 import { type Shot, cancelPick, copyScreen, isPicking, pick } from "./shot.ts";
 import { appearance, desktopIcon, updateFrames } from "./frames.ts";
+import { split } from "./fs.ts";
+import { type Found, closeSearch, searchFiles, stopSearch } from "./search.ts";
 
 type Vars = Record<string, string | number>;
 interface Win { task: number; app: string; foreground: boolean; minimized: boolean; top: boolean; fixed: boolean; maximized: boolean; width: number }
@@ -11,6 +13,8 @@ interface App { name: string; title: string }
 declare const kingy: {
   t(key: string, vars?: Vars): string;
   launch(app: string, argument?: string): boolean;
+  open(path: string): number; // 0 開いた、1 アプリがない、2 開けなかった、3 開くアプリの権限がない
+  dialog(options: { title?: string; text: string; icon?: string; buttons: { label: string; value: string }[] }): Promise<{ button: string; text: string }>;
   readFile(path: string): string | null;
   writeFile(path: string, text: string): boolean;
   memory(): { used: number; total: number };
@@ -282,7 +286,9 @@ function closeAppMenu(restore = true): void {
 
 // ---- スタートメニュー ----
 let showAll = false;
-let rows: string[] = []; // 左の列のアプリ（"" は区切り）
+interface Row { run: () => void; app?: string }
+let rows: (Row | null)[] = []; // 左の列のアプリとファイル（null は区切りと見出し）
+let section = ""; // 検索の結果の、最後の見出し
 let hot = -1; // キーで選んでいる行
 let powerHot = 0; // キーで選んでいる電源のボタン（1 がシャットダウン、2 が再起動）
 
@@ -315,6 +321,8 @@ function openStart(): void {
 function closeStart(restore = true): void {
   if (!isStartOpen()) return;
   closeAppMenu(false);
+  closeSearch();
+  search.blur(); // 次に開いたときの focus で、また入力できるようにする
   startMenu.classList.remove("open");
   startButton.classList.remove("on");
   syncOverlay();
@@ -326,49 +334,92 @@ function fold(text: string): string {
   return text.toLowerCase().replace(/[\u30a1-\u30f6]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60));
 }
 
-function fillRows(): void {
-  const query = fold(search.value.trim());
-  const small = showAll || query !== "";
-  if (small) {
-    rows = apps.filter(a => query === "" || fold(a.title).includes(query) || fold(a.name).includes(query)).sort((a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0)).map(a => a.name);
-  } else {
-    const later = recent.filter(n => !pinned.includes(n));
-    rows = later.length && pinned.length ? [...pinned, "", ...later] : [...pinned, ...later];
+function addRow(node: HTMLElement, row: Row | null): void {
+  const i = rows.length;
+  rows.push(row);
+  if (row !== null) {
+    node.className = "row";
+    node.addEventListener("mouseover", () => setHot(i));
+    node.addEventListener("click", row.run);
   }
-  hot = query !== "" && rows.length ? 0 : -1;
+  listBox.append(node);
+}
+
+function addLine(className: string, text = ""): void {
+  const node = document.createElement("div");
+  node.className = className;
+  node.textContent = text;
+  addRow(node, null);
+}
+
+function addHead(key: string): void {
+  if (section === key) return;
+  section = key;
+  addLine("head", t(key));
+}
+
+function span(text: string, className = ""): HTMLElement {
+  const node = document.createElement("span");
+  node.className = className;
+  node.textContent = text;
+  return node;
+}
+
+function addApp(name: string, size: number): void {
+  const node = document.createElement("div");
+  node.append(img(icon(name, size), size), span(title(name)));
+  node.addEventListener("contextmenu", (e: MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openAppMenu(name, e.clientX, e.clientY);
+  });
+  addRow(node, { run: () => launch(name, "", true), app: name });
+}
+
+function addFile(file: Found): void {
+  addHead(file.inside ? "contents" : "files");
+  const node = document.createElement("div");
+  const kind = file.dir ? "folder" : /\.(txt|ini|json|md|log|html?)$/i.test(file.name) ? "text-file" : "file";
+  node.setAttribute("title", file.path);
+  node.append(img(`icons/${kind}-16.png`, 16), span(file.name), span(split(file.path)[0], "where"));
+  addRow(node, { run: () => openFile(file) });
+  if (hot < 0 && powerHot === 0) setHot(rows.length - 1);
+}
+
+function fillRows(): void {
+  const query = search.value.trim();
+  const small = showAll || query !== "";
+  stopSearch();
+  rows = [];
+  section = "";
   listBox.classList.toggle("small", small);
   listBox.textContent = "";
-  rows.forEach((name, i) => {
-    const node = document.createElement("div");
-    if (name === "") {
-      node.className = "sep";
-    } else {
-      const label = document.createElement("span");
-      label.textContent = title(name);
-      node.className = "row";
-      node.append(img(icon(name, small ? 16 : 32), small ? 16 : 32), label);
-      node.addEventListener("mouseover", () => setHot(i));
-      node.addEventListener("click", () => launch(name, "", true));
-      node.addEventListener("contextmenu", (e: MouseEvent) => {
-        e.preventDefault();
-        e.stopPropagation();
-        openAppMenu(name, e.clientX, e.clientY);
-      });
-    }
-    listBox.append(node);
-  });
+  if (small) {
+    const key = fold(query);
+    const found = apps.filter(a => key === "" || fold(a.title).includes(key) || fold(a.name).includes(key)).sort((a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0));
+    if (query !== "" && found.length) addHead("apps");
+    for (const app of found) addApp(app.name, 16);
+  } else {
+    const later = recent.filter(n => !pinned.includes(n));
+    for (const name of pinned) addApp(name, 32);
+    if (later.length && pinned.length) addLine("sep");
+    for (const name of later) addApp(name, 32);
+  }
   allRow.lastElementChild!.textContent = t(showAll && query === "" ? "back" : "allApps");
   allRow.classList.toggle("back", showAll && query === "");
-  setHot(hot);
+  setHot(query === "" ? -1 : rows.findIndex(row => row !== null));
+  if (query !== "") searchFiles(query, addFile);
 }
 
 function setHot(i: number): void {
   setPowerHot(0);
   hot = i;
   Array.from(listBox.children).forEach((node, n) => node.classList.toggle("hot", n === i));
-  const name = rows[i];
-  showPicture(name === undefined || name === "" ? null : name);
-  if (i >= 0) (listBox.children[i] as HTMLElement | undefined)?.scrollIntoView({ block: "nearest" });
+  showPicture(rows[i]?.app ?? null);
+  if (i < 0) return;
+  // 見出しのすぐ下の行なら、見出しも見せる
+  if (rows[i - 1] === null) listBox.children[i - 1].scrollIntoView({ block: "nearest" });
+  listBox.children[i]?.scrollIntoView({ block: "nearest" });
 }
 
 function setPowerHot(n: number): void {
@@ -421,6 +472,13 @@ function launch(name: string, argument = "", fromStart = false): void {
   kingy.launch(name, argument);
 }
 
+function openFile({ path, dir }: Found): void {
+  closeStart(false);
+  release(false);
+  const result = dir ? (kingy.launch("explorer", path) ? 0 : 2) : kingy.open(path);
+  if (result !== 0) void kingy.dialog({ title: t("title"), text: t(result === 1 ? "noApp" : "openFailed"), icon: "warning", buttons: [{ label: t("ok"), value: "" }] });
+}
+
 allRow.addEventListener("click", () => {
   // 検索中なら、検索をやめてすべてのアプリを出す
   showAll = !showAll || search.value !== "";
@@ -451,7 +509,7 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
   }
   if (!isStartOpen()) return;
   e.stopPropagation();
-  const real = rows.map((name, i) => (name === "" ? -1 : i)).filter(i => i >= 0);
+  const real = rows.map((row, i) => (row === null ? -1 : i)).filter(i => i >= 0);
   const step = (by: number): void => {
     e.preventDefault();
     if (!real.length) return;
@@ -479,7 +537,7 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
     case "Enter":
       e.preventDefault();
       if (powerHot) kingy.shell.power(powerHot === 2);
-      else if (rows[hot]) launch(rows[hot], "", true);
+      else rows[hot]?.run();
       return;
   }
 }, true);
@@ -521,7 +579,7 @@ function checkScreenshot(): void {
 // ---- 始める ----
 for (const node of Array.from(document.querySelectorAll("[data-text]"))) node.textContent = t(node.getAttribute("data-text") ?? "");
 startButton.prepend(img("icons/kingy-start-16.png", 16));
-search.setAttribute("placeholder", t("searchApps"));
+search.setAttribute("placeholder", t("search"));
 const loadAppearance = (): void => appearance(kingy.readFile("system/config/glass.ini") ?? "");
 loadAppearance();
 kingy.shell.reserve(BAR);

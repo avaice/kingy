@@ -815,7 +815,7 @@ fn language(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
 
 fn argument(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     // test.json を流すときの印は、アプリには見せない
-    Ok(match kingy::argument().filter(|&a| a != crate::test::ARGUMENT) {
+    Ok(match kingy::argument().filter(|_| crate::test::requested().is_none()) {
         Some(path) => vm.new_str(path),
         None => Value::NULL,
     })
