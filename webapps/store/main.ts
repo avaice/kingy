@@ -1,6 +1,7 @@
 // kingy-apps のカタログを見せて、アプリを入れる。入れる処理と確認はインストーラーと同じ（kingy.unpack）
-import { type App, CATALOG, older, parseCatalog } from "./catalog.ts";
+import { type App, CATALOG, older, parseCatalog, PUBLIC_KEY, SIGNATURE } from "./catalog.ts";
 import { DIR, packagePath } from "./files.ts";
+import { verify } from "./signature.ts";
 
 type Vars = Record<string, string | number>;
 interface Field extends HTMLElement { value: string }
@@ -206,16 +207,29 @@ function notice(reason: string | null): void {
 // ---- カタログ ----
 let loading = false;
 
+// 署名を確かめたカタログ。だめなら理由（strings のキー）
+async function fetchCatalog(): Promise<ReturnType<typeof parseCatalog> | "offline" | "signature"> {
+  let files: Response[];
+  let catalog: Uint8Array;
+  let signature: Uint8Array;
+  try {
+    files = await Promise.all([CATALOG, SIGNATURE].map(url => fetch(url, { cache: "no-cache", signal: AbortSignal.timeout(TIMEOUT_MS) })));
+    [catalog, signature] = await Promise.all(files.map(async file => new Uint8Array(await file.arrayBuffer())));
+  } catch {
+    return "offline";
+  }
+  if (!files[0].ok) return "offline";
+  const key = Uint8Array.from(PUBLIC_KEY.match(/../g) ?? [], hex => parseInt(hex, 16));
+  if (!files[1].ok || !await verify(key, catalog, signature)) return "signature";
+  return parseCatalog(new TextDecoder().decode(catalog));
+}
+
 async function load(): Promise<void> {
   if (loading || job !== null) return;
   loading = true;
   $("count").textContent = t("loading");
   $("updates").textContent = "";
-  let result: ReturnType<typeof parseCatalog> | "offline" = "offline";
-  try {
-    const response = await fetch(CATALOG, { cache: "no-cache", signal: AbortSignal.timeout(TIMEOUT_MS) });
-    if (response.ok) result = parseCatalog(await response.text());
-  } catch { /* つながらない */ }
+  const result = await fetchCatalog();
   loading = false;
   if (typeof result === "string") {
     apps = [];

@@ -1,6 +1,8 @@
 // アプリのカタログ（形式は kingy-apps の docs/catalog.md）
 export const CATALOG = "https://avaice.github.io/kingy-apps/catalog.json";
 export const RELEASES = "https://github.com/avaice/kingy-apps/releases/download/";
+export const SIGNATURE = `${CATALOG}.sig`;
+export const PUBLIC_KEY = ""; // カタログの署名の公開鍵（Ed25519、16 進）。秘密鍵は kingy-apps の GitHub Actions が持つ
 const FORMAT = 1;
 
 type Texts = { en: string; ja: string };

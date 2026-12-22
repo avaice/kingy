@@ -9,7 +9,7 @@
   "Read": "Read files", "Write": "Write files", "External": "Network", "separator": ", ",
   "downloading": "Downloading…", "installing": "Installing…",
   "unsupported": "Not supported by this version of Kingy",
-  "offline": "Could not get the list of apps", "broken": "The list of apps is damaged", "format": "Update Kingy to read the list of apps",
+  "offline": "Could not get the list of apps", "signature": "Could not verify the signature of the list of apps", "broken": "The list of apps is damaged", "format": "Update Kingy to read the list of apps",
   "download": "Could not download the app", "verify": "The downloaded file does not match the list",
   "package": "The app package is not valid", "space": "Not enough free space. {size} more is needed.",
   "memory": "Not enough memory", "read": "Could not read the file", "write": "Could not write the file", "launch": "Could not open the app"
