@@ -1,5 +1,23 @@
 {
   "argument": "test/files",
-  "steps": ["wait 1000", "click text=sub", "key Enter", "wait 500"],
-  "expect": [{"text": "#s-count", "is": "1 items"}, {"text": "#rows-in .label", "is": "b.html"}]
+  "steps": [
+    "wait 1000", "click text=sub", "shot files", "rclick text=a.txt", "shot open-with", "key Esc",
+    "rclick text=sample.zip", "shot menu", "key Esc",
+    "rclick text=sub", "click text=Compress to ZIP", "wait 1000",
+    "key Ctrl+x", "click text=sub", "key Enter", "key Ctrl+v",
+    "wait 500", "rclick text=sub.zip", "click text=Extract", "wait 1000",
+    "key Backspace", "rclick text=sample.zip", "click text=Extract", "wait 1000",
+    "key Enter", "key Home", "key Down", "key Enter", "click text=big.zip", "key Ctrl+c", "key Backspace", "key Ctrl+v", "wait 1000",
+    "key F2", "wait 300", "key Ctrl+a", "text moved.zip", "key Enter", "wait 1000",
+    "key Ctrl+x", "key Home", "key Enter", "key Ctrl+v", "wait 1000",
+    "rclick text=moved.zip", "click text=Extract", "wait 2000", "key Backspace"
+  ],
+  "expect": [
+    {"text": "#s-count", "is": "4 items"},
+    {"file": "tests/explorer/test/files/sub/sub/sub/b.html", "is": "<p>x</p>\n"},
+    {"file": "tests/explorer/test/files/sample/資料/メモ.txt", "is": "こんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちはこんにちは"},
+    {"file": "tests/explorer/test/files/sample/moved/end.txt", "is": "end"},
+    {"file": "tests/explorer/test/files/sample/資料/表/stored.txt", "is": "stored"},
+    {"file": "tests/explorer/test/files/sample/資料/とても長い名前のファイルはカーネルの上限の三十二文字を超.txt", "is": "long"}
+  ]
 }

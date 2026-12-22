@@ -1,0 +1,7 @@
+{
+  "name": { "en": "Clock", "ja": "時計" },
+  "icon": "icon.png",
+  "small_icon": "small_icon.png",
+  "permissions": ["Read", "Write"],
+  "resizable": false
+}

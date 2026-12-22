@@ -1,4 +1,5 @@
 // ページを取ってくる。HTTP・圧縮・文字コードは fetch クレートが受け持ち、ここは Kingy の通信をつなぐだけ
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -123,17 +124,32 @@ pub fn read_local(path: &str) -> Option<Vec<u8>> {
     Some(body)
 }
 
+// file: の URL が指すファイルのパス
+fn local_path(url: &Url) -> Result<String, String> {
+    let path = percent_decode(url.path().as_bytes());
+    let path = path.strip_prefix(b"/").unwrap_or(&path);
+    core::str::from_utf8(path).map(String::from).map_err(|_| String::from("bad file name"))
+}
+
 // file: の URL を、USB メモリのファイルとして読む。.html と .htm はページ、それ以外は文章として扱う
 fn local(url: &Url) -> Result<Response, String> {
-    let mut path = percent_decode(url.path().as_bytes());
-    if path.first() == Some(&b'/') {
-        path.remove(0);
-    }
-    let path = core::str::from_utf8(&path).map_err(|_| String::from("bad file name"))?;
-    let body = read_local(path).ok_or_else(|| format!("cannot open {path}"))?;
+    let path = local_path(url)?;
+    let body = read_local(&path).ok_or_else(|| format!("cannot open {path}"))?;
     let lower = path.to_ascii_lowercase();
     let html = lower.ends_with(".html") || lower.ends_with(".htm");
     Ok(Response { url: url.clone(), body, html })
+}
+
+// file: の URL を開く。PDF は大きくても開けるように、要る所だけを後で読む
+fn open_local(url: &Url) -> Result<Opened, String> {
+    let path = local_path(url)?;
+    if local_type(&path) != "application/pdf" || mounted(&path).is_some() {
+        return local(url).map(Opened::Page);
+    }
+    let size = crate::api::allowed(kingy::Permission::Read).then(|| kingy::read_file(&path, &mut [])).flatten();
+    let size = size.ok_or_else(|| format!("cannot open {path}"))?;
+    let read = move |at: usize, buf: &mut [u8]| kingy::read_file_at(&path, at, buf);
+    Ok(Opened::Pdf(url.clone(), pdf::Source::parts(size, Box::new(read))))
 }
 
 pub fn read_media_file(url: &str) -> Option<Vec<u8>> {
@@ -168,6 +184,7 @@ pub struct Response {
 pub enum Opened {
     Page(Response),
     File(Download),
+    Pdf(Url, pdf::Source), // USB メモリの PDF
 }
 
 // ページとして見せられない（HTML や文字ではない）応答。ヘッダまで読んで止めてある
@@ -178,6 +195,18 @@ pub struct Download {
 }
 
 impl Download {
+    // PDF を見る画面で開くもの（添付と書かれていれば、開かずに保存する）
+    pub fn is_pdf(&self) -> bool {
+        let Some(response) = self.job.loader.response() else { return false };
+        let kind = response.headers.get_str("Content-Type").unwrap_or("").split(';').next().unwrap_or("");
+        kind.trim().eq_ignore_ascii_case("application/pdf") && !attachment(response)
+    }
+
+    // リダイレクトをたどった後の場所
+    pub fn url(&self) -> &Url {
+        &self.job.at
+    }
+
     // 続きを、待たずに少し受け取る（溜めすぎないように、届いた分ずつ返る）。take で取り出す。読み終えたら Some
     pub fn poll(&mut self, buf: &mut [u8]) -> Option<Result<(), String>> {
         self.job.hold = false;
@@ -663,7 +692,7 @@ pub fn fetch(url: Url, progress: impl FnMut(&str)) -> Result<Response, String> {
     }
     match load(page_request("GET", url), false, progress)? {
         Opened::Page(response) => Ok(response),
-        Opened::File(_) => Err("cannot show this kind of file".into()),
+        Opened::File(_) | Opened::Pdf(..) => Err("cannot show this kind of file".into()),
     }
 }
 
@@ -702,7 +731,7 @@ pub fn encoding() -> fetch::encoding::Encoding {
 pub fn visit(url: Url, body: Option<String>, progress: impl FnMut(&str)) -> Result<Opened, String> {
     if url.scheme() == "file" {
         pool().encoding = fetch::encoding::Encoding::Utf8;
-        return local(&url).map(Opened::Page);
+        return open_local(&url);
     }
     load(visit_request(url, body), true, progress)
 }
@@ -753,7 +782,7 @@ impl Visit {
         forget_early();
         if url.scheme() == "file" {
             pool().encoding = fetch::encoding::Encoding::Utf8;
-            return Visit { job: None, ahead: None, early: None, scanned: 0, done: Some(local(&url).map(Opened::Page)), buf: Vec::new() };
+            return Visit { job: None, ahead: None, early: None, scanned: 0, done: Some(open_local(&url)), buf: Vec::new() };
         }
         let mut job = Job::with_request(visit_request(url, body), false);
         job.hold = true;
@@ -1409,6 +1438,7 @@ pub(crate) fn local_type(path: &str) -> &'static str {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
         _ => "application/octet-stream",
     }
 }

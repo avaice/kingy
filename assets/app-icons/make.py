@@ -142,6 +142,15 @@ def code(g):
     g.shape(rrect(3, 4, 26, 24, 4), '#4a86e8', '#0a2a6a', sheen_to=13, deep='#1a48a8')
     g.raw('<path d="M12 10.5 L6.8 16 L12 21.5 M20 10.5 L25.2 16 L20 21.5 M17.6 9.5 L14.4 22.5" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>')
 
+def calc(g):
+    g.shadow(16, 29.5, 10)
+    g.shape(rrect(5, 2.5, 22, 26.5, 3), '#6a7688', '#1c2430', sheen_to=13, deep='#2c3444')
+    g.shape(rrect(8, 5.5, 16, 6.5, 1), '#c8f0a0', '#2a4a14', deep='#86c060')
+    for y in (14.5, 19, 23.5):
+        for x in (8, 13.9, 19.8):
+            hot = x > 19
+            g.shape(rrect(x, y, 4.2, 3.2, .7), '#ffb04a' if hot else '#ffffff', '#5a3208' if hot else '#2a3340', width=.5, deep='#e8700f' if hot else '#c4ccd8')
+
 def explorer_(g):
     folder(g)
     g.raw(f'<path d="{HANDLE}" stroke="#24344d" stroke-opacity=".85" stroke-width="3" stroke-linecap="round"/>')
@@ -157,8 +166,26 @@ def web_(g):
     g.raw(f'<path d="M{x} {y} L{x+3} {y-3}" stroke="#e8432f" stroke-width="1.5" stroke-linecap="round"/>'
           f'<path d="M{x} {y} L{x-3} {y+3}" stroke="#fff" stroke-opacity=".9" stroke-width="1.5" stroke-linecap="round"/>')
 
+def clock(g):
+    g.shadow(16, 29.5, 11)
+    g.shape(circle((16, 15.5, 12.5)), '#ff8a5c', '#6b1e0a', sheen_to=11, deep='#d8401f')
+    g.shape(circle((16, 15.5, 9)), '#ffffff', '#6b1e0a', deep='#dfe6ee')
+    g.raw('<path d="M16 9.2 V15.5 L20.4 18" fill="none" stroke="#24344d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>')
+
+def store(g):
+    g.shadow(16, 29.5, 11)
+    g.raw(f'<path d="M11 12 V8.5 Q11 3.5 16 3.5 Q21 3.5 21 8.5 V12" fill="none" stroke="#0a4a2a" stroke-width="{3 if g.small else 2.4}" stroke-linecap="round"/>')
+    g.shape('M5.5 9 H26.5 L28 26.2 Q28.2 28.5 26 28.5 H6 Q3.8 28.5 4 26.2 Z', '#3ccf8a', '#0a4a2a', sheen_to=16, deep='#0f8a55')
+    g.raw('<path d="M16 13.5 V23 M11.8 19 L16 23.2 L20.2 19" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>')
+
+def paint(g):
+    g.shadow(16, 29.3, 11)
+    g.shape('M15 4 Q28.5 3.5 29 14.5 Q29 20.5 23 20.5 H20 Q17.6 20.5 18.4 23.2 Q19.4 27.5 15 27.5 Q3 27 3 16 Q3.5 4.5 15 4 Z', '#e8b878', '#5a3208', sheen_to=13, deep='#b0702c')
+    for x, y, color, dark in ((9, 13, '#f0503c', '#6b1008'), (15.5, 9.2, '#ffd83a', '#6b5210'), (22.5, 12.5, '#4ac45a', '#0a4a18'), (9.5, 20.5, '#3a8cf0', '#0a2a6a')):
+        g.shape(circle((x, y, 2.6)), color, dark)
+
 APPS = dict(webtraveler=web_, explorer=explorer_, chat=chat, memo=memo, player=player, settings=settings,
-            sysinfo=sysinfo, taskmgr=taskmgr, i3js=i3js, webapp=webapp, desktop=folder, code=code)
+            sysinfo=sysinfo, taskmgr=taskmgr, i3js=i3js, webapp=webapp, desktop=folder, code=code, calc=calc, clock=clock, store=store, paint=paint)
 OUT = D
 for name, draw in APPS.items():
     open(os.path.join(OUT, f'{name}-32.svg'), 'w').write(make('aero', False, draw))

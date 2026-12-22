@@ -1,0 +1,13 @@
+{
+  "clock": "時計", "alarm": "アラーム", "timer": "タイマー", "stopwatch": "ストップウォッチ",
+  "date": "{y}年{m}月{d}日（{w}）", "days": "日 月 火 水 木 金 土",
+  "add": "追加...", "edit": "編集...", "delete": "削除", "save": "保存", "cancel": "キャンセル", "ok": "OK",
+  "timeLabel": "時刻:", "repeat": "曜日:", "name": "名前:",
+  "once": "1 回だけ", "everyday": "毎日", "weekdays": "平日", "weekend": "土日",
+  "closedNote": "時計を閉じている間は鳴りません",
+  "hours": "時間", "minutes": "分", "seconds": "秒",
+  "start": "開始", "pause": "一時停止", "resume": "再開", "reset": "リセット", "lap": "ラップ",
+  "timeUp": "時間になりました", "snooze": "5 分後にもう一度", "stop": "止める",
+  "badTime": "時刻は 0:00 から 23:59 で入力してください", "saveFailed": "保存できませんでした",
+  "askClose": "閉じると、動いているタイマーとスヌーズが止まります。", "close": "閉じる"
+}

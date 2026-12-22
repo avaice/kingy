@@ -2,11 +2,12 @@
 //!
 //!   ヘッダ（112byte）＋ コネクタの表（736byte × 数）… kernel/src/user.rs と同じ並び。起動する番地は 0
 //!   アイコン（PNG）は中身のファイルで、ヘッダにはその位置と大きさを書く
+//!   開けるファイルの拡張子（改行区切り）は、パッケージの最後に置き、ヘッダにはその位置と大きさを書く
 //!   "KWEB" ＋ 数（u32）＋ [パスの長さ（u16）, パス, 位置（u32。"KWEB" から）, 大きさ（u32）] × 数 ＋ 中身
 //!
 //! ソースはフォルダで、app.json に名前・アイコン・コネクタを書く:
 //!   { "name": { "en": "Todo", "ja": "ToDo" }, "permissions": ["Read", "Write"], "visible": true, "resizable": true, "icon": "icon.png", "small_icon": "small_icon.png",
-//!     "min_width": 320, "min_height": 240, "max_width": 800, "max_height": 600,
+//!     "min_width": 320, "min_height": 240, "max_width": 800, "max_height": 600, "file_types": ["txt"],
 //!     "connectors": { "add": { "permissions": ["Write"], "description": "...", "parameters": { ... },
 //!                              "label": { "en": "...", "ja": "..." } } } }
 //!   コネクタの "app_argument": "path" は、引数 path のフォルダーのアプリを動かすことを表す（AI に使わせるかは、そのアプリの権限で決める）
@@ -27,6 +28,7 @@ pub const CONNECTOR_SIZE: usize = 736;
 pub const VERSION: u8 = 6;
 const PERMISSIONS: usize = 16;
 const FIXED_SIZE: usize = 17;
+const FILE_TYPES: usize = 18; // 位置（u32）、大きさ（u16）
 const NAMES: usize = 24;
 const SMALL_ICON: usize = 88;
 const ICON: usize = 96;
@@ -38,6 +40,9 @@ pub const MAX_SIZE: usize = 12 << 20;
 pub const MANIFEST: &str = "app.json";
 const ARCHIVE: &[u8; 4] = b"KWEB";
 const NAME_LEN: usize = 32;
+const FILE_TYPE_LEN: usize = 16;
+/// 拡張子をまとめた大きさの上限（カーネルの user::FILE_TYPES_SIZE）
+const FILE_TYPES_LEN: usize = 512;
 const CONNECTOR_NAME_LEN: usize = 16;
 const DESCRIPTION_LEN: usize = 128;
 const PARAMETERS_LEN: usize = 256;
@@ -106,6 +111,25 @@ fn permissions(v: Option<&Json>, what: &str) -> Result<u8, String> {
         };
     }
     Ok(permissions)
+}
+
+/// ["xlsx", "csv"] のような拡張子の並びを、小文字にして改行でつなぐ
+fn file_types(v: Option<&Json>) -> Result<String, String> {
+    let Some(v) = v else { return Ok(String::new()) };
+    let Json::Arr(list) = v else { return Err(format!("{MANIFEST}: file_types must be an array")) };
+    let mut types: Vec<String> = Vec::new();
+    for v in list {
+        let name = text(v, "a file type")?.to_ascii_lowercase();
+        if name.is_empty() || name.len() > FILE_TYPE_LEN || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+')) {
+            return Err(format!("{MANIFEST}: file type '{name}' must be 1 to {FILE_TYPE_LEN} letters, digits, _, - or +, without the dot"));
+        }
+        if !types.contains(&name) {
+            types.push(name);
+        }
+    }
+    let types = types.join("\n");
+    limited(&types, FILE_TYPES_LEN, "file_types")?;
+    Ok(types)
 }
 
 fn connectors(v: Option<&Json>) -> Result<Vec<Connector>, String> {
@@ -250,6 +274,7 @@ pub fn pack(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
         }
     }
     let permissions = permissions(manifest.get("permissions"), "the app")?;
+    let file_types = file_types(manifest.get("file_types"))?;
     let small_icon = icon(files, &manifest, "small_icon", 16)?;
     let big_icon = icon(files, &manifest, "icon", 32)?;
     let connectors = connectors(manifest.get("connectors"))?;
@@ -332,6 +357,12 @@ pub fn pack(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
     debug_assert_eq!(out.len() - start, index_len);
     for (_, bytes) in list.iter() {
         out.extend_from_slice(bytes);
+    }
+    if !file_types.is_empty() {
+        let at = out.len() as u32;
+        put(&mut out, FILE_TYPES, 4, &at.to_le_bytes());
+        put(&mut out, FILE_TYPES + 4, 2, &(file_types.len() as u16).to_le_bytes());
+        out.extend_from_slice(file_types.as_bytes());
     }
     if out.len() > MAX_SIZE {
         return Err(format!("The package is too large ({} KB, max {} KB)", out.len() >> 10, MAX_SIZE >> 10));
@@ -416,9 +447,21 @@ impl<'a> Package<'a> {
         name_in(self.bytes, language)
     }
 
+    /// 開けるファイルの拡張子
+    pub fn file_types(&self) -> impl Iterator<Item = &'a str> + '_ {
+        let len = u16::from_le_bytes([self.bytes[FILE_TYPES + 4], self.bytes[FILE_TYPES + 5]]) as usize;
+        let types = u32_at(self.bytes, FILE_TYPES).and_then(|at| self.bytes.get(at..at + len)).unwrap_or(&[]);
+        core::str::from_utf8(types).unwrap_or("").lines()
+    }
+
     /// コネクタの名前
     pub fn connectors(&self) -> impl Iterator<Item = &'a str> + '_ {
         self.table().map(connector_name)
+    }
+
+    /// コネクタの権限（Read=1, Write=2, External=4）
+    pub fn connector_permissions(&self, name: &str) -> Option<u8> {
+        self.table().find(|c| connector_name(c) == name).map(|c| c[ARGUMENT - 1])
     }
 
     /// コネクタ name の、権限を決める引数の種類（ARGUMENT_*）。表にない名前は None

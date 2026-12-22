@@ -1,0 +1,10 @@
+{
+  "size": [320, 240],
+  "argument": "test/page.html",
+  "steps": ["wait 500", "shot chosen", "key Up", "wait 200"],
+  "expect": [
+    {"text": "#name", "is": "page.html"},
+    {"text": "#apps k-item:first-child", "is": "Code Editor"},
+    {"text": "#apps k-item:last-child", "is": "WebTraveler"}
+  ]
+}

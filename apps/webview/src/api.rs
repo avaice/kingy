@@ -1,8 +1,9 @@
 //! JS から Kingy を使うための `kingy` オブジェクト
 //!
-//! readFile(path) → 文字列か null / writeFile(path, text) / remove(path) / createDir(path) → 真偽
+//! readFile(path) → 文字列か null / readBytes(path, offset, length) → offset から length バイトまでの Uint8Array か null（省くと先頭から終わりまで） / writeFile(path, data) → data が ArrayBuffer・型付き配列・DataView ならそのバイト列、ほかは文字列にして書く。真偽 / appendFile(path, data) → あるファイルの後ろに書き足す。真偽 / remove(path) / createDir(path) → 真偽
 //! drives() → 外部の USB メモリ [{ path: "usb1:", label }]。ファイルの関数に "usb1:/a.txt" のように渡すと、その USB メモリを読み書きする
 //! copy(from, to) → 真偽（ファイル 1 つをそのまま写す） / size(path) → ファイルの大きさ（バイト）か null / readDir(path) → [{ name, dir }] か null / open(path) → 0 開いた / 1 関連付けられたアプリがない / 2 開けなかった / 3 開くアプリの権限がない / memory() → { used, total }（KB）
+//! openers(path) → path の種類を開けるアプリ [{ name, title, chosen }]。title の順。chosen はユーザーが選んだもの（Read が要る）
 //! appIcon(path, size) → アプリのファイルのアイコン（size は 16 か 32。省くと 16。PNG の data URL）か null（Read が要る）
 //! ファイルの関数は、app.json の permissions に Read・Write がなければ例外になる
 //! apps/ に書けるのは copy・remove だけで、カーネルがユーザーに確かめる（画面のあるときだけ）
@@ -31,7 +32,7 @@
 //! dialog({ title, text, icon, buttons: [{ label, value }], default, cancel, field }) → Promise<{ button, text }>（画面のあるときだけ）
 //!   画面の中央に出すダイアログ。button は押したボタンの value。cancel は Esc・閉じるボタンで選ぶボタンの番号（省くと最後）、
 //!   default は Enter で押すボタンの番号（省くと 0）。icon は "warning" か省く。field を渡すと入力欄を出し、その字が text に入る
-//! navigator.clipboard の readText・writeText は、Kingy のクリップボードを使う（画面のあるときだけ）
+//! navigator.clipboard は、Kingy のクリップボードを使う（画面のあるときだけ）。形式は text/plain と image/png
 //! shell → シェル（デスクトップのアプリ）だけが使う（ほかのアプリでは失敗する）
 //!   windows() → [{ task, app, foreground, minimized, top, fixed, maximized, width }]（窓を開いているアプリ。top はいちばん手前に見えている窓、width は枠を含む幅（画素））
 //!   focus(task)（0 ならシェル自身） / minimize(task) / close(task) → 真偽
@@ -41,6 +42,7 @@
 //!   apps() → [{ name, title }]（一覧に出すアプリ） / reserve(height) → 画面の下に height だけ取る（ほかの窓はその上に置く）
 //!   netLights() → [0〜2] × 8（TCP の接続。0 使っていない・1 つながっている・2 送受信中） / battery() → { ac, percent } か null
 //!   power(restart) → 電源を切るか、再起動する
+//!   screenshot() → PrintScreen か Super+Shift+S で撮った { select, image: ImageData, windows: [{ x, y, width, height }] }（窓は手前から。画素）か null。一度だけ返す
 //! tools() → AI が呼べるコネクタ [{ app, name, description, parameters, label, permissions: ["Read", …], appArgument, permissionArgument }]
 //!   appArgument が "path" なら、引数 path のフォルダーのアプリを動かすコネクタ。使う権限は、そのアプリの権限のうち permissions にあるもの
 //!   permissionArgument が "permissions" なら、引数 permissions（権限名の配列）の権限だけで動くコネクタ。使う権限は、そのうち permissions にあるもの
@@ -61,6 +63,7 @@ use i3engine_js::{R, Value, Vm};
 use web::binding::str_arg;
 
 const DIR_BUF: usize = 64 << 10;
+const DIR_ENTRY: usize = 32 * 3 + 2; // 一覧の 1 件の最大の長さ（名前と / と改行）
 
 // ネイティブ関数は __kingy に置き、使いやすい形には JS で包む
 const PRELUDE: &str = r#"(() => {
@@ -123,7 +126,9 @@ const PRELUDE: &str = r#"(() => {
     sync();
     globalThis.kingy = Object.freeze({
         readFile: n.readFile,
+        readBytes: n.readBytes,
         writeFile: n.writeFile,
+        appendFile: n.appendFile,
         remove: n.remove,
         size: n.size,
         copy: n.copy,
@@ -141,6 +146,7 @@ const PRELUDE: &str = r#"(() => {
             return list.split("\n").filter(Boolean).map(line => line.endsWith("/") ? { name: line.slice(0, -1), dir: true } : { name: line, dir: false });
         },
         open: n.open,
+        openers(path) { return JSON.parse(n.openers(String(path))); },
         appIcon: n.appIcon,
         appTitle: n.appTitle,
         launch: n.launch,
@@ -191,6 +197,16 @@ const PRELUDE: &str = r#"(() => {
                 return s === null ? null : JSON.parse(s);
             },
             power: n.shellPower,
+            screenshot() {
+                const data = n.shellScreenshot();
+                if (data === null) return null;
+                const head = new DataView(data.buffer);
+                const word = i => head.getUint32(i * 4, true);
+                const [width, height, count] = [word(1), word(2), word(3)];
+                const windows = Array.from({ length: count }, (_, i) => ({ x: word(4 + i * 4), y: word(5 + i * 4), width: word(6 + i * 4), height: word(7 + i * 4) }));
+                const pixels = new Uint8ClampedArray(data.buffer, 16 + count * 16, width * height * 4);
+                return { select: word(0) === 1, image: new ImageData(pixels, width, height), windows };
+            },
         }),
         wallpaper: n.wallpaper,
         applyWallpaper: n.applyWallpaper,
@@ -314,27 +330,98 @@ const PRELUDE: &str = r#"(() => {
             save: n.saveVolume,
         }),
     });
-    // navigator.clipboard（Clipboard API の readText・writeText）。中身は Kingy のクリップボード
+    // navigator.clipboard（Clipboard API）。中身は Kingy のクリップボード
     if (n.readClipboard && typeof Navigator !== "undefined") {
+        const FORMATS = { "text/plain": 0, "image/png": 1 }; // kingy::ClipFormat
+        const PNG = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+        const denied = message => new DOMException(message, "NotAllowedError");
+        const formatOf = type => (Object.hasOwn(FORMATS, type) ? FORMATS[type] : -1);
+        const contents = new WeakMap(); // ClipboardItem → 形式と、中身の Promise の組
+        const own = item => {
+            const found = contents.get(item);
+            if (!found) throw new TypeError("Illegal invocation");
+            return found;
+        };
+        const STYLES = ["unspecified", "inline", "attachment"];
+        const toBlob = (data, type) => (data instanceof Blob ? data : new Blob([String(data)], { type }));
+        class ClipboardItem {
+            #types;
+            #style;
+            constructor(items, options = {}) {
+                if (arguments.length < 1) throw new TypeError("Failed to construct 'ClipboardItem': 1 argument required, but only 0 present.");
+                if (items === null || (typeof items !== "object" && typeof items !== "function")) throw new TypeError("Failed to construct 'ClipboardItem': The provided value is not of type 'record'.");
+                const entries = Object.entries(items).map(([type, data]) => [type, Promise.resolve(data)]);
+                if (entries.length === 0) throw new TypeError("Failed to construct 'ClipboardItem': Empty dictionary argument.");
+                const style = options?.presentationStyle === undefined ? "unspecified" : String(options.presentationStyle);
+                if (!STYLES.includes(style)) throw new TypeError(`Failed to construct 'ClipboardItem': The provided value '${style}' is not a valid enum value of type PresentationStyle.`);
+                for (const [, data] of entries) data.catch(() => {});
+                contents.set(this, new Map(entries));
+                this.#types = Object.freeze(entries.map(([type]) => type));
+                this.#style = style;
+            }
+            get presentationStyle() {
+                return this.#style;
+            }
+            get types() {
+                return this.#types;
+            }
+            async getType(type) {
+                const data = own(this).get(String(type));
+                if (!data) throw new DOMException("The type was not found", "NotFoundError");
+                return toBlob(await data, String(type));
+            }
+            static supports(type) {
+                return formatOf(String(type)) >= 0;
+            }
+        }
         let making = true;
         class Clipboard extends EventTarget {
             constructor() {
                 if (!making) throw new TypeError("Illegal constructor");
                 super();
             }
-            readText() {
-                return Promise.resolve(n.readClipboard());
+            async read() {
+                const items = {};
+                for (const type of Object.keys(FORMATS)) {
+                    const data = n.readClipboard(FORMATS[type]);
+                    if (data !== null) items[type] = new Blob([data], { type });
+                }
+                return Object.keys(items).length ? [new ClipboardItem(items)] : [];
             }
-            writeText(data) {
-                if (arguments.length < 1) return Promise.reject(new TypeError("Failed to execute 'writeText' on 'Clipboard': 1 argument required, but only 0 present."));
-                const text = String(data);
-                return n.writeClipboard(text) ? Promise.resolve() : Promise.reject(new DOMException("Write permission denied.", "NotAllowedError"));
+            async readText() {
+                const data = n.readClipboard(FORMATS["text/plain"]);
+                return data === null ? "" : new TextDecoder().decode(data);
+            }
+            async write(data) {
+                if (arguments.length < 1) throw new TypeError("Failed to execute 'write' on 'Clipboard': 1 argument required, but only 0 present.");
+                const items = Array.from(data);
+                if (!items.every(item => contents.has(item))) throw new TypeError("Failed to execute 'write' on 'Clipboard': Failed to convert value to 'ClipboardItem'.");
+                if (items.length > 1) throw denied("Support for multiple ClipboardItems is not implemented.");
+                const list = [];
+                for (const [type, value] of items.length ? contents.get(items[0]) : []) {
+                    if (formatOf(type) < 0) throw denied(`Type ${type} not supported on write.`);
+                    const blob = toBlob(await value, type);
+                    if (blob.type !== type) throw denied(`Type ${type} does not match the blob's type ${blob.type}`);
+                    const bytes = await blob.bytes();
+                    if (type === "image/png" && !PNG.every((byte, i) => bytes[i] === byte)) throw new DOMException("Failed to read or decode ClipboardItemData for type image/png.", "DataError");
+                    list.push([FORMATS[type], bytes]);
+                }
+                if (!list.length) list.push([FORMATS["text/plain"], new Uint8Array(0)]);
+                list.forEach(([format, bytes], i) => {
+                    if (!n.writeClipboard(format, bytes, i > 0)) throw denied("Write permission denied.");
+                });
+            }
+            async writeText(data) {
+                if (arguments.length < 1) throw new TypeError("Failed to execute 'writeText' on 'Clipboard': 1 argument required, but only 0 present.");
+                if (!n.writeClipboard(FORMATS["text/plain"], new TextEncoder().encode(String(data)), false)) throw denied("Write permission denied.");
             }
         }
         const clipboard = new Clipboard();
         making = false;
-        Object.defineProperty(Clipboard.prototype, Symbol.toStringTag, { value: "Clipboard", configurable: true });
-        Object.defineProperty(globalThis, "Clipboard", { value: Clipboard, writable: true, configurable: true });
+        for (const [name, type] of Object.entries({ Clipboard, ClipboardItem })) {
+            Object.defineProperty(type.prototype, Symbol.toStringTag, { value: name, configurable: true });
+            Object.defineProperty(globalThis, name, { value: type, writable: true, configurable: true });
+        }
         Object.defineProperty(Navigator.prototype, "clipboard", { get() { return clipboard; }, enumerable: true, configurable: true });
     }
 })();"#;
@@ -383,15 +470,35 @@ fn read_file(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     Ok(vm.new_str(&String::from_utf8_lossy(&data)))
 }
 
+fn read_bytes(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Read)?;
+    let path = str_arg(vm, args, 0)?;
+    let offset = usize_arg(vm, args, 1)?;
+    let length = if builtins::arg(args, 2).is_undefined() { usize::MAX } else { usize_arg(vm, args, 2)? };
+    let Some(size) = kingy::read_file(&path, &mut []) else { return Ok(Value::NULL) };
+    let length = length.min(size.saturating_sub(offset));
+    let (array, data) = builtins::typed::new_uint8(vm, length)?;
+    let read = kingy::read_file_at(&path, offset, builtins::typed::mem_mut(data, length));
+    Ok(if read == Some(length) { array } else { Value::NULL })
+}
+
 fn write_file(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    write_with(vm, args, kingy::write_file)
+}
+
+fn append_file(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    write_with(vm, args, kingy::append_file)
+}
+
+fn write_with(vm: &mut Vm, args: &[Value], write: fn(&str, &[u8]) -> Option<()>) -> R<Value> {
     require(vm, kingy::Permission::Write)?;
     let path = str_arg(vm, args, 0)?;
     // ArrayBuffer・型付き配列・DataView はバイト列のまま、ほかは文字にして UTF-8 で書く
     if builtins::typed::bytes_ptr(vm, builtins::arg(args, 1)).is_some() {
-        return Ok(Value::bool(kingy::write_file(&path, bytes_arg(vm, args, 1)).is_some()));
+        return Ok(Value::bool(write(&path, bytes_arg(vm, args, 1)).is_some()));
     }
     let text = str_arg(vm, args, 1)?;
-    Ok(Value::bool(kingy::write_file(&path, text.as_bytes()).is_some()))
+    Ok(Value::bool(write(&path, text.as_bytes()).is_some()))
 }
 
 fn size(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
@@ -456,30 +563,56 @@ fn create_dir(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
 fn read_dir(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     require(vm, kingy::Permission::Read)?;
     let path = str_arg(vm, args, 0)?;
-    let mut buf = vec![0u8; DIR_BUF];
-    let Some(entries) = kingy::read_dir(&path, &mut buf) else { return Ok(Value::NULL) };
-    let mut list = String::new();
-    for entry in entries {
-        list.push_str(entry.name);
-        if entry.dir {
-            list.push('/');
+    let mut size = DIR_BUF;
+    loop {
+        let mut buf = vec![0u8; size];
+        let Some(entries) = kingy::read_dir(&path, &mut buf) else { return Ok(Value::NULL) };
+        let mut list = String::new();
+        for entry in entries {
+            list.push_str(entry.name);
+            if entry.dir {
+                list.push('/');
+            }
+            list.push('\n');
         }
-        list.push('\n');
+        // 残りに 1 件が入らないなら、途中で切れたかもしれない
+        if list.len() + DIR_ENTRY <= size {
+            return Ok(vm.new_str(&list));
+        }
+        size *= 2;
     }
-    Ok(vm.new_str(&list))
 }
 
 // アプリのファイル（先頭が KNGY のヘッダ）の、今の言語の名前。なければ null
 fn app_title(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     require(vm, kingy::Permission::Read)?;
     let path = str_arg(vm, args, 0)?;
+    Ok(title_of(&path).map_or(Value::NULL, |title| vm.new_str(&title)))
+}
+
+fn title_of(path: &str) -> Option<String> {
     let mut head = [0u8; package::HEADER_SIZE];
-    if kingy::read_file_at(&path, 0, &mut head) != Some(head.len()) || &head[..4] != b"KNGY" || head[4] != package::VERSION {
-        return Ok(Value::NULL);
+    if kingy::read_file_at(path, 0, &mut head) != Some(head.len()) || &head[..4] != b"KNGY" || head[4] != package::VERSION {
+        return None;
     }
     let language = (kingy::language() == kingy::Language::Japanese) as usize;
     let title = Some(package::name_in(&head, language)).filter(|t| !t.is_empty()).unwrap_or(package::name_in(&head, 0));
-    Ok(if title.is_empty() { Value::NULL } else { vm.new_str(title) })
+    (!title.is_empty()).then(|| String::from(title))
+}
+
+// path の種類を開けるアプリ。ユーザーが選んだものは、file_types になくても入れる
+fn openers(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Read)?;
+    let path = str_arg(vm, args, 0)?;
+    let (mut list, mut chosen) = (vec![0u8; 8192], vec![0u8; 8192]);
+    let mut apps: Vec<(&str, String)> = kingy::openers(&path, &mut list).map(|(name, title)| (name, String::from(title))).collect();
+    let chosen = kingy::chosen_opener(&path, &mut chosen).unwrap_or("");
+    if !chosen.is_empty() && !apps.iter().any(|(name, _)| *name == chosen) {
+        apps.push((chosen, title_of(&alloc::format!("apps/{chosen}")).unwrap_or_else(|| String::from(chosen))));
+    }
+    apps.sort_by(|a, b| a.1.cmp(&b.1)); // カーネルが返す順は、ディスクに置いた順で変わる
+    let items: Vec<String> = apps.iter().map(|(name, title)| alloc::format!(r#"{{"name":{},"title":{},"chosen":{}}}"#, json_str(name), json_str(title), *name == chosen)).collect();
+    Ok(vm.new_str(&alloc::format!("[{}]", items.join(","))))
 }
 
 // アプリのファイル（先頭が KNGY のヘッダ）の size（16 か 32）のアイコンを、PNG の data URL にする。なければ null
@@ -724,7 +857,7 @@ fn language(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
 
 fn argument(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     // test.json を流すときの印は、アプリには見せない
-    Ok(match kingy::argument().filter(|&a| a != crate::test::ARGUMENT) {
+    Ok(match kingy::argument().filter(|_| crate::test::requested().is_none()) {
         Some(path) => vm.new_str(path),
         None => Value::NULL,
     })
@@ -1072,16 +1205,37 @@ fn shell_power(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     kingy::power(if restart { kingy::Power::Restart } else { kingy::Power::Shutdown })
 }
 
-fn read_clipboard(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
-    let size = kingy::read_clipboard(&mut []).unwrap_or(0);
-    let mut buf = vec![0u8; size];
-    let size = kingy::read_clipboard(&mut buf).unwrap_or(0).min(size);
-    Ok(vm.new_str(&String::from_utf8_lossy(&buf[..size])))
+// readClipboard(format) → クリップボードの中身（Uint8Array）か null
+fn read_clipboard(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    let format = clip_format(vm, args)?;
+    let size = kingy::read_clipboard_as(format, &mut []).unwrap_or(0);
+    if size == 0 {
+        return Ok(Value::NULL);
+    }
+    let (array, data) = builtins::typed::new_uint8(vm, size)?;
+    kingy::read_clipboard_as(format, builtins::typed::mem_mut(data, size));
+    Ok(array)
 }
 
+// writeClipboard(format, bytes, keep) → 真偽
 fn write_clipboard(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
-    let text = str_arg(vm, args, 0)?;
-    Ok(Value::bool(kingy::write_clipboard(&text)))
+    let format = clip_format(vm, args)?;
+    let keep = vm.to_boolean(builtins::arg(args, 2));
+    Ok(Value::bool(kingy::write_clipboard_as(format, bytes_arg(vm, args, 1), keep)))
+}
+
+fn clip_format(vm: &mut Vm, args: &[Value]) -> R<kingy::ClipFormat> {
+    Ok(if usize_arg(vm, args, 0)? == 0 { kingy::ClipFormat::Text } else { kingy::ClipFormat::Png })
+}
+
+// shellScreenshot() → キーで撮った画面の控え（kingy::screenshot の形の Uint8Array）か null
+fn shell_screenshot(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    let size = kingy::screenshot(&mut []);
+    if size == 0 {
+        return Ok(Value::NULL);
+    }
+    let (array, data) = builtins::typed::new_uint8(vm, size)?;
+    Ok(if kingy::screenshot(builtins::typed::mem_mut(data, size)) == size { array } else { Value::NULL })
 }
 
 const REPLY_MAX: usize = 1 << 20;
@@ -1172,7 +1326,9 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
     let natives = vm.new_object(shape);
     vm.roots.push(natives);
     builtins::method(vm, natives, "readFile", 1, read_file);
+    builtins::method(vm, natives, "readBytes", 3, read_bytes);
     builtins::method(vm, natives, "writeFile", 2, write_file);
+    builtins::method(vm, natives, "appendFile", 2, append_file);
     builtins::method(vm, natives, "remove", 1, remove);
     builtins::method(vm, natives, "size", 1, size);
     builtins::method(vm, natives, "copy", 2, copy);
@@ -1181,6 +1337,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
     builtins::method(vm, natives, "readDir", 1, read_dir);
     builtins::method(vm, natives, "drives", 0, drives);
     builtins::method(vm, natives, "open", 1, open);
+    builtins::method(vm, natives, "openers", 1, openers);
     builtins::method(vm, natives, "appIcon", 1, app_icon);
     builtins::method(vm, natives, "appTitle", 1, app_title);
     builtins::method(vm, natives, "memoryUsed", 0, memory_used);
@@ -1211,7 +1368,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
         builtins::method(vm, natives, "dialog", 8, dialog);
         builtins::method(vm, natives, "webview", 3, webview);
         builtins::method(vm, natives, "webviewHistory", 1, webview_history);
-        builtins::method(vm, natives, "readClipboard", 0, read_clipboard);
+        builtins::method(vm, natives, "readClipboard", 1, read_clipboard);
         builtins::method(vm, natives, "shellWindows", 0, shell_windows);
         builtins::method(vm, natives, "shellWindow", 2, shell_window);
         builtins::method(vm, natives, "shellApps", 0, shell_apps);
@@ -1221,7 +1378,8 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
         builtins::method(vm, natives, "shellFrame", 6, shell_frame);
         builtins::method(vm, natives, "shellFrameStyle", 12, shell_frame_style);
         builtins::method(vm, natives, "shellPower", 1, shell_power);
-        builtins::method(vm, natives, "writeClipboard", 1, write_clipboard);
+        builtins::method(vm, natives, "shellScreenshot", 0, shell_screenshot);
+        builtins::method(vm, natives, "writeClipboard", 3, write_clipboard);
         crate::audio::install(vm, natives);
         crate::update::install(vm, natives);
         crate::unpack::install(vm, natives);

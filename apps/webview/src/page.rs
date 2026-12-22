@@ -5,6 +5,7 @@ use crate::form;
 use crate::frame::{Frame, Viewport};
 use crate::live::{HEAP_LIMIT, Requests};
 use crate::net::{self, Download, Opened, Url};
+use crate::pdf_view::{self, Viewer};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use core::cell::RefCell;
@@ -22,7 +23,7 @@ use ui::Point;
 struct Entry {
     url: Url,
     title: String,
-    scroll: u32,
+    scroll: Option<u32>, // 戻す位置。まだ決まっていなければ None
 }
 
 // ページの状態のうち、<k-webview> の属性に書くもの
@@ -77,7 +78,23 @@ impl State {
 enum Load {
     Waiting(Url, Option<String>, Option<u32>), // 次に描いてから取ってくる（POST の中身、戻したときのスクロール）
     Fetching(net::Visit, Url, Option<u32>),    // 待たずに取っている。前のページは出したまま動かす
+    Receiving(Box<Receiving>, Url, Option<u32>), // PDF を受け取っている
     Images,                                    // 文書は出した。画像を読んでいる
+}
+
+struct Receiving {
+    file: Download,
+    body: Vec<u8>,
+    buf: Vec<u8>,
+}
+
+impl Receiving {
+    // 待たずに少し受け取る。終わったら Some
+    fn poll(&mut self) -> Option<Result<(), String>> {
+        let result = self.file.poll(&mut self.buf);
+        self.body.append(&mut self.file.take());
+        result
+    }
 }
 
 // 読み込みを始める前の履歴（読み込みをやめたら戻す）
@@ -91,6 +108,8 @@ pub struct Page {
     future: Vec<Entry>,
     load: Option<Load>,
     before: Option<History>,
+    pdf: Option<Rc<Viewer>>, // 出している PDF
+    failed: bool,            // 出しているのは、読み込めなかったことを伝えるページ
     saving: Rc<RefCell<Option<download::Saving>>>, // 受け取っているファイル（保存するか聞いたダイアログからも置く）
 }
 
@@ -122,7 +141,7 @@ fn link_under(frame: &Frame) -> Option<String> {
     None
 }
 
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
@@ -133,7 +152,7 @@ fn local_preview(url: &Url) -> Option<(&'static str, String)> {
     let path = fetch::url::percent_decode(url.path().as_bytes());
     let name = core::str::from_utf8(&path).ok()?.rsplit('/').next()?;
     let kind = net::local_type(name);
-    (kind.starts_with("image/") || kind == "video/mp4").then(|| (kind, escape(name)))
+    (kind.starts_with("image/") || matches!(kind, "video/mp4" | "application/pdf")).then(|| (kind, escape(name)))
 }
 
 pub(crate) fn image_page(url: &Url, name: &str, bytes: &[u8]) -> String {
@@ -181,13 +200,17 @@ fn error_page(url: &Url, message: &str) -> String {
     )
 }
 
-// 開いたのがページではないファイルなら、downloads/ に保存するか聞く。保存するなら slot に置いて、受け取り始める
-fn save_dialog(file: Download, slot: Rc<RefCell<Option<download::Saving>>>) -> DialogRequest {
+// 開いたのがページではないファイルなら、downloads/ に保存するか聞く。保存するなら slot に置いて、受け取り始める。
+// head は、もう受け取った分
+fn save_dialog(file: Download, head: Vec<u8>, slot: Rc<RefCell<Option<download::Saving>>>) -> DialogRequest {
     let size = file.size.map_or(String::new(), |size| format!(" ({})", download::size_text(size)));
-    let text = if kingy::language() == kingy::Language::Japanese {
-        format!("{}{size} を保存しますか？", file.name)
-    } else {
-        format!("Save {}{size}?", file.name)
+    let japanese = kingy::language() == kingy::Language::Japanese;
+    let text = match (file.is_pdf(), japanese) {
+        // 開けるのに聞くのは、大きすぎるときだけ
+        (true, true) => format!("{}{size} は大きいため、保存しないと開けません。保存しますか？", file.name),
+        (true, false) => format!("{}{size} is too large to open without saving. Save it?", file.name),
+        (false, true) => format!("{}{size} を保存しますか？", file.name),
+        (false, false) => format!("Save {}{size}?", file.name),
     };
     DialogRequest {
         title: "WebTraveler".into(),
@@ -199,7 +222,7 @@ fn save_dialog(file: Download, slot: Rc<RefCell<Option<download::Saving>>>) -> D
             if button != 0 {
                 return;
             }
-            match download::Saving::start(file) {
+            match download::Saving::start(file, &head) {
                 Ok(saving) => *slot.borrow_mut() = Some(saving),
                 Err(message) => frame.dialogs(vec![save_failed(message)]),
             }
@@ -217,7 +240,7 @@ fn save_failed(message: String) -> DialogRequest {
     }
 }
 
-fn json_str(text: &str) -> String {
+pub(crate) fn json_str(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {
@@ -241,13 +264,15 @@ impl Page {
             future: Vec::new(),
             load: None,
             before: None,
+            pdf: None,
+            failed: false,
             saving: Rc::new(RefCell::new(None)),
         }
     }
 
     fn url(&self) -> Option<&Url> {
         match &self.load {
-            Some(Load::Waiting(url, ..) | Load::Fetching(_, url, _)) => Some(url),
+            Some(Load::Waiting(url, ..) | Load::Fetching(_, url, _) | Load::Receiving(_, url, _)) => Some(url),
             _ => self.current.as_ref().map(|entry| &entry.url),
         }
     }
@@ -262,6 +287,7 @@ impl Page {
             progress: match self.load {
                 Some(Load::Waiting(..)) => 0,
                 Some(Load::Fetching(..)) => 30,
+                Some(Load::Receiving(..)) => 45,
                 Some(Load::Images) => 60,
                 None => 100,
             },
@@ -309,7 +335,9 @@ impl Page {
     // 今のページを履歴に入れる形にする
     fn leave(&mut self) -> Option<Entry> {
         let mut entry = self.current.take()?;
-        entry.scroll = self.frame.scroll;
+        if !self.failed {
+            entry.scroll = self.pdf.as_ref().map_or(Some(self.frame.scroll), |pdf| pdf.place.get());
+        }
         Some(entry)
     }
 
@@ -340,7 +368,7 @@ impl Page {
         if let Some(now) = self.leave() {
             self.future.push(now);
         }
-        self.load = Some(Load::Waiting(entry.url, None, Some(entry.scroll)));
+        self.load = Some(Load::Waiting(entry.url, None, entry.scroll));
     }
 
     fn forward(&mut self) {
@@ -352,7 +380,7 @@ impl Page {
         if let Some(now) = self.leave() {
             self.past.push(now);
         }
-        self.load = Some(Load::Waiting(entry.url, None, Some(entry.scroll)));
+        self.load = Some(Load::Waiting(entry.url, None, entry.scroll));
     }
 
     fn reload(&mut self) {
@@ -361,12 +389,12 @@ impl Page {
         }
         self.remember();
         let Some(entry) = self.leave() else { return };
-        self.load = Some(Load::Waiting(entry.url, None, Some(entry.scroll)));
+        self.load = Some(Load::Waiting(entry.url, None, entry.scroll));
     }
 
     fn stop(&mut self) {
         match self.load.take() {
-            Some(Load::Waiting(url, ..) | Load::Fetching(_, url, _)) => {
+            Some(Load::Waiting(url, ..) | Load::Fetching(_, url, _) | Load::Receiving(_, url, _)) => {
                 self.stop_document_at(url);
             }
             Some(Load::Images) => self.frame.screen.borrow_mut().stop_images(),
@@ -382,7 +410,7 @@ impl Page {
         }
         if self.current.is_none() {
             // まだ何も出していない。行き先だけ覚えておく
-            self.current = Some(Entry { url, title: String::new(), scroll: 0 });
+            self.current = Some(Entry { url, title: String::new(), scroll: None });
         }
     }
 
@@ -417,7 +445,7 @@ impl Page {
 
     // 文書を取ってくる途中（step で進める）
     pub fn loading_document(&self) -> bool {
-        matches!(self.load, Some(Load::Waiting(..) | Load::Fetching(..)))
+        matches!(self.load, Some(Load::Waiting(..) | Load::Fetching(..) | Load::Receiving(..)))
     }
 
     // 待っていた読み込みをする（終わるまで戻らない）
@@ -440,8 +468,44 @@ impl Page {
                 }
                 None => self.load = Some(Load::Fetching(visit, url, scroll)),
             },
+            Some(Load::Receiving(mut receiving, url, scroll)) => match receiving.poll() {
+                // 大きさが分からないまま受け取っていたら、大きすぎた
+                _ if receiving.body.len() > pdf_view::MAX_SIZE => self.ask_to_save(view, url, receiving.file, receiving.body),
+                Some(result) => {
+                    let Receiving { file, body, .. } = *receiving;
+                    let (shown, name) = (file.url().clone(), file.name.clone());
+                    match file.finish(result) {
+                        Ok(()) => self.open_pdf(view, shown, &name, pdf::Source::whole(body), Some(name.clone()), scroll),
+                        Err(message) => self.show_error(view, url.clone(), &error_page(&url, &message), scroll),
+                    }
+                }
+                None => self.load = Some(Load::Receiving(receiving, url, scroll)),
+            },
             load => self.load = load,
         }
+    }
+
+    fn open_pdf(&mut self, view: &Viewport, url: Url, name: &str, source: pdf::Source, save: Option<String>, scroll: Option<u32>) {
+        let viewer = Viewer::open(source, save, scroll);
+        self.frame.pdf = Some(viewer.clone());
+        self.show(view, url, viewer.page(name).as_bytes(), None);
+        self.pdf = Some(viewer);
+    }
+
+    // ページは変えずに、保存するか聞く
+    fn ask_to_save(&mut self, view: &Viewport, url: Url, file: Download, head: Vec<u8>) {
+        let first = self.before.as_ref().map_or(&self.current, |before| &before.0).is_none();
+        self.stop_document_at(url.clone());
+        if first {
+            // ダイアログは文書の上に出す
+            self.show(view, url, b"", None);
+        }
+        let dialog = if self.saving.borrow().is_some() {
+            save_failed(String::from(kingy::tr("Another file is being downloaded.", "ほかのファイルをダウンロードしています")))
+        } else {
+            save_dialog(file, head, self.saving.clone())
+        };
+        self.frame.dialogs(vec![dialog]);
     }
 
     // ホストが明示的に開いたファイルだけをトップレベルの文書として渡せるようにする。
@@ -460,6 +524,9 @@ impl Page {
             match result.unwrap_or_else(|| Err(String::new())) {
                 Ok(Opened::Page(response)) if response.html => (response.url, response.body),
                 Ok(Opened::Page(response)) => {
+                    if let Some(("application/pdf", name)) = &preview {
+                        return self.open_pdf(view, response.url, name, pdf::Source::whole(response.body), None, scroll);
+                    }
                     let html = if let Some((_, name)) = &preview {
                         image_page(&response.url, name, &response.body)
                     } else {
@@ -467,29 +534,43 @@ impl Page {
                     };
                     (response.url, html.into_bytes())
                 }
-                Ok(Opened::File(file)) => {
-                    // ページは変えずに、保存するか聞く
-                    self.stop_document_at(url);
-                    let dialog = if self.saving.borrow().is_some() {
-                        save_failed(String::from(kingy::tr("Another file is being downloaded.", "ほかのファイルをダウンロードしています")))
-                    } else {
-                        save_dialog(file, self.saving.clone())
-                    };
-                    self.frame.dialogs(vec![dialog]);
+                Ok(Opened::File(file)) if file.is_pdf() && file.size.is_none_or(|size| size <= pdf_view::MAX_SIZE as u64) => {
+                    let receiving = Receiving { file, body: Vec::new(), buf: vec![0u8; 64 << 10] };
+                    self.load = Some(Load::Receiving(Box::new(receiving), url, scroll));
                     return;
                 }
-                Err(message) => (url.clone(), error_page(&url, &message).into_bytes()),
+                Ok(Opened::File(file)) => return self.ask_to_save(view, url, file, Vec::new()),
+                Ok(Opened::Pdf(shown, source)) => {
+                    let name = preview.map_or(String::new(), |(_, name)| name);
+                    return self.open_pdf(view, shown, &name, source, None, scroll);
+                }
+                Err(message) => return self.show_error(view, url.clone(), &error_page(&url, &message), scroll),
             }
         };
-        if let Err(message) = self.frame.show(shown_url.clone(), &html, HEAP_LIMIT, view) {
-            let _ = self.frame.show(shown_url.clone(), error_page(&url, &message).as_bytes(), HEAP_LIMIT, view);
+        self.show(view, shown_url, &html, scroll);
+    }
+
+    // 読み込めなかったことを伝えるページ。戻す位置は、読み込めたときのために残す
+    fn show_error(&mut self, view: &Viewport, url: Url, html: &str, scroll: Option<u32>) {
+        self.show(view, url, html.as_bytes(), None);
+        self.failed = true;
+        if let Some(entry) = &mut self.current {
+            entry.scroll = scroll;
+        }
+    }
+
+    fn show(&mut self, view: &Viewport, shown_url: Url, html: &[u8], scroll: Option<u32>) {
+        self.pdf = None;
+        self.failed = false;
+        if let Err(message) = self.frame.show(shown_url.clone(), html, HEAP_LIMIT, view) {
+            let _ = self.frame.show(shown_url.clone(), error_page(&shown_url, &message).as_bytes(), HEAP_LIMIT, view);
         }
         if let Some(scroll) = scroll {
             self.frame.scroll = scroll;
         }
         net::forget_ahead();
         let title = self.frame.screen.borrow().doc().map(title).unwrap_or_default();
-        self.current = Some(Entry { url: shown_url, title, scroll: 0 });
+        self.current = Some(Entry { url: shown_url, title, scroll: None });
         self.before = None;
         self.load = Some(Load::Images);
     }
@@ -506,7 +587,7 @@ impl Page {
             }
             self.future.clear();
             self.frame.url = url.clone();
-            self.current = Some(Entry { url, title: String::new(), scroll: 0 });
+            self.current = Some(Entry { url, title: String::new(), scroll: None });
         }
         if let Some((url, body)) = requests.open {
             return self.navigate(url, body, false);

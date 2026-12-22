@@ -1,10 +1,11 @@
 // カーネルの代わりにシステムコールを受ける（apps/kingy の host 機能から呼ばれる）
 use crate::script::Step;
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::io::{ErrorKind, Read as _, Write as _};
+use std::io::{ErrorKind, Read as _, Seek as _, Write as _};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -16,6 +17,7 @@ const SETTLE_MS: u64 = 100; // 入力のあと、次の手順までに待つ時�
 const FIRST_MS: u64 = 500; // 開いてから最初の手順までの時間
 const LAST_MS: u64 = 1100; // 最後に待つ時間（console.txt は 1 秒ごとに書かれる）
 const TOTAL_MEMORY: u64 = 512 << 20;
+const TEST_MEMORY: u64 = 64 << 20; // test.json を流すときの使用量
 const NOT_YET: u64 = ERROR - 1; // TCP_RECV: まだ届いていない
 
 #[derive(Clone, Copy, PartialEq)]
@@ -59,7 +61,7 @@ struct Host {
     rng: u64,
     entropy: Option<std::fs::File>,
     log: String,
-    clipboard: Vec<u8>,
+    clipboard: [Vec<u8>; 2], // 形式（文字、PNG）ごとの中身
     view: Option<crate::window::View>,
     started: Instant,
     sockets: HashMap<u64, TcpStream>,
@@ -149,7 +151,7 @@ pub fn start(mut setup: Setup) {
             rng: 0x9E37_79B9_7F4A_7C15,
             entropy,
             log: String::new(),
-            clipboard: Vec::new(),
+            clipboard: Default::default(),
             view,
             started: Instant::now(),
             sockets: HashMap::new(),
@@ -355,6 +357,24 @@ impl Host {
         }
     }
 
+    // CALL: コネクタを別のプロセス（main.rs の --connector）で動かし、返事を待つ
+    fn call(&self, name: &str, request: &[u8]) -> Option<Vec<u8>> {
+        let (app, connector) = name.split_once('.')?;
+        let package = self.read(&format!("apps/{app}"))?;
+        let permissions = package::Package::open(&package)?.connector_permissions(connector)?;
+        if permissions & !package::app_permissions(&self.setup.package) != 0 {
+            return None;
+        }
+        let file = self.setup.out.join(format!("{app}.app"));
+        std::fs::write(&file, package).ok()?;
+        let mut child = Command::new(std::env::current_exe().ok()?)
+            .arg("--connector").args([app, connector]).args([&file, &self.setup.disk]).args([self.setup.lang.to_string(), self.setup.disk_size.to_string(), self.setup.block.join(",")]).args(&self.setup.usb)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().ok()?;
+        child.stdin.take()?.write_all(request).ok()?;
+        let output = child.wait_with_output().ok()?;
+        output.status.success().then_some(output.stdout)
+    }
+
     // アプリが書いてよい場所か。カーネルと同じく、apps/ は INSTALL_APP と REMOVE_APP だけが書く
     fn writable(&self, path: &str) -> Option<PathBuf> {
         if !path.starts_with("usb1:") {
@@ -399,6 +419,26 @@ impl Host {
             return None;
         }
         std::fs::read(source).ok()
+    }
+
+    fn read_at(&self, path: &str, offset: u64, buf: &mut [u8]) -> Option<usize> {
+        let source = self.source(path).filter(|source| source.is_file());
+        let Some(source) = source else {
+            // パッケージ
+            let data = self.read(path)?;
+            let data = data.get(offset as usize..).unwrap_or(&[]);
+            return Some(copy_out(data, buf).min(buf.len() as u64) as usize);
+        };
+        let mut file = std::fs::File::open(source).ok()?;
+        file.seek(std::io::SeekFrom::Start(offset)).ok()?;
+        let mut done = 0;
+        while done < buf.len() {
+            match file.read(&mut buf[done..]).ok()? {
+                0 => break,
+                n => done += n,
+            }
+        }
+        Some(done)
     }
 
     fn list(&self, path: &str) -> Option<Vec<String>> {
@@ -548,14 +588,22 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 }
                 0
             }
-            95 => {
-                // APPS: webapps/ のアプリ
+            95 | 111 => {
+                // APPS・OPENERS: webapps/ のアプリ
+                let (extension, addr, len) = if number == 111 { (bytes(a[0], a[1]), a[2], a[3]) } else { (&[][..], a[0], a[1]) };
                 let mut text = String::new();
                 let mut names: Vec<_> = std::fs::read_dir(h.setup.root.join("webapps")).into_iter().flatten().flatten().map(|e| e.path()).collect();
                 names.sort();
                 for dir in names {
                     let Ok(json) = std::fs::read_to_string(dir.join("app.json")) else { continue };
-                    if json.contains("\"visible\": false") {
+                    let listed = if number == 111 {
+                        let types = package::json::parse(&json).ok();
+                        let types = types.as_ref().and_then(|json| json.get("file_types"));
+                        matches!(types, Some(package::json::Json::Arr(list)) if list.iter().any(|v| v.as_str().is_some_and(|v| v.as_bytes() == extension)))
+                    } else {
+                        !json.contains("\"visible\": false")
+                    };
+                    if !listed {
                         continue;
                     }
                     let lang = if h.setup.lang == 1 { "\"ja\"" } else { "\"en\"" };
@@ -563,9 +611,9 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                     let name = dir.file_name().unwrap().to_string_lossy().to_string();
                     text.push_str(&format!("{name}\t{title}\n"));
                 }
-                copy_out(text.as_bytes(), bytes_mut(a[0], a[1]))
+                copy_out(text.as_bytes(), bytes_mut(addr, len))
             }
-            96 | 97 => 0, // RESERVE_AREA, NET_LIGHTS
+            96 | 97 | 110 => 0, // RESERVE_AREA, NET_LIGHTS, SCREENSHOT
             98 => 0,      // BATTERY（バッテリーはない）
             59 => unsupported(format!("power {}", a[0])),
             105 => 0,                                   // APPEARANCE: default theme without a running desktop
@@ -650,17 +698,13 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             }
             18 | 19 | 39 => 0, // BEGIN_FRAME, PRESENT_FRAME, PRESENT
             21..=25 | 38 if h.bare() => ERROR,
+            // 大きさだけを聞かれたら、中身は読まない
+            21 if a[3] == 0 && let Some(size) = path(a[0], a[1]).and_then(|p| h.source(p)).and_then(|p| p.metadata().ok()).filter(|m| m.is_file()) => size.len(),
             21 => match path(a[0], a[1]).and_then(|p| h.read(p)) {
                 Some(data) => copy_out(&data, bytes_mut(a[2], a[3])),
                 None => ERROR,
             },
-            74 => match path(a[0], a[1]).and_then(|p| h.read(p)) {
-                Some(data) => {
-                    let buf = bytes_mut(a[2], a[3]);
-                    copy_out(data.get(a[4] as usize..).unwrap_or(&[]), buf).min(buf.len() as u64)
-                }
-                None => ERROR,
-            },
+            74 => path(a[0], a[1]).and_then(|p| h.read_at(p, a[4], bytes_mut(a[2], a[3]))).map_or(ERROR, |size| size as u64),
             22 => {
                 let Some(target) = path(a[0], a[1]).and_then(|p| h.writable(p)) else { return ERROR };
                 if !target.parent().is_some_and(Path::is_dir) || target.is_dir() {
@@ -698,7 +742,11 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             },
             25 => path(a[0], a[1]).and_then(|p| h.writable(p)).and_then(|p| std::fs::create_dir(p).ok()).map_or(ERROR, |()| 0),
             28 => h.setup.scale << 32 | (width as u64) << 16 | height as u64,
-            32 => (crate::resident() as u64).min(TOTAL_MEMORY) << 32 | TOTAL_MEMORY,
+            32 => {
+                // MEMORY: ページ数で返す。test.json を流すときは、時刻と同じく決まった量にする
+                let used = if h.setup.test { TEST_MEMORY } else { (crate::resident() as u64).min(TOTAL_MEMORY) };
+                (used / crate::PAGE as u64) << 32 | TOTAL_MEMORY / crate::PAGE as u64
+            }
             70 => crate::reserve(a[0] as usize).map_or(ERROR, |addr| addr as u64), // RESERVE（文の変換の作業領域）
             72 => if crate::discard(a[0] as usize, a[1] as usize) { 0 } else { ERROR },
             33 => h.setup.lang,
@@ -786,10 +834,13 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             }
             58 => copy_out(&h.setup.package, bytes_mut(a[0], a[1])),
             66 => {
-                h.clipboard = bytes(a[0], a[1]).to_vec();
+                if a[3] == 0 {
+                    h.clipboard = Default::default();
+                }
+                h.clipboard[a[2] as usize] = bytes(a[0], a[1]).to_vec();
                 0
             }
-            67 => copy_out(&h.clipboard, bytes_mut(a[0], a[1])),
+            67 => copy_out(&h.clipboard[a[2] as usize], bytes_mut(a[0], a[1])),
             68 => copy_out(if h.setup.usb.is_some() { b"usb1:\tAPPRUN\n" } else { b"" }, bytes_mut(a[0], a[1])), // DRIVES
             60 if h.bare() => (kingy::Permission::External as u8 & h.kept) as u64,
             60 if h.setup.browser => (0x87 & h.kept) as u64,
@@ -841,7 +892,13 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             }
             EXIT if h.setup.browser => std::process::exit(a[0] as i32),
             EXIT => finish(&format!("exit {}", a[0]), if a[0] == 0 { 0 } else { 1 }),
-            26 => unsupported(format!("call {}", String::from_utf8_lossy(bytes(a[0], a[1])))),
+            26 => {
+                let name = String::from_utf8_lossy(bytes(a[0], a[1]));
+                match h.call(&name, bytes(a[2], a[3])) {
+                    Some(reply) => copy_out(&reply, bytes_mut(a[4], a[5])),
+                    None => unsupported(format!("call {name}")),
+                }
+            }
             _ => unsupported(format!("syscall {number}")),
         }
     }

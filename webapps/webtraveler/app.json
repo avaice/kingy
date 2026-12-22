@@ -3,6 +3,7 @@
   "icon": "icon.png",
   "small_icon": "small_icon.png",
   "permissions": ["Read", "Write", "External"],
+  "file_types": ["html", "htm", "png", "jpg", "jpeg", "gif", "webp", "svg", "pdf", "mp4", "m4v"],
   "connectors": {
     "web_fetch": {
       "permissions": ["External"],

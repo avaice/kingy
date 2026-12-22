@@ -539,6 +539,18 @@ int 0x80
       <td>ファイルや背景、音量が変わるたびに増える</td>
     </tr>
     <tr>
+      <td>66</td><td>CLIPBOARD_WRITE</td><td>INTERACTIVE</td>
+      <td>addr, len, format, keep</td>
+      <td>0</td>
+      <td>クリップボードを format の中身だけにする。keep が 0 以外なら、ほかの形式の中身を残す。format は 0 が文字（UTF-8、256 KB まで）、1 が PNG（64 MB まで）</td>
+    </tr>
+    <tr>
+      <td>67</td><td>CLIPBOARD_READ</td><td>INTERACTIVE</td>
+      <td>buf, buf_len, format</td>
+      <td>全体の長さ</td>
+      <td>クリップボードの format の中身を buf に入るだけ写す。なければ 0</td>
+    </tr>
+    <tr>
       <td>87</td><td>LAUNCH</td><td>INTERACTIVE</td>
       <td>name, name_len, arg, arg_len</td>
       <td>0 / 2</td>
@@ -746,7 +758,7 @@ int 0x80
 
 <h2 id="shell">13. シェル</h2>
 
-<p>シェルは、カーネルがデスクトップとして起動するアプリ（apps/desktop）。バー・スタートメニューを描き、窓を切り替える。ほかのアプリが呼ぶと <code>ERROR</code>（APPS・NET_LIGHTS・BATTERY はだれでも呼べる）。</p>
+<p>シェルは、カーネルがデスクトップとして起動するアプリ（apps/desktop）。バー・スタートメニューを描き、窓を切り替える。ほかのアプリが呼ぶと <code>ERROR</code>（APPS・OPENERS・NET_LIGHTS・BATTERY はだれでも呼べる）。</p>
 
 <table border="1">
   <thead>
@@ -772,6 +784,12 @@ int 0x80
       <td>一覧に出すアプリ。1 行に「apps/ の名前 TAB 今の言語の名前」</td>
     </tr>
     <tr>
+      <td>111</td><td>OPENERS</td><td>-</td>
+      <td>ext, ext_len, buf, buf_len</td>
+      <td>書いた長さ</td>
+      <td>拡張子 ext（小文字）のファイルを開けるとヘッダに書いたアプリ。形は APPS と同じ</td>
+    </tr>
+    <tr>
       <td>96</td><td>RESERVE_AREA</td><td>-</td>
       <td>height</td>
       <td>0</td>
@@ -788,6 +806,12 @@ int 0x80
       <td>-</td>
       <td>(バッテリーがある &lt;&lt; 9) | (AC &lt;&lt; 8) | 残り（%）</td>
       <td>電源の様子が分からない機械では 0</td>
+    </tr>
+    <tr>
+      <td>110</td><td>SCREENSHOT</td><td>-</td>
+      <td>buf, buf_len</td>
+      <td>控えの大きさ。なければ 0</td>
+      <td>PrintScreen か Super+Shift+S が押されたときの画面の控えを写す。buf に入りきれば控えは消え、入らなければ写さない。中身は u32（リトルエンディアン）の種類（0 全画面、1 窓か範囲を選ぶ）・幅・高さ・窓の数、窓の x・y・幅・高さ（手前から。画素）、RGBA の画素</td>
     </tr>
     <tr>
       <td>100</td><td>FRAME</td><td>-</td>

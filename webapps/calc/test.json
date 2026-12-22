@@ -1,0 +1,23 @@
+{
+  "size": [520, 360],
+  "steps": [
+    "text 9*9=", "click #side-clear",
+    "text 0.1+0.2", "key Enter",
+    "text 2+3*4=",
+    "text 1/3*3-1=",
+    "text 200+10%=",
+    "text 5/0=", "shot zero",
+    "key Escape",
+    "click .key[data-key=\"1\"]", "click .key[data-key=\"2\"]", "click .key[data-key=\"5\"]", "click .key[data-key=\"back\"]",
+    "click .key[data-key=\"negate\"]", "click .key[data-key=\"*\"]", "text 1234.5", "click .key[data-key=\"=\"]", "shot result"
+  ],
+  "expect": [
+    {"text": "#value", "is": "-14,814"},
+    {"text": "#expr-text", "is": "(-12) × 1,234.5 ="},
+    {"text": ".entry:nth-child(2) .entry-value", "is": "220"},
+    {"text": ".entry:nth-child(3) .entry-value", "is": "0"},
+    {"text": ".entry:nth-child(4) .entry-value", "is": "14"},
+    {"text": ".entry:nth-child(5) .entry-value", "is": "0.3"},
+    {"text": ".entry:nth-child(5) .entry-expr", "is": "0.1 + 0.2 ="}
+  ]
+}

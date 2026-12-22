@@ -7,7 +7,8 @@ cd "$(dirname "$0")"
 mode=
 arch=x86_64
 profile=fast
-app=
+check_apps=()
+check_all=
 expects=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -17,11 +18,12 @@ while [ "$#" -gt 0 ]; do
         build|artifacts|ehci) mode="$1" ;;
         check)
             mode=check
-            if [ -n "${2:-}" ] && [ "${2#-}" = "$2" ]; then
-                app="$2"
+            while [ -n "${2:-}" ] && [ "${2#-}" = "$2" ]; do
+                check_apps+=("$2")
                 shift
-            fi
+            done
             ;;
+        --all) check_all=1 ;;
         *) echo "unknown option: $1" >&2; exit 1 ;;
     esac
     shift
@@ -38,7 +40,7 @@ case "$arch" in
         qemu=(qemu-system-i386 -cpu pentium3)
         stage2_options=(-D KINGY_X86=1)
         ;;
-    *) echo "usage: ./dev.sh [build|artifacts|ehci|check [アプリ名] [--expect 行]] [--arch x86|x86_64] [--release]" >&2; exit 1 ;;
+    *) echo "usage: ./dev.sh [build|artifacts|ehci|check [アプリ名... | --all] [--expect 行]] [--arch x86|x86_64] [--release]" >&2; exit 1 ;;
 esac
 export KINGY_ARCH="$arch"
 mkdir -p "$out"
@@ -47,6 +49,8 @@ mkdir -p "$out"
 # CHECK_HOLD: 通ったあと、悪い行が出ないかを見続ける長さ
 CHECK_TIMEOUT=60
 CHECK_HOLD=5
+# アプリを2つ以上確かめるときに、同時に動かす QEMU の数
+CHECK_JOBS=4
 
 # 同じ成果物への同時書き込みを防ぐ。終了時に OS がロックを解放する。
 exec 9>"$out/.build.lock"
@@ -55,16 +59,6 @@ try:
     fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError:
     raise SystemExit("このアーキテクチャは既にビルド中です")'
-
-# フォント（KINGY_FONT=TTFのパス、KINGY_LATIN_FONT=半角用のTTFのパス）
-FONT="${KINGY_FONT:-tools/fonts/NotoSansJP.ttf}"
-LATIN="${KINGY_LATIN_FONT:-tools/fonts/NotoSansMono.ttf}"
-for f in "$FONT" "$LATIN"; do
-    if [ ! -f "$f" ]; then
-        echo "error: $f がありません" >&2
-        exit 1
-    fi
-done
 
 # カーネルが読み込む公開鍵（ドライバの署名は、ドライバができてから prepare がする）
 python3 tools/remote_update.py key
@@ -104,28 +98,7 @@ pids="$pids $!"
 pids="$pids $!"
 
 # フォントを焼く
-(
-    # カーネルが描く字。18 は 150% に拡大したとき用（2倍にして 36 にする）
-    # 既定のフォントは焼いたもの（assets/fonts/）を使う。フォントを指定したときだけ焼く（macOS のみ）
-    if [ -z "${KINGY_FONT:-}${KINGY_LATIN_FONT:-}" ]; then
-        for n in 16 18 24; do
-            cmp -s assets/fonts/font$n.bin build/font$n.bin || cp assets/fonts/font$n.bin build/font$n.bin
-        done
-        rm -f build/font.src
-    elif [ "$(cat build/font.src 2>/dev/null)" != "$FONT $LATIN" ] || [ "$FONT" -nt build/font18.bin ] || [ "$LATIN" -nt build/font18.bin ] || [ tools/bake_font.swift -nt build/font18.bin ]; then
-        swiftc -O tools/bake_font.swift -o build/bake_font
-        build/bake_font build 16,18,24 "$FONT" "$LATIN"
-        echo "$FONT $LATIN" > build/font.src
-    fi
-    # ブラウザ用のフォント
-    mkdir -p build/fonts
-    if [ "$(cat build/sans.src 2>/dev/null)" != "$FONT" ] || [ "$FONT" -nt build/fonts/sans.ttf ] || [ tools/balance_font.py -nt build/fonts/sans.ttf ]; then
-        python3 tools/balance_font.py "$FONT" build/fonts/sans.ttf
-        touch build/fonts/sans.ttf
-        echo "$FONT" > build/sans.src
-    fi
-    cmp -s "$LATIN" build/fonts/mono.ttf || cp "$LATIN" build/fonts/mono.ttf
-) &
+tools/prepare_fonts.sh &
 pids="$pids $!"
 
 # かな漢字変換の辞書を焼く（SKK-JISYO.L は、なければダウンロードする）
@@ -203,17 +176,20 @@ if [ -f "$disk" ] && lsof -t "$disk" >/dev/null 2>&1; then
     echo "error: $disk は使用中です。QEMU を終了してからビルドしてください" >&2
     exit 1
 fi
+# できればクローンで複製する（APFS・Btrfs など）
+clone() {
+    if [ "$(uname)" = Darwin ]; then
+        cp -c "$1" "$2" 2>/dev/null || cp "$1" "$2"
+    else
+        cp --reflink=auto --sparse=always "$1" "$2"
+    fi
+}
 # FAT 更新に失敗しても既存イメージはそのまま残す。
 image=$(mktemp "$out/disk.img.XXXXXXXX")
 files=$(mktemp -d)
 trap 'rm -rf "$image" "$files"' EXIT
-# できればクローンで複製する（APFS・Btrfs など）
 if [ -f "$disk" ]; then
-    if [ "$(uname)" = Darwin ]; then
-        cp -c "$disk" "$image" 2>/dev/null || cp "$disk" "$image"
-    else
-        cp --reflink=auto --sparse=always "$disk" "$image"
-    fi
+    clone "$disk" "$image"
 fi
 fat="$image@@$((BOOT_SECTORS * 512))"
 disk_size=$(((BOOT_SECTORS + FAT_SECTORS) * 512))
@@ -265,27 +241,24 @@ if [ "$mode" = "build" ]; then  # ./dev.sh build ならイメージを作るだ�
     exit 0
 fi
 
-# ./dev.sh check [アプリ名]: QEMU を画面なしで起動し、COM1 に出るログで合否を決める（tools/check.py）
-if [ "$mode" = "check" ]; then
-    check=(--timeout "$CHECK_TIMEOUT" --hold "$CHECK_HOLD")
-    autorun=()
-    argument=
+# QEMU を画面なしで起動し、COM1 に出るログで合否を決める（tools/check.py）。app が空なら起動だけを確かめる
+check_app() {
+    local app="$1" disk="$2" result=0 fat="$2@@$((BOOT_SECTORS * 512))" test=
+    local check=(--timeout "$CHECK_TIMEOUT" --hold "$CHECK_HOLD") autorun=()
     if [ -n "$app" ]; then
         check+=(--app "$app")
-        # HTML アプリに test.json があれば、tests/<名前>/ に置いて、--test で開く（webview の test.rs が流す）
+        # HTML アプリに test.json があれば、その中身を引数にして --test で開く（webview の test.rs が流す）。test/ は tests/<名前>/ に置く
         if [ -f "webapps/$app/test.json" ]; then
-            fat="$disk@@$((BOOT_SECTORS * 512))"
-            mmd -i "$fat" ::/tests "::/tests/$app"
-            mcopy -i "$fat" "webapps/$app/test.json" "::/tests/$app/"
+            mmd -i "$fat" ::/tests "::/tests/$app" || return 1
             if [ -d "webapps/$app/test" ]; then
-                mcopy -s -i "$fat" "webapps/$app/test" "::/tests/$app/"
+                mcopy -s -i "$fat" "webapps/$app/test" "::/tests/$app/" || return 1
             fi
-            argument=" --test"
+            test=1
             check+=(--test)
         fi
-        autorun=(-fw_cfg "name=opt/kingy/autorun,string=$app$argument")
+        { printf %s "$app"; [ -z "$test" ] || { printf ' --test '; cat "webapps/$app/test.json"; }; } > "$disk.autorun"
+        autorun=(-fw_cfg "name=opt/kingy/autorun,file=$disk.autorun")
     fi
-    result=0
     python3 tools/check.py "${check[@]}" "${expects[@]}" -- "${qemu[@]}" \
         -m 512M \
         -device qemu-xhci,id=usb \
@@ -297,14 +270,57 @@ if [ "$mode" = "check" ]; then
         -display none -monitor none -rtc base=2026-01-01T00:00:00 \
         -fw_cfg name=opt/kingy/serial,string=1 "${autorun[@]}" || result=$?
     # test.json で撮った画面を取り出す
-    if [ -n "$argument" ]; then
+    if [ -n "$test" ]; then
         rm -rf "$out/check/$app"
         mkdir -p "$out/check/$app"
         if mcopy -n -i "$fat" "::/tests/$app/out/*" "$out/check/$app/" 2>/dev/null; then
             echo "画面: $out/check/$app/"
         fi
     fi
-    exit $result
+    return $result
+}
+
+# ./dev.sh check [アプリ名...]。--all なら、HTML アプリと、単体で開くネイティブアプリのすべて
+if [ "$mode" = "check" ]; then
+    if [ -n "$check_all" ]; then
+        check_apps=(taskmgr ttt)
+        for manifest in webapps/*/app.json; do
+            check_apps+=("$(basename "$(dirname "$manifest")")")
+        done
+    fi
+    if [ "${#check_apps[@]}" -le 1 ]; then
+        result=0
+        check_app "${check_apps[0]:-}" "$disk" || result=$?
+        exit $result
+    fi
+
+    # アプリごとにディスクを複製して、同時に動かす
+    work=$(mktemp -d "$out/check.XXXXXXXX")
+    trap 'rm -rf "$work"' EXIT
+    trap 'trap - INT; rm -rf "$work"; kill 0' INT
+    for app in "${check_apps[@]}"; do
+        while [ "$(jobs -rp | wc -l)" -ge "$CHECK_JOBS" ]; do
+            sleep 0.2
+        done
+        (
+            result=0
+            { clone "$disk" "$work/$app.img" && check_app "$app" "$work/$app.img"; } > "$work/$app.log" 2>&1 || result=$?
+            rm -f "$work/$app.img"
+            [ "$result" -eq 0 ] || touch "$work/$app.failed"
+            sed "s/^/$app: /" "$work/$app.log"
+        ) &
+    done
+    wait
+    failed=
+    for app in "${check_apps[@]}"; do
+        [ ! -e "$work/$app.failed" ] || failed="$failed $app"
+    done
+    if [ -n "$failed" ]; then
+        echo "check: failed:$failed" >&2
+        exit 1
+    fi
+    echo "check: ok (${#check_apps[@]})"
+    exit 0
 fi
 
 # ./dev.sh ehci なら、USB 2.0（EHCI）につないで起動する

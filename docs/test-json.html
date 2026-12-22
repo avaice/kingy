@@ -9,7 +9,7 @@
 <nav aria-label="仕様書"><a href="specs.html">Kingy 仕様</a></nav>
 <main>
 <h1>Web アプリの test.json 仕様</h1>
-<p><code>webapps/&lt;アプリ名&gt;/test.json</code> に、操作と合格条件を書きます。<code>apprun --test</code> と <code>./dev.sh check</code> で同じ手順を実行できます。</p>
+<p><code>webapps/&lt;アプリ名&gt;/test.json</code> に、操作と合格条件を書きます。<code>./apprun.sh check &lt;アプリ名&gt;</code> と <code>./dev.sh check &lt;アプリ名&gt;</code> で同じ手順を実行できます。</p>
 <nav aria-label="目次">
 <ul>
 <li><a href="#example">実行例</a></li>
@@ -30,11 +30,12 @@
   ]
 }</code></pre>
 <p>リポジトリのルートで実行します。</p>
-<pre><code>(cd crates/apprun &amp;&amp; cargo build --profile fast)
-crates/apprun/target/fast/apprun webapps/memo --test --out build/memo-test
+<pre><code>./apprun.sh check memo --out build/memo-test
 ./dev.sh check memo --arch x86_64
-./dev.sh check memo --arch x86</code></pre>
-<p><code>--test</code> を指定するときは、コマンド行に操作命令や <code>--window</code> を併記しません。</p>
+./dev.sh check memo --arch x86
+./dev.sh check memo calc
+./dev.sh check --all</code></pre>
+<p><code>apprun.sh check</code> は Cargo で必要な分だけビルドし、画面を開かずにテストします。<code>--out</code> などのオプションはアプリ名の後に指定します。操作は <code>test.json</code> に書き、コマンド行には操作命令や <code>--window</code> を併記しません。</p>
 
 <h2 id="fields">項目</h2>
 <table border="1">
@@ -63,7 +64,7 @@ crates/apprun/target/fast/apprun webapps/memo --test --out build/memo-test
 <tr><td><code>up &lt;x&gt; &lt;y&gt;</code></td><td>指定座標で左ボタンを離します。</td></tr>
 <tr><td><code>wheel &lt;x&gt; &lt;y&gt; &lt;n&gt;</code></td><td><code>wheel 100 200 -3</code>。指定座標で符号付きのホイールイベントを送ります。</td></tr>
 <tr><td><code>wait &lt;ms&gt;</code></td><td><code>wait 500</code>。テスト内の時計を 500 ms 進めます。実時間の待機でも、通信完了の保証でもありません。</td></tr>
-<tr><td><code>shot &lt;名前&gt;</code></td><td><code>shot saved</code>。確認用の <code>saved.png</code> を出力します。合否には使いません。</td></tr>
+<tr><td><code>shot &lt;名前&gt;</code></td><td><code>shot saved</code>。確認用の <code>saved.png</code> を出力します。合否には使いません。名前は英数字・<code>-</code>・<code>_</code> で 32 文字までにします。</td></tr>
 </tbody>
 </table>
 <p><code>key</code> は ASCII の1文字のほか、<code>Enter</code>、<code>Tab</code>、<code>Esc</code>（<code>Escape</code>）、<code>Backspace</code>、<code>Space</code>、<code>Delete</code>、<code>Up</code>、<code>Down</code>、<code>Left</code>、<code>Right</code>、<code>Home</code>、<code>End</code>、<code>PageUp</code>、<code>PageDown</code>、<code>Meta</code>、<code>F1</code>〜<code>F12</code>、<code>Convert</code>（変換。日本語入力をオンにする）、<code>NonConvert</code>（無変換。日本語入力をオフにする）に対応します。</p>
@@ -85,7 +86,9 @@ crates/apprun/target/fast/apprun webapps/memo --test --out build/memo-test
 <li><strong>不合格：</strong>操作または期待値の失敗、コンソールの <code>[error]</code>。QEMU はパニックや時間切れも失敗とし、合格条件成立後も 5 秒間ログを確認します。</li>
 <li><strong>スキップ：</strong>有効な期待値がない場合。apprun は <code>status: test skip</code>、QEMU は <code>check: skip</code>（終了コード 77）。合格には数えません。</li>
 </ul>
-<p><code>shot</code> を使った場合、画像は apprun の <code>--out</code> で指定したフォルダ、または QEMU の <code>build/check/&lt;アプリ名&gt;/</code>（x86 は <code>build/x86/check/&lt;アプリ名&gt;/</code>）に出力します。基準画像の登録や更新は不要です。</p>
+<p><code>shot</code> を使った場合、画像は apprun の <code>--out</code> で指定したフォルダ、または QEMU の <code>build/check/&lt;アプリ名&gt;/</code>（x86 は <code>build/x86/check/&lt;アプリ名&gt;/</code>）に出力します。QEMU で出力できるのは、<code>Write</code> の権限があるアプリだけです。基準画像の登録や更新は不要です。</p>
+<p><code>python3 tools/shots.py webapps/memo</code> は、<code>shot</code> の所を日本語と英語で撮り、<code>build/shots/memo/</code> に出力します。<code>shot</code> がなければ、起動した画面を撮ります。</p>
+<p>PR では、CI が変更の前と後を同じ手順で撮り、違う画面を PR の説明に貼ります。変わった場所は赤い枠で囲みます。日本語でも動くように、<code>shot</code> より前の手順では <code>text=</code> に翻訳される文字を使いません。</p>
 </main>
 </body>
 </html>

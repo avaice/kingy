@@ -37,6 +37,7 @@
 <tr><td><code>resizable</code></td><td>真偽値</td><td><code>true</code></td><td>ウィンドウをリサイズできるか。</td></tr>
 <tr><td><code>min_width</code>、<code>min_height</code></td><td>整数</td><td>下限指定なし</td><td>内容領域の最小幅・高さ。1〜65535。</td></tr>
 <tr><td><code>max_width</code>、<code>max_height</code></td><td>整数</td><td>上限指定なし</td><td>内容領域の最大幅・高さ。1〜65535。</td></tr>
+<tr><td><code>file_types</code></td><td>文字列の配列</td><td><code>[]</code></td><td>開けるファイルの拡張子。<code>.</code> は付けない。英数字・<code>_</code>・<code>-</code>・<code>+</code> で 1〜16 文字、合計は区切りを含めて 512 バイト以下。大文字・小文字は区別しない。開くファイルは <code>kingy.argument</code> で受け取る。ユーザーが選んだアプリがなく、開けるアプリが 2 つ以上あれば、Kingy がユーザーに聞く。</td></tr>
 <tr><td><code>permissions</code></td><td>文字列の配列</td><td><code>[]</code></td><td>通常のアプリ起動で要求する権限。</td></tr>
 <tr><td><code>icon</code></td><td>文字列</td><td>指定なし</td><td>アプリ内の相対パス。32×32 PNG。</td></tr>
 <tr><td><code>small_icon</code></td><td>文字列</td><td>指定なし</td><td>アプリ内の相対パス。16×16 PNG。</td></tr>

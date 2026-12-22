@@ -1,4 +1,5 @@
 {
-  "steps": ["click .tab[data-tab=\"update\"]"],
+  "size": [420, 476],
+  "steps": ["shot system", "click .tab[data-tab=\"update\"]", "shot update"],
   "expect": [{"text": ".tab.on[data-tab=\"update\"]", "is": "Update"}, {"text": ".panel.on[data-panel=\"update\"] #update", "is": "Update"}]
 }

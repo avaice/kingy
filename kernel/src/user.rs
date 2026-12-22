@@ -42,7 +42,8 @@ pub const SHARED_END: usize = SHARED_BASE + SHARED_SLOTS * SHARED_SLOT;
 //   0: "KNGY"   4: 版   5: type（0 = app, 1 = service, 2 = web）   6: コネクタの数
 //   7: 一覧から隠す（0 = 表示。以前のヘッダでは予約バイトで 0）
 //   8: 起動する番地   16: 画面として動くときの権限（READ などを足したもの）
-//   17: ユーザーがウィンドウの大きさを変えられない（0 = 変えられる。残りの 6byte は 0）
+//   17: ユーザーがウィンドウの大きさを変えられない（0 = 変えられる）
+//   18: 開けるファイルの拡張子（小文字。改行区切り）の位置（アプリの先頭から。u32）・大きさ（u16。0 はなし）
 //   24: 名前（32byte。残りは 0）× 言語の数（language::Language の順）
 //   88: タスクバー用のアイコン（16×16 の PNG）の位置・大きさ（アプリの先頭から。u32 × 2。大きさ 0 はなし）
 //   96: アイコン（32×32 の PNG）の位置・大きさ
@@ -58,6 +59,8 @@ const HIDDEN: usize = 7;
 const ENTRY: core::ops::Range<usize> = 8..16;
 const APP_PERMISSIONS: usize = 16;
 const FIXED_SIZE: usize = 17;
+const FILE_TYPES: usize = 18;
+pub const FILE_TYPES_SIZE: usize = 512; // 拡張子をまとめた大きさの上限
 const TITLES: usize = 24;
 const TITLE_SIZE: usize = 32;
 const SIZE_LIMITS: usize = 104;
@@ -107,6 +110,13 @@ pub fn visible(header: &[u8; HEADER_SIZE]) -> bool {
 
 pub fn resizable(header: &[u8; HEADER_SIZE]) -> bool {
     header[FIXED_SIZE] == 0
+}
+
+// 開けるファイルの拡張子の (位置, 大きさ)。なければ None
+pub fn file_types(header: &[u8; HEADER_SIZE]) -> Option<(usize, usize)> {
+    let at = &header[FILE_TYPES..FILE_TYPES + 6];
+    let len = u16::from_le_bytes([at[4], at[5]]) as usize;
+    (1..=FILE_TYPES_SIZE).contains(&len).then_some((u32::from_le_bytes([at[0], at[1], at[2], at[3]]) as usize, len))
 }
 
 // ウィンドウの中身の (最小の幅, 高さ), (最大の幅, 高さ)。0 は決めない

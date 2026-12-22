@@ -120,9 +120,11 @@ const FOCUSED: u64 = 89;
 const LOCK_POINTER: u64 = 90;
 const POLL_MOTION: u64 = 91;
 const FULLSCREEN: u64 = 92;
+const SCREENSHOT: u64 = 110;
 const WINDOWS: u64 = 93;
 const WINDOW: u64 = 94;
 const APPS: u64 = 95;
+const OPENERS: u64 = 111;
 const RESERVE_AREA: u64 = 96;
 const NET_LIGHTS: u64 = 97;
 const BATTERY: u64 = 98;
@@ -1125,6 +1127,12 @@ pub fn reserve_area(height: usize) -> Option<()> {
     ok(syscall(RESERVE_AREA, [height as u64, 0, 0, 0, 0, 0])).map(|_| ())
 }
 
+// キーで撮った画面の控えを buf に写して、大きさを返す。なければ 0。buf に入りきれば、控えは消える
+// 中身は u32（リトルエンディアン）の 種類（0 全画面、1 窓か範囲を選ぶ）・幅・高さ・窓の数、窓の x・y・幅・高さ（手前から。画素）、RGBA の画素
+pub fn screenshot(buf: &mut [u8]) -> usize {
+    ok(syscall(SCREENSHOT, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0])).unwrap_or(0) as usize
+}
+
 // TCP の接続の様子（8 本）。0 使っていない、1 つながっている、2 送ったり受け取ったりしている
 pub fn net_lights() -> [u8; 8] {
     let bits = syscall(NET_LIGHTS, [0; 6]);
@@ -1146,12 +1154,12 @@ pub fn battery() -> Option<Battery> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OpenError {
-    NoApp,  // 拡張子に関連付けられたアプリがない
+    NoApp,  // 開けるアプリがない
     Denied, // 開くアプリの権限を、このアプリが持っていない
     Failed, // アプリを起動できなかった
 }
 
-// path のファイルを、拡張子に関連付けられたアプリ（system/config/associations.ini）で開く。
+// path のファイルを、ユーザーが選んだアプリか、その種類を開けるアプリで開く。選んでいなくて 2 つ以上あれば、選ぶ画面（openwith）を開く。
 // apps/ のアプリなら、そのアプリを起動する。フォルダはエクスプローラーで開く。
 // ショートカット（○○.link）は、1 行目に書いた指し先を開く。
 // 開いたアプリが前に出て、終わるとこのアプリが前に戻る
@@ -1170,9 +1178,13 @@ pub fn open(path: &str) -> Result<(), OpenError> {
     if let Some(name) = path.strip_prefix("apps/").filter(|name| !name.contains('/')) {
         return launch(name, "");
     }
-    let mut buf = [0; 512];
-    let app = association(path, &mut buf).ok_or(OpenError::NoApp)?;
-    launch(app, path)
+    let mut buf = [0; LIST_SIZE];
+    if let Some(app) = chosen_opener(path, &mut buf) {
+        return if app.is_empty() { Err(OpenError::NoApp) } else { launch(app, path) };
+    }
+    let mut apps = openers(path, &mut buf);
+    let (first, _) = apps.next().ok_or(OpenError::NoApp)?;
+    launch(if apps.next().is_some() { "openwith" } else { first }, path)
 }
 
 fn is_link(path: &str) -> bool {
@@ -1183,27 +1195,41 @@ fn is_dir(path: &str) -> bool {
     with_path(READ_DIR, path, 0, 0).is_some()
 }
 
-// path の拡張子に関連付けられたアプリの名前。buf は associations.ini を読む場所
-fn association<'a>(path: &str, buf: &'a mut [u8]) -> Option<&'a str> {
+const LIST_SIZE: usize = 8192; // associations.ini とアプリの一覧を読む大きさ
+const EXTENSION_LEN: usize = 16;
+
+// path の拡張子を、小文字で buf に書いて返す
+fn extension<'a>(path: &str, buf: &'a mut [u8; EXTENSION_LEN]) -> Option<&'a str> {
     let name = path.rsplit('/').next()?;
     let extension = &name[name.rfind('.')? + 1..];
-    let mut key = [0; 16];
-    let key = key.get_mut(..extension.len()).filter(|key| !key.is_empty())?;
+    let key = buf.get_mut(..extension.len()).filter(|key| !key.is_empty())?;
     key.copy_from_slice(extension.as_bytes());
     key.make_ascii_lowercase();
-    let key = core::str::from_utf8(key).ok()?;
-    let len = read_file("system/config/associations.ini", buf).unwrap_or(0).min(buf.len());
-    if let Some(app) = core::str::from_utf8(&buf[..len]).ok().and_then(|text| config_value(text, key)) {
-        return (!app.is_empty()).then_some(app);
-    }
-    // 既存の USB メモリでは設定ファイルが引き継がれる。
-    match key {
-        "mid" | "midi" => Some("player"),
-        "txt" | "ini" | "json" => Some("memo"),
-        "html" | "htm" => Some("webtraveler"),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "mp4" | "m4v" => Some("webtraveler"),
-        _ => None,
-    }
+    core::str::from_utf8(key).ok()
+}
+
+// path の種類を開けると app.json の file_types に書いたアプリ（apps/ の名前, 今の言語の名前）
+pub fn openers<'a>(path: &str, buf: &'a mut [u8]) -> impl Iterator<Item = (&'a str, &'a str)> {
+    let mut key = [0; EXTENSION_LEN];
+    let key = extension(path, &mut key).unwrap_or("");
+    let len = ok(syscall(OPENERS, [key.as_ptr() as u64, key.len() as u64, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0])).unwrap_or(0) as usize;
+    core::str::from_utf8(&buf[..len.min(buf.len())]).unwrap_or("").lines().filter_map(|line| line.split_once('\t'))
+}
+
+// path の種類を開くアプリとして、ユーザーが選んだもの（system/config/associations.ini の「拡張子=apps/ の名前」）。
+// 空なら、どのアプリでも開かない。選んでいないか、もうないアプリなら None
+pub fn chosen_opener<'a>(path: &str, buf: &'a mut [u8]) -> Option<&'a str> {
+    let mut key = [0; EXTENSION_LEN];
+    let app = config_value(read_config("system/config/associations.ini", buf)?, extension(path, &mut key)?)?;
+    (app.is_empty() || installed(app) || openers(path, &mut [0; LIST_SIZE]).any(|(name, _)| name == app)).then_some(app)
+}
+
+fn installed(app: &str) -> bool {
+    let mut path = [0; 64];
+    let Some(name) = path.get_mut(5..5 + app.len()) else { return false };
+    name.copy_from_slice(app.as_bytes());
+    path[..5].copy_from_slice(b"apps/");
+    core::str::from_utf8(&path[..5 + app.len()]).is_ok_and(|path| read_file(path, &mut []).is_some())
 }
 
 // デスクトップの画面の矩形 [x, y, 幅, 高さ]（画素。4 つまで）を、最前面に表示する
@@ -1296,15 +1322,32 @@ pub fn read_self(buf: &mut [u8]) -> Option<usize> {
 
 // クリップボード（アプリの間で共有する文字）を text にする。画面のあるアプリだけ
 pub fn write_clipboard(text: &str) -> bool {
-    interactive() && ok(syscall(CLIPBOARD_WRITE, [text.as_ptr() as u64, text.len() as u64, 0, 0, 0, 0])).is_some()
+    write_clipboard_as(ClipFormat::Text, text.as_bytes(), false)
+}
+
+// クリップボードの中身の形式
+#[derive(Clone, Copy)]
+pub enum ClipFormat {
+    Text,
+    Png,
+}
+
+// クリップボードを format の data だけにする。keep なら、ほかの形式の中身を残す。画面のあるアプリだけ
+pub fn write_clipboard_as(format: ClipFormat, data: &[u8], keep: bool) -> bool {
+    interactive() && ok(syscall(CLIPBOARD_WRITE, [data.as_ptr() as u64, data.len() as u64, format as u64, keep as u64, 0, 0])).is_some()
 }
 
 // クリップボードの文字を buf に入るだけ写し、全体の長さを返す。画面のあるアプリだけ
 pub fn read_clipboard(buf: &mut [u8]) -> Option<usize> {
+    read_clipboard_as(ClipFormat::Text, buf)
+}
+
+// クリップボードの format の中身を buf に入るだけ写し、全体の長さを返す（なければ 0）。画面のあるアプリだけ
+pub fn read_clipboard_as(format: ClipFormat, buf: &mut [u8]) -> Option<usize> {
     if !interactive() {
         return None;
     }
-    ok(syscall(CLIPBOARD_READ, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0])).map(|n| n as usize)
+    ok(syscall(CLIPBOARD_READ, [buf.as_mut_ptr() as u64, buf.len() as u64, format as u64, 0, 0, 0])).map(|n| n as usize)
 }
 
 // 外部の USB メモリを探し直して、「usb1:<タブ>ラベル」の行を buf に入るだけ書き、全体の長さを返す。Read の権限が要る
@@ -1475,7 +1518,7 @@ pub struct Header<const N: usize, const S: usize, const L: usize> {
     entry_high: u32,
     permissions: u8, // 画面として動くときの権限（Permission を足したもの）
     fixed_size: u8,  // ユーザーがウィンドウの大きさを変えられない
-    reserved: [u8; 6],
+    file_types: [u8; 6], // 開けるファイルの拡張子（HTML アプリだけ。crates/package）
     names: [[u8; NAME_LEN]; 2],           // Language の順
     small_icon_at: [u32; 2], // タスクバー用のアイコンの (位置, 大きさ)。位置はヘッダの先頭から。大きさ 0 はなし
     icon_at: [u32; 2],
@@ -1532,7 +1575,7 @@ impl<const N: usize, const S: usize, const L: usize> Header<N, S, L> {
             entry_high: 0,
             permissions: 0,
             fixed_size: 0,
-            reserved: [0; 6],
+            file_types: [0; 6],
             names: [[0; NAME_LEN]; 2],
             small_icon_at: [core::mem::offset_of!(Self, small_icon) as u32, 0],
             icon_at: [core::mem::offset_of!(Self, icon) as u32, 0],
