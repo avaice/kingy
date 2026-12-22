@@ -18,7 +18,8 @@ mod sentence {
 use ime_protocol::{HEADER, MAX_READING, MAX_TOKENS, PACKET, UNKNOWN};
 use sentence::lattice::{self, Edge};
 use sentence::{Dictionary, Scratch};
-use std::collections::{BTreeSet, HashMap};
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 struct Case<'a> {
@@ -142,6 +143,89 @@ fn best(dictionary: &Dictionary<'_>, lattice: &Lattice, target: Option<&[u8]>) -
         .map(|(&right, &score)| score + lattice::connection(dictionary, right, 0)).min()
 }
 
+// 位置 pos に右の品詞 right で着いてから、文末までの最小のコスト。
+struct Ahead<'a> {
+    dictionary: &'a Dictionary<'a>,
+    lattice: &'a Lattice,
+    lefts: Vec<HashMap<u16, i32>>, // 位置 → そこから出る辺の左の品詞 → 辺と、その先の最小のコスト
+    known: HashMap<(usize, u16), i32>,
+}
+
+impl<'a> Ahead<'a> {
+    fn new(dictionary: &'a Dictionary<'a>, lattice: &'a Lattice) -> Self {
+        let mut ahead = Self { dictionary, lattice, lefts: vec![HashMap::new(); lattice.edges.len()], known: HashMap::new() };
+        for pos in (0..lattice.edges.len()).rev() {
+            let mut lefts = HashMap::new();
+            for edge in &lattice.edges[pos] {
+                let rest = edge.cost + ahead.cost(edge.end, edge.right);
+                let slot = lefts.entry(edge.left).or_insert(rest);
+                *slot = (*slot).min(rest);
+            }
+            ahead.lefts[pos] = lefts;
+        }
+        ahead
+    }
+
+    // 切った読みの切れ目を越えるコストと、越えたあとの右の品詞。
+    fn cross(&self, pos: usize, right: u16) -> (i32, u16) {
+        match self.lattice.starts.get(pos) {
+            Some(&Some(sentence)) if pos > 0 => (lattice::connection(self.dictionary, right, 0), if sentence { 0 } else { right }),
+            _ => (0, right),
+        }
+    }
+
+    fn cost(&mut self, pos: usize, right: u16) -> i32 {
+        if pos == self.lattice.edges.len() {
+            return lattice::connection(self.dictionary, right, 0);
+        }
+        if let Some(&cost) = self.known.get(&(pos, right)) {
+            return cost;
+        }
+        let (crossing, from) = self.cross(pos, right);
+        let cost = crossing + self.lefts[pos].iter()
+            .map(|(&left, &rest)| lattice::connection(self.dictionary, from, left) + rest).min().unwrap_or(i32::MAX / 2);
+        self.known.insert((pos, right), cost);
+        cost
+    }
+}
+
+// コストの低い順に表記の違う経路を並べたときの、target の順位（1 が最良）。limit 位までになければ None。
+// wanted は target の経路のコスト。それより高い経路は調べない。
+fn rank(dictionary: &Dictionary<'_>, lattice: &Lattice, target: &[u8], wanted: i32, limit: usize) -> Option<usize> {
+    let end = lattice.edges.len();
+    let mut ahead = Ahead::new(dictionary, lattice);
+    let first = if lattice.starts.first() == Some(&Some(false)) { lattice::unknown(dictionary) } else { 0 };
+    // （見込みの合計、ここまでのコスト、位置、右の品詞、ここまでの表記）
+    let mut open = BinaryHeap::from([Reverse((ahead.cost(0, first), 0, 0, first, Vec::new()))]);
+    let mut visited = HashSet::new();
+    let mut finished = HashSet::new();
+    while let Some(Reverse((_, spent, pos, right, text))) = open.pop() {
+        if pos == end {
+            if text == target {
+                return Some(finished.len() + 1);
+            }
+            finished.insert(text);
+            if finished.len() == limit {
+                return None;
+            }
+            continue;
+        }
+        // 同じ位置・品詞・表記には、コストの低い順に着く。二度目からは、同じ表記の高い経路にしかならない。
+        if !visited.insert((pos, right, text.clone())) || visited.len() > 400 * limit {
+            continue;
+        }
+        let (crossing, from) = ahead.cross(pos, right);
+        for edge in &lattice.edges[pos] {
+            let spent = spent + crossing + lattice::connection(dictionary, from, edge.left) + edge.cost;
+            let total = spent + ahead.cost(edge.end, edge.right);
+            if total <= wanted {
+                open.push(Reverse((total, spent, edge.end, edge.right, [&text[..], &edge.text[..]].concat())));
+            }
+        }
+    }
+    None
+}
+
 struct Vocabulary<'a> {
     words: HashMap<&'a str, Vec<&'a str>>,
     longest: usize,
@@ -210,6 +294,7 @@ enum Cause {
 }
 
 const CAUSES: [&str; 4] = ["探索", "モデル", "辞書に入れていない", "全語彙にない"];
+const RANKS: [usize; 5] = [1, 5, 20, 100, 1000]; // 正解が、表記の違う経路の上位何位までに入るかを数える区切り
 
 #[derive(Default)]
 struct Tally {
@@ -218,6 +303,7 @@ struct Tally {
     context: [usize; 2], // 文脈のある問題の、正解と件数
     error_rate: f64,
     causes: [usize; 4],
+    within: [usize; 5], // RANKS の各順位までに正解が入る問題
     unconverted: usize,
     detoured: usize, // コストが最小の経路を返さなかった
     broken: usize,   // 返した表記を、評価側の辺で作れない
@@ -287,9 +373,17 @@ fn run() -> Result<bool, String> {
             }
             tally.detoured += usize::from(converted && shown > optimum);
             if correct {
+                tally.within.iter_mut().for_each(|count| *count += 1);
                 continue;
             }
-            let wanted = case.answers.iter().filter_map(|answer| best(&dictionary, &lattice, Some(answer.as_bytes()))).min();
+            let reached: Vec<(&str, i32)> = case.answers.iter()
+                .filter_map(|answer| Some((*answer, best(&dictionary, &lattice, Some(answer.as_bytes()))?))).collect();
+            let wanted = reached.iter().map(|&(_, cost)| cost).min();
+            let place = reached.iter()
+                .filter_map(|&(answer, cost)| rank(&dictionary, &lattice, answer.as_bytes(), cost, RANKS[RANKS.len() - 1])).min();
+            for (count, limit) in tally.within.iter_mut().zip(RANKS) {
+                *count += usize::from(place.is_some_and(|place| place <= limit));
+            }
             let cause = match wanted {
                 Some(wanted) if shown.is_none_or(|shown| wanted < shown) => Cause::Search,
                 Some(_) => Cause::Model,
@@ -298,7 +392,8 @@ fn run() -> Result<bool, String> {
             };
             tally.causes[cause as usize] += 1;
             if detail {
-                println!("{}\t{}\t{}\t{}", CAUSES[cause as usize], case.reading, output, case.answers[0]);
+                let place = place.map_or("-".into(), |place| place.to_string());
+                println!("{}\t{}\t{}\t{}\t{place}", CAUSES[cause as usize], case.reading, output, case.answers[0]);
             }
         }
 
@@ -309,6 +404,8 @@ fn run() -> Result<bool, String> {
         println!("  文字誤り率  {:.1}%", 100.0 * tally.error_rate / items as f64);
         let causes: Vec<String> = CAUSES.iter().zip(tally.causes).map(|(name, count)| format!("{name} {count}")).collect();
         println!("  誤り  {}", causes.join("  "));
+        let within: Vec<String> = RANKS.iter().zip(tally.within).skip(1).map(|(limit, count)| format!("{limit}位まで {count}")).collect();
+        println!("  正解が上位の経路にある  {}", within.join("  "));
         println!("  最小コストの経路を返さなかった {}  変換できず {}", tally.detoured, tally.unconverted);
         println!("  変換時間  平均 {:.0}µs  最大 {:.0}µs", tally.time.as_secs_f64() * 1e6 / items as f64, tally.slowest.as_secs_f64() * 1e6);
         if tally.broken > 0 {
