@@ -1,5 +1,5 @@
 import { type Entry, copyAll, deleteAll, exists, join, list, split } from "./fs.ts";
-import { MAX_BYTES, MAX_MB, type Source as ZipSource, type Tick, ZipError, items as zipItems, pack, unpack } from "./zip.ts";
+import { Input, type Source as ZipSource, type Tick, ZipError, items as zipItems, pack, unpack } from "./zip.ts";
 
 type Vars = Record<string, string | number>;
 interface Clip { path: string; dir: boolean; cut: boolean }
@@ -13,9 +13,10 @@ declare const kingy: {
   createDir(path: string): boolean;
   readDir(path: string): Entry[] | null;
   readFile(path: string): string | null;
-  readBytes(path: string): Uint8Array | null;
+  readBytes(path: string, offset?: number, length?: number): Uint8Array | null;
   revision(): string;
   writeFile(path: string, data: string | Uint8Array): boolean;
+  appendFile(path: string, data: string | Uint8Array): boolean;
   size(path: string): number | null;
   appIcon(path: string): string | null;
   appTitle(path: string): string | null;
@@ -918,6 +919,56 @@ function extensionOf(name: string): string {
   return dot > 0 && name.length - dot <= NAME_MAX / 2 ? name.slice(dot) : "";
 }
 
+// 途中まで作ったファイルかフォルダー
+let unfinished: Source | null = null;
+function cleanUp(): void {
+  if (unfinished !== null) deleteAll(unfinished.path, unfinished.dir);
+  unfinished = null;
+}
+window.addEventListener("beforeunload", cleanUp);
+
+function close(): void {
+  cleanUp();
+  kingy.exit();
+}
+
+// ファイルに少しずつ書く
+const buffer = new Uint8Array(1 << 18);
+class Output {
+  #path: string;
+  #used = 0;
+  #made = false;
+
+  constructor(path: string) {
+    this.#path = path;
+  }
+
+  write(data: Uint8Array): void {
+    for (let at = 0; at < data.length;) {
+      const part = data.subarray(at, at + buffer.length - this.#used);
+      buffer.set(part, this.#used);
+      this.#used += part.length;
+      at += part.length;
+      if (this.#used === buffer.length) this.flush();
+    }
+  }
+
+  flush(): void {
+    const data = buffer.subarray(0, this.#used);
+    if (!(this.#made ? kingy.appendFile(this.#path, data) : kingy.writeFile(this.#path, data))) throw new Error("write failed");
+    this.#made = true;
+    this.#used = 0;
+  }
+}
+
+function readFrom(p: string): (at: number, length: number) => Uint8Array {
+  return (at, length) => {
+    const data = kingy.readBytes(p, at, length);
+    if (data === null) throw new Error("read failed");
+    return data;
+  };
+}
+
 // work を、画面を止めずに進める。終わったら、できたもの（work が返す道すじ）を選ぶ
 async function runJob(label: string, work: (tick: Tick, total: (bytes: number) => void) => Promise<string>): Promise<void> {
   if (job) return;
@@ -945,9 +996,10 @@ async function runJob(label: string, work: (tick: Tick, total: (bytes: number) =
   } catch (e) {
     error = e instanceof ZipError ? e.message : `${label}Failed`;
   }
+  cleanUp();
   job = null;
   update(path, made !== null && split(made)[0] === path ? [split(made)[1]] : selected);
-  if (error !== null && !mine.cancelled) await alertBox(t(error, { n: MAX_MB }));
+  if (error !== null && !mine.cancelled) await alertBox(t(error));
 }
 
 // 選んだものを、同じフォルダーの 1 つの ZIP にする
@@ -962,17 +1014,11 @@ function compress(sources: Source[]): Promise<void> {
     let bytes = 0;
     const add = async (c: Source, as: string): Promise<void> => {
       await tick(0);
-      const read = (): Uint8Array => {
-        const data = kingy.readBytes(c.path);
-        if (data === null) throw new ZipError("compressFailed");
-        return data;
-      };
       const size = c.dir ? 0 : kingy.size(c.path);
       if (size === null) throw new ZipError("compressFailed");
-      found.push({ name: c.dir ? `${as}/` : as, dir: c.dir, size, read });
+      found.push({ name: c.dir ? `${as}/` : as, dir: c.dir, size, read: readFrom(c.path) });
       if (!c.dir) {
         bytes += size;
-        if (bytes > MAX_BYTES) throw new ZipError("tooLarge");
         return;
       }
       const entries = list(c.path);
@@ -980,43 +1026,30 @@ function compress(sources: Source[]): Promise<void> {
       for (const e of entries) await add({ path: join(c.path, e.name), dir: e.dir }, `${as}/${e.name}`);
     };
     for (const c of sources) await add(c, split(c.path)[1]);
-    total(bytes);
-    const zip = await pack(found, tick);
-    if (zip.length > MAX_BYTES) throw new ZipError("tooLarge"); // 展開できる大きさにする
+    total(bytes * 2);
     if (exists(target)) throw new ZipError("nameUsed");
-    if (!kingy.writeFile(target, zip)) {
-      kingy.remove(target);
-      throw new ZipError("compressFailed");
-    }
+    unfinished = { path: target, dir: false };
+    const out = new Output(target);
+    out.flush();
+    await pack(found, data => out.write(data), tick);
+    out.flush();
+    unfinished = null;
     return target;
   });
 }
 
-// 途中まで展開したフォルダーを消す
-let unfinished: string | null = null;
-function cleanUp(): void {
-  if (unfinished !== null) deleteAll(unfinished, true);
-  unfinished = null;
-}
-window.addEventListener("beforeunload", cleanUp);
-
-function close(): void {
-  cleanUp();
-  kingy.exit();
-}
-
 // ZIP を、同じ場所の同じ名前のフォルダーに展開する
 async function extract(source: Source): Promise<void> {
-  let renamed = 0;
+  let changed = 0;
   await runJob("extract", async (tick, total) => {
     const [dir, file] = split(source.path);
     const name = safeName(file.slice(0, -ZIP.length));
     const root = join(dir, name);
     if (exists(root)) throw new ZipError("nameUsed");
-    if ((kingy.size(source.path) ?? 0) > MAX_BYTES) throw new ZipError("tooLarge");
-    const zip = kingy.readBytes(source.path);
-    if (zip === null) throw new ZipError("extractFailed");
-    const found = zipItems(zip);
+    const size = kingy.size(source.path);
+    if (size === null) throw new ZipError("extractFailed");
+    const zip = new Input(size, readFrom(source.path));
+    const found = await zipItems(zip, tick);
     for (const { name } of found) {
       if (/^(\/|[a-z]:)/i.test(name) || name.split("/").includes("..")) throw new ZipError("zipOutside");
     }
@@ -1024,6 +1057,7 @@ async function extract(source: Source): Promise<void> {
 
     const folders = new Map<string, string>([["", root]]); // ZIP の中のフォルダー → 作ったフォルダー
     const used = new Set<string>(); // 大文字と小文字は区別されない
+    let renamed = 0;
     const numbers = new Map<string, number>(); // 重なった道すじ → 次に付ける番号
     // parent の中で使える道すじを決める
     const place = (parent: string, name: string, dir: boolean): string => {
@@ -1052,29 +1086,25 @@ async function extract(source: Source): Promise<void> {
       return made;
     };
     if (!kingy.createDir(root)) throw new ZipError("extractFailed");
-    unfinished = root;
-    try {
-      for (const item of found) {
-        await tick(0);
-        const names = item.name.split("/").filter(n => n !== "" && n !== ".");
-        if (item.dir) {
-          folder(names);
-          continue;
-        }
-        if (!names.length) throw new ZipError("zipBroken");
-        const parent = folder(names.slice(0, -1));
-        const data = await unpack(zip, item, tick);
-        if (!kingy.writeFile(place(parent, names[names.length - 1], false), data)) throw new ZipError("extractFailed");
+    unfinished = { path: root, dir: true };
+    for (const item of found) {
+      await tick(0);
+      const names = item.name.split("/").filter(n => n !== "" && n !== ".");
+      if (item.dir) {
+        folder(names);
+        continue;
       }
-    } catch (e) {
-      cleanUp();
-      renamed = 0;
-      throw e;
+      if (!names.length) throw new ZipError("zipBroken");
+      const parent = folder(names.slice(0, -1));
+      const out = new Output(place(parent, names[names.length - 1], false));
+      await unpack(zip, item, data => out.write(data), tick);
+      out.flush();
     }
     unfinished = null;
+    changed = renamed;
     return root;
   });
-  if (renamed) await alertBox(t("renamed", { n: renamed }));
+  if (changed) await alertBox(t("renamed", { n: changed }));
 }
 
 // apps/ にはアプリのほかを置かない
