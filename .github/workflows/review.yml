@@ -18,8 +18,8 @@ jobs:
   read:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
-      !github.event.pull_request.draft &&
-      (github.event.action != 'labeled' || github.event.label.name == 'review')
+      (github.event.action == 'labeled' && github.event.label.name == 'review' ||
+      github.event.action != 'labeled' && !github.event.pull_request.draft)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -54,7 +54,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/review.py find
 
+      # 失敗は ci が知らせる。画面が撮れなくても、レビューは続ける
       - name: Build apprun
+        continue-on-error: true
         if: steps.ask-find.outputs.screen == 'true'
         run: |
           rustup set profile minimal
