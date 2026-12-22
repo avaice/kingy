@@ -24,7 +24,7 @@ const MAX_STEPS: u32 = 4_000_000; // 1 ページの命令の数
 const MAX_STATES: usize = 512; // q の入れ子
 const MAX_CELL: f32 = 2048.0; // 繰り返しのパターンの 1 つの大きさ
 const MAX_KEPT: usize = 32 << 20; // 覚えておく画像とパターンの量
-const MAX_FONTS: usize = 32 << 20; // 覚えておくフォントの量
+const MAX_FONTS: usize = 32 << 20; // 次のページまで覚えておくフォントの量
 const FAR: f32 = 16000.0; // これより遠い点は、ここに寄せる
 
 type Area = [i32; 4]; // 左、上、右、下
@@ -295,9 +295,9 @@ fn matrix(file: &File, dict: &Dict) -> Transform {
 pub struct Embedded(BTreeMap<u32, Rc<Font>>);
 
 impl Embedded {
-    // more を足すと多くなりすぎるなら、忘れる
-    fn limit(&mut self, more: usize) {
-        if self.0.values().map(|font| font.size()).sum::<usize>() + more > MAX_FONTS {
+    // 多すぎれば忘れる。描いている途中のページのフォントを消さないように、ページの終わりに呼ぶ
+    fn limit(&mut self) {
+        if self.0.values().map(|font| font.size()).sum::<usize>() > MAX_FONTS {
             self.0.clear();
         }
     }
@@ -330,7 +330,6 @@ impl<'a> Renderer<'a> {
         unicode: &'a dyn Fn() -> Table,
         hidden_groups: &'a BTreeSet<u32>,
     ) -> Renderer<'a> {
-        embedded.limit(0);
         Renderer {
             file,
             out,
@@ -350,6 +349,7 @@ impl<'a> Renderer<'a> {
     }
 
     pub fn finish(self) -> Pixmap {
+        self.embedded.limit();
         self.out
     }
 
@@ -680,7 +680,6 @@ impl<'a> Renderer<'a> {
         }
         let font = Rc::new(Font::read(self.file, self.file.resolve(obj).dict()?));
         if let Some(n) = number {
-            self.embedded.limit(font.size());
             self.embedded.0.insert(n, font.clone());
         }
         Some(font)
