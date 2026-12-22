@@ -1,4 +1,4 @@
-"""変更の前と後の画面を撮り、違うものだけを <out>/<アプリ>--<名前>--<ja か en>--<before か after>.png に置く
+"""変更の前と後の画面を撮り、違うものだけを <out>/<アプリ>--<名前>--<ja か en>--<before か after>.png に置く。変更後には、違う場所に赤い枠を描く
 python3 tools/pr_shots.py <比べる元のコミット> <out>"""
 import shutil
 import subprocess
@@ -6,6 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from mark import mark
 from shots import prepare, shoot
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,9 +58,14 @@ def main():
                     if all(pair.values()) and pair["before"].read_bytes() == pair["after"].read_bytes():
                         continue
                     for side, path in pair.items():
-                        if path:
-                            shutil.copy(path, out / f"{app}--{name}--{lang}--{side}.png")
-                            print(f"{app} {name} {lang} {side}")
+                        if not path:
+                            continue
+                        target = out / f"{app}--{name}--{lang}--{side}.png"
+                        if side == "after" and pair["before"]:
+                            mark(pair["before"], path, target)
+                        else:
+                            shutil.copy(path, target)
+                        print(f"{app} {name} {lang} {side}")
         finally:
             git("worktree", "remove", "--force", str(old))
 

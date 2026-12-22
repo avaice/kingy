@@ -86,7 +86,7 @@
 </ul>
 <p><code>shot</code> を使った場合、画像は apprun の <code>--out</code> で指定したフォルダ、または QEMU の <code>build/check/&lt;アプリ名&gt;/</code>（x86 は <code>build/x86/check/&lt;アプリ名&gt;/</code>）に出力します。基準画像の登録や更新は不要です。</p>
 <p><code>python3 tools/shots.py webapps/memo</code> は、<code>shot</code> の所を日本語と英語で撮り、<code>build/shots/memo/</code> に出力します。<code>shot</code> がなければ、起動した画面を撮ります。</p>
-<p>PR では、CI が変更の前と後を同じ手順で撮り、違う画面を PR の説明に貼ります。日本語でも動くように、<code>shot</code> より前の手順では <code>text=</code> に翻訳される文字を使いません。</p>
+<p>PR では、CI が変更の前と後を同じ手順で撮り、違う画面を PR の説明に貼ります。変わった場所は赤い枠で囲みます。日本語でも動くように、<code>shot</code> より前の手順では <code>text=</code> に翻訳される文字を使いません。</p>
 </main>
 </body>
 </html>
