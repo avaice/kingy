@@ -544,11 +544,14 @@ fn user_slice(addr: u64, len: u64) -> Option<&'static [u8]> {
 
 // カーネルが書いてよい、アプリの場所。共有のフォントやアプリの読み取り専用の部分にかかるものは書かせない
 fn user_slice_mut(addr: u64, len: u64) -> Option<&'static mut [u8]> {
+    if len == 0 {
+        return Some(&mut []); // 番地が 0 だと、Some のつもりでも None になる
+    }
     user_slice(addr, len)?;
-    if len > 0 && addr < user::SHARED_END as u64 && addr + len > user::SHARED_BASE as u64 {
+    if addr < user::SHARED_END as u64 && addr + len > user::SHARED_BASE as u64 {
         return None;
     }
-    if len > 0 && addr < (paging::USER_BASE + process::shared()) as u64 {
+    if addr < (paging::USER_BASE + process::shared()) as u64 {
         return None; // ほかのタスクと共有している、アプリの読み取り専用の部分
     }
     Some(unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len as usize) })
