@@ -95,6 +95,41 @@ fn read(mut records: &[u8]) -> (Vec<u8>, u16) {
     (text, right)
 }
 
+// 変換結果の語。
+struct Word {
+    end: usize, // 読みの終わり（バイト）
+    text: Vec<u8>,
+    left: u16,
+    right: u16,
+    attach: bool, // 手前の語と同じ文節
+}
+
+fn split(mut records: &[u8]) -> Vec<Word> {
+    let mut out = Vec::new();
+    while records.len() >= HEADER {
+        let len = records[6] as usize;
+        out.push(Word {
+            end: records[0] as usize,
+            text: records[HEADER..HEADER + len].to_vec(),
+            left: u16::from_le_bytes([records[1], records[2]]),
+            right: u16::from_le_bytes([records[3], records[4]]),
+            attach: records[5] != 0,
+        });
+        records = &records[HEADER + len..];
+    }
+    out
+}
+
+// index 番目の語の候補を選ぶときに渡すもの（手前の文字、読みの範囲、あとに続く文字、要求）。
+fn choice(context: &str, words: &[Word], index: usize, previous: u16) -> (Vec<u8>, std::ops::Range<usize>, Vec<u8>, u64) {
+    let text = |words: &[Word]| words.iter().flat_map(|word| word.text.iter().copied()).collect::<Vec<u8>>();
+    let left = [context.as_bytes(), &text(&words[..index])].concat();
+    let start = if index == 0 { 0 } else { words[index - 1].end };
+    let previous = if index == 0 { previous } else { words[index - 1].right };
+    let next = words.get(index + 1).map_or(0, |word| word.left);
+    (left, start..words[index].end, text(&words[index + 1..]), ime_protocol::alternative(previous, next, 0))
+}
+
 // 製品が返す上位の経路（コスト、表記、末尾の語の右の品詞）と、探した量。
 fn listing(dictionary: &Dictionary<'_>, scratch: &mut Scratch, piece: &str, previous: u16) -> Option<(Vec<(i32, Vec<u8>, u16)>, Search)> {
     let mut paths = Vec::new();
@@ -362,6 +397,11 @@ struct Tally {
     listed: [usize; 2], // 製品の上位の経路の、5 位までと LISTED 位までに正解が入る問題
     reranked: usize,      // 言語モデルで並べ直したときの正解
     changed: usize,       // 打ちながら先読みしたときと、しないときで、選んだ候補が違う
+    resize: Vec<u64>,     // 先頭の文節を一字伸ばす・縮めるときに、モデルが読む文字の数
+    resized: [usize; 2],  // そのうち、コストだけで選ぶ結果と違った回数と、全部の回数
+    next: [Vec<u64>; 2],  // 最初の Space で次の候補を出すときに読む数（先頭の語と、ほかの語）
+    places: [Vec<usize>; 2], // 正解の語が、候補の何番目に出るか（コストの順と、言語モデルの順）
+    bounded: [usize; 3],  // 先頭の文節を正解の区切りにしたときの正解（コストだけと、言語モデル）と、件数
     last: Vec<u64>,       // 変換の時点でモデルが読む文字の数（先読みをしたとき）
     each: Vec<u64>,       // 打鍵ごとに読む数
     direct: Vec<u64>,     // 先読みをしないときに、変換の時点で読む数
@@ -404,17 +444,18 @@ fn run() -> Result<bool, String> {
     // Scratch は全バイトが 0 で有効。
     let mut scratch: Box<Scratch> = unsafe { Box::from_raw(std::alloc::alloc_zeroed(std::alloc::Layout::new::<Scratch>()).cast()) };
 
-    // 打ちながら先読みするものと、変換のときに初めて計算するもの。
+    // 打ちながら先読みするもの、変換のときに初めて計算するもの、変換のあとの操作を測るもの。
     let mut reranks = match &model_path {
         Some(path) => {
             let data: &'static [u8] = read(path)?.leak();
-            let mut open = || {
+            let open = || {
                 let model = lm::Model::open(data)?;
                 let size = rerank::Rerank::bytes(&model.shape);
                 let base = unsafe { std::alloc::alloc_zeroed(std::alloc::Layout::from_size_align(size, 4096).unwrap()) } as usize;
                 rerank::Rerank::new(model, &mut lm::Arena { base, size, used: 0 })
             };
-            Some((open().ok_or_else(|| format!("{path}: 言語モデルでない"))?, open().ok_or_else(|| format!("{path}: 言語モデルでない"))?))
+            let open = || open().ok_or_else(|| format!("{path}: 言語モデルでない"));
+            Some([open()?, open()?, open()?])
         }
         None => None,
     };
@@ -501,7 +542,7 @@ fn run() -> Result<bool, String> {
                 for (cost, text, _) in &paths {
                     listed += &format!("P\t{index}\t{cost}\t{}\n", String::from_utf8_lossy(text));
                 }
-                if let Some((typed, direct)) = &mut reranks {
+                if let Some([typed, direct, after]) = &mut reranks {
                     let context = format!("{}{written}", case.context);
                     let request = ime_protocol::sentence(before);
                     // 一字ずつ打ち、打つたびに計算を終えておく。最後の一字のあとの分が、変換の時点で残る。
@@ -520,7 +561,79 @@ fn run() -> Result<bool, String> {
                     direct.work(&dictionary, b"", &mut scratch, 1, false, &mut || true);
                     tally.direct.push(direct.steps() - start);
                     tally.changed += usize::from(typed.result(0) != direct.result(0));
-                    written += &String::from_utf8_lossy(&crate::read(direct.result(0).unwrap_or_default()).0);
+                    let records = direct.result(0).unwrap_or_default().to_vec();
+                    written += &String::from_utf8_lossy(&crate::read(&records).0);
+
+                    // 変換のあとの操作。IME と同じ順に、先頭の語の次の候補、先頭の文節の伸縮、ほかの語の次の候補。
+                    let found = split(&records);
+                    after.aim(context.as_bytes(), part.as_bytes(), b"", request);
+                    after.work(&dictionary, b"", &mut scratch, 1, false, &mut || true);
+                    let next = |after: &mut rerank::Rerank, scratch: &mut Scratch, index: usize| {
+                        let (left, span, rest, request) = choice(&context, &found, index, before);
+                        let start = after.steps();
+                        after.aim(&left, &part.as_bytes()[span], &rest, request);
+                        after.work(&dictionary, b"", scratch, 2, false, &mut || true);
+                        after.steps() - start
+                    };
+                    if !found.is_empty() {
+                        tally.next[0].push(next(after, &mut scratch, 0));
+                        let end = found.iter().skip(1).take_while(|word| word.attach).last().map_or(found[0].end, |word| word.end);
+                        let ends: Vec<usize> = part.char_indices().map(|(offset, ch)| offset + ch.len_utf8()).collect();
+                        let at = ends.iter().position(|&at| at == end).unwrap_or(0);
+                        for boundary in [ends.get(at + 1).copied(), at.checked_sub(1).map(|at| ends[at])].into_iter().flatten() {
+                            let request = ime_protocol::resize(before, boundary as u8);
+                            let start = after.steps();
+                            after.aim(context.as_bytes(), part.as_bytes(), b"", request);
+                            after.work(&dictionary, b"", &mut scratch, 1, false, &mut || true);
+                            tally.resize.push(after.steps() - start);
+                            let mut plain = [0; PACKET];
+                            let used = sentence::convert(&dictionary, b"", part.as_bytes(), request, &mut plain, &mut scratch).unwrap_or(0);
+                            tally.resized[0] += usize::from(after.result(0) != Some(&plain[..used]));
+                            tally.resized[1] += 1;
+                        }
+                        for index in 1..found.len() {
+                            tally.next[1].push(next(after, &mut scratch, index));
+                        }
+                    }
+
+                    // 正解と同じ表記の経路があれば、その語が、候補の何番目に出るか。
+                    let mut wanted = None;
+                    if parts.len() == 1 {
+                        sentence::paths(&dictionary, b"", part.as_bytes(), request, &mut scratch, |_, records| {
+                            wanted = case.answers.iter().any(|answer| answer.as_bytes() == crate::read(records).0).then(|| split(records));
+                            wanted.is_none()
+                        });
+                    }
+                    if let Some(wanted) = wanted.as_ref().filter(|wanted| wanted.len() > 1) {
+                        let end = wanted.iter().skip(1).take_while(|word| word.attach).last().map_or(wanted[0].end, |word| word.end);
+                        if end < part.len() {
+                            let request = ime_protocol::resize(before, end as u8);
+                            let right = |records: &[u8]| usize::from(case.answers.iter().any(|answer| answer.as_bytes() == crate::read(records).0));
+                            let mut plain = [0; PACKET];
+                            let used = sentence::convert(&dictionary, b"", part.as_bytes(), request, &mut plain, &mut scratch).unwrap_or(0);
+                            after.aim(context.as_bytes(), part.as_bytes(), b"", request);
+                            after.work(&dictionary, b"", &mut scratch, 1, false, &mut || true);
+                            tally.bounded[0] += right(&plain[..used]);
+                            tally.bounded[1] += right(after.result(0).unwrap_or_default());
+                            tally.bounded[2] += 1;
+                        }
+                    }
+                    for index in 0..wanted.as_ref().map_or(0, Vec::len) {
+                        let wanted = wanted.as_ref().unwrap();
+                        let (left, span, rest, request) = choice(case.context, wanted, index, before);
+                        let reading = &part.as_bytes()[span];
+                        let mut plain = Vec::new();
+                        let mut out = [0; PACKET];
+                        while let Some(used) = sentence::candidate(&dictionary, b"", reading, request | (plain.len() as u64) << 32, &mut out) {
+                            plain.push(out[HEADER..used].to_vec());
+                        }
+                        let Some(place) = plain.iter().position(|text| *text == wanted[index].text).filter(|_| plain.len() > 1) else { continue };
+                        after.aim(&left, reading, &rest, request);
+                        after.work(&dictionary, b"", &mut scratch, usize::MAX, false, &mut || true);
+                        let ranked = (0..).map_while(|rank| after.result(rank)).position(|record| record[HEADER..] == wanted[index].text);
+                        tally.places[0].push(place);
+                        tally.places[1].push(ranked.unwrap_or(place));
+                    }
                 }
                 first = paths;
             }
@@ -590,11 +703,21 @@ fn run() -> Result<bool, String> {
                 let at = |part: usize| values.get((values.len() * part / 100).min(values.len().saturating_sub(1))).copied().unwrap_or(0);
                 format!("平均 {:.1} 90% {} 最大 {}", values.iter().sum::<u64>() as f64 / values.len().max(1) as f64, at(90), at(100))
             };
-            let (typed, direct) = reranks.as_ref().unwrap();
+            let [typed, direct, after] = reranks.as_ref().unwrap();
             println!("  言語モデルで並べ直す  正解 {}  先読みで結果が変わる {}  木に入りきらず途中で選んだ {}（先読みなし {}）",
                 tally.reranked, tally.changed, typed.forced(), direct.forced());
             println!("  モデルが読む文字  変換の時点 {}  打鍵ごと {}  先読みなし {}  覚える文字 最大 {}",
                 spread(&mut tally.last), spread(&mut tally.each), spread(&mut tally.direct), tally.held);
+            println!("  文節の伸縮で読む文字  {}  コストだけの結果と違う {}/{}  木に入りきらず途中で選んだ {}",
+                spread(&mut tally.resize), tally.resized[0], tally.resized[1], after.forced());
+            println!("  先頭の文節を正解の区切りにしたときの正解（{} 問）  コストだけ {}  言語モデル {}", tally.bounded[2], tally.bounded[0], tally.bounded[1]);
+            let [first, rest] = &mut tally.next;
+            println!("  次の候補で読む文字  先頭の語 {}  ほかの語 {}", spread(first), spread(rest));
+            let place = |places: &[usize]| {
+                let within = |limit: usize| 100.0 * places.iter().filter(|&&place| place < limit).count() as f64 / places.len().max(1) as f64;
+                format!("先頭 {:.1}% 3番目まで {:.1}% 平均 {:.2}", within(1), within(3), places.iter().sum::<usize>() as f64 / places.len().max(1) as f64)
+            };
+            println!("  正解の語が候補に出る順位（{} 語）  コストの順 {}  言語モデルの順 {}", tally.places[0].len(), place(&tally.places[0]), place(&tally.places[1]));
         }
         println!("  上位の経路の時間  平均 {:.0}µs  最大 {:.0}µs  語 最大 {}  途中の経路 最大 {}  作業領域 {}KB",
             tally.list_time.as_secs_f64() * 1e6 / items as f64, tally.list_slowest.as_secs_f64() * 1e6, tally.kept, tally.steps, size_of::<Scratch>() / 1024);
