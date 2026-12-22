@@ -3,8 +3,7 @@
 use super::*;
 use crate::memory::{self, PAGE_SIZE};
 
-pub use super::filter::mix;
-use super::filter::sweep;
+pub use pixel::mix;
 
 // Each slot holds source and filtered pixels for one strip. Compare the actual
 // background, including windows below, before reuse. No hash collisions and
@@ -12,7 +11,7 @@ use super::filter::sweep;
 struct Cache {
     addr: usize,
     pages: usize,
-    key: Option<(usize, usize, usize, usize, usize, usize)>,
+    key: Option<(usize, usize, usize, usize, usize, bool)>,
 }
 impl Drop for Cache {
     fn drop(&mut self) {
@@ -24,8 +23,14 @@ impl Drop for Cache {
 static mut TITLES: [Option<Cache>; 4] = [const { None }; 4];
 static mut OVERLAY: Option<Cache> = None; // シェルの透かす矩形（スタートメニュー）の分
 
-const TITLE_LIMIT: usize = 65536; // 取っておく画素の数の上限
-const OVERLAY_LIMIT: usize = 1 << 19;
+// 取っておく画素の数の上限。画素数の多い画面では、同じ大きさに見えるものも画素が増えるので広げる
+fn title_limit() -> usize {
+    (pixel_width() * pixel_height() / 16).max(1 << 16)
+}
+
+fn overlay_limit() -> usize {
+    (pixel_width() * pixel_height() / 2).max(1 << 19)
+}
 
 pub fn discard_cache() {
     unsafe {
@@ -49,8 +54,8 @@ enum Lookup<'a> {
 fn cache<'a>(
     slot: &'a mut Option<Cache>,
     area: Rect,
-    step: usize,
     radius: usize,
+    full: bool,
     pixels: &mut [u32],
     width: usize,
     limit: usize,
@@ -74,7 +79,7 @@ fn cache<'a>(
     let Some(entry) = slot else {
         return Lookup::Bypass;
     };
-    let key = (area.x, area.y, area.w, area.h, step, radius);
+    let key = (area.x, area.y, area.w, area.h, radius, full);
     let (input, output) =
         unsafe { core::slice::from_raw_parts_mut(entry.addr as *mut u32, 2 * len) }
             .split_at_mut(len);
@@ -112,7 +117,7 @@ pub fn blur(task: usize, title: Rect, full: bool, corner: usize) {
         *slot = pixels[i];
     }
     let slot = unsafe { &mut (*(&raw mut TITLES))[task % 4] };
-    filter(slot, TITLE_LIMIT, area, full, pixels, w);
+    filter(slot, title_limit(), area, full, pixels, w);
     for (slot, i) in saved.iter().zip(corners) {
         pixels[i] = *slot;
     }
@@ -138,21 +143,21 @@ pub fn blur_overlay(rect: Rect, full: bool) {
     let pixels = unsafe { core::slice::from_raw_parts_mut(base as *mut u32, w * pixel_height()) };
     let slot = unsafe { &mut *(&raw mut OVERLAY) };
     if visible == whole {
-        filter(slot, OVERLAY_LIMIT, whole, full, pixels, w);
+        filter(slot, overlay_limit(), whole, full, pixels, w);
     } else if !reuse(slot, whole, visible, full, pixels, w) {
         filter(&mut None, 0, visible, full, pixels, w);
     }
 }
 
-fn params(full: bool) -> (usize, usize) {
-    if full { (1, px(6)) } else { (2, px(5)) }
+fn radius(full: bool) -> usize {
+    if full { px(6) } else { px(5) }
 }
 
 // whole をぼかした結果があり、visible の中の後ろが同じなら、その部分を写す
 fn reuse(slot: &Option<Cache>, whole: Rect, visible: Rect, full: bool, pixels: &mut [u32], w: usize) -> bool {
     let Some(entry) = slot else { return false };
-    let (step, radius) = params(full);
-    if entry.key != Some((whole.x, whole.y, whole.w, whole.h, step, radius)) {
+    let radius = radius(full);
+    if entry.key != Some((whole.x, whole.y, whole.w, whole.h, radius, full)) {
         return false;
     }
     let len = whole.w * whole.h;
@@ -205,12 +210,10 @@ impl Backdrop {
         }
         Some(Self { addr, pages, w, h })
     }
-    // 外なら 0（透明）
-    pub fn at(&self, x: usize, y: usize) -> u32 {
-        if x >= self.w || y >= self.h {
-            return 0;
-        }
-        unsafe { *(self.addr as *const u32).add(y * self.w + x) | 0xFF00_0000 }
+    // area の左上に合わせて描く
+    pub fn draw(&self, area: Rect) {
+        let whole = Rect::new(area.x, area.y, self.w, self.h);
+        blend_image(self.addr, self.w, whole, area, 255);
     }
 }
 
@@ -228,17 +231,12 @@ fn corner_pixels(title: Rect, corner: usize, area: Rect, w: usize) -> impl Itera
 }
 
 fn filter(slot: &mut Option<Cache>, limit: usize, area: Rect, full: bool, pixels: &mut [u32], w: usize) {
-    let (step, radius) = params(full);
-    let lookup = cache(slot, area, step, radius, pixels, w, limit);
+    let radius = radius(full);
+    let lookup = cache(slot, area, radius, full, pixels, w, limit);
     if matches!(lookup, Lookup::Hit) {
         return;
     }
-    for y in (area.y..area.bottom()).step_by(step) {
-        sweep(&mut pixels[y * w + area.x..], area.w, 1, radius, step);
-    }
-    for x in area.x..area.right() {
-        sweep(&mut pixels[area.y * w + x..], area.h, w, radius, step);
-    }
+    pixel::blur(&mut pixels[area.y * w + area.x..], w, area.w, area.h, radius, full);
     if let Lookup::Miss(out) = lookup {
         for (src, dst) in rows(pixels, w, area).zip(out.chunks_exact_mut(area.w)) {
             dst.copy_from_slice(src)
@@ -323,10 +321,8 @@ impl Snapshot {
             if area.x < dest.x {
                 put_row(bg, y, area.x, dest.x.min(w))
             }
-            for x in dest.x..right {
-                row[x] = mix(back[x], src[((x - dest.x) * dx) >> 16], t);
-            }
             if dest.x < right {
+                pixel::mix_scaled_row(&mut row[dest.x..right], &back[dest.x..right], src, dx, t);
                 put_row(line, y, dest.x, right)
             }
             if right < area.right() {

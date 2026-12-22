@@ -628,7 +628,7 @@ fn scene(desktop: &Desktop, area: Rect, skip: Option<usize>) {
             if task == desktop.overlay_task {
                 for (area, glass, i) in overlay_parts(desktop) {
                     if let (true, Some(backdrop)) = (glass, &desktop.backdrops[i]) {
-                        graphics::blend(area, area, |x, y| backdrop.at(x, y));
+                        backdrop.draw(area);
                     }
                 }
             }
@@ -642,10 +642,8 @@ fn scene(desktop: &Desktop, area: Rect, skip: Option<usize>) {
                 }
                 graphics::glass::blur_overlay(overlay, effects::quality() == 3);
                 let stride = graphics::pixel_width();
-                graphics::blend(dest, overlay, |x, y| {
-                    let pixel = unsafe { *(screen as *const u32).add((source.y + y) * stride + source.x + x) };
-                    pixel & 0xFF_FFFF | GLASS_ALPHA << 24
-                });
+                let from = screen + (source.y * stride + source.x) * graphics::BYTES_PER_PIXEL;
+                graphics::blend_image(from, stride, dest, overlay, GLASS_ALPHA);
             }
         }
     });
