@@ -26,6 +26,7 @@ const extension = file.slice(file.lastIndexOf(".") + 1).toLowerCase();
 const apps = kingy.openers(path);
 const list = $("apps") as List;
 const always = $("always") as Check;
+const openButton = $("open") as HTMLElement & { disabled: boolean };
 let busy = false;
 
 async function warn(key: string): Promise<void> {
@@ -50,7 +51,7 @@ async function open(): Promise<void> {
 document.title = t("title");
 window.resizeTo(320 + window.outerWidth - window.innerWidth, 240 + window.outerHeight - window.innerHeight);
 $("name").textContent = file;
-$("open").textContent = t("open");
+openButton.textContent = t("open");
 $("cancel").textContent = t("cancel");
 always.textContent = t("always", { extension });
 for (const app of apps) {
@@ -63,9 +64,15 @@ list.selected = Math.max(chosen, 0);
 // 選んでいない種類は、聞くのを 1 回だけにする
 always.checked = chosen < 0 && apps.length > 1;
 
-$("open").addEventListener("click", () => void open());
+openButton.addEventListener("click", () => void open());
 $("cancel").addEventListener("click", () => kingy.exit());
 list.addEventListener("open", () => void open());
+list.addEventListener("change", () => {
+  openButton.disabled = list.selected < 0; // 空いている所を押すと、選択が外れる
+});
+always.addEventListener("keydown", (e: KeyboardEvent) => {
+  if (e.key === "Enter") void open();
+});
 document.addEventListener("keydown", (e: KeyboardEvent) => {
   if (!busy && e.key === "Escape") kingy.exit();
 });

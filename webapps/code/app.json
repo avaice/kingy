@@ -3,7 +3,7 @@
   "icon": "icon.png",
   "small_icon": "small_icon.png",
   "permissions": ["Read", "Write"],
-  "file_types": ["txt", "ini", "json", "md", "html", "htm", "css", "js", "ts"],
+  "file_types": ["txt", "ini", "json", "md", "html", "htm", "css", "js", "ts", "log", "xml", "yml", "yaml", "toml", "sh", "py", "rs", "c", "h"],
   "connectors": {
     "format": {
       "permissions": ["Read", "Write"],
