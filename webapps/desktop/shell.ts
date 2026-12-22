@@ -1,6 +1,7 @@
 // シェル：画面の下のバー、スタートメニュー、アプリの右クリックのメニュー、音量の表示。
 // バーとメニューは、ほかのウィンドウより前に出す（overlay）。その上のポインターは、前面でなくてもここに届く
 import { setOverlay } from "./overlay.ts";
+import { type Shot, cancelPick, copyScreen, isPicking, pick } from "./shot.ts";
 import { appearance, desktopIcon, updateFrames } from "./frames.ts";
 
 type Vars = Record<string, string | number>;
@@ -25,6 +26,7 @@ declare const kingy: {
     netLights(): number[];
     battery(): { ac: boolean; percent: number } | null;
     power(restart: boolean): void;
+    screenshot(): Shot | null; // キーが押されていれば、そのときの画面
   };
 };
 
@@ -143,7 +145,7 @@ function hold(): void {
 }
 
 function release(restore: boolean): void {
-  if (!holding || startMenu.classList.contains("open") || appMenu.classList.contains("open")) return;
+  if (!holding || startMenu.classList.contains("open") || appMenu.classList.contains("open") || isPicking()) return;
   holding = false;
   if (restore && back !== null) kingy.shell.focus(back);
   back = null;
@@ -501,7 +503,20 @@ window.addEventListener("blur", () => {
   holding = false;
   closeStart(false);
   closeAppMenu(false);
+  cancelPick(false);
 });
+
+// ---- スクリーンショット ----
+function checkScreenshot(): void {
+  const shot = kingy.shell.screenshot();
+  if (shot === null) return;
+  if (!shot.select) return copyScreen(shot);
+  if (isPicking()) return;
+  closeStart(false);
+  closeAppMenu(false);
+  hold();
+  pick(shot, release);
+}
 
 // ---- 始める ----
 for (const node of Array.from(document.querySelectorAll("[data-text]"))) node.textContent = t(node.getAttribute("data-text") ?? "");
@@ -521,6 +536,7 @@ let tick = 0;
 let revision = kingy.revision();
 setInterval(() => {
   updateWindows();
+  checkScreenshot();
   if (++tick % 3 === 0) updateTray();
   const now = kingy.revision();
   if (now !== revision) {

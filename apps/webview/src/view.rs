@@ -14,7 +14,7 @@ use kingy::ui::{Key, Keyboard};
 use kingy::{PointerKind, Received, Surface};
 use ui::Point;
 
-const HEAP: usize = 16 << 20; // アプリの JS のヒープ
+const HEAP: usize = 128 << 20; // アプリの JS のヒープの上限。番地だけなので、使うまでメモリは要らない
 
 // 子のタスクで動いているページ
 struct Remote {

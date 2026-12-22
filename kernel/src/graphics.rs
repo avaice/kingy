@@ -263,6 +263,12 @@ pub fn end_fade() {
     }
 }
 
+// 最後に合成した画面の絵（ポインターは入らない）。合成のメモリがなければ None
+pub fn composed() -> Option<&'static [u32]> {
+    let (buffer, _) = unsafe { COMPOSITION }?;
+    Some(unsafe { core::slice::from_raw_parts(buffer as *const u32, screen_size() / BYTES_PER_PIXEL) })
+}
+
 // 画面の area（画素）を、最後に合成した絵に戻す。合成のメモリがなければ false
 pub fn restore(area: Rect) -> bool {
     let Some((buffer, _)) = (unsafe { COMPOSITION }) else { return false };
