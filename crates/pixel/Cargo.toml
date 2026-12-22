@@ -3,5 +3,5 @@ name = "pixel"
 version = "0.1.0"
 edition = "2024"
 
-# カーネルが画素を1つずつ計算する処理。kernel/Cargo.toml がこのクレートだけ速度優先でビルドする
+# カーネルが画素を1つずつ計算する処理
 [dependencies]
