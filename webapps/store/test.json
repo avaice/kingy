@@ -1,4 +1,4 @@
 {
-  "steps": ["wait 500"],
+  "steps": ["wait 3000", "shot start"],
   "expect": [{"text": "title", "is": "App Store"}, {"text": "#filter option[value=\"game\"]", "is": "Games"}]
 }
