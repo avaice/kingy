@@ -8,16 +8,15 @@ body { font: 12px/16px sans-serif; color: #222222; background: #f2f2f2; cursor: 
 #menubar { position: absolute; left: 0; top: 0; right: 0; display: flex; height: 22px; padding: 1px 2px; }
 .menu { display: flex; align-items: center; padding: 0 8px; border-radius: 3px; }
 .menu:hover { background: #cdd2da; }
-.menu.open, .menu.open:hover { background: #2460b9; color: #fff; }
+.menu.open, .menu.open:hover { background: #cfe9ff; color: #092740; }
 
-#popup { display: none; position: absolute; z-index: 5; min-width: 200px; padding: 3px; background: #f5f6f8; border: 1px solid #454b57; border-radius: 4px; }
+#popup { display: none; position: absolute; z-index: 5; min-width: 200px; padding: 3px; background: #f5f6f8; border: 1px solid #14161a; border-radius: 4px; }
 #popup.open { display: block; }
 .item { display: flex; align-items: center; height: 22px; padding: 0 12px 0 28px; white-space: nowrap; border-radius: 3px; background-repeat: no-repeat; background-position: 6px center; }
 .item.on { background-image: url(icons/check.png); }
 .item kbd { margin-left: auto; padding-left: 24px; font: inherit; color: #666c78; }
-.item:hover { background-color: #2460b9; color: #fff; }
-.item.on:hover { background-image: url(icons/check-white.png); }
-.item:hover kbd { color: #fff; }
+.item:hover { background-color: #cfe9ff; color: #092740; }
+.item:hover kbd { color: #092740; }
 .item.off, .item.off:hover { color: #9aa0aa; background-color: transparent; }
 .item.off kbd { color: #9aa0aa; }
 .line { height: 0; margin: 3px 2px; border-top: 1px solid #d4d4d4; border-bottom: 1px solid #fff; }
@@ -34,10 +33,10 @@ body { font: 12px/16px sans-serif; color: #222222; background: #f2f2f2; cursor: 
 
 .veil { display: none; position: absolute; left: 0; top: 0; right: 0; bottom: 0; z-index: 10; align-items: center; justify-content: center; }
 .veil.open { display: flex; }
-.dialog { padding: 1px; background: #eef1f5; border: 1px solid #14161a; border-radius: 4px; }
+.dialog { padding: 1px; background: #8292a2; border: 1px solid #14161a; border-radius: 4px; }
 #file-dlg { width: 360px; }
 .dlg-in { background: #f2f2f2; border-radius: 3px; overflow: hidden; }
-.dlg-title { display: flex; align-items: center; height: 24px; padding: 0 3px 0 8px; font-weight: 600; color: #fff; background: #1c4a93; }
+.dlg-title { display: flex; align-items: center; height: 24px; padding: 0 3px 0 8px; color: #fff; background: #172639; }
 .dlg-title span:first-child { flex: 1; }
 .dlg-x { width: 20px; height: 18px; line-height: 18px; text-align: center; color: #fff; background: #cf3a2b; border: 1px solid #7d1a10; border-radius: 3px; }
 .dlg-x:hover { background: #e04a3a; }
