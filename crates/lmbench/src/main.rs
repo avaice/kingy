@@ -5,8 +5,11 @@
 
 mod bench;
 mod kernels;
-mod lm;
 mod ime;
+#[path = "../../../apps/kingy/src/lm.rs"]
+mod lm;
+#[path = "../../../apps/kingy/src/rerank.rs"]
+mod rerank;
 #[path = "../../../apps/kingy/src/sentence.rs"]
 mod sentence;
 
@@ -112,35 +115,21 @@ fn main() {
     say!("start {mode} {} bit", usize::BITS);
     let size = 48 << 20;
     let mut arena = lm::Arena { base: reserve(size).expect("reserve"), size, used: 0 };
+    let model = || {
+        let buffer: &'static mut [u8] = area(24 << 20);
+        let len = read_file("system/lm.bin", buffer).unwrap_or(0);
+        &buffer[..len]
+    };
     match mode {
-        "step8" => bench::shapes::<i8>(&env, &mut arena),
-        "step16" => bench::shapes::<i16>(&env, &mut arena),
-        "type8" | "type16" => {
+        "type" => {
             let data: &mut [u8] = area(24 << 20);
-            let start = now();
             let len = read_file("system/sentdict.bin", data).unwrap_or(0);
-            say!("dictionary {} bytes read in {} ms", len, (now() - start) / 1_000_000);
-            let wanted = words.next().unwrap_or("4x320");
-            for (name, shape) in bench::SHAPES {
-                if name == wanted && mode == "type8" {
-                    bench::sessions::<i8>(&env, &mut arena, &data[..len], shape, name);
-                } else if name == wanted {
-                    bench::sessions::<i16>(&env, &mut arena, &data[..len], shape, name);
-                }
-            }
+            bench::typing(&env, &mut arena, &data[..len], model());
         }
-        "check8" | "check16" => {
-            let buffer: &'static mut [u8] = area(24 << 20);
-            let len = read_file("system/lm.bin", buffer).unwrap_or(0);
-            let data: &'static [u8] = buffer;
+        "check" => {
             let text: &mut [u8] = area(1 << 20);
             let size = read_file("system/lm.check", text).unwrap_or(0);
-            let expected = core::str::from_utf8(&text[..size]).unwrap_or("");
-            if mode == "check8" {
-                bench::check::<i8>(&env, &mut arena, &data[..len], expected);
-            } else {
-                bench::check::<i16>(&env, &mut arena, &data[..len], expected);
-            }
+            bench::check(&env, &mut arena, model(), core::str::from_utf8(&text[..size]).unwrap_or(""));
         }
         _ => kernels(),
     }
