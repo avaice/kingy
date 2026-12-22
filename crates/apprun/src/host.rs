@@ -17,6 +17,7 @@ const SETTLE_MS: u64 = 100; // 入力のあと、次の手順までに待つ時�
 const FIRST_MS: u64 = 500; // 開いてから最初の手順までの時間
 const LAST_MS: u64 = 1100; // 最後に待つ時間（console.txt は 1 秒ごとに書かれる）
 const TOTAL_MEMORY: u64 = 512 << 20;
+const TEST_MEMORY: u64 = 64 << 20; // test.json を流すときの使用量
 const NOT_YET: u64 = ERROR - 1; // TCP_RECV: まだ届いていない
 
 #[derive(Clone, Copy, PartialEq)]
@@ -717,7 +718,11 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             },
             25 => path(a[0], a[1]).and_then(|p| h.writable(p)).and_then(|p| std::fs::create_dir(p).ok()).map_or(ERROR, |()| 0),
             28 => h.setup.scale << 32 | (width as u64) << 16 | height as u64,
-            32 => (crate::resident() as u64).min(TOTAL_MEMORY) << 32 | TOTAL_MEMORY,
+            32 => {
+                // MEMORY: ページ数で返す。test.json を流すときは、時刻と同じく決まった量にする
+                let used = if h.setup.test { TEST_MEMORY } else { (crate::resident() as u64).min(TOTAL_MEMORY) };
+                (used / crate::PAGE as u64) << 32 | TOTAL_MEMORY / crate::PAGE as u64
+            }
             72 => if crate::discard(a[0] as usize, a[1] as usize) { 0 } else { ERROR },
             33 => h.setup.lang,
             35 => 1_000_000_000,
