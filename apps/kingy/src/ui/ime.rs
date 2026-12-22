@@ -43,7 +43,20 @@ pub(super) fn queue(ime: &Ime, anchor: Area) {
     }
 }
 
+// 表示したフレームの座標で判定する。
+static mut HIT: Option<(Area, u64)> = None;
+
+pub(super) fn click(x: u64, y: u64) -> Option<super::Key> {
+    let Some((area, row)) = (unsafe { HIT }) else { return Some(super::Key::Click { x, y }) };
+    if !area.contains(x, y) {
+        return Some(super::Key::Click { x, y });
+    }
+    let inner = area.inset(BORDER);
+    inner.contains(x, y).then(|| super::Key::Character(b'1' + ((y - inner.y) / row) as u8))
+}
+
 pub(super) fn draw_candidates() {
+    unsafe { HIT = None };
     let Some((anchor, list)) = (unsafe { (&mut *(&raw mut POPUP)).take() }) else { return };
     let screen = Area::screen();
     let font = FontSize::Small;
@@ -54,7 +67,9 @@ pub(super) fn draw_candidates() {
     let x = anchor.x.min(screen.width - width);
     let below = anchor.y + anchor.height + BORDER;
     let y = if below + height <= screen.height { below } else { anchor.y.saturating_sub(height + BORDER) };
-    Area::new(x, y, width, height).fill(super::FACE_EDGE);
+    let area = Area::new(x, y, width, height);
+    unsafe { HIT = Some((area, row)) };
+    area.fill(super::FACE_EDGE);
     let style = Style::new().font_size(font).color(ON_FACE);
     for (i, (word, selected)) in list.rows().enumerate() {
         let band = Area::new(x + BORDER, y + BORDER + i as u64 * row, width.saturating_sub(2 * BORDER), row);

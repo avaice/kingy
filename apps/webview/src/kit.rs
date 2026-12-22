@@ -918,6 +918,18 @@ impl Kit {
         self.panel.touch(Rect::new(rect[0], rect[1], rect[2], rect[3]));
     }
 
+    // 枠の上も背後にクリックを通さない。行の上だけ番号キーと同じ操作にする。
+    pub fn candidate_at(&self, at: Point) -> Option<Option<Key>> {
+        let rect = self.candidate_box;
+        if !rect.contains(at) {
+            return None;
+        }
+        let look = self.panel.look;
+        let row = (at.y - rect.y - look.line()).div_euclid(look.px(22).max(1));
+        Some((rect.inset(look.line()).contains(at) && (row as usize) < self.ime.candidates().rows().len())
+            .then(|| Key::Character(b'1' + row as u8)))
+    }
+
     fn candidate_anchor(&self) -> Option<Rect> {
         if self.panel.menu_open() || self.panel.dialog_open() || self.ime.candidates().rows().len() == 0 {
             return None;

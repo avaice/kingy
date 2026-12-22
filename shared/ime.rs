@@ -230,8 +230,7 @@ impl Ime {
         if self.candidates.count > 0 {
             let row = self.candidates.current;
             let target = match key {
-                Key::Character(c @ b'1'..=b'9') => Some((c - b'1') as usize),
-                Key::Character(b'0') => return true,
+                Key::Character(c @ b'1'..=b'9') if usize::from(c - b'1') < self.candidates.count => Some((c - b'1') as usize),
                 Key::Character(b' ') | Key::Down if row + 1 < self.candidates.count => Some(row + 1),
                 Key::Up if row > 0 => Some(row - 1),
                 Key::Up if self.token_count != 0 && self.page == 0 => return true,

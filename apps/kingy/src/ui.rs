@@ -160,7 +160,7 @@ pub fn poll_key(keyboard: &mut Keyboard) -> Option<Key> {
         LAST_CLICK[1].store(u64::MAX, Relaxed); // 3回目を、次のダブルクリックにしない
     }
     DOUBLE_CLICK.store(double, Relaxed);
-    Some(Key::Click { x, y })
+    ime::click(x, y)
 }
 
 // 直前のクリックの時刻と位置
