@@ -1089,18 +1089,19 @@ impl Frame {
     }
 
     // キーをページに渡す。ページか部品かスクロールが使ったら true
-    // mods = (Shift, Ctrl, Alt)
-    pub fn key(&mut self, key: Key, mods: (bool, bool, bool)) -> bool {
+    // mods = (Shift, Ctrl, Alt)。numpad は、テンキーのキー
+    pub fn key(&mut self, key: Key, mods: (bool, bool, bool), numpad: bool) -> bool {
         self.touched = live::now_ms();
         let (shift, ctrl, alt) = mods;
         let modal = self.kit.as_ref().is_some_and(Kit::dialog_open);
         if !modal && let Some(frame) = self.frames_key() {
-            return frame.key(key, mods);
+            return frame.key(key, mods, numpad);
         }
         if let Some(live) = self.live.as_mut() {
             live.mods = (shift, ctrl);
             live.alt = alt;
         }
+            live.numpad = numpad;
         self.dirty = true;
         // ダイアログが出ている間は、キーはダイアログだけに届く
         // 日本語入力が使うキーは、キャンセルされても日本語入力に渡す

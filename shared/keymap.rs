@@ -18,6 +18,10 @@ pub fn to_ascii(code: u8, shift: bool) -> Option<u8> {
         0x4B..=0x4D => return Some(b'4' + (code - 0x4B)),
         0x47..=0x49 => return Some(b'7' + (code - 0x47)),
         0x52 => return Some(b'0'),
+        0x53 => return Some(b'.'),
+        0x4A => return Some(b'-'),
+        0x4E => return Some(b'+'),
+        0x37 => return Some(b'*'),
 
         // 記号
         0x0C => (b'-', b'_'),

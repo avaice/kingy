@@ -56,6 +56,11 @@ fn named(name: &str) -> Option<(bool, u8)> {
     let code = match name {
         "Enter" => (false, 0x1C),
         "NumpadEnter" => (true, 0x1C),
+        "NumpadDivide" => (true, 0x35),
+        "NumpadMultiply" => (false, 0x37),
+        "NumpadSubtract" => (false, 0x4A),
+        "NumpadAdd" => (false, 0x4E),
+        "NumpadDecimal" => (false, 0x53),
         key if key.starts_with("Numpad") => {
             let digit = key[6..].parse::<usize>().ok()?;
             (false, *[0x52, 0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47, 0x48, 0x49].get(digit)?)

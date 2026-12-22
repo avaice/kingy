@@ -47,6 +47,7 @@ pub struct Keyboard {
     // 矢印キーとかだと最初に0xE0がくる。2バイトで届くキーコードにも対応させるために必要
     // [TODO] 3バイト以上のキーコードもある。例えばPauseキーは0xE1 0x1D 0x45 0xE1 0x9D 0xC5の6バイト
     extended: bool,
+    numpad: bool, // 最後に返したキーは、テンキーのもの
 }
 
 impl Default for Keyboard {
@@ -64,6 +65,7 @@ impl Keyboard {
             right_alt: false,
             ctrl: false,
             extended: false,
+            numpad: false,
         }
     }
 
@@ -77,6 +79,11 @@ impl Keyboard {
 
     pub fn ctrl_pressed(&self) -> bool {
         self.ctrl
+    }
+
+    // 最後に process が返したキーは、テンキーのもの
+    pub fn numpad(&self) -> bool {
+        self.numpad
     }
 
     pub fn process(&mut self, code: u8) -> Option<Key> {
@@ -95,8 +102,10 @@ impl Keyboard {
                 self.ctrl = code == 0x1D;
                 return None;
             }
+            self.numpad = matches!(code, 0x1C | 0x35);
             return match code {
-                0x1C => Some(Key::Enter), // テンキー
+                0x1C => Some(Key::Enter),           // テンキー
+                0x35 => Some(Key::Character(b'/')), // テンキー
                 0x47 => Some(Key::Home),
                 0x4F => Some(Key::End),
                 0x49 => Some(Key::PageUp),
@@ -147,6 +156,7 @@ impl Keyboard {
         }
 
         let shift = self.shift_pressed();
+        self.numpad = matches!(code, 0x37 | 0x47..=0x53);
         match code {
             0x01 => Some(Key::Escape),
             0x1C => Some(Key::Enter),

@@ -597,6 +597,7 @@ pub struct Live {
     scrolled: f64,         // JS に伝えたスクロール位置
     pub mods: (bool, bool), // Shift・Ctrl が押されている（イベントに載せる）
     pub alt: bool,          // Alt が押されている（キーのイベントに載せる）
+    pub numpad: bool,       // 渡すキーは、テンキーのもの（キーのイベントの code と location に載せる）
     pub stats: Stats,
 }
 
@@ -647,7 +648,7 @@ impl Live {
         // Core2 Duo の 1 コアで間に合う大きさまで
         web::media::set_limits(&vm, web::media::Limits { max_long: 640, max_short: 360, max_fps: 30, max_level: 40 });
         let now = now_ms();
-        Ok(Live { vm, page, shared, screen, pcm: Vec::new(), workers: Default::default(), last_frame: 0.0, last_media: 0.0, last_flush: now, started: now, scrolled: 0.0, mods: (false, false), alt: false, stats: Stats { heap, ..Stats::default() } })
+        Ok(Live { vm, page, shared, screen, pcm: Vec::new(), workers: Default::default(), last_frame: 0.0, last_media: 0.0, last_flush: now, started: now, scrolled: 0.0, mods: (false, false), alt: false, numpad: false, stats: Stats { heap, ..Stats::default() } })
     }
 
     // 文書を出す前に始めた通信（先読み）を、このページの通信にする
@@ -858,6 +859,12 @@ impl Live {
             Key::Character(c) => {
                 let ch = c as char;
                 let code = match ch {
+                    '0'..='9' if self.numpad => format!("Numpad{ch}"),
+                    '.' if self.numpad => String::from("NumpadDecimal"),
+                    '+' if self.numpad => String::from("NumpadAdd"),
+                    '-' if self.numpad => String::from("NumpadSubtract"),
+                    '*' if self.numpad => String::from("NumpadMultiply"),
+                    '/' if self.numpad => String::from("NumpadDivide"),
                     'a'..='z' | 'A'..='Z' => format!("Key{}", ch.to_ascii_uppercase()),
                     '0'..='9' => format!("Digit{ch}"),
                     ' ' => String::from("Space"),
@@ -866,6 +873,7 @@ impl Live {
                 let key_code = if ch.is_ascii_alphanumeric() { ch.to_ascii_uppercase() as i32 } else { c as i32 };
                 (String::from(ch), code, key_code)
             }
+            Key::Enter if self.numpad => ("Enter".into(), "NumpadEnter".into(), 13),
             Key::Enter => ("Enter".into(), "Enter".into(), 13),
             Key::Backspace => ("Backspace".into(), "Backspace".into(), 8),
             Key::Delete => ("Delete".into(), "Delete".into(), 46),
@@ -890,7 +898,8 @@ impl Live {
         let target = Target::Node(self.focus_target());
         let (name, key_code) = if ime.is_some() { (String::from("Process"), 229) } else { (name, key_code) };
         let composing = ime == Some(true);
-        let init = KeyInit { key: &name, code: &code, key_code, composing, shift, ctrl: self.mods.1, alt: self.alt, ..KeyInit::default() };
+        let location = if self.numpad { 3 } else { 0 }; // DOM_KEY_LOCATION_NUMPAD
+        let init = KeyInit { key: &name, code: &code, key_code, location, composing, shift, ctrl: self.mods.1, alt: self.alt, ..KeyInit::default() };
         let vm = &mut *self.vm;
         let ok = events::fire_key(vm, target, "keydown", &init);
         if ok && ime.is_none() && matches!(key, Key::Character(_) | Key::Enter) {
