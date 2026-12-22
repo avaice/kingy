@@ -35,12 +35,13 @@ const fn shape(layers: usize, d: usize, kv: usize, hidden: usize) -> Shape {
     Shape { layers, d, kv, heads: 8, hidden, classes: 64, members: 128 }
 }
 
-pub const SHAPES: [(&str, Shape); 5] = [
+pub const SHAPES: [(&str, Shape); 6] = [
     ("2x256", shape(2, 256, 128, 512)),
+    ("4x192", shape(4, 192, 96, 384)),
     ("4x256", shape(4, 256, 128, 512)),
     ("4x320", shape(4, 320, 160, 640)),
     ("4x384", shape(4, 384, 192, 768)),
-    ("6x512", shape(6, 512, 128, 1024)),
+    ("6x512", shape(6, 512, 256, 1024)),
 ];
 
 fn id(ch: char) -> u16 {
