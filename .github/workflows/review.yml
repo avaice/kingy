@@ -1,0 +1,97 @@
+# PR を開いたとき、ドラフトを解除したとき、review ラベルを付けたときに、Claude がレビューする
+# マージは止めない。基準は .claude/skills/kingy-review、指示と投稿は tools/review.py
+name: review
+
+on:
+  pull_request:
+    types: [opened, ready_for_review, labeled]
+
+permissions: {}
+
+concurrency:
+  # ほかのラベルで、動いているレビューを止めない
+  group: review-${{ github.event.pull_request.number }}-${{ github.event.action != 'labeled' || github.event.label.name == 'review' }}
+  cancel-in-progress: true
+
+jobs:
+  # 秘密の値があるので、PR には書けないようにする
+  read:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft &&
+      (github.event.action != 'labeled' || github.event.label.name == 'review')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    env:
+      NUMBER: ${{ github.event.pull_request.number }}
+      BASE: ${{ github.event.pull_request.base.sha }}
+      HEAD: ${{ github.event.pull_request.head.sha }}
+    outputs:
+      result: ${{ steps.claude.outputs.structured_output }}
+    steps:
+      - name: Check token
+        env:
+          TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::secret CLAUDE_CODE_OAUTH_TOKEN がありません"
+            exit 1
+          fi
+
+      # コメントの行番号を合わせるため、マージ後ではなく PR の先頭を見る
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          submodules: true
+
+      - id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/review.py prepare
+
+      - name: Build apprun
+        if: steps.prepare.outputs.screen == 'true'
+        run: |
+          rustup set profile minimal
+          rustup toolchain install
+          ./apprun.sh check memo
+
+      - id: claude
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          prompt: ${{ steps.prepare.outputs.prompt }}
+          claude_args: ${{ steps.prepare.outputs.args }}
+
+  # 「直す」があれば赤くなる
+  review:
+    needs: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NUMBER: ${{ github.event.pull_request.number }}
+      BASE: ${{ github.event.pull_request.base.sha }}
+      HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      # もう一度付けられるように外す
+      - if: github.event.action == 'labeled'
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$NUMBER/labels/review" || true
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      - env:
+          RESULT: ${{ needs.read.outputs.result }}
+        run: python3 tools/review.py post
