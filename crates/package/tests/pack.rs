@@ -16,6 +16,7 @@ const MANIFEST: &str = r#"{
   "name": { "en": "Todo", "ja": "やること" },
   "permissions": ["Read", "External"],
   "resizable": false,
+  "file_types": ["XLSX", "csv", "xlsx"],
   "min_width": 320,
   "max_height": 600,
   "icon": "icon.png",
@@ -54,6 +55,7 @@ fn round_trip() {
     assert_eq!(p.name(0), "Todo");
     assert_eq!(p.name(1), "やること");
     assert_eq!(p.connectors().collect::<Vec<_>>(), ["add", "count"]);
+    assert_eq!(p.file_types().collect::<Vec<_>>(), ["xlsx", "csv"]);
     assert_eq!(p.file("lib.ts").unwrap(), b"export function add(a: number, b: number): number { return a + b; }");
     assert_eq!(p.file("strings/ja.json").unwrap(), b"{}");
     assert!(p.file("nope").is_none());
@@ -99,4 +101,46 @@ fn errors() {
     let mut f = files();
     f[0] = file("app.json", "{ \"name\": ");
     assert!(pack(&f).unwrap_err().starts_with("app.json:1:"));
+}
+
+// 権限を決める引数の種類は、コネクタの表に入り、名前で引ける
+#[test]
+fn arguments() {
+    const TOOL: &str = r#""description": "x", "parameters": { "type": "object" }"#;
+    let mut f = files();
+    let manifest = format!(
+        r#"{{ "name": {{ "en": "x" }}, "connectors": {{ "add": {{ {TOOL}, "permission_argument": "permissions" }}, "run": {{ {TOOL}, "app_argument": "path" }}, "count": {{}} }} }}"#
+    );
+    f[0] = file("app.json", &manifest);
+    let bytes = pack(&f).unwrap();
+    let p = Package::open(&bytes).unwrap();
+    assert_eq!(p.argument("add"), Some(package::ARGUMENT_PERMISSIONS));
+    assert_eq!(p.argument("run"), Some(package::ARGUMENT_APP));
+    assert_eq!(p.argument("count"), Some(package::ARGUMENT_NONE));
+    assert_eq!(p.argument("nope"), None);
+
+    let errors = [
+        (format!(r#"{{ {TOOL}, "permission_argument": "path" }}"#), "permission_argument must be \"permissions\""),
+        (format!(r#"{{ {TOOL}, "permission_argument": "permissions", "app_argument": "path" }}"#), "cannot be used together"),
+        (String::from(r#"{ "permission_argument": "permissions" }"#), "permission_argument is for an AI tool"),
+    ];
+    for (connector, error) in errors {
+        let mut f = files();
+        f[0] = file("app.json", &format!(r#"{{ "name": {{ "en": "x" }}, "connectors": {{ "a": {connector} }} }}"#));
+        assert!(pack(&f).unwrap_err().contains(error), "{connector}");
+    }
+}
+
+#[test]
+fn bad_file_types() {
+    let error = |types: &str| {
+        let mut files = files();
+        files[0] = file("app.json", &format!(r#"{{ "name": {{ "en": "A" }}, "file_types": {types} }}"#));
+        pack(&files).unwrap_err()
+    };
+    assert!(error(r#""csv""#).contains("must be an array"));
+    assert!(error(r#"[".csv"]"#).contains("without the dot"));
+    assert!(error(r#"["abcdefghijklmnopq"]"#).contains("without the dot"));
+    let many: Vec<String> = (0..200).map(|i| format!("\"t{i}\"")).collect();
+    assert!(error(&format!("[{}]", many.join(","))).contains("too long"));
 }

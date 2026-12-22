@@ -143,6 +143,8 @@ const APPEND_FILE: u64 = 106;
 const RUN_FOLDER: u64 = 107;
 const DROP_PERMISSIONS: u64 = 108;
 const LOG: u64 = 109;
+const SCREENSHOT: u64 = 110;
+const OPENERS: u64 = 111;
 const LOG_TEXT: u64 = 200; // LOG の1行の長さの上限（バイト）
 const INSTALL_APP: u64 = 102;
 const REMOVE_APP: u64 = 103;
@@ -209,7 +211,7 @@ pub fn name(number: u64) -> &'static [u8] {
         POLL_CLOSE_REQUEST => b"POLL_CLOSE_REQUEST", POLL_CLICK => b"POLL_CLICK",
         POLL_POINTER => b"POLL_POINTER", APP_NAME => b"APP_NAME", READ_SELF => b"READ_SELF", POWER => b"POWER",
         PERMISSIONS => b"PERMISSIONS", FONT => b"FONT",
-        WINDOWS => b"WINDOWS", WINDOW => b"WINDOW", APPS => b"APPS", RESERVE_AREA => b"RESERVE_AREA", NET_LIGHTS => b"NET_LIGHTS", BATTERY => b"BATTERY", USER_DICTIONARY => b"USER_DICTIONARY", FRAME => b"FRAME", FRAME_STYLE => b"FRAME_STYLE", APPEARANCE => b"APPEARANCE",
+        WINDOWS => b"WINDOWS", WINDOW => b"WINDOW", APPS => b"APPS", RESERVE_AREA => b"RESERVE_AREA", NET_LIGHTS => b"NET_LIGHTS", BATTERY => b"BATTERY", USER_DICTIONARY => b"USER_DICTIONARY", FRAME => b"FRAME", FRAME_STYLE => b"FRAME_STYLE", SCREENSHOT => b"SCREENSHOT", APPEARANCE => b"APPEARANCE",
         FULLSCREEN => b"FULLSCREEN", WINDOW_SIZE => b"WINDOW_SIZE", RESIZE_WINDOW => b"RESIZE_WINDOW", KILL => b"KILL", SYSTEM_INFO => b"SYSTEM_INFO",
         CLIPBOARD_WRITE => b"CLIPBOARD_WRITE", CLIPBOARD_READ => b"CLIPBOARD_READ", DRIVES => b"DRIVES", APPLY_WALLPAPER => b"APPLY_WALLPAPER", REVISION => b"REVISION", LAUNCH => b"LAUNCH", OVERLAY => b"OVERLAY", FOCUSED => b"FOCUSED",
         LOCK_POINTER => b"LOCK_POINTER", POLL_MOTION => b"POLL_MOTION",
@@ -217,7 +219,7 @@ pub fn name(number: u64) -> &'static [u8] {
         SPAWN_CHILD => b"SPAWN_CHILD", PLACE_CHILD => b"PLACE_CHILD", SEND => b"SEND", RECEIVE => b"RECEIVE",
         CHILD_FOCUS => b"CHILD_FOCUS", PARENT => b"PARENT", TIMEZONE => b"TIMEZONE", SET_TIMEZONE => b"SET_TIMEZONE",
         WIFI_STATUS => b"WIFI_STATUS", WIFI_SCAN => b"WIFI_SCAN", SET_WIFI => b"SET_WIFI",
-        INSTALL_APP => b"INSTALL_APP", REMOVE_APP => b"REMOVE_APP", RESTART_SHELL => b"RESTART_SHELL", RUN_FOLDER => b"RUN_FOLDER", DROP_PERMISSIONS => b"DROP_PERMISSIONS", LOG => b"LOG",
+        INSTALL_APP => b"INSTALL_APP", REMOVE_APP => b"REMOVE_APP", RESTART_SHELL => b"RESTART_SHELL", RUN_FOLDER => b"RUN_FOLDER", DROP_PERMISSIONS => b"DROP_PERMISSIONS", LOG => b"LOG", OPENERS => b"OPENERS",
         EXIT => b"EXIT",
         _ => b"?",
     }
@@ -230,7 +232,7 @@ pub fn logged_name(number: u8) -> &'static [u8] {
 
 // 描画・入力・時刻取得のように繰り返し呼ばれるものは、ログでは続けて届いた分をまとめる
 fn noisy(number: u64) -> bool {
-    matches!(number, WRITE | PRINT | RECT | CLEAR | DRAW_KBMP | PRINT_SMALL | FIT_TEXT | BEGIN_FRAME | PRESENT_FRAME | SURFACE | PRESENT | SCREEN_SIZE | DISPLAY | LANGUAGE | REVISION | FOCUSED | GET_KEY_CODE | TIME | POLL_CLOSE_REQUEST | POLL_CLICK | POLL_POINTER | POLL_MOTION | SEND | RECEIVE | PLACE_CHILD | WIFI_STATUS | WINDOWS | NET_LIGHTS)
+    matches!(number, WRITE | PRINT | RECT | CLEAR | DRAW_KBMP | PRINT_SMALL | FIT_TEXT | BEGIN_FRAME | PRESENT_FRAME | SURFACE | PRESENT | SCREEN_SIZE | DISPLAY | LANGUAGE | REVISION | FOCUSED | GET_KEY_CODE | TIME | POLL_CLOSE_REQUEST | POLL_CLICK | POLL_POINTER | POLL_MOTION | SEND | RECEIVE | PLACE_CHILD | WIFI_STATUS | WINDOWS | NET_LIGHTS | SCREENSHOT)
 }
 
 // ログに残す。戻り値が ERROR なら（GET_KEY_CODE は、キーがないときの普通の返事）、イベントのログにも書く
@@ -340,8 +342,8 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         PROCESSES => processes(args[0], args[1]),
         KILL => if process::kill(args[0] as usize) { 0 } else { ERROR },
         SYSTEM_INFO => system_info(args[0], args[1]),
-        CLIPBOARD_WRITE => clipboard_write(args[0], args[1]),
-        CLIPBOARD_READ => clipboard_read(args[0], args[1]),
+        CLIPBOARD_WRITE => clipboard_write(args[0], args[1], args[2], args[3] != 0),
+        CLIPBOARD_READ => clipboard_read(args[0], args[1], args[2]),
         DRIVES => drives(args[0], args[1]),
         APPLY_WALLPAPER => 0, // 背景はデスクトップのアプリが描く。REVISION で知る
         REVISION => unsafe { CHANGES },
@@ -375,7 +377,9 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
                 .then_some(0)
                 .unwrap_or(ERROR)
         }
-        APPS => apps(args[0], args[1]),
+        SCREENSHOT if process::is_desktop(process::current()) => user_slice_mut(args[0], args[1]).map_or(ERROR, |buf| crate::screenshot::read(buf) as u64),
+        APPS => apps(args[0], args[1], launcher::visible),
+        OPENERS => openers(args[0], args[1], args[2], args[3]),
         RESERVE_AREA if process::is_desktop(process::current()) => {
             crate::desktop::reserve(args[0] as usize);
             0
@@ -542,11 +546,14 @@ fn user_slice(addr: u64, len: u64) -> Option<&'static [u8]> {
 
 // カーネルが書いてよい、アプリの場所。共有のフォントやアプリの読み取り専用の部分にかかるものは書かせない
 fn user_slice_mut(addr: u64, len: u64) -> Option<&'static mut [u8]> {
+    if len == 0 {
+        return Some(&mut []); // 番地が 0 だと、Some のつもりでも None になる
+    }
     user_slice(addr, len)?;
-    if len > 0 && addr < user::SHARED_END as u64 && addr + len > user::SHARED_BASE as u64 {
+    if addr < user::SHARED_END as u64 && addr + len > user::SHARED_BASE as u64 {
         return None;
     }
-    if len > 0 && addr < (paging::USER_BASE + process::shared()) as u64 {
+    if addr < (paging::USER_BASE + process::shared()) as u64 {
         return None; // ほかのタスクと共有している、アプリの読み取り専用の部分
     }
     Some(unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len as usize) })
@@ -1245,37 +1252,52 @@ fn wifi_status(addr: u64, len: u64) -> u64 {
     total as u64
 }
 
-// クリップボード。アプリの間で共有する文字（UTF-8）。置き場所は初めて書くときに借りる
-const CLIPBOARD_PAGES: usize = 64;
-const CLIPBOARD_SIZE: usize = CLIPBOARD_PAGES * memory::PAGE_SIZE;
-static mut CLIPBOARD: usize = 0;
-static mut CLIPBOARD_LEN: usize = 0;
+// クリップボード。アプリの間で共有する中身を、形式ごとに持つ
+#[derive(Clone, Copy)]
+struct Clip {
+    addr: usize,
+    pages: usize,
+    len: usize,
+}
 
-// クリップボードを text にする。大きすぎれば ERROR
-fn clipboard_write(addr: u64, len: u64) -> u64 {
-    let Some(text) = user_slice(addr, len).filter(|_| len <= CLIPBOARD_SIZE as u64) else {
+const CLIP_LIMITS: [u64; 2] = [256 << 10, 64 << 20]; // 形式（0 文字（UTF-8）、1 PNG）ごとの大きさの上限
+static mut CLIPS: [Option<Clip>; CLIP_LIMITS.len()] = [None; CLIP_LIMITS.len()];
+
+// クリップボードを、format の data だけにする。keep なら、ほかの形式の中身を残す。大きすぎれば ERROR
+fn clipboard_write(addr: u64, len: u64, format: u64, keep: bool) -> u64 {
+    let format = format as usize;
+    let Some(data) = user_slice(addr, len).filter(|_| CLIP_LIMITS.get(format).is_some_and(|&limit| len <= limit)) else {
         return ERROR;
     };
-    unsafe {
-        if CLIPBOARD == 0 {
-            let Some(pages) = memory::alloc_contiguous(CLIPBOARD_PAGES) else { return ERROR };
-            CLIPBOARD = pages;
+    let clip = if data.is_empty() {
+        None
+    } else {
+        let pages = data.len().div_ceil(memory::PAGE_SIZE);
+        let Some(addr) = memory::alloc_contiguous(pages) else { return ERROR };
+        unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, data.len()) }.copy_from_slice(data);
+        Some(Clip { addr, pages, len: data.len() })
+    };
+    for (i, slot) in unsafe { &mut *(&raw mut CLIPS) }.iter_mut().enumerate() {
+        if i == format || !keep {
+            let old = core::mem::replace(slot, if i == format { clip } else { None });
+            if let Some(old) = old {
+                process::free_pages(old.addr, old.pages);
+            }
         }
-        core::slice::from_raw_parts_mut(CLIPBOARD as *mut u8, text.len()).copy_from_slice(text);
-        CLIPBOARD_LEN = text.len();
     }
     0
 }
 
-// クリップボードの文字を buf に入るだけ写す。全体の長さを返す
-fn clipboard_read(addr: u64, len: u64) -> u64 {
-    let Some(buf) = user_slice_mut(addr, len) else {
+// クリップボードの format の中身を buf に入るだけ写す。全体の長さを返す（なければ 0）
+fn clipboard_read(addr: u64, len: u64, format: u64) -> u64 {
+    let Some(buf) = user_slice_mut(addr, len).filter(|_| format < CLIP_LIMITS.len() as u64) else {
         return ERROR;
     };
-    let text: &[u8] = unsafe { if CLIPBOARD == 0 { &[] } else { core::slice::from_raw_parts(CLIPBOARD as *const u8, CLIPBOARD_LEN) } };
-    let n = text.len().min(buf.len());
-    buf[..n].copy_from_slice(&text[..n]);
-    text.len() as u64
+    let Some(clip) = (unsafe { CLIPS[format as usize] }) else { return 0 };
+    let data = unsafe { core::slice::from_raw_parts(clip.addr as *const u8, clip.len) };
+    let n = data.len().min(buf.len());
+    buf[..n].copy_from_slice(&data[..n]);
+    data.len() as u64
 }
 
 // 動いているアプリの apps/ のファイルを buf に入るだけ読む。権限は要らない（HTML アプリが自分のパッケージを読む）。大きさを返す
@@ -1595,14 +1617,22 @@ fn window(task: usize, op: u64) -> u64 {
     0
 }
 
-// 一覧に出すアプリを、1 行に「apps/ の名前 TAB 今の言語の名前」で書く。書いた長さを返す
-fn apps(addr: u64, len: u64) -> u64 {
+// 拡張子（小文字）のファイルを開けるアプリを、apps と同じ形で書く
+fn openers(extension: u64, extension_len: u64, addr: u64, len: u64) -> u64 {
+    match user_slice(extension, extension_len) {
+        Some(extension) => apps(addr, len, |app| launcher::opens(app, extension)),
+        None => ERROR,
+    }
+}
+
+// listed のアプリを、1 行に「apps/ の名前 TAB 今の言語の名前」で書く。書いた長さを返す
+fn apps(addr: u64, len: u64, listed: impl Fn(usize) -> bool) -> u64 {
     let Some(buf) = user_slice_mut(addr, len) else {
         return ERROR;
     };
     launcher::refresh();
     let mut used = 0;
-    for app in (0..launcher::len()).filter(|&app| launcher::visible(app)) {
+    for app in (0..launcher::len()).filter(|&app| listed(app)) {
         let (name, title) = (launcher::name(app), launcher::title(app));
         let n = name.len() + title.len() + 2;
         if used + n > buf.len() {

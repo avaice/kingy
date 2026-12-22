@@ -33,6 +33,15 @@ function pathOf(request: string, key: string): string | null {
 
 const exists = (path: string): boolean => kingy.size(path) !== null || kingy.readDir(path) !== null;
 
+// path のフォルダーを、なければ親から順に作る
+function makeDirs(path: string): boolean {
+  const parts = path.split("/");
+  return parts.every((_, i) => {
+    const dir = parts.slice(0, i + 1).join("/");
+    return kingy.readDir(dir) !== null || kingy.createDir(dir);
+  });
+}
+
 kingy.connector("format", (request: string) => {
   const path = pathOf(request, "path");
   if (!path) return "error: not allowed";
@@ -53,7 +62,7 @@ kingy.connector("new_app", (request: string) => {
   const name = dir.slice(dir.lastIndexOf("/") + 1);
   if (!APP_NAME.test(name)) return "error: the name must be up to 32 letters, digits, - or _";
   if (exists(dir)) return "error: already exists";
-  const made = kingy.createDir(dir) && kingy.createDir(`${dir}/strings`) && appFiles(name).every(([file, body]) => kingy.writeFile(`${dir}/${file}`, body));
+  const made = makeDirs(dir) && kingy.createDir(`${dir}/strings`) && appFiles(name).every(([file, body]) => kingy.writeFile(`${dir}/${file}`, body));
   return made ? `created ${appFiles(name).map(([file]) => `${dir}/${file}`).join(", ")}` : "error: could not create";
 });
 

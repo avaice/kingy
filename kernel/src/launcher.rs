@@ -7,6 +7,8 @@ static mut APPS_DIR: Entry = Entry::EMPTY;
 static mut APPS: [Entry; MAX_APPS] = [Entry::EMPTY; MAX_APPS];
 type Headers = [[u8; user::HEADER_SIZE]; MAX_APPS];
 static mut HEADERS: usize = 0; // 名前とアイコンを出すために控えた、アプリの先頭（Headers の大きさ。カーネルに置くと大きすぎるので借りる）
+type FileTypes = [[u8; user::FILE_TYPES_SIZE]; MAX_APPS];
+static mut FILE_TYPES: usize = 0; // アプリが開けるファイルの拡張子（FileTypes の大きさ。残りは 0。カーネルに置くと大きすぎるので借りる）
 static mut COUNT: usize = 0;
 static mut DIRTY: bool = false; // apps/ のファイルが書き換えられた。次の refresh で一覧を読み直す
 const MAX_TOOLS: usize = 64; // AI のツールにできるコネクタの数
@@ -34,12 +36,14 @@ pub fn init() -> Option<Fat32> {
     let headers = size_of::<Headers>().div_ceil(memory::PAGE_SIZE);
     let tools = size_of::<Tools>().div_ceil(memory::PAGE_SIZE);
     let table = size_of::<Table>().div_ceil(memory::PAGE_SIZE);
-    match (memory::alloc_contiguous(user::APP_SIZE / memory::PAGE_SIZE), memory::alloc_contiguous(headers), memory::alloc_contiguous(tools), memory::alloc_contiguous(table)) {
-        (Some(binary), Some(headers), Some(tools), Some(table)) => unsafe {
+    let types = size_of::<FileTypes>().div_ceil(memory::PAGE_SIZE);
+    match (memory::alloc_contiguous(user::APP_SIZE / memory::PAGE_SIZE), memory::alloc_contiguous(headers), memory::alloc_contiguous(tools), memory::alloc_contiguous(table), memory::alloc_contiguous(types)) {
+        (Some(binary), Some(headers), Some(tools), Some(table), Some(types)) => unsafe {
             BINARY = binary;
             HEADERS = headers;
             TOOLS = tools;
             TABLE = table;
+            FILE_TYPES = types;
         },
         _ => {
             unsafe { ERROR = b"out of memory" };
@@ -104,6 +108,15 @@ fn scan(fs: &Fat32) -> Result<(), &'static [u8]> {
     for (entry, header) in apps[..count].iter().zip(headers()) {
         if entry.name().is_empty() || fs.read_into(entry, header).is_none() || !user::has_header(header) {
             header.fill(0); // 名前もアイコンもないものとして扱う
+        }
+    }
+    let types = unsafe { &mut *(FILE_TYPES as *mut FileTypes) };
+    for ((entry, header), types) in apps[..count].iter().zip(headers()).zip(types) {
+        types.fill(0);
+        if let Some((at, len)) = user::file_types(header) {
+            if fs.read_at(entry, at, &mut types[..len]) != Some(len) {
+                types.fill(0);
+            }
         }
     }
     // 説明のあるコネクタを控える（AI のツールの一覧になる）
@@ -198,6 +211,11 @@ pub fn size_limits(app: usize) -> ((usize, usize), (usize, usize)) {
 // アプリの一覧に出すか
 pub fn visible(app: usize) -> bool {
     header(app).is_some_and(user::visible)
+}
+
+// extension（小文字）のファイルを開けると、アプリのヘッダに書いてあるか
+pub fn opens(app: usize, extension: &[u8]) -> bool {
+    app < len() && !extension.is_empty() && unsafe { &(&*(FILE_TYPES as *const FileTypes))[app] }.split(|&b| b == b'\n' || b == 0).any(|name| name == extension)
 }
 
 // 高さ height の行に字を描くときの、行の上端からの位置

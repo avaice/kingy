@@ -3,13 +3,14 @@ org 0x7c00                                          ; このプログラムが�
 
 ; ディスク上の配置
 ;   LBA 0                  : このブートセクタ
-;   LBA 1~3                : stage2
-;   LBA 4~                 : kernel
+;   LBA 1~7                : stage2
+;   LBA KERNEL_LBA~        : kernel（stage2 が読む）
+;   LBA BOOT_SECTORS - 1   : 起動USBを識別するID
 ;   LBA BOOT_SECTORS~      : FAT32（ユーザー領域）
-; KERNEL_SECTORS（kernelのセクタ数）、BOOT_SECTORS（ブート領域のセクタ数）、FAT_SECTORS（FAT32のセクタ数）は dev.sh から -D で渡す
+; KERNEL_LBA、BOOT_SECTORS（ブート領域のセクタ数）、FAT_SECTORS（FAT32のセクタ数）は dev.sh から -D で渡す
 STAGE2_LBA      equ 1
-STAGE2_SECTORS  equ 3
-KERNEL_LBA      equ 4
+STAGE2_SECTORS  equ KERNEL_LBA - STAGE2_LBA
+MAX_RUN         equ 32                              ; 一度に読むセクタ数（16KB）
 
     jmp short start                                 ; BPB領域を飛び越える（先頭3byteは jmp short + nop と決まっている）
     nop
@@ -21,6 +22,7 @@ KERNEL_LBA      equ 4
 
 start:
     jmp 0x0000:main                                 ; 0x0000をCSに設定して、main番地先へ移動する（mainと打つと、mainのアドレスになる）
+    jmp near read_sectors                           ; 0x7C5F: stage2 が kernel を読むときに呼ぶ（stage2.asm の read_sectors）
 
 main:
     cli                                             ; 割り込み禁止
@@ -50,21 +52,6 @@ main:
     mov cx, STAGE2_SECTORS                          ; 何セクタ読むか
     call read_sectors
 
-    mov ax, 0x0A00
-    mov es, ax
-    xor bx, bx
-    mov ax, BOOT_SECTORS - 1                        ; 起動USBを識別するID
-    mov cx, 1
-    call read_sectors
-
-    mov ax, 0x2000
-    mov es, ax
-    xor bx, bx                                      ; ES:BX = 0x2000:0 = 0x20000 にkernelを読み込む
-    mov ax, KERNEL_LBA
-    mov cx, KERNEL_SECTORS
-    call read_sectors
-
-    mov dl, [boot_drive]                            ; 念のため、stage2にジャンプする前にもういちど読み込んでおく
     jmp 0x8000                                      ; stage2に移動
 
 ; -----------------------------------------------------------------------------
@@ -82,6 +69,7 @@ detect_disk:
     test cl, 1                                      ; cxのbit0 = 0x42（LBAでの読み込み）が使えるか
     jz .chs
     mov byte [use_lba], 1                           ; LBAで読む
+    mov byte [run], MAX_RUN
     ret
 
 .chs:
@@ -106,20 +94,29 @@ detect_disk:
 ; ディスクを読む
 ;   ax    : 読み始めるセクタ（LBA）
 ;   cx    : 読むセクタ数
-;   es:bx : 読み込み先
+;   es:bx : 読み込み先（64KB の境目をまたがないこと）
 ; -----------------------------------------------------------------------------
 read_sectors:
 .next:
-    call read_one                                   ; 1セクタずつ読む（BIOSによって一度に読める量がまちまちなので）
-    inc ax                                          ; 次のセクタへ
+    mov si, [run]                                   ; si = 今回読むセクタ数
+    cmp si, cx
+    jbe .read
+    mov si, cx
+.read:
+    call read_run
+    add ax, si                                      ; 次のセクタへ
+    sub cx, si
+    shl si, 5                                       ; 読み込み先を si × 512byte（= 0x20 × 16byte）進める
     mov dx, es
-    add dx, 0x20                                    ; 読み込み先を512byte（= 0x20 × 16byte）進める
+    add dx, si
     mov es, dx
-    loop .next                                      ; cx -= 1 して、0でなければ.nextへ
+    test cx, cx
+    jnz .next
     ret
 
-; ax のセクタを es:bx に1セクタ読む（失敗したら3回までやり直す）
-read_one:
+; ax から si セクタを es:bx に読む（失敗したら3回までやり直す）
+; まとめて読めないBIOSなら、あとは1セクタずつにして、si を1にして戻る
+read_run:
     mov di, 3                                       ; やり直す回数
 .retry:
     pusha                                           ; 汎用レジスタを全部退避（int 0x13が壊すので）
@@ -127,6 +124,7 @@ read_one:
     je .chs
 
     ; LBAで読む: 読み方をDAP（Disk Address Packet）という表に書いてBIOSに渡す
+    mov [dap_count], si
     mov [dap_lba], ax
     mov [dap_offset], bx
     mov [dap_segment], es
@@ -166,6 +164,11 @@ read_one:
     pop ax
     dec di
     jnz .retry                                      ; まだやり直せるなら.retryへ
+    mov di, 1
+    mov [run], di
+    cmp si, di
+    mov si, di
+    ja read_run
 
     mov si, msg_disk_error
     call print
@@ -195,13 +198,14 @@ msg_boot db 'booting KingyOS...', 13, 10, 0          ; 13, 10 = 改行
 msg_disk_error db 'disk read error', 0
 boot_drive db 0
 use_lba db 0                                        ; 1ならLBAで読む
+run dw 1                                            ; 一度に読むセクタ数
 sectors_per_track dw 18                             ; 形状が取れなかったときはフロッピーとみなす
 heads dw 2
 
 dap:
     db 0x10                                         ; DAPの大きさ（16byte）
     db 0
-    dw 1                                            ; 読むセクタ数
+dap_count dw 1                                      ; 読むセクタ数
 dap_offset dw 0                                     ; 読み込み先（オフセット）
 dap_segment dw 0                                    ; 読み込み先（セグメント）
 dap_lba dq 0                                        ; 読み始めるセクタ（LBA）

@@ -882,6 +882,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
+name = "pdf"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "fetch",
+ "font",
+ "libm",
+ "sha2",
+ "tiny-skia",
+]
+
+[[package]]
 name = "pem-rfc7468"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1680,6 +1692,7 @@ dependencies = [
  "layout",
  "package",
  "paint",
+ "pdf",
  "svg",
  "tls",
  "ui",

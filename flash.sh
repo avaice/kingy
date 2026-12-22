@@ -117,7 +117,8 @@ sudo dd if="$raw" of="$tmpdir/mbr" bs=512 count=1 2>/dev/null
 
 # ブート領域だけを更新し、既存のパーティション表を維持する。
 # 初期化する場合は、パーティション2をディスク末尾まで広げる。
-sectors=$(python3 - "$tmpdir" "$initialize" "$out" <<'PY'
+start=$(od -An -t u4 -j 470 -N 4 "$out/disk.img" | tr -d ' ') # ユーザー領域の位置（MBR のパーティション2）
+sectors=$(python3 - "$tmpdir" "$initialize" "$out" "$start" <<'PY'
 import os, plistlib, struct, sys
 from pathlib import Path
 
@@ -129,7 +130,7 @@ size = info['TotalSize']
 if info.get('DeviceBlockSize', 512) != 512:
     sys.exit('error: 512バイトセクタのディスクが必要です')
 sectors = size // 512
-start = 2048
+start = int(sys.argv[4])
 if sectors <= start or sectors - start > 0xffffffff:
     sys.exit('error: USBメモリの容量がMBRの対応範囲外です')
 with (Path(sys.argv[3]) / 'disk.img').open('rb') as f:
@@ -152,12 +153,12 @@ PY
 )
 
 sudo dd if="$tmpdir/boot" of="$raw" bs=1m 2>/dev/null
-fat="$raw@@$((2048 * 512))"
+fat="$raw@@$((start * 512))"
 # MBR の更新直後は macOS がボリュームを検出し直すことがある。
 echo "ユーザー領域への書き込みを準備しています…"
 if [ "$initialize" = "y" ] || [ "$initialize" = "Y" ]; then
     echo "ユーザー領域を初期化しています…"
-    run_mtools mformat -i "$fat" -F -T "$sectors" -H 2048 -v KINGY ::
+    run_mtools mformat -i "$fat" -F -T "$sectors" -H $start -v KINGY ::
 fi
 echo "フォント、辞書、音色バンク、ドライバ、アプリを書き込んでいます…"
 # system/drivers/ は入れ直す。system/ のほかのファイルは残す

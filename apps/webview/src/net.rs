@@ -127,17 +127,32 @@ pub fn read_local(path: &str) -> Option<Vec<u8>> {
     Some(body)
 }
 
+// file: の URL が指すファイルのパス
+fn local_path(url: &Url) -> Result<String, String> {
+    let path = percent_decode(url.path().as_bytes());
+    let path = path.strip_prefix(b"/").unwrap_or(&path);
+    core::str::from_utf8(path).map(String::from).map_err(|_| String::from("bad file name"))
+}
+
 // file: の URL を、USB メモリのファイルとして読む。.html と .htm はページ、それ以外は文章として扱う
 fn local(url: &Url) -> Result<Response, String> {
-    let mut path = percent_decode(url.path().as_bytes());
-    if path.first() == Some(&b'/') {
-        path.remove(0);
-    }
-    let path = core::str::from_utf8(&path).map_err(|_| String::from("bad file name"))?;
-    let body = read_local(path).ok_or_else(|| format!("cannot open {path}"))?;
+    let path = local_path(url)?;
+    let body = read_local(&path).ok_or_else(|| format!("cannot open {path}"))?;
     let lower = path.to_ascii_lowercase();
     let html = lower.ends_with(".html") || lower.ends_with(".htm");
     Ok(Response { url: url.clone(), headers: Vec::new(), body, html })
+}
+
+// file: の URL を開く。PDF は大きくても開けるように、要る所だけを後で読む
+fn open_local(url: &Url) -> Result<Opened, String> {
+    let path = local_path(url)?;
+    if local_type(&path) != "application/pdf" || mounted(&path).is_some() {
+        return local(url).map(Opened::Page);
+    }
+    let size = crate::api::allowed(kingy::Permission::Read).then(|| kingy::read_file(&path, &mut [])).flatten();
+    let size = size.ok_or_else(|| format!("cannot open {path}"))?;
+    let read = move |at: usize, buf: &mut [u8]| kingy::read_file_at(&path, at, buf);
+    Ok(Opened::Pdf(url.clone(), pdf::Source::parts(size, Box::new(read))))
 }
 
 pub fn read_media_file(url: &str) -> Option<Vec<u8>> {
@@ -173,6 +188,7 @@ pub struct Response {
 pub enum Opened {
     Page(Response),
     File(Download),
+    Pdf(Url, pdf::Source), // USB メモリの PDF
 }
 
 // ページとして見せられない（HTML や文字ではない）応答。ヘッダまで読んで止めてある
@@ -183,6 +199,18 @@ pub struct Download {
 }
 
 impl Download {
+    // PDF を見る画面で開くもの（添付と書かれていれば、開かずに保存する）
+    pub fn is_pdf(&self) -> bool {
+        let Some(response) = self.job.loader.response() else { return false };
+        let kind = response.headers.get_str("Content-Type").unwrap_or("").split(';').next().unwrap_or("");
+        kind.trim().eq_ignore_ascii_case("application/pdf") && !attachment(response)
+    }
+
+    // リダイレクトをたどった後の場所
+    pub fn url(&self) -> &Url {
+        &self.job.at
+    }
+
     // 続きを、待たずに少し受け取る（溜めすぎないように、届いた分ずつ返る）。take で取り出す。読み終えたら Some
     pub fn poll(&mut self, buf: &mut [u8]) -> Option<Result<(), String>> {
         self.job.hold = false;
@@ -693,7 +721,7 @@ pub fn fetch(url: Url, progress: impl FnMut(&str)) -> Result<Response, String> {
     }
     match load(Job::new(page_request("GET", url), false, None), false, progress)? {
         Opened::Page(response) => Ok(response),
-        Opened::File(_) => Err("cannot show this kind of file".into()),
+        Opened::File(_) | Opened::Pdf(..) => Err("cannot show this kind of file".into()),
     }
 }
 
@@ -732,12 +760,12 @@ pub fn encoding() -> fetch::encoding::Encoding {
 pub fn visit(to: Visiting, progress: impl FnMut(&str)) -> Result<Opened, String> {
     match visit_job(to)? {
         Ok(job) => load(job, true, progress),
-        Err(response) => Ok(Opened::Page(response)),
+        Err(opened) => Ok(opened),
     }
 }
 
-// ページを取る通信。file: なら、読んだものを Err で返す
-fn visit_job(to: Visiting) -> Result<Result<Job, Response>, String> {
+// ページを取る通信。file: なら、開いたものを Err で返す
+fn visit_job(to: Visiting) -> Result<Result<Job, Opened>, String> {
     let mut request = page_request(if to.body.is_some() { "POST" } else { "GET" }, to.url);
     if let Some(body) = to.body {
         request.headers.append("Content-Type", b"application/x-www-form-urlencoded");
@@ -749,7 +777,7 @@ fn visit_job(to: Visiting) -> Result<Result<Job, Response>, String> {
     }
     if request.url.scheme() == "file" {
         pool().encoding = fetch::encoding::Encoding::Utf8;
-        return local(&request.url).map(Err);
+        return open_local(&request.url).map(Err);
     }
     Ok(Ok(Job::new(request, false, guard)))
 }
@@ -791,7 +819,7 @@ impl Visit {
                 job.hold = true;
                 (Some(job), None)
             }
-            Ok(Err(response)) => (None, Some(Ok(Opened::Page(response)))),
+            Ok(Err(opened)) => (None, Some(Ok(opened))),
             Err(message) => (None, Some(Err(message))),
         };
         Visit { job, ahead: None, early: None, scanned: 0, done, buf: vec![0u8; 64 * 1024] }
@@ -1487,6 +1515,7 @@ struct Waiting {
     low: bool, // ほかの通信のあとでよい
     request: Request,
     guard: Guard,
+    follow: bool, // リダイレクトを追う。追わないなら 3xx をそのまま渡す（fetch() と XMLHttpRequest。追うのはエンジン）
     feed: Option<Feed>,
 }
 
@@ -1531,6 +1560,7 @@ pub(crate) fn local_type(path: &str) -> &'static str {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
         _ => "application/octet-stream",
     }
 }
@@ -1547,6 +1577,7 @@ impl Streams {
             return;
         }
         let tainting = guard.tainting;
+        let follow = guard.follows();
         if request.url.scheme() == "file" {
             let url = String::from(request.url.as_str());
             match local(&request.url) {
@@ -1570,7 +1601,7 @@ impl Streams {
         let key: KeptKey = (String::from(bare(request.url.as_str())), dest, mode, guard.cookies(&request).is_some());
         if keep {
             self.kept.push(Kept { id, key, log: Vec::new(), size: 0, done: false, to: Vec::new() });
-        } else if request.method == "GET" && let Some(at) = self.kept.iter().position(|k| k.key == key) {
+        } else if follow && request.method == "GET" && let Some(at) = self.kept.iter().position(|k| k.key == key) {
             let kept = &mut self.kept[at];
             self.ready.extend(kept.log.iter().map(|part| (id, part.clone())));
             if kept.done {
@@ -1583,7 +1614,7 @@ impl Streams {
             return;
         }
         let feed = Feed::new(&request, &guard);
-        self.waiting.push_back(Waiting { id, low, request, guard, feed });
+        self.waiting.push_back(Waiting { id, low, request, guard, follow, feed });
     }
 
     // 文書の中のスクリプトや画像を、ページが頼む前に読み始める。ページが同じものを頼んだら、その結果を渡す
@@ -1627,6 +1658,11 @@ impl Streams {
         });
     }
 
+    // 終わっていない通信があるか
+    pub fn busy(&self) -> bool {
+        !self.waiting.is_empty() || !self.jobs.is_empty() || !self.ready.is_empty()
+    }
+
     // 始められなかった
     pub fn fail(&mut self, id: u32) {
         self.ready.push((id, Delivery::Done(Some(String::from("net::ERR_INVALID_URL")))));
@@ -1653,7 +1689,7 @@ impl Streams {
             let at = self.waiting.iter().position(|w| wanted(w) && free(&w.request))
                 .or_else(|| self.waiting.iter().position(|w| !w.low && free(&w.request)))
                 .or_else(|| self.waiting.iter().position(|w| w.low && free(&w.request)));
-            let Some(Waiting { id, request, guard, feed, .. }) = at.and_then(|at| self.waiting.remove(at)) else { break };
+            let Some(Waiting { id, request, guard, follow, feed, .. }) = at.and_then(|at| self.waiting.remove(at)) else { break };
             let style = request.method == "GET" && guard.key() == ("style", "no-cors");
             if style && let Some(sheet) = KeptSheet::take(false, request.url.as_str(), guard.origin()) {
                 let url = String::from(request.url.as_str());
@@ -1664,6 +1700,7 @@ impl Streams {
             }
             let sheet = style.then(|| KeptSheet { js: true, ahead: false, owner: guard.origin().into(), tainting: guard.tainting, url: bare(request.url.as_str()).into(), status: 0, reason: String::new(), headers: Vec::new(), body: Vec::new() });
             let mut job = Job::new(request, true, Some(guard));
+            job.loader.follow_redirects = follow;
             job.stream = true;
             job.preview = None;
             self.jobs.push(Streaming { id, job, head: false, feed, sheet });

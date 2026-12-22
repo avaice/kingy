@@ -1,0 +1,124 @@
+# PR を開いたとき、ドラフトを解除したとき、review ラベルを付けたときに、Claude がレビューする
+# 「要修正」がある間は、push のたびに直ったかを確かめる
+# マージは止めない。基準は .claude/skills/kingy-review、指示と投稿は tools/review.py
+name: review
+
+on:
+  pull_request:
+    types: [opened, ready_for_review, labeled, synchronize]
+
+permissions: {}
+
+concurrency:
+  # ほかのラベルで、動いているレビューを止めない
+  group: review-${{ github.event.pull_request.number }}-${{ github.event.action != 'labeled' || github.event.label.name == 'review' }}
+  # 途中で止めると、前回の結果が分からなくなる
+  cancel-in-progress: false
+
+jobs:
+  # 秘密の値があるので、PR には書けないようにする
+  read:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action == 'labeled' && github.event.label.name == 'review' ||
+      github.event.action == 'synchronize' ||
+      github.event.action != 'labeled' && !github.event.pull_request.draft)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    env:
+      ACTION: ${{ github.event.action }}
+      NUMBER: ${{ github.event.pull_request.number }}
+      BASE: ${{ github.event.pull_request.base.sha }}
+      HEAD: ${{ github.event.pull_request.head.sha }}
+    outputs:
+      labeled: ${{ steps.ask-find.outputs.labeled }}
+      needed: ${{ steps.ask-find.outputs.prompt != '' }}
+      verified: ${{ steps.verify.outputs.structured_output || steps.ask-verify.outputs.none }}
+    steps:
+      - name: Check token
+        env:
+          TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::secret CLAUDE_CODE_OAUTH_TOKEN がありません"
+            exit 1
+          fi
+
+      # コメントの行番号を合わせるため、マージ後ではなく PR の先頭を見る
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          submodules: true
+
+      - id: ask-find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/review.py find
+
+      # 失敗は ci が知らせる。画面が撮れなくても、レビューは続ける
+      - name: Build apprun
+        continue-on-error: true
+        if: steps.ask-find.outputs.screen == 'true'
+        run: |
+          rustup set profile minimal
+          rustup toolchain install
+          ./apprun.sh check memo
+
+      # 懸念を上げる役と検証する役は、別の会話にする
+      - id: find
+        if: steps.ask-find.outputs.prompt
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          prompt: ${{ steps.ask-find.outputs.prompt }}
+          claude_args: ${{ steps.ask-find.outputs.args }}
+
+      - id: ask-verify
+        if: steps.ask-find.outputs.prompt
+        env:
+          MODEL: ${{ steps.ask-find.outputs.model }}
+          FOUND: ${{ steps.find.outputs.structured_output }}
+        run: python3 tools/review.py verify
+
+      - id: verify
+        if: steps.ask-verify.outputs.prompt
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          prompt: ${{ steps.ask-verify.outputs.prompt }}
+          claude_args: ${{ steps.ask-verify.outputs.args }}
+
+  # 「要修正」があれば赤くなる
+  review:
+    needs: read
+    if: needs.read.outputs.needed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NUMBER: ${{ github.event.pull_request.number }}
+      BASE: ${{ github.event.pull_request.base.sha }}
+      HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      # もう一度付けられるように外す。レビューを始めた後に付いたものは、次の実行に残す
+      - if: needs.read.outputs.labeled == 'true'
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$NUMBER/labels/review" || true
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      - env:
+          VERIFIED: ${{ needs.read.outputs.verified }}
+        run: python3 tools/review.py post

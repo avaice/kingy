@@ -164,7 +164,7 @@ pub fn frame_pages() -> usize {
     graphics::app_size(graphics::pixel_width(), graphics::pixel_height(), graphics::scale()).div_ceil(memory::PAGE_SIZE)
 }
 
-fn free_pages(addr: usize, pages: usize) {
+pub fn free_pages(addr: usize, pages: usize) {
     if addr == 0 {
         return;
     }

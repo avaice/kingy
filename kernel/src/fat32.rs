@@ -83,6 +83,7 @@ struct Volume {
     free_count_reset: bool,     // FSInfo の空きの数を「分からない」にしたか
     free_clusters: Option<u32>, // 空いているクラスタの数（数えるまで None）
     tail: Option<Tail>,         // 最後に書き足したファイルの終わり（クラスタを放すと忘れる）
+    cursor: Option<Cursor>,     // 最後に途中から読んだところ（クラスタを放すと忘れる）
 }
 
 // 書き足したファイルの (先頭クラスタ, 大きさ) と、最後のクラスタ。続けて書き足すときに、つながりをたどらないため
@@ -93,7 +94,15 @@ struct Tail {
     last: u32,
 }
 
-const FRESH: Volume = Volume { next_free: 2, free_count_reset: false, free_clusters: None, tail: None };
+// 先頭クラスタが first のファイルの、index 番目のクラスタ。続きを読むときに、つながりを先頭からたどらないため
+#[derive(Clone, Copy)]
+struct Cursor {
+    first: u32,
+    index: u32,
+    cluster: u32,
+}
+
+const FRESH: Volume = Volume { next_free: 2, free_count_reset: false, free_clusters: None, tail: None, cursor: None };
 static mut VOLUMES: [Volume; disk::EXTERNALS + 1] = [FRESH; disk::EXTERNALS + 1];
 
 fn volume(dev: usize) -> &'static mut Volume {
@@ -513,38 +522,60 @@ impl Fat32 {
         }
         let want = buf.len().min(size - offset);
         let io = self.io_buffer()?;
-        let mut skip = (offset / SECTOR) as u64; // 読み飛ばすセクタ
-        let mut head = offset % SECTOR; // 最初のセクタの中で読み飛ばす byte
-        let mut left = (head + want).div_ceil(SECTOR) as u64; // 読むセクタ
+        let cluster_bytes = self.cluster_bytes();
+        let mut cache = FatCache::new();
+        let index = (offset / cluster_bytes) as u32;
+        let near = volume(self.dev).cursor.filter(|cursor| cursor.first == entry.cluster && cursor.index <= index);
+        let (skip, mut cluster) = near.map_or((index, entry.cluster), |cursor| (index - cursor.index, cursor.cluster));
+        for _ in 0..skip {
+            cluster = self.next_cluster(cluster, &mut cache)?;
+        }
+        if !self.is_cluster(cluster) {
+            return None;
+        }
+        volume(self.dev).cursor = Some(Cursor { first: entry.cluster, index, cluster });
+
+        let mut head = offset % cluster_bytes; // 最初のクラスタの中で読み飛ばす byte
         let mut done = 0;
-        self.each_run(entry, |mut lba, mut sectors| {
-            if skip >= sectors {
-                skip -= sectors;
-                return Some(true);
+        while done < want {
+            // ディスク上で続いているクラスタは、まとめて読む
+            let start = cluster;
+            let limit = (head + want - done).div_ceil(cluster_bytes);
+            let mut count = 1;
+            let mut next = None;
+            while count < limit {
+                next = self.next_cluster(cluster, &mut cache);
+                if next != Some(cluster + 1) {
+                    break;
+                }
+                cluster += 1;
+                count += 1;
             }
-            lba += skip;
-            sectors -= skip;
-            skip = 0;
-            while sectors > 0 && left > 0 {
-                let count = sectors.min((io.len() / SECTOR) as u64).min(left);
-                disk::read(lba, &mut io[..count as usize * SECTOR])?;
-                let data = &io[head..count as usize * SECTOR];
-                let n = data.len().min(want - done);
-                buf[done..done + n].copy_from_slice(&data[..n]);
+            let end = (count * cluster_bytes - head).min(want - done) + done;
+            let mut lba = self.cluster_lba(start) + (head / SECTOR) as u64;
+            head %= SECTOR;
+            while done < end {
+                let bytes = (head + end - done).next_multiple_of(SECTOR).min(io.len());
+                disk::read_on(self.dev, lba, &mut io[..bytes])?;
+                let n = (bytes - head).min(end - done);
+                buf[done..done + n].copy_from_slice(&io[head..head + n]);
                 done += n;
+                lba += (bytes / SECTOR) as u64;
                 head = 0;
-                lba += count;
-                sectors -= count;
-                left -= count;
             }
-            Some(left > 0)
-        })?;
-        (done == want).then_some(done)
+            if done < want {
+                cluster = next?;
+            }
+        }
+        Some(done)
     }
 
     pub fn file_chunks(&self, entry: &Entry, limit: usize, mut consume: impl FnMut(&[u8])) -> Option<()> {
         let io = self.io_buffer()?;
         let want = (entry.size as usize).min(limit);
+        if want == 0 {
+            return Some(()); // 大きさだけを知りたいときに、つながりをたどらない
+        }
         let mut done = 0;
         self.each_run(entry, |mut lba, mut sectors| {
             while sectors > 0 && done < want {
@@ -779,7 +810,9 @@ impl Fat32 {
     }
 
     fn free_chain(&self, first: u32, cache: &mut FatCache) -> Option<()> {
-        volume(self.dev).tail = None; // 放したクラスタが、ほかのファイルに使われるかもしれない
+        // 放したクラスタが、ほかのファイルに使われるかもしれない
+        volume(self.dev).tail = None;
+        volume(self.dev).cursor = None;
         self.reset_free_count()?;
         let mut cluster = first;
         while self.is_cluster(cluster) {

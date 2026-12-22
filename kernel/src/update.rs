@@ -123,7 +123,7 @@ fn write_kernel(data: &[u8]) -> Option<()> {
             let block = &mut out[..len];
             block[..bytes.len()].copy_from_slice(bytes);
             block[bytes.len()..].fill(0);
-            let lba = KERNEL_LBA + (index * memory::PAGE_SIZE / SECTOR) as u64;
+            let lba = (KERNEL_LBA + index * memory::PAGE_SIZE / SECTOR) as u64;
             disk::write(lba, block)?;
             disk::read(lba, &mut input[..len])?;
             if block != &input[..len] {

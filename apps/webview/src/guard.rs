@@ -194,13 +194,15 @@ pub struct Guard {
     at: Option<Url>,     // 前に確かめた行き先
     forgotten: bool,     // 別の出どころを経由して、要求元の出どころを名乗れない
     relation: Relation,  // リダイレクトも含めて、一番遠いもの
+    engine: bool,        // fetch() と XMLHttpRequest の 1 段。CORS・プリフライト・リダイレクト・Origin はエンジンが扱う
+    cookieless: bool,    // cookie を送らず、受け取らない
 }
 
 impl Guard {
     pub fn new(from: Initiator, dest: &'static str, mode: &'static str, credentials: Credentials) -> Guard {
         Guard {
             from, embedder: None, kind: Kind::of(dest), dest, mode, script: None, form: false, credentials, redirect: Redirect::Follow,
-            named: Vec::new(), tainting: Tainting::Basic, at: None, forgotten: false, relation: Relation::SameOrigin,
+            named: Vec::new(), tainting: Tainting::Basic, at: None, forgotten: false, relation: Relation::SameOrigin, engine: false, cookieless: false,
         }
     }
 
@@ -220,10 +222,21 @@ impl Guard {
         Guard { script, ..Guard::new(from, "style", mode, sheet.cors.unwrap_or(Credentials::Include)) }
     }
 
-    // JS の通信
+    // JS の通信。Manual で来るのは、エンジンが 1 段ずつ送る fetch() と XMLHttpRequest
     pub fn script(req: &NetRequest) -> Guard {
         let from = Initiator::new(req.client.clone(), &req.referrer_policy);
-        Guard { script: req.script.clone(), redirect: req.redirect, named: req.headers.clone(), ..Guard::new(from, req.dest, req.mode, req.credentials) }
+        let engine = req.redirect == Redirect::Manual;
+        Guard { script: req.script.clone(), redirect: req.redirect, named: req.headers.clone(), engine, ..Guard::new(from, req.dest, req.mode, req.credentials) }
+    }
+
+    // cookie を送らず、受け取らない（コネクタの通信）
+    pub fn without_cookies(self) -> Guard {
+        Guard { cookieless: true, ..self }
+    }
+
+    // リダイレクトを追うか（追わないなら 3xx をそのまま返す）
+    pub fn follows(&self) -> bool {
+        self.redirect != Redirect::Manual
     }
 
     // <script> の情報（CSP の判定に使う）
@@ -311,15 +324,19 @@ impl Guard {
         let asks = self.asks();
         let shown = !self.forgotten && (asks || self.from.shows_origin(&url));
         let needed = asks || !matches!(request.method.as_str(), "GET" | "HEAD");
+        if self.engine {
+            // Origin はエンジンが付けた（リダイレクトで別の出どころを経た後の "null" も）
+            return;
+        }
         request.headers.remove("Origin");
         if needed {
             request.headers.set("Origin", if shown { self.origin().as_bytes() } else { b"null" });
         }
     }
 
-    // CORS で許しを求める相手か
+    // CORS で許しを求める相手か（エンジンが確かめる通信は、ここでは確かめない）
     fn asks(&self) -> bool {
-        self.cors() && self.tainting == Tainting::Cors
+        !self.engine && self.cors() && self.tainting == Tainting::Cors
     }
 
     fn sent_origin(&self) -> &str {
@@ -332,6 +349,9 @@ impl Guard {
 
     // どの cookie を扱うか。None なら送らず、受け取らない
     pub fn cookies(&self, request: &Request) -> Option<Scope> {
+        if self.cookieless {
+            return None;
+        }
         if !self.includes() && !(self.credentials == Credentials::SameOrigin && self.tainting == Tainting::Basic) {
             return None;
         }

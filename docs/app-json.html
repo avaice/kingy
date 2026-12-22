@@ -37,6 +37,7 @@
 <tr><td><code>resizable</code></td><td>真偽値</td><td><code>true</code></td><td>ウィンドウをリサイズできるか。</td></tr>
 <tr><td><code>min_width</code>、<code>min_height</code></td><td>整数</td><td>下限指定なし</td><td>内容領域の最小幅・高さ。1〜65535。</td></tr>
 <tr><td><code>max_width</code>、<code>max_height</code></td><td>整数</td><td>上限指定なし</td><td>内容領域の最大幅・高さ。1〜65535。</td></tr>
+<tr><td><code>file_types</code></td><td>文字列の配列</td><td><code>[]</code></td><td>開けるファイルの拡張子。<code>.</code> は付けない。英数字・<code>_</code>・<code>-</code>・<code>+</code> で 1〜16 文字、合計は区切りを含めて 512 バイト以下。大文字・小文字は区別しない。開くファイルは <code>kingy.argument</code> で受け取る。ユーザーが選んだアプリがなく、開けるアプリが 2 つ以上あれば、Kingy がユーザーに聞く。</td></tr>
 <tr><td><code>permissions</code></td><td>文字列の配列</td><td><code>[]</code></td><td>通常のアプリ起動で要求する権限。</td></tr>
 <tr><td><code>icon</code></td><td>文字列</td><td>指定なし</td><td>アプリ内の相対パス。32×32 PNG。</td></tr>
 <tr><td><code>small_icon</code></td><td>文字列</td><td>指定なし</td><td>アプリ内の相対パス。16×16 PNG。</td></tr>
@@ -75,6 +76,7 @@
 <tr><td><code>parameters</code></td><td>JSON 値</td><td>なし</td><td>AI ツールの引数を記述する JSON Schema オブジェクトを指定。パッカーは JSON に再シリアライズした長さ（最大 256 バイト）を検証するが、スキーマの構造は検証しない。</td></tr>
 <tr><td><code>label</code></td><td>オブジェクト</td><td>なし</td><td>UI 用の説明。<code>en</code>・<code>ja</code> の値はそれぞれ UTF-8 で 160 バイト以下。</td></tr>
 <tr><td><code>app_argument</code></td><td>文字列</td><td>なし</td><td><code>"path"</code> のみ。引数 <code>path</code> のフォルダーのアプリを動かす AI ツールであることを示す。AI に使わせるかは、そのアプリの <code>permissions</code> のうち、コネクタが持ち AI に禁止していないもので判定する。</td></tr>
+<tr><td><code>permission_argument</code></td><td>文字列</td><td>なし</td><td><code>"permissions"</code> のみ。引数 <code>permissions</code>（権限名の配列）の権限だけで動く AI ツールであることを示す。実行前に、それ以外の権限を外す。コネクタが持たない権限や AI に禁止した権限が含まれていれば失敗する。AI に使わせるかも、その権限で判定する。<code>app_argument</code> と同時には指定できない。</td></tr>
 </tbody>
 </table>
 

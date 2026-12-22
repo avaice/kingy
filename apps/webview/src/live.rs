@@ -35,7 +35,7 @@ pub fn now_ms() -> f64 {
 }
 
 // Date.now()（1970 年からのミリ秒）
-fn wall_ms() -> f64 {
+pub fn wall_ms() -> f64 {
     static mut BASE: Option<(f64, f64)> = None;
     let base = unsafe { *(&raw mut BASE).as_mut().unwrap().get_or_insert_with(|| (kingy::time() as f64 * 1000.0, now_ms())) };
     base.0 + now_ms() - base.1
@@ -177,8 +177,26 @@ fn unescape(text: &str) -> String {
     out
 }
 
+/// Math.random などの種
+pub(crate) fn random_seed() -> u64 {
+    let mut buf = [0u8; 256];
+    kingy::entropy(&mut buf);
+    let mut h: u64 = kingy::ticks() ^ 0x9E37_79B9_7F4A_7C15;
+    for chunk in buf.chunks(8) {
+        let mut word = [0u8; 8];
+        word[..chunk.len()].copy_from_slice(chunk);
+        h = (h ^ u64::from_le_bytes(word)).wrapping_mul(0xbf58_476d_1ce4_e5b9).rotate_left(31);
+    }
+    h | 1
+}
+
 // JS の fetch を、通信の層に渡す
 pub(crate) fn start_fetch(streams: &mut Streams, id: u32, req: &NetRequest) {
+    start_fetch_as(streams, id, req, true);
+}
+
+// start_fetch の、cookies でなければ Cookie を送らず受け取らないもの
+pub(crate) fn start_fetch_as(streams: &mut Streams, id: u32, req: &NetRequest, cookies: bool) {
     let Ok(url) = Url::parse(&req.url, None) else { return streams.fail(id) };
     let mut request = Request::new(&req.method, url);
     request.headers.set("User-Agent", web::location::DEFAULT_USER_AGENT.as_bytes());
@@ -190,7 +208,8 @@ pub(crate) fn start_fetch(streams: &mut Streams, id: u32, req: &NetRequest) {
         }
     }
     request.body = req.body.clone();
-    streams.start(id, request, Guard::script(req), req.low, req.keep);
+    let guard = Guard::script(req);
+    streams.start(id, request, if cookies { guard } else { guard.without_cookies() }, req.low, req.keep);
 }
 
 /// 組み込みの JS のコンパイル結果（このプロセスのページと Worker で使い回す）
@@ -357,15 +376,7 @@ impl web::Embedder for Host {
     }
 
     fn random(&mut self) -> u64 {
-        let mut buf = [0u8; 256];
-        kingy::entropy(&mut buf);
-        let mut h: u64 = kingy::ticks() ^ 0x9E37_79B9_7F4A_7C15;
-        for chunk in buf.chunks(8) {
-            let mut word = [0u8; 8];
-            word[..chunk.len()].copy_from_slice(chunk);
-            h = (h ^ u64::from_le_bytes(word)).wrapping_mul(0xbf58_476d_1ce4_e5b9).rotate_left(31);
-        }
-        h | 1
+        random_seed()
     }
 
     fn line_boxes(&mut self, _doc: &Document, node: NodeId) -> Vec<[f64; 4]> {

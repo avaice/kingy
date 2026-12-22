@@ -7,6 +7,7 @@ use crate::select;
 use crate::guard::{Initiator, policies};
 use crate::net::{self, Url};
 use web::security::{Context, Policies, Sandbox};
+use crate::pdf_view::{self, Viewer};
 use crate::styled::{Doc, Screen};
 use crate::video_controls::Part;
 use alloc::format;
@@ -72,6 +73,7 @@ pub struct Frame {
     pub(crate) scripts: bool,   // スクリプトを動かす
     pub(crate) outer: Context,  // 外から決められている、文書がしてよいこと（iframe の sandbox など）
     pub(crate) context: Context, // 出している文書がしてよいこと
+    pub(crate) pdf: Option<Rc<Viewer>>, // 次の show で、PDF を見る画面に渡す
     pub(crate) early: Option<net::Streams>, // 次の show で、ページの通信に使う（先読みしたスクリプトと画像）
 }
 
@@ -129,6 +131,7 @@ impl Frame {
             scripts: true,
             outer: Context { app: is_app, ..Context::default() },
             context: Context::default(),
+            pdf: None,
             early: None,
         }
     }
@@ -215,6 +218,9 @@ impl Frame {
                 }
                 if let Some(base) = self.app.as_ref() {
                     api::install(live.vm(), base, true);
+                }
+                if let Some(pdf) = self.pdf.take() {
+                    pdf_view::install(&mut live, &pdf);
                 }
                 if let Some(early) = self.early.take() {
                     live.use_streams(early);

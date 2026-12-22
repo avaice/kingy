@@ -74,15 +74,7 @@ impl web::Embedder for Host {
     }
 
     fn random(&mut self) -> u64 {
-        let mut buf = [0u8; 256];
-        kingy::entropy(&mut buf);
-        let mut h: u64 = kingy::ticks() ^ 0x9E37_79B9_7F4A_7C15;
-        for chunk in buf.chunks(8) {
-            let mut word = [0u8; 8];
-            word[..chunk.len()].copy_from_slice(chunk);
-            h = (h ^ u64::from_le_bytes(word)).wrapping_mul(0xbf58_476d_1ce4_e5b9).rotate_left(31);
-        }
-        h | 1
+        crate::live::random_seed()
     }
 
     fn has_frames(&mut self) -> bool {
