@@ -1,4 +1,5 @@
 // CSS どおりに並べて、画面のバッファに描く（layout と paint）
+use crate::guard::Initiator;
 use crate::net::{self, Url};
 use crate::style;
 use crate::video_controls::{self, Bar, Part};
@@ -8,10 +9,11 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use engine::{Document, NodeId};
+use engine::{Document, NodeId, names};
 use engine::css::{Cascade, Env, MotionEvent, States, StyleSheets, Styles};
 use layout::{DisplayList, Item, Layouter, Rect, Scroller, Viewport};
 use paint::Painter;
+use web::security::Context;
 use web::geometry::SvgShapes;
 use web::host::Point;
 use web::media::{ControlState, Converter, Filter, PixelLayout, VideoFrame, has_video_controls};
@@ -56,6 +58,19 @@ impl Doc {
             Doc::Own(doc) => doc,
             Doc::Js(page) => unsafe { &(**page).doc },
         }
+    }
+
+    fn nonce(&self, node: NodeId) -> String {
+        match self {
+            Doc::Own(doc) => doc.attr(node, names::NONCE).unwrap_or("").into(),
+            Doc::Js(page) => unsafe { (**page).nonce(node) },
+        }
+    }
+
+    // スタイルシートを、足りないものを取って sheets に合わせる
+    fn update_sheets(&self, sheets: &mut StyleSheets, parts: &mut style::Parts, base: &Url, context: &Context, cache: &mut style::Cache) {
+        let doc = self.get();
+        style::update(sheets, parts, &style::Reader { doc, base, from: Initiator::of(doc, base, context), nonce: &|node| self.nonce(node) }, cache);
     }
 
     // JS が DOM を読んでいる最中（Embedder の中）にも呼ぶ。そのとき JS は文書を書き換えていない
@@ -150,6 +165,7 @@ struct Video {
 }
 
 pub struct Screen {
+    pub context: Context, // 文書がしてよいこと
     painter: Painter,
     page: Option<Loaded>,
     stale: bool,          // 並べ直したが、painter にまだ渡していない
@@ -228,7 +244,7 @@ fn font_faces(sheets: &StyleSheets, base: &Url) -> Vec<engine::css::FontFaceRule
 
 impl Screen {
     pub fn new() -> Screen {
-        Screen { painter: Painter::new(), page: None, stale: false, relayout: false, restate: false, inner: false, kit: false, updated: false, videos: Vec::new(), controls: Vec::new(), media_states: Vec::new(), media_fonts: font::Fonts::new(), media_visible: None, media_hover: None, media_pressed: None, media_scrub: None, media_dirty: false, canvas_dirty: false, canvases: Vec::new(), pending: Vec::new(), font_queue: Vec::new(), font_ids: Vec::new(), asked: Vec::new(), wanted: None, svgs: Vec::new(), batch: net::Batch::new(net::Referrer::default()), ready: Vec::new(), on_screen: false, grew: false, refont: false, loads: Vec::new(), last: None, encoded: Vec::new(), refetch: Vec::new(), redoing: Vec::new(), lost: Vec::new(), selection: None, field_selection: None, hold: false }
+        Screen { context: Context::default(), painter: Painter::new(), page: None, stale: false, relayout: false, restate: false, inner: false, kit: false, updated: false, videos: Vec::new(), controls: Vec::new(), media_states: Vec::new(), media_fonts: font::Fonts::new(), media_visible: None, media_hover: None, media_pressed: None, media_scrub: None, media_dirty: false, canvas_dirty: false, canvases: Vec::new(), pending: Vec::new(), font_queue: Vec::new(), font_ids: Vec::new(), asked: Vec::new(), wanted: None, svgs: Vec::new(), batch: net::Batch::new(Initiator::default()), ready: Vec::new(), on_screen: false, grew: false, refont: false, loads: Vec::new(), last: None, encoded: Vec::new(), refetch: Vec::new(), redoing: Vec::new(), lost: Vec::new(), selection: None, field_selection: None, hold: false }
     }
 
     // 足りないフォントを1つ読む。読めたら true
@@ -436,7 +452,7 @@ impl Screen {
         if !self.inner {
             net::forget_sheets();
         }
-        style::update(&mut sheets, &mut parts, doc.get(), Some(base), &mut cache, |_| {});
+        doc.update_sheets(&mut sheets, &mut parts, base, &self.context, &mut cache);
         // 出したあとで増えたスタイルシートは、待たずに取る
         parts.later = Some(style::Later::default());
         let cascade = cascade_of(&sheets, &env);
@@ -533,7 +549,7 @@ impl Screen {
                 page.parts = style::Parts::default();
                 page.parts.later = later;
             }
-            style::update(&mut page.sheets, &mut page.parts, page.doc.get(), Some(&page.base), &mut page.cache, |_| {});
+            page.doc.update_sheets(&mut page.sheets, &mut page.parts, &page.base, &self.context, &mut page.cache);
             self.painter.set_font_faces(font_faces(&page.sheets, &page.base));
             restyle(page, &mut self.painter);
             page.layouter.reset();
@@ -1103,7 +1119,7 @@ impl Screen {
         self.font_queue.clear();
         self.font_ids.clear();
         self.ready.clear();
-        let from = self.page.as_ref().map_or_else(net::Referrer::default, |page| net::Referrer::of(page.doc.get(), &page.base));
+        let from = self.page.as_ref().map_or_else(Initiator::default, |page| Initiator::of(page.doc.get(), &page.base, &self.context));
         self.batch = net::Batch::new(from);
     }
 

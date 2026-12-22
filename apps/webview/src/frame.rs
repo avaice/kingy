@@ -4,7 +4,9 @@ use crate::frames::Frames;
 use crate::kit::{Effect, Kit};
 use crate::live::{self, Live, Requests};
 use crate::select;
+use crate::guard::{Initiator, policies};
 use crate::net::{self, Url};
+use web::security::{Context, Policies, Sandbox};
 use crate::pdf_view::{self, Viewer};
 use crate::styled::{Doc, Screen};
 use crate::video_controls::Part;
@@ -69,6 +71,8 @@ pub struct Frame {
     selection_version: u32,     // 画面に写した、文書の選択の版
     pub(crate) frames: Frames,
     pub(crate) scripts: bool,   // スクリプトを動かす
+    pub(crate) outer: Context,  // 外から決められている、文書がしてよいこと（iframe の sandbox など）
+    pub(crate) context: Context, // 出している文書がしてよいこと
     pub(crate) pdf: Option<Rc<Viewer>>, // 次の show で、PDF を見る画面に渡す
     pub(crate) early: Option<net::Streams>, // 次の show で、ページの通信に使う（先読みしたスクリプトと画像）
 }
@@ -91,6 +95,7 @@ impl Frame {
     // app はアプリの文書のとき、strings/ を探すフォルダ
     pub fn new(url: Url, rect: [i32; 4], scale: u32, app: Option<String>) -> Frame {
         let kit = Kit::new(scale as i32);
+        let is_app = app.is_some();
         let mut screen = Screen::new();
         screen.kit = kit.is_some();
         Frame {
@@ -124,6 +129,8 @@ impl Frame {
             selection_version: 0,
             frames: Frames::new(),
             scripts: true,
+            outer: Context { app: is_app, ..Context::default() },
+            context: Context::default(),
             pdf: None,
             early: None,
         }
@@ -173,8 +180,14 @@ impl Frame {
         self.screen.borrow().height().saturating_sub(self.rect[3].max(0) as u32)
     }
 
-    // 文書を出す。url は本文を取ってきた場所（リダイレクトの後）
-    pub fn show(&mut self, url: Url, body: &[u8], heap: usize, view: &Viewport) -> Result<(), String> {
+    // 出している文書を、通信や移動の要求元として
+    pub fn initiator(&self) -> Initiator {
+        let screen = self.screen.borrow();
+        screen.doc().map_or_else(|| Initiator::new(self.context.client(self.url.as_str()), ""), |doc| Initiator::of(doc, &self.url, &self.context))
+    }
+
+    // 文書を出す。url は本文を取ってきた場所（リダイレクトの後）、headers はその応答のヘッダー
+    pub fn show(&mut self, url: Url, headers: &[(String, String)], body: &[u8], heap: usize, view: &Viewport) -> Result<(), String> {
         self.screen.borrow_mut().clear();
         self.live = None;
         self.frames.clear();
@@ -189,7 +202,15 @@ impl Frame {
         if let Some(kit) = self.kit.as_mut() {
             kit.blur();
         }
-        let opened = if self.scripts { Live::open_sized(engine::parse_scripting(body), &url, self.screen.clone(), heap) } else { Err(engine::parse(body)) };
+        let mut csp = Policies::clone(&self.outer.csp);
+        csp.extend(&policies(headers, &url));
+        let sandbox = self.outer.sandbox.with(csp.sandbox());
+        let scripts = self.scripts && !sandbox.blocks(Sandbox::SCRIPTS);
+        let parsed = if scripts { engine::parse_scripting(body) } else { engine::parse(body) };
+        csp.add_meta(&parsed, url.as_str());
+        self.context = Context { csp: Rc::new(csp), sandbox, ..self.outer.clone() };
+        self.screen.borrow_mut().context = self.context.clone();
+        let opened = if scripts { Live::open_sized(parsed, &url, self.screen.clone(), heap, self.context.clone()) } else { Err(parsed) };
         let doc = match opened {
             Ok(mut live) => {
                 if let Some(outside) = &self.frames.outside {
@@ -208,7 +229,7 @@ impl Frame {
                 self.live = Some(live);
                 Doc::Js(page)
             }
-            Err(_) => Doc::Own(engine::parse(body)),
+            Err(doc) => Doc::Own(doc),
         };
         let [_, _, width, height] = self.content();
         let script = self.live.is_some();

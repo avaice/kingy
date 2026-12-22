@@ -5,7 +5,31 @@ use core::cell::UnsafeCell;
 use fetch::Url;
 use fetch::http::Request;
 
+use crate::guard;
+
 const MAX: usize = 512; // 覚えておく数の上限（超えたら古いものから捨てる）
+
+// 別のサイトから頼まれた通信に付けてよいか（SameSite。指定がなければ Lax）
+#[derive(Clone, Copy, PartialEq)]
+enum SameSite {
+    None,
+    Lax,
+    Strict,
+}
+
+// 通信で扱う cookie の範囲
+#[derive(Clone, Copy)]
+pub struct Scope {
+    pub strict: bool, // SameSite=Strict も送る
+    pub lax: bool,    // SameSite=Lax も送る
+    pub keep: bool,   // SameSite のついたものも受け取る
+}
+
+impl Scope {
+    pub const ALL: Scope = Scope { strict: true, lax: true, keep: true };
+    // 別のサイトから頼まれた、ページの移動でない通信
+    pub const CROSS: Scope = Scope { strict: false, lax: false, keep: false };
+}
 
 struct Cookie {
     name: String,
@@ -15,6 +39,7 @@ struct Cookie {
     path: String,
     secure: bool,
     http_only: bool,
+    same_site: SameSite,
     expires: Option<u64>, // 1970 年からの秒。None はアプリを閉じるまで
 }
 
@@ -31,7 +56,7 @@ fn host_of(url: &Url) -> String {
 }
 
 fn domain_match(host: &str, domain: &str) -> bool {
-    host == domain || host.len() > domain.len() && host.ends_with(domain) && host.as_bytes()[host.len() - domain.len() - 1] == b'.'
+    host == domain || !guard::is_ip(host) && host.len() > domain.len() && host.ends_with(domain) && host.as_bytes()[host.len() - domain.len() - 1] == b'.'
 }
 
 fn path_match(path: &str, cookie: &str) -> bool {
@@ -48,10 +73,11 @@ fn default_path(url: &Url) -> String {
 }
 
 // Set-Cookie の値（http は応答のヘッダから、false は document.cookie から）
-pub fn set(url: &Url, header: &str, http: bool) {
-    if !matches!(url.scheme(), "http" | "https") {
+pub fn set(url: &Url, header: &str, http: bool, scope: Scope) {
+    if !matches!(url.scheme(), "http" | "https") || header.bytes().any(|b| b < 0x20 && b != b'\t' || b == 0x7f) {
         return;
     }
+    let safe = guard::trustworthy(url);
     let mut parts = header.split(';');
     let Some((name, value)) = parts.next().and_then(|pair| pair.split_once('=')) else {
         return;
@@ -70,8 +96,10 @@ pub fn set(url: &Url, header: &str, http: bool) {
         path: default_path(url),
         secure: false,
         http_only: false,
+        same_site: SameSite::Lax,
         expires: None,
     };
+    let mut rooted = false; // Path=/ と書いてある
     for attr in parts {
         let (key, val) = attr.split_once('=').unwrap_or((attr, ""));
         let (key, val) = (key.trim(), val.trim());
@@ -83,14 +111,28 @@ pub fn set(url: &Url, header: &str, http: bool) {
             if !domain_match(&host, &domain) {
                 return; // ほかのサイトの cookie は受け取らない
             }
+            if guard::public_suffix(&domain) {
+                // みんなで使うドメインの全体には渡さない
+                if domain != host {
+                    return;
+                }
+                continue;
+            }
             cookie.domain = domain;
             cookie.host_only = false;
         } else if key.eq_ignore_ascii_case("path") && val.starts_with('/') {
             cookie.path = val.into();
+            rooted = val == "/";
         } else if key.eq_ignore_ascii_case("secure") {
             cookie.secure = true;
         } else if key.eq_ignore_ascii_case("httponly") {
             cookie.http_only = true;
+        } else if key.eq_ignore_ascii_case("samesite") {
+            cookie.same_site = match val {
+                val if val.eq_ignore_ascii_case("none") => SameSite::None,
+                val if val.eq_ignore_ascii_case("strict") => SameSite::Strict,
+                _ => SameSite::Lax,
+            };
         } else if key.eq_ignore_ascii_case("max-age") {
             if let Ok(seconds) = val.parse::<i64>() {
                 cookie.expires = Some(if seconds <= 0 { 0 } else { now + seconds as u64 });
@@ -99,10 +141,21 @@ pub fn set(url: &Url, header: &str, http: bool) {
             cookie.expires = expires(val);
         }
     }
-    if !http && cookie.http_only {
+    if !http && cookie.http_only || cookie.secure && !safe {
+        return;
+    }
+    if cookie.same_site == SameSite::None && !cookie.secure || cookie.same_site != SameSite::None && !scope.keep {
+        return;
+    }
+    let named = |prefix: &str| cookie.name.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix));
+    if named("__Secure-") && !cookie.secure || named("__Host-") && !(cookie.secure && cookie.host_only && rooted) {
         return;
     }
     let jar = jar();
+    // 安全でない通信から、Secure の cookie を差し替えさせない
+    if !safe && jar.iter().any(|c| c.secure && c.name == cookie.name && (domain_match(&c.domain, &cookie.domain) || domain_match(&cookie.domain, &c.domain)) && path_match(&cookie.path, &c.path)) {
+        return;
+    }
     if let Some(at) = jar.iter().position(|c| c.name == cookie.name && c.domain == cookie.domain && c.path == cookie.path) {
         if !http && jar[at].http_only {
             return;
@@ -119,16 +172,21 @@ pub fn set(url: &Url, header: &str, http: bool) {
 }
 
 // url に送る cookie（"a=1; b=2"）。http でなければ HttpOnly のものは入れない
-pub fn get(url: &Url, http: bool) -> String {
+pub fn get(url: &Url, http: bool, scope: Scope) -> String {
     let host = host_of(url);
     let path = url.path();
-    let secure = url.scheme() == "https";
+    let secure = guard::trustworthy(url);
     let now = kingy::time();
     jar().retain(|c| c.expires.is_none_or(|t| t > now));
     let mut out = String::new();
     for c in jar().iter() {
         let host_ok = if c.host_only { host == c.domain } else { domain_match(&host, &c.domain) };
-        if !host_ok || !path_match(path, &c.path) || c.secure && !secure || c.http_only && !http {
+        let site_ok = match c.same_site {
+            SameSite::None => true,
+            SameSite::Lax => scope.lax,
+            SameSite::Strict => scope.strict,
+        };
+        if !site_ok || !host_ok || !path_match(path, &c.path) || c.secure && !secure || c.http_only && !http {
             continue;
         }
         if !out.is_empty() {
@@ -141,9 +199,9 @@ pub fn get(url: &Url, http: bool) -> String {
     out
 }
 
-// リクエストの Cookie ヘッダを、行き先に合わせて付け直す
-pub fn apply(request: &mut Request) {
-    let cookies = get(&request.url, true);
+// リクエストの Cookie ヘッダを、行き先に合わせて付け直す。scope が None なら付けない
+pub fn apply(request: &mut Request, scope: Option<Scope>) {
+    let cookies = scope.map_or(String::new(), |scope| get(&request.url, true, scope));
     if cookies.is_empty() {
         request.headers.remove("Cookie");
     } else {
@@ -152,10 +210,10 @@ pub fn apply(request: &mut Request) {
 }
 
 // 応答の Set-Cookie を覚える
-pub fn store(url: &Url, response: &fetch::http::Response) {
+pub fn store(url: &Url, response: &fetch::http::Response, scope: Scope) {
     for value in response.headers.get_all("Set-Cookie") {
         if let Ok(text) = core::str::from_utf8(value) {
-            set(url, text, true);
+            set(url, text, true, scope);
         }
     }
 }

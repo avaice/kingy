@@ -1,0 +1,10 @@
+<!DOCTYPE html>
+<body style="margin: 0">
+<iframe src="%other%/child" style="display: block; border: 0" width="300" height="100"></iframe>
+<iframe src="/boxed" sandbox="allow-scripts"></iframe>
+<iframe src="/denied"></iframe>
+<iframe src="file:///secret.txt"></iframe>
+<script>
+window.results = [];
+onmessage = (e) => results.push(e.data);
+</script>

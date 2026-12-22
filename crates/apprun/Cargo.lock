@@ -54,10 +54,12 @@ name = "apprun"
 version = "0.1.0"
 dependencies = [
  "canvas",
+ "fetch",
  "kingy",
  "minifb",
  "package",
  "ui",
+ "web",
  "webview",
 ]
 

@@ -1,7 +1,6 @@
 // 専用 Worker。スクリプトは別の Vm（文書のない Page）で動かし、知らせは文字にして渡す
-use crate::cookie;
 use crate::live::{now_ms, start_fetch};
-use crate::net::{Delivery, Streams, Url};
+use crate::net::{Delivery, Streams};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -16,7 +15,7 @@ const HEAP: usize = 128 << 20; // 番地だけなので、使うまでメモリ�
 
 // 親から Worker への頼み
 pub enum Op {
-    Start { id: u32, url: String, module: bool, name: String, source: Option<String> },
+    Start { id: u32, url: String, module: bool, name: String, source: Option<String>, context: web::security::Context },
     Post(u32, String),
     End(u32),
     Packet(u32, Packet),
@@ -64,16 +63,6 @@ impl web::Embedder for Host {
             if let Some(streams) = shared.streams.as_mut() {
                 streams.abort(id);
             }
-        }
-    }
-
-    fn cookie_get(&mut self, url: &str) -> String {
-        Url::parse(url, None).map_or(String::new(), |url| cookie::get(&url, false))
-    }
-
-    fn cookie_set(&mut self, url: &str, value: &str) {
-        if let Ok(url) = Url::parse(url, None) {
-            cookie::set(&url, value, false);
         }
     }
 
@@ -138,7 +127,7 @@ impl Workers {
 
     pub fn apply(&mut self, op: Op) {
         match op {
-            Op::Start { id, url, module, name, source } => {
+            Op::Start { id, url, module, name, source, context } => {
                 if self.list.len() >= MAX_WORKERS {
                     return;
                 }
@@ -149,6 +138,7 @@ impl Workers {
                 });
                 let page = web::Page::new(&mut vm, engine::parse(b""), Box::new(Host { shared: shared.clone() }));
                 web::Page::set_url(&mut vm, &url);
+                web::Page::set_security(&mut vm, context);
                 web::workers::enter(&mut vm, &name, &url, module, source.as_deref());
                 self.list.push(Worker { id, vm, _page: page, shared });
             }
@@ -177,7 +167,7 @@ impl Workers {
             };
             for (id, delivery) in deliveries {
                 match delivery {
-                    Delivery::Head { status, text, headers, url } => web::net::net_response(&mut w.vm, id, status, &text, &headers, &url),
+                    Delivery::Head { status, text, headers, url, tainting } => web::net::net_response(&mut w.vm, id, status, &text, &headers, &url, tainting),
                     Delivery::Data(bytes) => web::net::net_data(&mut w.vm, id, &bytes),
                     Delivery::Done(error) => web::net::net_done(&mut w.vm, id, error.as_deref()),
                 }

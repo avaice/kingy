@@ -1,17 +1,18 @@
 // iframe。中の文書を子の Frame として動かし、その絵を親の画像として描く
 use crate::form;
 use crate::frame::{Frame, Viewport};
+use crate::guard::{Guard, Visiting, policies, same_site};
 use crate::live::Requests;
 use crate::net::{self, Delivery, Streams, Url};
 use alloc::boxed::Box;
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use engine::{NodeId, names};
 use fetch::encoding::{Encoding, TextDecoder};
 use ui::Point;
-use web::frames::{self, PARENT, Packet, Source, TOP};
+use web::frames::{self, PARENT, POPUP, Packet, Source, TOP};
 use web::host::Destination;
+use web::security::{Context, Sandbox};
 
 const MAX_DEPTH: usize = 3;          // 入れ子の深さ
 const MAX_FRAMES: usize = 12;        // 1 つの文書の中で、文書を出す iframe の数
@@ -31,6 +32,7 @@ pub struct Outside {
 struct Loading {
     id: u32,
     url: Url,
+    headers: Vec<(String, String)>,
     html: bool,
     text: bool,
     refused: bool,
@@ -100,65 +102,17 @@ fn bare(url: &str) -> &str {
     url.split('#').next().unwrap_or("")
 }
 
-fn origin(url: &Url) -> String {
-    match (url.host(), url.port()) {
-        (Some(host), Some(port)) => format!("{}://{host}:{port}", url.scheme()),
-        (Some(host), None) => format!("{}://{host}", url.scheme()),
-        _ => String::from("null"),
-    }
-}
-
-// 応答のヘッダが、iframe の中に出すのを断っているか（X-Frame-Options と CSP の frame-ancestors）
+// 応答のヘッダが、iframe の中に出すのを断っているか（CSP の frame-ancestors と X-Frame-Options）
 fn refuses(headers: &[(String, String)], url: &Url, origins: &[String]) -> bool {
-    let own = origin(url);
-    let mut ruled = false;
-    for (_, value) in headers.iter().filter(|(name, _)| name == "content-security-policy") {
-        for directive in value.split([';', ',']) {
-            let mut words = directive.split_ascii_whitespace();
-            if !words.next().is_some_and(|name| name.eq_ignore_ascii_case("frame-ancestors")) {
-                continue;
-            }
-            ruled = true;
-            let sources: Vec<&str> = words.collect();
-            if !origins.iter().all(|origin| sources.iter().any(|source| allows(source, origin, &own))) {
-                return true;
-            }
-        }
+    let policies = policies(headers, url);
+    if policies.has_ancestors() {
+        return !policies.allows_ancestors(origins);
     }
-    if ruled {
-        return false;
-    }
-    headers.iter().filter(|(name, _)| name == "x-frame-options").any(|(_, value)| {
+    let own = Context::default().origin(url.as_str());
+    headers.iter().filter(|(name, _)| name == "x-frame-options").flat_map(|(_, value)| value.split(',')).any(|value| {
         let value = value.trim();
         value.eq_ignore_ascii_case("deny") || value.eq_ignore_ascii_case("sameorigin") && origins.iter().any(|origin| *origin != own)
     })
-}
-
-// CSP の 1 つの書き方（'self'、*、https:、https://*.example.com など）に origin が合うか
-fn allows(source: &str, origin: &str, own: &str) -> bool {
-    if source.eq_ignore_ascii_case("'none'") {
-        return false;
-    }
-    if source.eq_ignore_ascii_case("'self'") {
-        return origin == own;
-    }
-    let Some((scheme, host)) = origin.split_once("://") else { return false };
-    if source == "*" {
-        return scheme.starts_with("http");
-    }
-    if let Some(want) = source.strip_suffix(':') {
-        return scheme.eq_ignore_ascii_case(want) || want.eq_ignore_ascii_case("http") && scheme == "https";
-    }
-    let (want, rest) = source.split_once("://").map_or((None, source), |(scheme, rest)| (Some(scheme), rest));
-    if want.is_some_and(|want| !want.eq_ignore_ascii_case(scheme) && !(want.eq_ignore_ascii_case("http") && scheme == "https")) {
-        return false;
-    }
-    let rest = rest.split('/').next().unwrap_or("");
-    let rest = rest.strip_suffix(":*").unwrap_or(rest);
-    match rest.strip_prefix("*.") {
-        Some(tail) => host.len() > tail.len() + 1 && host.ends_with(tail) && host.as_bytes()[host.len() - tail.len() - 1] == b'.',
-        None => host.eq_ignore_ascii_case(rest),
-    }
 }
 
 fn decode(body: &[u8], charset: Option<&str>, html: bool) -> (String, Encoding) {
@@ -197,11 +151,16 @@ impl Frame {
             return false;
         }
         let fresh = self.frames_sync();
+        if self.context.sandbox.blocks(Sandbox::FORMS) {
+            requests.submit = None;
+        }
         for (to, url) in core::mem::take(&mut requests.opens) {
-            match Url::parse(&url, None) {
-                Ok(url) if to == PARENT || to == TOP => requests.open = Some((url, None)),
-                Ok(url) => self.frame_load(NodeId::from_index(to as usize), url, None),
-                Err(_) => {}
+            let Ok(url) = Url::parse(&url, None) else { continue };
+            let go = Visiting { url, body: None, form: false, from: Some(self.initiator()) };
+            if !matches!(to, PARENT | TOP | POPUP) {
+                self.frame_load(NodeId::from_index(to as usize), go);
+            } else if self.may_leave(to == POPUP) {
+                requests.open = Some(go);
             }
         }
         if let Some((node, submitter)) = requests.submit {
@@ -231,6 +190,18 @@ impl Frame {
         drawn
     }
 
+    // 一番上のページを移してよいか。別のサイトの文書には、利用者の操作を受けたときだけ許す。popup は新しいタブの代わり
+    fn may_leave(&mut self, popup: bool) -> bool {
+        let Some(top) = self.frames.outside.as_ref().and_then(|outside| outside.origins.last()) else { return true };
+        let (own, sandbox) = (self.context.origin(self.url.as_str()), self.context.sandbox);
+        let same = own != "null" && *top == own;
+        let active = self.live.as_mut().is_some_and(|live| web::input::active(live.vm()));
+        if popup && !sandbox.blocks(Sandbox::POPUPS) {
+            return active;
+        }
+        if sandbox.blocks(Sandbox::TOP) { active && !sandbox.blocks(Sandbox::TOP_BY_USER) } else { same || active }
+    }
+
     // フォームの行き先が別のフレームなら、ここで送る
     fn frames_submit(&mut self, requests: &mut Requests, node: NodeId, submitter: Option<NodeId>) {
         let found = {
@@ -239,15 +210,21 @@ impl Frame {
             let by = submitter.filter(|&s| doc.attr(s, names::FORMTARGET).is_some());
             let (el, attr) = by.map_or((node, names::TARGET), |s| (s, names::FORMTARGET));
             let to = web::host::destination(doc, el, attr);
-            if to == Destination::Here || to == Destination::Outer && self.frames.outside.is_none() {
+            if to == Destination::Here || !matches!(to, Destination::Frame(_)) && self.frames.outside.is_none() {
                 return;
             }
             form::submission(doc, submitter.unwrap_or(node), &self.url).ok().map(|s| (to, s))
         };
         requests.submit = None;
         match found {
-            Some((Destination::Frame(frame), s)) => self.frame_load(frame, s.url, s.body),
-            Some((_, s)) => requests.open = Some((s.url, s.body)),
+            Some((to, s)) => {
+                let go = Visiting { url: s.url, body: s.body, form: true, from: Some(self.initiator()) };
+                match to {
+                    Destination::Frame(frame) => self.frame_load(frame, go),
+                    to if self.may_leave(to == Destination::New) => requests.open = Some(go),
+                    _ => {}
+                }
+            }
             None => {}
         }
     }
@@ -308,24 +285,25 @@ impl Frame {
         true
     }
 
-    // iframe に url を出す。body があれば POST
-    fn frame_load(&mut self, node: NodeId, url: Url, body: Option<String>) {
-        let from = self.screen.borrow().doc().map_or_else(net::Referrer::default, |doc| net::Referrer::of(doc, &self.url));
+    // iframe の中を移す
+    fn frame_load(&mut self, node: NodeId, go: Visiting) {
+        let embedder = self.initiator();
+        let Visiting { url, body, form, from } = go;
+        let guard = Guard::frame(from.unwrap_or_else(|| embedder.clone()), embedder.client, form);
         let frames = &mut self.frames;
         let Some(child) = frames.list.iter_mut().find(|child| child.node == node) else { return };
         if let Some(old) = child.loading.take() {
             frames.streams.abort(old.id);
         }
         let mut request = net::page_request(if body.is_some() { "POST" } else { "GET" }, url.clone());
-        from.apply(&mut request, "iframe", "navigate");
         if let Some(body) = body {
             request.headers.set("Content-Type", b"application/x-www-form-urlencoded");
             request.body = body.into_bytes();
         }
         let id = frames.next;
         frames.next += 1;
-        frames.streams.start(id, request, true, false, false);
-        child.loading = Some(Loading { id, url, html: false, text: false, refused: false, charset: None, body: Vec::new() });
+        frames.streams.start(id, request, guard, false, false);
+        child.loading = Some(Loading { id, url, headers: Vec::new(), html: false, text: false, refused: false, charset: None, body: Vec::new() });
         child.lazy = false;
         child.told = false;
     }
@@ -354,13 +332,13 @@ impl Frame {
             }
             match self.frames.list[at].source.clone() {
                 Source::Blank => self.frame_told(node),
-                Source::Srcdoc(text) | Source::Written(text) => self.frame_show(node, self.url.clone(), text, Encoding::Utf8, view),
+                Source::Srcdoc(text) | Source::Written(text) => self.frame_show(node, self.url.clone(), None, text, Encoding::Utf8, view),
                 Source::Url(url) => {
                     // 自分か、外にある文書と同じものは出さない
                     let same = |other: &str| bare(other) == bare(&url);
                     let inside = same(self.url.as_str()) || self.frames.outside.as_ref().is_some_and(|outside| outside.urls.iter().any(|other| same(other)));
                     match Url::parse(&url, None) {
-                        Ok(url) if !inside => self.frame_load(node, url, None),
+                        Ok(url) if !inside => self.frame_load(node, Visiting::user(url)),
                         _ => self.frame_told(node),
                     }
                 }
@@ -381,6 +359,9 @@ impl Frame {
                     loading.text = mime.starts_with("text/") || mime == "application/json";
                     loading.charset = kind.split(';').skip(1).find_map(|p| p.trim().strip_prefix("charset=")).map(|c| c.trim_matches('"').into());
                     loading.refused = refuses(&headers, &loading.url, &origins) || !loading.html && !loading.text && !mime.starts_with("image/");
+                    if loading.html {
+                        loading.headers = headers;
+                    }
                 }
                 Delivery::Data(mut bytes) => {
                     if loading.refused || loading.body.len() + bytes.len() > MAX_BODY {
@@ -407,7 +388,7 @@ impl Frame {
                     } else {
                         (crate::page::image_page(&loading.url, "", &loading.body), Encoding::Utf8)
                     };
-                    self.frame_show(node, loading.url, text, encoding, view);
+                    self.frame_show(node, loading.url, Some(&loading.headers), text, encoding, view);
                 }
             }
         }
@@ -415,27 +396,36 @@ impl Frame {
 
     // 中の文書から見た、外の文書の出どころ（親から順に）
     fn frame_origins(&self) -> Vec<String> {
-        let mut origins = alloc::vec![origin(&self.url)];
+        let mut origins = alloc::vec![self.context.origin(self.url.as_str())];
         if let Some(outside) = &self.frames.outside {
             origins.extend(outside.origins.iter().cloned());
         }
         origins
     }
 
-    fn frame_show(&mut self, node: NodeId, url: Url, html: String, encoding: Encoding, view: &Viewport) {
-        let (name, scripts) = {
+    // headers は取ってきた応答のもの。この文書が中身を持っていたなら None
+    fn frame_show(&mut self, node: NodeId, url: Url, headers: Option<&[(String, String)]>, html: String, encoding: Encoding, view: &Viewport) {
+        let (name, sandbox) = {
             let screen = self.screen.borrow();
             let Some(doc) = screen.doc() else { return };
-            let sandbox = doc.attr(node, names::SANDBOX);
-            let scripts = sandbox.is_none_or(|v| v.split_ascii_whitespace().any(|word| word.eq_ignore_ascii_case("allow-scripts")));
-            (String::from(doc.attr(node, names::NAME).unwrap_or("")), scripts)
+            (String::from(doc.attr(node, names::NAME).unwrap_or("")), doc.attr(node, names::SANDBOX).map_or(Sandbox::default(), Sandbox::parse))
+        };
+        let from = self.initiator();
+        // 出どころを持たない文書は、この文書の CSP を受け継ぐ
+        let local = headers.is_none() || !matches!(url.scheme(), "http" | "https" | "file");
+        let context = Context {
+            csp: if local { self.context.csp.clone() } else { Default::default() },
+            sandbox: self.context.sandbox.with(sandbox),
+            app: false,
+            secure: from.client.secure,
+            third_party: from.client.third_party || headers.is_some() && !same_site(&self.url, &url),
         };
         let own = bare(self.url.as_str());
         let mut urls = alloc::vec![String::from(own)];
         if let Some(outside) = &self.frames.outside {
             urls.extend(outside.urls.iter().cloned());
         }
-        let referrer = self.screen.borrow().doc().and_then(|doc| net::Referrer::of(doc, &self.url).value(&url)).unwrap_or_default();
+        let referrer = from.referrer(&url).unwrap_or_default();
         let outside = Outside { referrer, name, origins: self.frame_origins(), urls };
         let scale = self.scale;
         let Some(child) = self.frames.list.iter_mut().find(|child| child.node == node) else { return };
@@ -444,11 +434,12 @@ impl Frame {
         let mut frame = Box::new(Frame::new(url.clone(), size, scale, None));
         frame.use_host_scrollbar();
         frame.screen.borrow_mut().inner = true;
-        frame.scripts = scripts && !matches!(child.source, Source::Written(_));
+        frame.scripts = !matches!(child.source, Source::Written(_));
+        frame.outer = context;
         frame.frames.outside = Some(outside);
         child.told = false;
         child.pixels = Vec::new();
-        if net::with_encoding(encoding, || frame.show(url, html.as_bytes(), HEAP, view)).is_ok() {
+        if net::with_encoding(encoding, || frame.show(url, headers.unwrap_or_default(), html.as_bytes(), HEAP, view)).is_ok() {
             child.frame = Some(frame);
         }
     }
@@ -486,6 +477,7 @@ impl Frame {
         let url = frame.url.clone();
         let mut go = None;
         if let Some(asked) = asked {
+            let from = Some(frame.initiator());
             if let Some(dialog) = asked.link_dialog {
                 requests.link_dialog = Some(dialog);
             }
@@ -498,11 +490,11 @@ impl Frame {
             if let Some((form, submitter)) = asked.submit {
                 let screen = frame.screen.borrow();
                 let sent = screen.doc().and_then(|doc| form::submission(doc, submitter.unwrap_or(form), &frame.url).ok());
-                go = sent.map(|s| (s.url, s.body));
+                go = sent.map(|s| Visiting { url: s.url, body: s.body, form: true, from });
             } else if let Some((url, _)) = asked.navigate {
-                go = Url::parse(&url, None).ok().map(|url| (url, None));
+                go = Url::parse(&url, None).ok().map(|url| Visiting { url, body: None, form: false, from });
             } else if asked.reload {
-                go = Some((url, None));
+                go = Some(Visiting { url, body: None, form: false, from });
             }
         }
         // 見えている所か、その近くにあるものだけを描く
@@ -545,8 +537,8 @@ impl Frame {
         if first {
             self.frame_told(node);
         }
-        if let Some((url, body)) = go {
-            self.frame_load(node, url, body);
+        if let Some(go) = go {
+            self.frame_load(node, go);
         }
         drawn
     }

@@ -205,7 +205,7 @@ fn pump(vm: &mut Vm, shared: &Rc<RefCell<Shared>>) -> bool {
     let deliveries = shared.borrow_mut().streams.as_mut().map(|s| s.poll()).unwrap_or_default();
     for (id, delivery) in deliveries {
         match delivery {
-            Delivery::Head { status, text, headers, url } => web::net::net_response(vm, id, status, &text, &headers, &url),
+            Delivery::Head { status, text, headers, url, tainting } => web::net::net_response(vm, id, status, &text, &headers, &url, tainting),
             Delivery::Data(bytes) => web::net::net_data(vm, id, &bytes),
             Delivery::Done(error) => web::net::net_done(vm, id, error.as_deref()),
         }

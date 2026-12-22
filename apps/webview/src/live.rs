@@ -1,5 +1,6 @@
 // JS が動くページ。web::Page と、その Embedder（通信・時計・cookie・localStorage・レイアウトの問い合わせ）
-use crate::cookie;
+use crate::cookie::{self, Scope};
+use crate::guard::{Guard, Visiting};
 use crate::net::{Delivery, Streams, Url};
 use crate::styled::Screen;
 use alloc::boxed::Box;
@@ -17,7 +18,8 @@ use web::events::{self, KeyInit, MouseInit, Target};
 use web::geometry::LayoutBox;
 use web::host::Point;
 use web::location::Environment;
-use web::net::{Credentials, NetRequest, Redirect};
+use web::net::NetRequest;
+use web::security::{Context, Kind};
 
 // JS のヒープの上限。番地を予約するだけでメモリは使わない（さわったページだけが物理メモリになる）ので、空きを見ずに固定にする
 pub const HEAP_LIMIT: usize = 256 << 20;
@@ -66,6 +68,7 @@ fn has_script(doc: &Document) -> bool {
 struct Shared {
     streams: Streams,
     url: String,
+    context: Context,
     navigate: Option<(String, bool)>,
     link_dialog: Option<crate::api::DialogRequest>,
     reload: bool,
@@ -115,6 +118,11 @@ struct Host {
 }
 
 impl Host {
+    // document.cookie で扱うもの
+    fn scope(&self) -> Scope {
+        if self.shared.try_borrow().is_ok_and(|shared| !shared.context.third_party) { Scope::ALL } else { Scope::CROSS }
+    }
+
     // canvas の font の値に合うフォント
     fn canvas_font(&mut self, font: &str) -> Option<font::Font> {
         let (bold, italic, px) = web::canvas::parse_font(font)?;
@@ -169,15 +177,6 @@ fn unescape(text: &str) -> String {
     out
 }
 
-fn origin_of(url: &str) -> Option<String> {
-    let url = Url::parse(url, None).ok()?;
-    let host = url.host()?;
-    Some(match url.port() {
-        Some(port) => format!("{}://{host}:{port}", url.scheme()),
-        None => format!("{}://{host}", url.scheme()),
-    })
-}
-
 /// Math.random などの種
 pub(crate) fn random_seed() -> u64 {
     let mut buf = [0u8; 256];
@@ -199,32 +198,18 @@ pub(crate) fn start_fetch(streams: &mut Streams, id: u32, req: &NetRequest) {
 // start_fetch の、cookies でなければ Cookie を送らず受け取らないもの
 pub(crate) fn start_fetch_as(streams: &mut Streams, id: u32, req: &NetRequest, cookies: bool) {
     let Ok(url) = Url::parse(&req.url, None) else { return streams.fail(id) };
-    let page_origin = origin_of(&req.referrer);
-    let same = page_origin.is_some() && page_origin == origin_of(&req.url);
-    // Manual は fetch() と XMLHttpRequest。リダイレクトを1段ずつ追い、各段の Origin を付けるのはエンジン
-    let manual = req.redirect == Redirect::Manual;
     let mut request = Request::new(&req.method, url);
     request.headers.set("User-Agent", web::location::DEFAULT_USER_AGENT.as_bytes());
     request.headers.set("Accept-Language", crate::net::accept_language());
-    const SKIP: [&str; 9] = ["host", "content-length", "connection", "cookie", "accept-encoding", "transfer-encoding", "user-agent", "origin", "referer"];
+    // ページが決められないヘッダーは、web の側で除いてある
     for (name, value) in &req.headers {
-        if !SKIP.iter().any(|skip| name.eq_ignore_ascii_case(skip)) || manual && name.eq_ignore_ascii_case("origin") {
+        if !name.eq_ignore_ascii_case("user-agent") {
             request.headers.set(name, value.as_bytes());
         }
     }
-    if let Some(origin) = &page_origin {
-        if !manual && (!same || !matches!(req.method.as_str(), "GET" | "HEAD")) {
-            request.headers.set("Origin", origin.as_bytes());
-        }
-        crate::net::Referrer::new(Url::parse(&req.referrer, None).ok(), &req.referrer_policy).apply(&mut request, req.dest, req.mode);
-    }
     request.body = req.body.clone();
-    let cookies = cookies && match req.credentials {
-        Credentials::Omit => false,
-        Credentials::SameOrigin => same,
-        Credentials::Include => true,
-    };
-    streams.start_with(id, request, cookies, req.low, req.keep, !manual);
+    let guard = Guard::script(req);
+    streams.start(id, request, if cookies { guard } else { guard.without_cookies() }, req.low, req.keep);
 }
 
 /// 組み込みの JS のコンパイル結果（このプロセスのページと Worker で使い回す）
@@ -267,6 +252,11 @@ impl web::Embedder for Host {
     }
 
     fn read_media_file(&mut self, url: &str) -> Option<Vec<u8>> {
+        let client = {
+            let shared = self.shared.try_borrow().ok()?;
+            shared.context.client(&shared.url)
+        };
+        web::security::check(&client, Kind::Media, None, false, &web::url::Url::parse(url, None)?, false).ok()?;
         crate::net::read_media_file(url)
     }
 
@@ -288,12 +278,12 @@ impl web::Embedder for Host {
     }
 
     fn cookie_get(&mut self, url: &str) -> String {
-        Url::parse(url, None).map_or(String::new(), |url| cookie::get(&url, false))
+        Url::parse(url, None).map_or(String::new(), |url| cookie::get(&url, false, self.scope()))
     }
 
     fn cookie_set(&mut self, url: &str, value: &str) {
         if let Ok(url) = Url::parse(url, None) {
-            cookie::set(&url, value, false);
+            cookie::set(&url, value, false, self.scope());
         }
     }
 
@@ -528,9 +518,9 @@ impl web::Embedder for Host {
         true
     }
 
-    fn worker_start(&mut self, id: u32, url: &str, module: bool, name: &str, source: Option<&str>) {
+    fn worker_start(&mut self, id: u32, url: &str, module: bool, name: &str, source: Option<&str>, context: &Context) {
         if let Ok(mut shared) = self.shared.try_borrow_mut() {
-            shared.worker_ops.push(crate::workers::Op::Start { id, url: String::from(url), module, name: String::from(name), source: source.map(String::from) });
+            shared.worker_ops.push(crate::workers::Op::Start { id, url: String::from(url), module, name: String::from(name), source: source.map(String::from), context: context.clone() });
         }
     }
 
@@ -572,7 +562,7 @@ pub struct Requests {
     pub resize_to: Option<(f64, f64)>, // ウィンドウの外側の大きさ（CSS px）
     pub posts: Vec<(u32, Packet)>,     // 別のフレームへの知らせ
     pub opens: Vec<(u32, String)>,     // 別のフレームの移動
-    pub open: Option<(Url, Option<String>)>, // iframe の中から頼まれた、ページの移動（POST の中身）
+    pub open: Option<Visiting>, // iframe の中から頼まれた、ページの移動
 }
 
 // 計測
@@ -603,11 +593,11 @@ pub struct Live {
 impl Live {
     // doc を JS が動くページにする。JS がなければ doc を返す
     pub fn open(doc: Document, url: &Url, screen: Rc<RefCell<Screen>>) -> Result<Live, Document> {
-        if has_script(&doc) { Live::open_sized(doc, url, screen, HEAP_LIMIT) } else { Err(doc) }
+        if has_script(&doc) { Live::open_sized(doc, url, screen, HEAP_LIMIT, Context::default()) } else { Err(doc) }
     }
 
     // JS のヒープの大きさ（byte）を決めて開く。スクリプトのない文書でも JS を用意する
-    pub fn open_sized(doc: Document, url: &Url, screen: Rc<RefCell<Screen>>, heap: usize) -> Result<Live, Document> {
+    pub fn open_sized(doc: Document, url: &Url, screen: Rc<RefCell<Screen>>, heap: usize, context: Context) -> Result<Live, Document> {
         unsafe { i3engine_js::builtins::date::NOW = wall_ms };
         // Date の地方時と Intl は、今のタイムゾーンで
         let mut zone = [0u8; 64];
@@ -615,6 +605,7 @@ impl Live {
         let shared = Rc::new(RefCell::new(Shared {
             streams: Streams::new(),
             url: String::from(url.as_str()),
+            context: context.clone(),
             navigate: None,
             link_dialog: None,
             reload: false,
@@ -643,6 +634,7 @@ impl Live {
         });
         let page = web::Page::new(&mut vm, doc, Box::new(host));
         web::Page::set_url(&mut vm, url.as_str());
+        web::Page::set_security(&mut vm, context);
         web::Page::set_charset(&vm, crate::net::encoding());
         // Core2 Duo の 1 コアで間に合う大きさまで
         web::media::set_limits(&vm, web::media::Limits { max_long: 640, max_short: 360, max_fps: 30, max_level: 40 });
@@ -700,7 +692,7 @@ impl Live {
         let deliveries = self.shared.borrow_mut().streams.poll();
         for (id, delivery) in deliveries {
             match delivery {
-                Delivery::Head { status, text, headers, url } => web::net::net_response(vm, id, status, &text, &headers, &url),
+                Delivery::Head { status, text, headers, url, tainting } => web::net::net_response(vm, id, status, &text, &headers, &url, tainting),
                 Delivery::Data(bytes) => web::net::net_data(vm, id, &bytes),
                 Delivery::Done(error) => web::net::net_done(vm, id, error.as_deref()),
             }

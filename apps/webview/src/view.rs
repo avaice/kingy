@@ -2,6 +2,7 @@
 // ページは子のタスク（page::run）で動かす。子を作れなければ（apprun など）、同じプロセスで動かす
 use crate::api::{self, WebviewOp};
 use crate::frame::{Frame, Viewport, inside, union};
+use crate::guard::Visiting;
 use crate::live::HEAP_LIMIT;
 use crate::net::{self, Url};
 use crate::page::{self, Page, State, message};
@@ -143,7 +144,7 @@ impl Embed {
 
     fn navigate(&mut self, url: Url) {
         match &mut self.kind {
-            Kind::Local(page) => page.navigate(url, None, false),
+            Kind::Local(page) => page.navigate(Visiting::user(url), false),
             Kind::Remote(remote) => {
                 remote.revive();
                 remote.send(message::NAVIGATE, url.as_str().as_bytes());
@@ -229,7 +230,7 @@ impl View {
         api::clear_overlays();
         (self.focus, self.hover, self.held) = (None, None, None);
         let view = self.viewport();
-        self.app.show(response.url, &response.body, HEAP_LIMIT, &view)
+        self.app.show(response.url, &[], &response.body, HEAP_LIMIT, &view)
     }
 
     // ウィンドウの大きさが変わっていたら、新しい大きさで並べ直す

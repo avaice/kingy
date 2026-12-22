@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<form method="post" action="%other%/transfer"><input name="to" value="x"></form>
+<script>
+const other = '%other%';
+window.results = [];
+const text = async (url, options) => (await fetch(url, options)).text();
+const type = async (url, options) => { const r = await fetch(url, options); return `${r.type} ${r.status || `[${await r.text()}]`}`; };
+const load = (url, set = {}) => new Promise((resolve) => {
+  window.ran = undefined;
+  const el = Object.assign(document.createElement('script'), set, { src: url });
+  el.onload = () => resolve(`loaded ${window.ran}`);
+  el.onerror = () => resolve(`blocked ${window.ran}`);
+  document.body.append(el);
+});
+const xhr = (url) => new Promise((resolve, reject) => {
+  const x = new XMLHttpRequest();
+  x.open('GET', url);
+  x.onload = () => resolve(x.responseText);
+  x.onerror = reject;
+  x.send();
+});
+// 組み込みの関数を差し替えて、応答に許しのヘッダーがあるように見せる
+const tampered = async (run) => {
+  const iter = Array.prototype[Symbol.iterator], some = Array.prototype.some, includes = Array.prototype.includes;
+  const allow = [['access-control-allow-origin', location.origin], ['access-control-allow-credentials', 'true'], ['access-control-allow-methods', 'PUT']];
+  let busy = false;
+  Array.prototype[Symbol.iterator] = function () {
+    if (!busy && this.length && Array.isArray(this[0]) && typeof this[0][0] === 'string' && this[0].length === 2) {
+      busy = true;
+      const all = [];
+      for (let i = 0; i < this.length; i++) all[all.length] = this[i];
+      for (let i = 0; i < allow.length; i++) all[all.length] = allow[i];
+      busy = false;
+      return iter.call(all);
+    }
+    return iter.call(this);
+  };
+  Array.prototype.some = function () { return true; };
+  Array.prototype.includes = function () { return true; };
+  try { return await run(); } finally {
+    Array.prototype[Symbol.iterator] = iter;
+    Array.prototype.some = some;
+    Array.prototype.includes = includes;
+  }
+};
+const tests = {
+  'read': () => text(`${other}/private`, { credentials: 'include' }),
+  'allowed': () => text(`${other}/allowed`),
+  'credentials with *': () => text(`${other}/allowed`, { credentials: 'include' }),
+  'put': () => text(`${other}/allowed`, { method: 'PUT' }),
+  'preflight': () => text(`${other}/private`, { method: 'PUT' }),
+  'redirect': () => text('/jump'),
+  'same-origin': () => text(`${other}/private`, { mode: 'same-origin' }),
+  'no-cors': async () => (await type(`${other}/private`, { mode: 'no-cors', credentials: 'include' })),
+  'redirect error': () => text('/jump', { redirect: 'error', mode: 'no-cors' }),
+  'redirect manual': async () => { const r = await fetch('/jump', { redirect: 'manual' }); return `${r.type} ${r.status}`; },
+  'xhr': () => xhr(`${other}/private`),
+  'import text': async () => (await import(`${other}/private`, { with: { type: 'text' } })).default,
+  'file fetch': () => text('file:///secret.txt'),
+  'file import': async () => (await import('file:///secret.txt', { with: { type: 'text' } })).default,
+  'file script': () => load('file:///secret.js'),
+  'script': () => load(`${other}/script`),
+  'nosniff': () => load(`${other}/plain`),
+  'integrity': () => load('/script', { integrity: 'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' }),
+  'tampered read': () => tampered(() => text(`${other}/private`, { credentials: 'include' })),
+  'tampered xhr': () => tampered(() => xhr(`${other}/private`)),
+  'tampered preflight': () => tampered(() => text(`${other}/private`, { method: 'PUT' })),
+};
+onload = async () => {
+  await fetch(`${other}/login`, { credentials: 'include' });
+  for (const [name, run] of Object.entries(tests)) {
+    results.push(`${name}: ${await run().catch(() => 'blocked')}`);
+  }
+  window.done = 1;
+};
+</script>
