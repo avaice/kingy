@@ -22,8 +22,7 @@ pre { overflow-x: auto; }
 
 <h2 id="required">必須の確認</h2>
 <p><code>CLAUDE.md</code> の表に従って確認します。日本語入力のコードは全アプリに組み込まれるため、全WebアプリのテストとQEMUでの確認が必要です。日本語を入力するテストはMemoにあります（<code>webapps/memo/test.json</code>）。</p>
-<pre><code>(cd crates/apprun &amp;&amp; cargo build --profile fast)
-for app in webapps/*; do crates/apprun/target/fast/apprun "$app" --test; done
+<pre><code>for app in webapps/*; do ./apprun.sh check "$(basename "$app")"; done
 ./dev.sh check --arch x86_64
 ./dev.sh check --arch x86
 ./dev.sh check memo --arch x86_64
