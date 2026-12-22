@@ -45,6 +45,22 @@ def fits_font(char):
     return drawable(char)
 
 
+def words(cache):
+    """フォントにある字だけの語を、読み・表記・左右の品詞・コストで返す。"""
+    for name in TABLES:
+        with (cache / name).open(encoding="utf-8") as file:
+            for line in file:
+                reading, left, right, cost, surface = line.rstrip("\n").split("\t", 5)[:5]
+                if not reading or not all("ぁ" <= c <= "ゖ" or c in "ー、。！？・" for c in reading):
+                    continue
+                if not surface or not all(map(fits_font, surface)):
+                    continue
+                reading, surface = reading.encode(), surface.encode()
+                if len(reading) > MAX_WORD or len(surface) > MAX_WORD:
+                    continue
+                yield reading, surface, int(left), int(right), int(cost)
+
+
 def vocabulary(cache):
     pos = {}
     for line in (cache / "id.def").read_text(encoding="utf-8").splitlines():
@@ -57,21 +73,10 @@ def vocabulary(cache):
 
     # 低コストの語と活用・機能語を優先して、小型の語彙に収める。
     entries = {}
-    for name in TABLES:
-        with (cache / name).open(encoding="utf-8") as file:
-            for line in file:
-                reading, left, right, cost, surface = line.rstrip("\n").split("\t", 5)[:5]
-                if not reading or not all("ぁ" <= c <= "ゖ" or c in "ー、。！？・" for c in reading):
-                    continue
-                if not surface or not all(map(fits_font, surface)):
-                    continue
-                reading, surface = reading.encode(), surface.encode()
-                if len(reading) > MAX_WORD or len(surface) > MAX_WORD:
-                    continue
-                left, right, cost = int(left), int(right), int(cost)
-                key = reading, surface, left, right
-                if cost < entries.get(key, 32768):
-                    entries[key] = cost
+    for reading, surface, left, right, cost in words(cache):
+        key = reading, surface, left, right
+        if cost < entries.get(key, 32768):
+            entries[key] = cost
 
     counts = {}
     selected = []
