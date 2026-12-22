@@ -3,7 +3,7 @@
 #   ./lmbench.sh <mac|x86_64|x86> <計測>     x86_64 と x86 は QEMU の中
 #     kern   積和だけ（QEMU のみ）
 #     check  計算が assets/ime/lm.check（tools/ime_lm_export.py の値）と同じか
-#     type   一字ずつ打ったときの、打鍵ごとの先読みと、変換の時間
+#     type   一字ずつ打ったときの、打鍵ごとの先読みと、変換・次の候補・文節の伸縮の時間
 set -e
 
 cd "$(dirname "$0")"

@@ -1,4 +1,5 @@
 // 計測の本体。Kingy のアプリと Mac の両方から呼ぶ。
+use crate::ime::protocol::{ALTERNATIVE, HEADER, MAX_TEXT, PACKET, RESIZE};
 use crate::lm::{Arena, Engine, Model};
 use crate::rerank::Rerank;
 use crate::sentence;
@@ -77,6 +78,7 @@ impl core::fmt::Display for Tally {
 
 // 文を一字ずつ打ち、打つたびに先読みを終えてから次を打ったときの、打鍵ごとの計算と、変換のときに残る計算。
 // direct は、先読みなしで変換したとき。
+// next と resize は、変換のあとで、先頭の語の次の候補を出すときと、先頭の文節を一字伸ばすとき（ready は、先読みを終えていたとき）。
 pub fn typing(env: &Env, arena: &mut Arena, data: &[u8], model: &'static [u8]) {
     let Some(dictionary) = sentence::Dictionary::open(data) else {
         say!(env, "type: no dictionary");
@@ -90,6 +92,7 @@ pub fn typing(env: &Env, arena: &mut Arena, data: &[u8], model: &'static [u8]) {
         return;
     };
     let (mut first, mut key, mut convert, mut whole) = (Tally::default(), Tally::default(), Tally::default(), Tally::default());
+    let mut later = [(Tally::default(), Tally::default()), (Tally::default(), Tally::default())];
     let (mut gap, mut differ) = (0, 0);
     for reading in SENTENCES {
         let ends = reading.char_indices().map(|(offset, ch)| offset + ch.len_utf8());
@@ -118,11 +121,53 @@ pub fn typing(env: &Env, arena: &mut Arena, data: &[u8], model: &'static [u8]) {
         direct.work(&dictionary, b"", scratch, 1, false, &mut || true);
         whole.add((env.now)() - start, direct.steps() - steps);
         differ += (typed.result(0) != direct.result(0)) as u32;
+
+        // 変換結果の、先頭の語のあとの文字と、先頭の文節の終わり。
+        let mut records = [0; PACKET];
+        let used = typed.result(0).map_or(0, |found| {
+            records[..found.len()].copy_from_slice(found);
+            found.len()
+        });
+        if used < HEADER {
+            continue;
+        }
+        let head = records[0] as usize;
+        let mut rest = &records[HEADER + records[6] as usize..used];
+        let next = if rest.len() >= HEADER { u16::from_le_bytes([rest[1], rest[2]]) } else { 0 };
+        let (mut after, mut after_len) = ([0; MAX_TEXT], 0);
+        let (mut segment, mut attached) = (head, true);
+        while rest.len() >= HEADER {
+            let len = rest[6] as usize;
+            attached &= rest[5] != 0;
+            if attached {
+                segment = rest[0] as usize;
+            }
+            after[after_len..after_len + len].copy_from_slice(&rest[HEADER..HEADER + len]);
+            after_len += len;
+            rest = &rest[HEADER + len..];
+        }
+        let grow = reading[segment..].chars().next().map(|ch| RESIZE | UNKNOWN | ((segment + ch.len_utf8()) as u64) << 16);
+        for (choice, resize) in &mut later {
+            let (start, steps) = ((env.now)(), typed.steps());
+            typed.aim(CONTEXT.as_bytes(), &reading.as_bytes()[..head], &after[..after_len], ALTERNATIVE | UNKNOWN | (next as u64) << 16);
+            typed.work(&dictionary, b"", scratch, 2, false, &mut || true);
+            choice.add((env.now)() - start, typed.steps() - steps);
+            let Some(request) = grow else { continue };
+            let (start, steps) = ((env.now)(), typed.steps());
+            typed.aim(CONTEXT.as_bytes(), reading.as_bytes(), b"", request);
+            typed.work(&dictionary, b"", scratch, 1, false, &mut || true);
+            resize.add((env.now)() - start, typed.steps() - steps);
+        }
     }
     say!(env, "type: first key {first} (context {} chars)", CONTEXT.chars().count());
     say!(env, "type: key {key}");
     say!(env, "type: convert {convert}");
     say!(env, "type: direct {whole}");
+    let [(next, resize), (ready_next, ready_resize)] = later;
+    say!(env, "type: next {next}");
+    say!(env, "type: resize {resize}");
+    say!(env, "type: ready next {ready_next}");
+    say!(env, "type: ready resize {ready_resize}");
     say!(env, "type: gap {} ms  held {} chars  differ {differ}  memory {} KB", Ms(gap), typed.held(), Rerank::bytes(&Model::open(model).unwrap().shape) / 1024);
 }
 
