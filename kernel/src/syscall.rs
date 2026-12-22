@@ -144,6 +144,7 @@ const RUN_FOLDER: u64 = 107;
 const DROP_PERMISSIONS: u64 = 108;
 const LOG: u64 = 109;
 const SCREENSHOT: u64 = 110;
+const OPENERS: u64 = 111;
 const LOG_TEXT: u64 = 200; // LOG の1行の長さの上限（バイト）
 const INSTALL_APP: u64 = 102;
 const REMOVE_APP: u64 = 103;
@@ -218,7 +219,7 @@ pub fn name(number: u64) -> &'static [u8] {
         SPAWN_CHILD => b"SPAWN_CHILD", PLACE_CHILD => b"PLACE_CHILD", SEND => b"SEND", RECEIVE => b"RECEIVE",
         CHILD_FOCUS => b"CHILD_FOCUS", PARENT => b"PARENT", TIMEZONE => b"TIMEZONE", SET_TIMEZONE => b"SET_TIMEZONE",
         WIFI_STATUS => b"WIFI_STATUS", WIFI_SCAN => b"WIFI_SCAN", SET_WIFI => b"SET_WIFI",
-        INSTALL_APP => b"INSTALL_APP", REMOVE_APP => b"REMOVE_APP", RESTART_SHELL => b"RESTART_SHELL", RUN_FOLDER => b"RUN_FOLDER", DROP_PERMISSIONS => b"DROP_PERMISSIONS", LOG => b"LOG",
+        INSTALL_APP => b"INSTALL_APP", REMOVE_APP => b"REMOVE_APP", RESTART_SHELL => b"RESTART_SHELL", RUN_FOLDER => b"RUN_FOLDER", DROP_PERMISSIONS => b"DROP_PERMISSIONS", LOG => b"LOG", OPENERS => b"OPENERS",
         EXIT => b"EXIT",
         _ => b"?",
     }
@@ -377,7 +378,8 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
                 .unwrap_or(ERROR)
         }
         SCREENSHOT if process::is_desktop(process::current()) => user_slice_mut(args[0], args[1]).map_or(ERROR, |buf| crate::screenshot::read(buf) as u64),
-        APPS => apps(args[0], args[1]),
+        APPS => apps(args[0], args[1], launcher::visible),
+        OPENERS => openers(args[0], args[1], args[2], args[3]),
         RESERVE_AREA if process::is_desktop(process::current()) => {
             crate::desktop::reserve(args[0] as usize);
             0
@@ -1615,14 +1617,22 @@ fn window(task: usize, op: u64) -> u64 {
     0
 }
 
-// 一覧に出すアプリを、1 行に「apps/ の名前 TAB 今の言語の名前」で書く。書いた長さを返す
-fn apps(addr: u64, len: u64) -> u64 {
+// 拡張子（小文字）のファイルを開けるアプリを、apps と同じ形で書く
+fn openers(extension: u64, extension_len: u64, addr: u64, len: u64) -> u64 {
+    match user_slice(extension, extension_len) {
+        Some(extension) => apps(addr, len, |app| launcher::opens(app, extension)),
+        None => ERROR,
+    }
+}
+
+// listed のアプリを、1 行に「apps/ の名前 TAB 今の言語の名前」で書く。書いた長さを返す
+fn apps(addr: u64, len: u64, listed: impl Fn(usize) -> bool) -> u64 {
     let Some(buf) = user_slice_mut(addr, len) else {
         return ERROR;
     };
     launcher::refresh();
     let mut used = 0;
-    for app in (0..launcher::len()).filter(|&app| launcher::visible(app)) {
+    for app in (0..launcher::len()).filter(|&app| listed(app)) {
         let (name, title) = (launcher::name(app), launcher::title(app));
         let n = name.len() + title.len() + 2;
         if used + n > buf.len() {

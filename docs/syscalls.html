@@ -758,7 +758,7 @@ int 0x80
 
 <h2 id="shell">13. シェル</h2>
 
-<p>シェルは、カーネルがデスクトップとして起動するアプリ（apps/desktop）。バー・スタートメニューを描き、窓を切り替える。ほかのアプリが呼ぶと <code>ERROR</code>（APPS・NET_LIGHTS・BATTERY はだれでも呼べる）。</p>
+<p>シェルは、カーネルがデスクトップとして起動するアプリ（apps/desktop）。バー・スタートメニューを描き、窓を切り替える。ほかのアプリが呼ぶと <code>ERROR</code>（APPS・OPENERS・NET_LIGHTS・BATTERY はだれでも呼べる）。</p>
 
 <table border="1">
   <thead>
@@ -782,6 +782,12 @@ int 0x80
       <td>buf, buf_len</td>
       <td>書いた長さ</td>
       <td>一覧に出すアプリ。1 行に「apps/ の名前 TAB 今の言語の名前」</td>
+    </tr>
+    <tr>
+      <td>111</td><td>OPENERS</td><td>-</td>
+      <td>ext, ext_len, buf, buf_len</td>
+      <td>書いた長さ</td>
+      <td>拡張子 ext（小文字）のファイルを開けるとヘッダに書いたアプリ。形は APPS と同じ</td>
     </tr>
     <tr>
       <td>96</td><td>RESERVE_AREA</td><td>-</td>

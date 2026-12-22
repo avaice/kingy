@@ -568,14 +568,22 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 }
                 0
             }
-            95 => {
-                // APPS: webapps/ のアプリ
+            95 | 111 => {
+                // APPS・OPENERS: webapps/ のアプリ
+                let (extension, addr, len) = if number == 111 { (bytes(a[0], a[1]), a[2], a[3]) } else { (&[][..], a[0], a[1]) };
                 let mut text = String::new();
                 let mut names: Vec<_> = std::fs::read_dir(h.setup.root.join("webapps")).into_iter().flatten().flatten().map(|e| e.path()).collect();
                 names.sort();
                 for dir in names {
                     let Ok(json) = std::fs::read_to_string(dir.join("app.json")) else { continue };
-                    if json.contains("\"visible\": false") {
+                    let listed = if number == 111 {
+                        let types = package::json::parse(&json).ok();
+                        let types = types.as_ref().and_then(|json| json.get("file_types"));
+                        matches!(types, Some(package::json::Json::Arr(list)) if list.iter().any(|v| v.as_str().is_some_and(|v| v.as_bytes() == extension)))
+                    } else {
+                        !json.contains("\"visible\": false")
+                    };
+                    if !listed {
                         continue;
                     }
                     let lang = if h.setup.lang == 1 { "\"ja\"" } else { "\"en\"" };
@@ -583,7 +591,7 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                     let name = dir.file_name().unwrap().to_string_lossy().to_string();
                     text.push_str(&format!("{name}\t{title}\n"));
                 }
-                copy_out(text.as_bytes(), bytes_mut(a[0], a[1]))
+                copy_out(text.as_bytes(), bytes_mut(addr, len))
             }
             96 | 97 | 110 => 0, // RESERVE_AREA, NET_LIGHTS, SCREENSHOT
             98 => 0,      // BATTERY（バッテリーはない）

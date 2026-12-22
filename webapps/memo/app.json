@@ -2,5 +2,6 @@
   "name": { "en": "Notepad", "ja": "メモ帳" },
   "icon": "icon.png",
   "small_icon": "small_icon.png",
-  "permissions": ["Read", "Write"]
+  "permissions": ["Read", "Write"],
+  "file_types": ["txt", "ini", "json"]
 }

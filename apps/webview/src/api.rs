@@ -3,6 +3,7 @@
 //! readFile(path) → 文字列か null / readBytes(path, offset, length) → offset から length バイトまでの Uint8Array か null（省くと先頭から終わりまで） / writeFile(path, data) → data が ArrayBuffer・型付き配列・DataView ならそのバイト列、ほかは文字列にして書く。真偽 / appendFile(path, data) → あるファイルの後ろに書き足す。真偽 / remove(path) / createDir(path) → 真偽
 //! drives() → 外部の USB メモリ [{ path: "usb1:", label }]。ファイルの関数に "usb1:/a.txt" のように渡すと、その USB メモリを読み書きする
 //! copy(from, to) → 真偽（ファイル 1 つをそのまま写す） / size(path) → ファイルの大きさ（バイト）か null / readDir(path) → [{ name, dir }] か null / open(path) → 0 開いた / 1 関連付けられたアプリがない / 2 開けなかった / 3 開くアプリの権限がない / memory() → { used, total }（KB）
+//! openers(path) → path の種類を開けるアプリ [{ name, title, chosen }]。title の順。chosen はユーザーが選んだもの（Read が要る）
 //! appIcon(path, size) → アプリのファイルのアイコン（size は 16 か 32。省くと 16。PNG の data URL）か null（Read が要る）
 //! ファイルの関数は、app.json の permissions に Read・Write がなければ例外になる
 //! apps/ に書けるのは copy・remove だけで、カーネルがユーザーに確かめる（画面のあるときだけ）
@@ -145,6 +146,7 @@ const PRELUDE: &str = r#"(() => {
             return list.split("\n").filter(Boolean).map(line => line.endsWith("/") ? { name: line.slice(0, -1), dir: true } : { name: line, dir: false });
         },
         open: n.open,
+        openers(path) { return JSON.parse(n.openers(String(path))); },
         appIcon: n.appIcon,
         appTitle: n.appTitle,
         launch: n.launch,
@@ -585,13 +587,32 @@ fn read_dir(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
 fn app_title(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     require(vm, kingy::Permission::Read)?;
     let path = str_arg(vm, args, 0)?;
+    Ok(title_of(&path).map_or(Value::NULL, |title| vm.new_str(&title)))
+}
+
+fn title_of(path: &str) -> Option<String> {
     let mut head = [0u8; package::HEADER_SIZE];
-    if kingy::read_file_at(&path, 0, &mut head) != Some(head.len()) || &head[..4] != b"KNGY" || head[4] != package::VERSION {
-        return Ok(Value::NULL);
+    if kingy::read_file_at(path, 0, &mut head) != Some(head.len()) || &head[..4] != b"KNGY" || head[4] != package::VERSION {
+        return None;
     }
     let language = (kingy::language() == kingy::Language::Japanese) as usize;
     let title = Some(package::name_in(&head, language)).filter(|t| !t.is_empty()).unwrap_or(package::name_in(&head, 0));
-    Ok(if title.is_empty() { Value::NULL } else { vm.new_str(title) })
+    (!title.is_empty()).then(|| String::from(title))
+}
+
+// path の種類を開けるアプリ。ユーザーが選んだものは、file_types になくても入れる
+fn openers(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Read)?;
+    let path = str_arg(vm, args, 0)?;
+    let (mut list, mut chosen) = (vec![0u8; 8192], vec![0u8; 8192]);
+    let mut apps: Vec<(&str, String)> = kingy::openers(&path, &mut list).map(|(name, title)| (name, String::from(title))).collect();
+    let chosen = kingy::chosen_opener(&path, &mut chosen).unwrap_or("");
+    if !chosen.is_empty() && !apps.iter().any(|(name, _)| *name == chosen) {
+        apps.push((chosen, title_of(&alloc::format!("apps/{chosen}")).unwrap_or_else(|| String::from(chosen))));
+    }
+    apps.sort_by(|a, b| a.1.cmp(&b.1)); // カーネルが返す順は、ディスクに置いた順で変わる
+    let items: Vec<String> = apps.iter().map(|(name, title)| alloc::format!(r#"{{"name":{},"title":{},"chosen":{}}}"#, json_str(name), json_str(title), *name == chosen)).collect();
+    Ok(vm.new_str(&alloc::format!("[{}]", items.join(","))))
 }
 
 // アプリのファイル（先頭が KNGY のヘッダ）の size（16 か 32）のアイコンを、PNG の data URL にする。なければ null
@@ -1316,6 +1337,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
     builtins::method(vm, natives, "readDir", 1, read_dir);
     builtins::method(vm, natives, "drives", 0, drives);
     builtins::method(vm, natives, "open", 1, open);
+    builtins::method(vm, natives, "openers", 1, openers);
     builtins::method(vm, natives, "appIcon", 1, app_icon);
     builtins::method(vm, natives, "appTitle", 1, app_title);
     builtins::method(vm, natives, "memoryUsed", 0, memory_used);

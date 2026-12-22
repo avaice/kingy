@@ -1,6 +1,6 @@
 {
   "title": "Explorer", "file": "File", "edit": "Edit", "view": "View",
-  "open": "Open", "newFolder": "New folder", "rename": "Rename", "delete": "Delete", "close": "Close",
+  "open": "Open", "openWith": "Open with...", "newFolder": "New folder", "rename": "Rename", "delete": "Delete", "close": "Close",
   "cut": "Cut", "copy": "Copy", "paste": "Paste", "selectAll": "Select all", "refresh": "Refresh",
   "back": "Back", "forward": "Forward", "up": "Up", "userSpace": "User Space", "usbDrive": "USB Drive",
   "name": "Name", "size": "Size", "items": "{n} items", "selected": "{n} selected",

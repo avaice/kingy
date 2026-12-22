@@ -10,6 +10,8 @@ type MenuItem = { label: string; key?: string; off?: boolean; icon?: string; now
 declare const kingy: {
   t(key: string, vars?: Vars): string;
   open(path: string): number; // 0 開いた、1 アプリがない、2 開けなかった、3 開くアプリの権限がない
+  openers(path: string): unknown[];
+  launch(app: string, argument: string): boolean;
   createDir(path: string): boolean;
   readDir(path: string): Entry[] | null;
   readFile(path: string): string | null;
@@ -772,6 +774,15 @@ function openSelected(): void {
   }
 }
 
+function openWith(): MenuItem {
+  const entry = one() ? selectedEntries()[0] : undefined;
+  const full = entry && !entry.dir ? join(path, entry.name) : null;
+  const run = (): void => {
+    if (full !== null && !kingy.launch("openwith", full)) void alertBox(t("openFailed"));
+  };
+  return { label: t("openWith"), off: full === null || !kingy.openers(full).length, run };
+}
+
 interface Source { path: string; dir: boolean }
 interface Job { label: string; percent: number; cancelled: boolean }
 
@@ -1210,7 +1221,7 @@ function menuItems(name: string): MenuItem[] {
   const copy = { label: t("copy"), key: "Ctrl+C", off: !hasSel(), run: () => pick(false) };
   const pasteItem = { label: t("paste"), key: "Ctrl+V", off: !clip.length || job !== null, run: () => paste() };
   if (name === "file") {
-    return [open, { label: t("newFolder"), key: "Ctrl+Shift+N", run: () => void newFolder() }, "-", rename, del, "-", ...zipMenu(selectedSources()), "-", { label: t("close"), run: close }];
+    return [open, openWith(), "-", { label: t("newFolder"), key: "Ctrl+Shift+N", run: () => void newFolder() }, "-", rename, del, "-", ...zipMenu(selectedSources()), "-", { label: t("close"), run: close }];
   }
   if (name === "edit") return [cut, copy, pasteItem, "-", { label: t("selectAll"), key: "Ctrl+A", off: !items.length, run: selectAll }];
   return [{ label: t("refresh"), key: "F5", run: refresh }];
@@ -1219,7 +1230,7 @@ function menuItems(name: string): MenuItem[] {
 function itemMenu(item: Entry): MenuItem[] {
   const m = menuItems("file").concat(menuItems("edit"));
   const by = (label: string): MenuItem => m.find(x => x !== "-" && x.label === label) as MenuItem;
-  const menu: MenuItem[] = [by(t("open")), "-", by(t("cut")), by(t("copy")), by(t("paste")), "-", ...zipMenu(selectedSources()), "-", ...linkMenu(selectedSources()), "-", by(t("rename")), by(t("delete"))];
+  const menu: MenuItem[] = [by(t("open")), by(t("openWith")), "-", by(t("cut")), by(t("copy")), by(t("paste")), "-", ...zipMenu(selectedSources()), "-", ...linkMenu(selectedSources()), "-", by(t("rename")), by(t("delete"))];
   if (item.dir) menu.push("-", addFavorite());
   return menu;
 }
