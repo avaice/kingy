@@ -372,16 +372,17 @@ fn run() -> Result<bool, String> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut flag = |name: &str| args.iter().position(|arg| arg == name).map(|index| args.remove(index)).is_some();
     let (detail, words) = (flag("--detail"), flag("--words"));
-    let listing_path = match args.iter().position(|arg| arg == "--paths") {
+    let mut option = |name: &str| match args.iter().position(|arg| arg == name) {
         Some(index) if index + 1 < args.len() => {
             args.remove(index);
-            Some(args.remove(index))
+            Ok(Some(args.remove(index)))
         }
-        Some(_) => return Err("--paths <出力>".into()),
-        None => None,
+        Some(_) => Err(format!("{name} <出力>")),
+        None => Ok(None),
     };
+    let (listing_path, typing_path) = (option("--paths")?, option("--typing")?);
     if args.len() < 3 {
-        return Err("imeeval <文変換の辞書> <全語彙> <評価データ>... [--detail] [--words] [--paths <出力>]".into());
+        return Err("imeeval <文変換の辞書> <全語彙> <評価データ>... [--detail] [--words] [--paths <出力>] [--typing <出力>]".into());
     }
     let read = |path: &String| std::fs::read(path).map_err(|error| format!("{path}: {error}"));
     let text = |path: &String| String::from_utf8(read(path)?).map_err(|error| format!("{path}: {error}"));
@@ -395,6 +396,8 @@ fn run() -> Result<bool, String> {
     // 製品の上位の経路。評価データごとに「F<TAB>名前」、問題ごとに「Q<TAB>文脈<TAB>正解…」、
     // 経路ごとに「P<TAB>切った読みの番号<TAB>コスト<TAB>表記」。
     let mut listed = String::new();
+    // 同じ形で、読みを一字ずつ打っていったときの上位の経路。打つごとに「K<TAB>切った読みの番号<TAB>打った字数」が入る。
+    let mut typed = String::new();
     let mut sound = true;
     if words {
         // 辞書に、全語彙がそのまま入っているか。
@@ -409,6 +412,7 @@ fn run() -> Result<bool, String> {
         let source = text(path)?;
         let name = std::path::Path::new(path).file_stem().and_then(|stem| stem.to_str()).unwrap_or(path);
         listed += &format!("F\t{name}\n");
+        typed += &format!("F\t{name}\n");
         let mut tally = Tally::default();
         for case in cases(&source, path)? {
             let parts = pieces(case.reading);
@@ -440,7 +444,19 @@ fn run() -> Result<bool, String> {
             let mut previous = if opens(case.context) { 0 } else { UNKNOWN };
             let mut first = Vec::new();
             listed += &format!("Q\t{}\t{}\n", case.context, case.answers.join("\t"));
+            if typing_path.is_some() {
+                typed += &format!("Q\t{}\t{}\n", case.context, case.answers.join("\t"));
+            }
             for (index, part) in parts.iter().enumerate() {
+                if typing_path.is_some() {
+                    for (count, (offset, ch)) in part.char_indices().enumerate() {
+                        typed += &format!("K\t{index}\t{}\n", count + 1);
+                        let Some((paths, _)) = listing(&dictionary, &mut scratch, &part[..offset + ch.len_utf8()], previous) else { continue };
+                        for (cost, text, _) in &paths {
+                            typed += &format!("P\t{index}\t{cost}\t{}\n", String::from_utf8_lossy(text));
+                        }
+                    }
+                }
                 let mut fastest = Duration::MAX;
                 let mut found = None;
                 for _ in 0..3 {
@@ -527,8 +543,10 @@ fn run() -> Result<bool, String> {
             sound = false;
         }
     }
-    if let Some(path) = listing_path {
-        std::fs::write(&path, listed).map_err(|error| format!("{path}: {error}"))?;
+    for (path, text) in [(listing_path, listed), (typing_path, typed)] {
+        if let Some(path) = path {
+            std::fs::write(&path, text).map_err(|error| format!("{path}: {error}"))?;
+        }
     }
     Ok(sound)
 }

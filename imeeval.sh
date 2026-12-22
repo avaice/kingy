@@ -1,9 +1,10 @@
 #!/bin/bash
 # かな漢字変換の正解率を Mac で測る
-#   ./imeeval.sh [--detail] [--words] [--paths <出力>]
+#   ./imeeval.sh [--detail] [--words] [--paths <出力>] [--typing <出力>]
 #     --detail  誤りを1行ずつ出す（原因・読み・出力・正解・正解の経路の順位）
 #     --words   辞書に全語彙がそのまま入っているかも確かめる
 #     --paths   上位の経路を書き出す（tools/ime_lm_score.py が読む）
+#     --typing  読みを一字ずつ打っていったときの上位の経路を書き出す
 set -e
 
 cd "$(dirname "$0")"
