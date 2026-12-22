@@ -73,7 +73,7 @@ impl Function {
                 if size.len() != domain.len() / 2 || size.is_empty() || size.len() > 8 {
                     return None;
                 }
-                let data = file.decode(stream).data;
+                let data = file.decode(stream);
                 let top = ((1u64 << bits) - 1) as f32;
                 let samples = (0..total)
                     .map(|i| {
@@ -107,7 +107,7 @@ impl Function {
             }
             4 => {
                 let Obj::Stream(stream) = &obj else { return None };
-                let data = file.decode(stream).data;
+                let data = file.decode(stream);
                 let mut lexer = Lexer::new(&data, 0);
                 let Token::Word(b"{") = lexer.next()? else { return None };
                 Kind::Program(program(&mut lexer, 0)?)

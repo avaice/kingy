@@ -1,7 +1,7 @@
 // カーネルの代わりにシステムコールを受ける（apps/kingy の host 機能から呼ばれる）
 use crate::script::Step;
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::io::{ErrorKind, Read as _, Write as _};
+use std::io::{ErrorKind, Read as _, Seek as _, Write as _};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -421,6 +421,26 @@ impl Host {
         std::fs::read(source).ok()
     }
 
+    fn read_at(&self, path: &str, offset: u64, buf: &mut [u8]) -> Option<usize> {
+        let source = self.source(path).filter(|source| source.is_file());
+        let Some(source) = source else {
+            // パッケージ
+            let data = self.read(path)?;
+            let data = data.get(offset as usize..).unwrap_or(&[]);
+            return Some(copy_out(data, buf).min(buf.len() as u64) as usize);
+        };
+        let mut file = std::fs::File::open(source).ok()?;
+        file.seek(std::io::SeekFrom::Start(offset)).ok()?;
+        let mut done = 0;
+        while done < buf.len() {
+            match file.read(&mut buf[done..]).ok()? {
+                0 => break,
+                n => done += n,
+            }
+        }
+        Some(done)
+    }
+
     fn list(&self, path: &str) -> Option<Vec<String>> {
         let mut names = Vec::new();
         let disk = self.on_disk(path);
@@ -678,17 +698,13 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             }
             18 | 19 | 39 => 0, // BEGIN_FRAME, PRESENT_FRAME, PRESENT
             21..=25 | 38 if h.bare() => ERROR,
+            // 大きさだけを聞かれたら、中身は読まない
+            21 if a[3] == 0 && let Some(size) = path(a[0], a[1]).and_then(|p| h.source(p)).and_then(|p| p.metadata().ok()).filter(|m| m.is_file()) => size.len(),
             21 => match path(a[0], a[1]).and_then(|p| h.read(p)) {
                 Some(data) => copy_out(&data, bytes_mut(a[2], a[3])),
                 None => ERROR,
             },
-            74 => match path(a[0], a[1]).and_then(|p| h.read(p)) {
-                Some(data) => {
-                    let buf = bytes_mut(a[2], a[3]);
-                    copy_out(data.get(a[4] as usize..).unwrap_or(&[]), buf).min(buf.len() as u64)
-                }
-                None => ERROR,
-            },
+            74 => path(a[0], a[1]).and_then(|p| h.read_at(p, a[4], bytes_mut(a[2], a[3]))).map_or(ERROR, |size| size as u64),
             22 => {
                 let Some(target) = path(a[0], a[1]).and_then(|p| h.writable(p)) else { return ERROR };
                 if !target.parent().is_some_and(Path::is_dir) || target.is_dir() {

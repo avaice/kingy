@@ -889,8 +889,6 @@ dependencies = [
  "libm",
  "sha2",
  "tiny-skia",
- "zune-core",
- "zune-jpeg",
 ]
 
 [[package]]

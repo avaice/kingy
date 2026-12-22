@@ -81,8 +81,8 @@ fn now_ms() -> u64 {
 }
 
 impl Saving {
-    // 置く場所を作って、受け取り始める。入らないと分かっていれば断る
-    pub fn start(file: Download) -> Result<Saving, String> {
+    // 置く場所を作って、受け取り始める。入らないと分かっていれば断る。head は、もう受け取った分
+    pub fn start(file: Download, head: &[u8]) -> Result<Saving, String> {
         if let Some(total) = file.size {
             if total > FILE_LIMIT {
                 return Err(String::from(kingy::tr("The file is too large.", "ファイルが大きすぎます")));
@@ -92,8 +92,13 @@ impl Saving {
             }
         }
         let path = create(&file.name).ok_or_else(String::new)?;
+        if !head.is_empty() && kingy::append_file(&path, head).is_none() {
+            kingy::delete(&path);
+            return Err(String::new());
+        }
         let name = String::from(path.rsplit('/').next().unwrap_or(&path));
-        Ok(Saving { total: file.size, file, buf: vec![0u8; 64 << 10], path, name, received: 0, mark: (now_ms(), 0), shown: (0, 0) })
+        let received = head.len() as u64;
+        Ok(Saving { total: file.size, file, buf: vec![0u8; 64 << 10], path, name, received, mark: (now_ms(), received), shown: (received, 0) })
     }
 
     // 待たずに少し受け取って、書き足す。終わったら Some（失敗なら途中のファイルを消す）

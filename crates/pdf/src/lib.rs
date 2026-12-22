@@ -3,6 +3,8 @@
 
 extern crate alloc;
 
+mod bits;
+mod ccitt;
 mod cff;
 mod cmap;
 mod color;
@@ -14,10 +16,15 @@ mod func;
 mod glyf;
 mod image;
 mod japan1;
+mod jbig2;
+mod jpeg;
+mod jpx;
+mod mq;
 mod names;
 mod object;
 mod render;
 mod shading;
+mod source;
 mod type1;
 mod widths;
 
@@ -29,6 +36,7 @@ use alloc::vec::Vec;
 use core::cell::OnceCell;
 use file::File;
 use object::{Dict, Obj};
+pub use source::Source;
 use tiny_skia::{Color, Pixmap, Point, Transform};
 
 /// 内蔵のフォントのファイルを名前（"sans.ttf" など）で読む
@@ -44,8 +52,12 @@ const MAX_PIXELS: f32 = 8_000_000.0;
 pub enum Error {
     NotPdf,
     Broken,
-    /// 開くのにパスワードが要るか、知らない暗号
+    /// パスワードが要るか、違っている
     Password,
+    /// 知らない暗号
+    Unknown,
+    /// ファイルを読めない
+    Unreadable,
 }
 
 struct Page {
@@ -63,6 +75,7 @@ pub struct Document {
     hidden: BTreeSet<u32>, // 見せない設定の部分
     fonts: ::font::Fonts,
     embedded: render::Embedded,
+    images: render::Images,
     names: OnceCell<BTreeMap<Rc<[u8]>, Obj>>, // 名前の付いた行き先（要るときに作る）
     load: LoadFont,
     unicode: Box<dyn Fn() -> font::Table>,
@@ -74,6 +87,8 @@ pub struct Picture {
     pub rgba: Vec<u8>,
     /// 描けないもの（読めない形式の画像など）があった
     pub missing: bool,
+    /// メモリが足りず、粗く描いた画像があった
+    pub rough: bool,
 }
 
 pub enum Target {
@@ -99,8 +114,15 @@ fn text(bytes: &[u8]) -> String {
 }
 
 impl Document {
-    pub fn open(data: Vec<u8>, load: LoadFont) -> Result<Document, Error> {
-        let file = File::open(data)?;
+    /// password は、要らなければ空
+    pub fn open(source: Rc<Source>, password: &str, load: LoadFont) -> Result<Document, Error> {
+        source.retry();
+        let doc = Document::read(source.clone(), password, load);
+        if source.failed() { Err(Error::Unreadable) } else { doc }
+    }
+
+    fn read(source: Rc<Source>, password: &str, load: LoadFont) -> Result<Document, Error> {
+        let file = File::open(source, password)?;
         let root = file.dict(&file.trailer, "Root").ok_or(Error::Broken)?;
         let mut pages = Vec::new();
         if let Some(tree) = root.raw("Pages") {
@@ -116,15 +138,11 @@ impl Document {
             hidden,
             fonts: ::font::Fonts::new(),
             embedded: render::Embedded::default(),
+            images: render::Images::default(),
             names: OnceCell::new(),
             load,
             unicode: render::lazy_table(),
         })
-    }
-
-    /// 開いたファイルの中身
-    pub fn data(&self) -> &[u8] {
-        self.file.data()
     }
 
     pub fn pages(&self) -> usize {
@@ -157,24 +175,45 @@ impl Document {
         ts.post_scale(scale * page.unit, scale * page.unit)
     }
 
-    /// ページを描く。scale は 1 pt の画素数
-    pub fn render(&mut self, page: usize, scale: f32) -> Option<Picture> {
+    /// ページを描く。scale は 1 pt の画素数、area は描く範囲（ページの左上からの、左、上、幅、高さの画素。なければ全体）
+    /// ファイルを読めなければ None
+    pub fn render(&mut self, page: usize, scale: f32, area: Option<[u32; 4]>) -> Option<Picture> {
+        self.file.source.retry();
+        self.images.start();
+        let picture = self.draw(page, scale, area);
+        if !self.file.source.failed() {
+            return picture;
+        }
+        // 読めなかったまま覚えたものは、次に読み直す
+        self.embedded = render::Embedded::default();
+        self.images = render::Images::default();
+        self.names = OnceCell::new();
+        None
+    }
+
+    fn draw(&mut self, page: usize, scale: f32, area: Option<[u32; 4]>) -> Option<Picture> {
         let (w, h) = self.size(page);
-        // 大きすぎるときは、粗く描く
-        let scale = scale.min(libm::sqrtf(MAX_PIXELS / (w * h).max(1.0)));
+        let [x, y, width, height] = area.unwrap_or([0, 0, u32::MAX, u32::MAX]);
+        // 全体が大きすぎるときは、粗く描く
+        let scale = if area.is_some() { scale } else { scale.min(libm::sqrtf(MAX_PIXELS / (w * h).max(1.0))) };
         let page = self.pages.get(page)?;
-        let (width, height) = ((w * scale + 0.5) as u32, (h * scale + 0.5) as u32);
-        let mut out = Pixmap::new(width.max(1), height.max(1))?;
+        let side =
+            |whole: f32, from: u32, size: u32| ((whole * scale + 0.5) as u32).max(1).saturating_sub(from).min(size);
+        let (width, height) = (side(w, x, width), side(h, y, height));
+        if width as f32 * height as f32 > MAX_PIXELS * 1.01 {
+            return None;
+        }
+        let mut out = Pixmap::new(width, height)?;
         out.fill(Color::WHITE);
-        let base = self.base(page, scale);
+        let base = self.base(page, scale).post_translate(-(x as f32), -(y as f32));
         let file = &self.file;
         let data = match file.get(&page.dict, "Contents") {
-            Obj::Stream(stream) => file.decode(&stream).data.into_owned(),
+            Obj::Stream(stream) => file.decode(&stream).into_owned(),
             Obj::Arr(items) => {
                 let mut data = Vec::new();
                 for item in items.iter() {
                     if let Obj::Stream(stream) = file.resolve(item) {
-                        let part = file.decode(&stream).data;
+                        let part = file.decode(&stream);
                         if data.len() + part.len() > filter::MAX_OUT {
                             break;
                         }
@@ -187,7 +226,7 @@ impl Document {
             _ => Vec::new(),
         };
         self.fonts.forget();
-        let fonts = (&mut self.fonts, &mut self.embedded);
+        let fonts = (&mut self.fonts, &mut self.embedded, &mut self.images);
         let mut renderer = render::Renderer::new(file, out, base, fonts, self.load, &*self.unicode, &self.hidden);
         renderer.page(&data, &page.resources);
         for annotation in file.array(&page.dict, "Annots").unwrap_or_default() {
@@ -195,8 +234,8 @@ impl Document {
                 renderer.annotation(dict);
             }
         }
-        let missing = renderer.missing;
-        Some(Picture { width: width.max(1), height: height.max(1), rgba: renderer.finish().take(), missing })
+        let (missing, rough) = (renderer.missing, renderer.rough);
+        Some(Picture { width, height, rgba: renderer.finish().take(), missing, rough })
     }
 
     pub fn links(&self, page: usize) -> Vec<Link> {

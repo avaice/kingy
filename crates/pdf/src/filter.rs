@@ -1,180 +1,337 @@
-//! ストリームの圧縮を解く
+//! ストリームの圧縮を、少しずつ解く
+use crate::object::is_space;
+use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 use fetch::inflate::{Format, Inflate};
 
-/// 解いた後の大きさの上限（アプリが使えるメモリは 256 MB まで）
+/// まとめて持つときの、解いた後の大きさの上限（アプリが使えるメモリは 256 MB まで）
 pub const MAX_OUT: usize = 64 << 20;
 
-// 途中で壊れていても、読めた所までを返す
-pub fn flate(data: &[u8]) -> Vec<u8> {
-    let read = |format, data: &[u8]| {
-        let mut out: Vec<u8> = Vec::new();
-        let mut inflate = Inflate::new(format);
-        for part in data.chunks(16 << 10) {
-            let result = inflate.feed(part, &mut |plain| {
-                if out.len() + plain.len() <= MAX_OUT {
-                    if out.capacity() < out.len() + plain.len() {
-                        // 2 倍ずつ、上限を超えないように広げる
-                        out.reserve_exact(out.len().max(64 << 10).min(MAX_OUT - out.len()));
-                    }
-                    out.extend_from_slice(plain);
-                }
-            });
-            if result.is_err() || inflate.is_done() {
-                break;
-            }
-        }
-        out
-    };
-    let start = data.iter().position(|b| !matches!(b, b'\r' | b'\n')).unwrap_or(0);
-    let out = read(Format::Zlib, &data[start..]);
-    if out.is_empty() && data.len() > start + 2 { read(Format::Raw, &data[start + 2..]) } else { out }
+/// 1 つの圧縮。受け取った分だけ解いて、out に渡す。途中で壊れていても、読めた所までを渡す
+pub trait Stage {
+    fn feed(&mut self, data: &[u8], out: &mut dyn FnMut(&[u8]));
+    /// データの終わり
+    fn end(&mut self, _out: &mut dyn FnMut(&[u8])) {}
 }
 
-pub fn lzw(data: &[u8], early: bool) -> Vec<u8> {
-    let mut out: Vec<u8> = Vec::new();
-    // 番号ごとの（出力の中の場所, 長さ）
-    let mut table: Vec<(usize, usize)> = Vec::new();
-    let (mut bits, mut held, mut width) = (0u32, 0u32, 9);
-    let mut last: Option<(usize, usize)> = None;
-    for &b in data {
-        bits = bits << 8 | u32::from(b);
-        held += 8;
-        if held < width {
-            continue;
+pub type Stages = Vec<Box<dyn Stage>>;
+
+/// 順に解いて sink に渡す。sink が false を返したら（もう要らなければ）、false を返す
+pub fn feed(stages: &mut [Box<dyn Stage>], data: &[u8], sink: &mut dyn FnMut(&[u8]) -> bool) -> bool {
+    let Some((first, rest)) = stages.split_first_mut() else { return sink(data) };
+    let mut more = true;
+    first.feed(data, &mut |data| more = more && feed(rest, data, sink));
+    more
+}
+
+pub fn end(stages: &mut [Box<dyn Stage>], sink: &mut dyn FnMut(&[u8]) -> bool) {
+    let Some((first, rest)) = stages.split_first_mut() else { return };
+    let mut more = true;
+    first.end(&mut |data| more = more && feed(rest, data, sink));
+    if more {
+        end(rest, sink);
+    }
+}
+
+pub struct Flate {
+    inflate: Inflate,
+    raw: bool,
+    over: bool,
+    held: Option<Vec<u8>>, // まだ何も出ていなければ、受け取った分（頭が壊れていたら読み直す）
+}
+
+impl Flate {
+    pub fn new() -> Flate {
+        Flate { inflate: Inflate::new(Format::Zlib), raw: false, over: false, held: Some(Vec::new()) }
+    }
+
+    fn retry(&mut self, out: &mut dyn FnMut(&[u8])) {
+        let Some(held) = self.held.take().filter(|_| !self.raw) else { return };
+        (self.inflate, self.raw, self.over) = (Inflate::new(Format::Raw), true, false);
+        self.feed(held.get(2..).unwrap_or(&[]), out);
+    }
+}
+
+impl Stage for Flate {
+    fn feed(&mut self, mut data: &[u8], out: &mut dyn FnMut(&[u8])) {
+        if self.over {
+            return;
         }
-        held -= width;
-        let code = (bits >> held & ((1 << width) - 1)) as usize;
-        match code {
-            256 => {
-                table.clear();
-                width = 9;
-                last = None;
+        let mut head = [0; 2];
+        let mut fresh = false;
+        if let Some(held) = &mut self.held {
+            if held.is_empty() {
+                let start = data.iter().position(|b| !matches!(b, b'\r' | b'\n')).unwrap_or(data.len());
+                data = &data[start..];
+            }
+            // 頭の 2 byte は、揃ってから調べる
+            let before = held.len();
+            held.extend_from_slice(data);
+            if held.len() < 2 {
+                return;
+            }
+            if before < 2 {
+                (fresh, data) = (true, &data[2 - before..]);
+                head.copy_from_slice(&held[..2]);
+            }
+        }
+        let mut some = false;
+        let mut plain = |plain: &[u8]| {
+            some |= !plain.is_empty();
+            out(plain);
+        };
+        let first = if fresh { self.inflate.feed(&head, &mut plain) } else { Ok(0) };
+        let result = first.and_then(|_| self.inflate.feed(data, &mut plain));
+        if some {
+            self.held = None;
+        }
+        self.over = result.is_err() || self.inflate.is_done();
+        if self.over {
+            self.retry(out);
+        }
+    }
+
+    fn end(&mut self, out: &mut dyn FnMut(&[u8])) {
+        self.retry(out);
+    }
+}
+
+pub struct Lzw {
+    early: bool,
+    bits: u32,
+    held: u32,
+    width: u32,
+    table: Vec<(u16, u8, u16)>, // 258 からの番号ごとの（前の番号, 最後の文字, 長さ）
+    last: Option<u16>,
+    over: bool,
+}
+
+impl Lzw {
+    pub fn new(early: bool) -> Lzw {
+        Lzw { early, bits: 0, held: 0, width: 9, table: Vec::new(), last: None, over: false }
+    }
+
+    // 番号の表す文字を、out の後ろに足す
+    fn spell(&self, code: u16, out: &mut Vec<u8>) -> u8 {
+        let length = if code < 256 { 1 } else { usize::from(self.table[usize::from(code) - 258].2) };
+        let start = out.len();
+        out.resize(start + length, 0);
+        let mut code = code;
+        for at in (start..start + length).rev() {
+            if code < 256 {
+                out[at] = code as u8;
+            } else {
+                let (before, last, _) = self.table[usize::from(code) - 258];
+                out[at] = last;
+                code = before;
+            }
+        }
+        out[start]
+    }
+}
+
+impl Stage for Lzw {
+    fn feed(&mut self, data: &[u8], out: &mut dyn FnMut(&[u8])) {
+        let mut text = Vec::new();
+        for &b in data {
+            if self.over {
+                break;
+            }
+            self.bits = self.bits << 8 | u32::from(b);
+            self.held += 8;
+            if self.held < self.width {
                 continue;
             }
-            257 => break,
-            _ => {}
-        }
-        let at = out.len();
-        match (code, last) {
-            (0..=255, _) => out.push(code as u8),
-            (_, Some((from, len))) => {
-                let (from, len) = match table.get(code - 258) {
-                    Some(&entry) => entry,
-                    None if code - 258 == table.len() => (from, len + 1),
-                    None => break,
-                };
-                for i in from..from + len {
-                    out.push(out[i]);
-                }
+            self.held -= self.width;
+            let code = (self.bits >> self.held & ((1 << self.width) - 1)) as u16;
+            if code == 256 {
+                self.table.clear();
+                (self.width, self.last) = (9, None);
+                continue;
             }
-            _ => break,
+            let next = 258 + self.table.len() as u16;
+            let known = code < 256 || (258..next).contains(&code);
+            let first = match self.last {
+                _ if known => self.spell(code, &mut text),
+                // 今から足す番号。前の列に、その 1 文字目を足したもの
+                Some(last) if code == next => {
+                    let first = self.spell(last, &mut text);
+                    text.push(first);
+                    first
+                }
+                _ => {
+                    self.over = true;
+                    break;
+                }
+            };
+            if let Some(last) = self.last
+                && next < 4096
+            {
+                let length = if last < 256 { 1 } else { self.table[usize::from(last) - 258].2 };
+                self.table.push((last, first, length + 1));
+            }
+            self.last = Some(code);
+            self.width = match 258 + self.table.len() + usize::from(self.early) {
+                0..=511 => 9,
+                512..=1023 => 10,
+                1024..=2047 => 11,
+                _ => 12,
+            };
+            if text.len() > 32 << 10 {
+                out(&text);
+                text.clear();
+            }
         }
-        if out.len() > MAX_OUT {
-            break;
-        }
-        // 前の列に今の 1 文字目を足したもの（出力の中で続いている）
-        if let Some((from, len)) = last
-            && table.len() < 4096 - 258
-        {
-            table.push((from, len + 1));
-        }
-        last = Some((at, out.len() - at));
-        width = match 258 + table.len() + usize::from(early) {
-            0..=511 => 9,
-            512..=1023 => 10,
-            1024..=2047 => 11,
-            _ => 12,
-        };
+        out(&text);
     }
-    out
+}
+
+#[derive(Default)]
+pub struct Hex {
+    high: Option<u8>,
+    over: bool,
+}
+
+impl Stage for Hex {
+    fn feed(&mut self, data: &[u8], out: &mut dyn FnMut(&[u8])) {
+        let mut plain = Vec::with_capacity(data.len() / 2 + 1);
+        for &b in data {
+            self.over |= b == b'>';
+            if self.over {
+                break;
+            }
+            let Some(v) = (b as char).to_digit(16) else { continue };
+            match self.high.take() {
+                Some(h) => plain.push(h << 4 | v as u8),
+                None => self.high = Some(v as u8),
+            }
+        }
+        out(&plain);
+    }
+
+    fn end(&mut self, out: &mut dyn FnMut(&[u8])) {
+        if let Some(h) = self.high.take() {
+            out(&[h << 4]);
+        }
+    }
 }
 
 pub fn ascii_hex(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
-    let mut high = None;
-    for &b in data.iter().take_while(|&&b| b != b'>') {
-        let Some(v) = (b as char).to_digit(16) else { continue };
-        match high.take() {
-            Some(h) => out.push((h << 4 | v) as u8),
-            None => high = Some(v),
-        }
-    }
-    out.extend(high.map(|h| (h << 4) as u8));
+    let mut hex = Hex::default();
+    hex.feed(data, &mut |part| out.extend_from_slice(part));
+    hex.end(&mut |part| out.extend_from_slice(part));
     out
 }
 
-pub fn ascii85(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut group = [84u32; 5];
-    let mut n = 0;
-    let mut flush = |group: &[u32; 5], n: usize| {
-        let value = group.iter().fold(0u32, |v, &d| v.wrapping_mul(85).wrapping_add(d));
-        out.extend_from_slice(&value.to_be_bytes()[..n - 1]);
-    };
-    for &b in data.strip_prefix(b"<~").unwrap_or(data) {
-        match b {
-            b'~' => break,
-            b'z' if n == 0 => flush(&[0; 5], 5),
-            b'!'..=b'u' => {
-                group[n] = u32::from(b - b'!');
-                n += 1;
-                if n == 5 {
-                    flush(&group, 5);
-                    (group, n) = ([84; 5], 0);
+pub struct Ascii85 {
+    group: [u32; 5],
+    n: usize,
+    start: bool, // まだ「<~」があってもよい所
+    over: bool,
+}
+
+impl Ascii85 {
+    pub fn new() -> Ascii85 {
+        Ascii85 { group: [84; 5], n: 0, start: true, over: false }
+    }
+
+    fn flush(&mut self, out: &mut Vec<u8>) {
+        let value = self.group.iter().fold(0u32, |v, &d| v.wrapping_mul(85).wrapping_add(d));
+        out.extend_from_slice(&value.to_be_bytes()[..self.n - 1]);
+        (self.group, self.n) = ([84; 5], 0);
+    }
+}
+
+impl Stage for Ascii85 {
+    fn feed(&mut self, data: &[u8], out: &mut dyn FnMut(&[u8])) {
+        let mut plain = Vec::with_capacity(data.len());
+        for &b in data {
+            if self.over || is_space(b) {
+                continue;
+            }
+            match b {
+                b'~' if self.start && self.n == 1 && self.group[0] == u32::from(b'<' - b'!') => {
+                    (self.group, self.n) = ([84; 5], 0);
                 }
+                b'~' => self.over = true,
+                b'z' if self.n == 0 => plain.extend_from_slice(&[0; 4]),
+                b'!'..=b'u' => {
+                    self.group[self.n] = u32::from(b - b'!');
+                    self.n += 1;
+                    if self.n == 5 {
+                        self.flush(&mut plain);
+                    }
+                }
+                _ => {}
             }
-            _ => {}
+            self.start = self.start && self.n == 1;
+        }
+        out(&plain);
+    }
+
+    fn end(&mut self, out: &mut dyn FnMut(&[u8])) {
+        if self.n > 1 {
+            let mut plain = Vec::new();
+            self.flush(&mut plain);
+            out(&plain);
         }
     }
-    if n > 1 {
-        flush(&group, n);
-    }
-    out
 }
 
-pub fn run_length(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut at = 0;
-    while let Some(&n) = data.get(at) {
-        at += 1;
-        match n {
-            0..=127 => {
-                let end = (at + usize::from(n) + 1).min(data.len());
-                out.extend_from_slice(&data[at..end]);
-                at = end;
+#[derive(Default)]
+pub struct RunLength {
+    copy: usize,   // そのまま写す残り
+    repeat: usize, // 次の文字を並べる数
+    over: bool,
+}
+
+impl Stage for RunLength {
+    fn feed(&mut self, mut data: &[u8], out: &mut dyn FnMut(&[u8])) {
+        while !self.over && !data.is_empty() {
+            if self.copy > 0 {
+                let (now, rest) = data.split_at(self.copy.min(data.len()));
+                self.copy -= now.len();
+                data = rest;
+                out(now);
+                continue;
             }
-            128 => break,
-            _ => {
-                let Some(&b) = data.get(at) else { break };
-                out.resize(out.len() + 257 - usize::from(n), b);
-                at += 1;
+            let b = data[0];
+            data = &data[1..];
+            if self.repeat > 0 {
+                out(&[b; 128][..core::mem::take(&mut self.repeat)]);
+                continue;
             }
-        }
-        if out.len() > MAX_OUT {
-            break;
+            match b {
+                0..=127 => self.copy = usize::from(b) + 1,
+                128 => self.over = true,
+                _ => self.repeat = 257 - usize::from(b),
+            }
         }
     }
-    out
 }
 
 pub struct Predictor {
-    pub kind: i64,
-    pub colors: usize,
-    pub bits: usize,
-    pub columns: usize,
+    kind: i64,
+    colors: usize,
+    bits: usize,
+    columns: usize,
+    line: Vec<u8>, // 集めている行
+    above: Vec<u8>,
 }
 
-pub fn predict(mut data: Vec<u8>, p: &Predictor) -> Vec<u8> {
-    let row = (p.colors * p.bits * p.columns).div_ceil(8);
-    let step = (p.colors * p.bits).div_ceil(8).max(1);
-    if p.kind < 2 || row == 0 {
-        return data;
+impl Predictor {
+    pub fn new(kind: i64, colors: usize, bits: usize, columns: usize) -> Predictor {
+        let row = (colors * bits * columns).div_ceil(8);
+        Predictor { kind, colors, bits, columns, line: Vec::new(), above: vec![0; row] }
     }
-    if p.kind == 2 {
-        for line in data.chunks_mut(row) {
-            match p.bits {
+
+    fn row(&mut self, out: &mut dyn FnMut(&[u8])) {
+        let step = (self.colors * self.bits).div_ceil(8);
+        let line = &mut self.line;
+        if self.kind == 2 {
+            match self.bits {
                 8 => (step..line.len()).for_each(|i| line[i] = line[i].wrapping_add(line[i - step])),
                 16 => {
                     for i in (step..line.len().saturating_sub(1)).step_by(2) {
@@ -184,72 +341,112 @@ pub fn predict(mut data: Vec<u8>, p: &Predictor) -> Vec<u8> {
                     }
                 }
                 bits @ (1 | 2 | 4) => {
-                    let mut last = vec![0u8; p.colors];
+                    let mut last = vec![0u8; self.colors];
                     let mask = (1u8 << bits) - 1;
-                    for i in 0..p.columns * p.colors {
+                    for i in 0..self.columns * self.colors {
                         let (at, shift) = (i * bits / 8, 8 - bits - i * bits % 8);
                         let Some(b) = line.get_mut(at) else { break };
-                        let value = (*b >> shift & mask).wrapping_add(last[i % p.colors]) & mask;
+                        let value = (*b >> shift & mask).wrapping_add(last[i % self.colors]) & mask;
                         *b = *b & !(mask << shift) | value << shift;
-                        last[i % p.colors] = value;
+                        last[i % self.colors] = value;
                     }
                 }
                 _ => {}
             }
+            out(line);
+            line.clear();
+            return;
         }
-        return data;
-    }
-    // 行の頭の 1 バイトを詰めながら、同じ所に書いていく（書く所は、読む所より後ろにならない）
-    let rows = data.len().div_ceil(row + 1);
-    if data.len() < rows * (row + 1) {
-        data.reserve_exact(rows * (row + 1) - data.len());
-        data.resize(rows * (row + 1), 0);
-    }
-    for y in 0..rows {
-        let (from, at) = (y * (row + 1), y * row);
-        let kind = data[from];
-        for i in at..at + row {
-            let left = if i >= at + step { data[i - step] } else { 0 };
-            let up = if y > 0 { data[i - row] } else { 0 };
-            let corner = if y > 0 && i >= at + step { data[i - row - step] } else { 0 };
-            let add = match kind {
-                1 => left,
-                2 => up,
-                3 => ((u16::from(left) + u16::from(up)) / 2) as u8,
-                4 => {
-                    let p = i16::from(left) + i16::from(up) - i16::from(corner);
-                    let (a, b, c) =
-                        ((p - i16::from(left)).abs(), (p - i16::from(up)).abs(), (p - i16::from(corner)).abs());
-                    if a <= b && a <= c {
+        // PNG の形。行の頭に、上や左との差の取り方がある
+        line.resize(self.above.len() + 1, 0);
+        let kind = line[0];
+        let (line, above) = (&mut line[1..], &self.above[..]);
+        let left = |line: &[u8], i: usize| if i >= step { line[i - step] } else { 0 };
+        match kind {
+            1 => (step..line.len()).for_each(|i| line[i] = line[i].wrapping_add(line[i - step])),
+            2 => line.iter_mut().zip(above).for_each(|(v, a)| *v = v.wrapping_add(*a)),
+            3 => {
+                for i in 0..line.len() {
+                    let add = (u16::from(left(line, i)) + u16::from(above[i])) / 2;
+                    line[i] = line[i].wrapping_add(add as u8);
+                }
+            }
+            4 => {
+                for i in 0..line.len() {
+                    let (left, up, corner) = (left(line, i), above[i], left(above, i));
+                    let (a, b, c) = (i16::from(left), i16::from(up), i16::from(corner));
+                    let near = [(b - c).abs(), (a - c).abs(), (a + b - 2 * c).abs()];
+                    let add = if near[0] <= near[1] && near[0] <= near[2] {
                         left
-                    } else if b <= c {
+                    } else if near[1] <= near[2] {
                         up
                     } else {
                         corner
-                    }
+                    };
+                    line[i] = line[i].wrapping_add(add);
                 }
-                _ => 0,
-            };
-            data[i] = data[from + 1 + i - at].wrapping_add(add);
+            }
+            _ => {}
+        }
+        out(line);
+        self.above.copy_from_slice(line);
+        self.line.clear();
+    }
+}
+
+impl Stage for Predictor {
+    fn feed(&mut self, mut data: &[u8], out: &mut dyn FnMut(&[u8])) {
+        let whole = self.above.len() + usize::from(self.kind != 2);
+        while !data.is_empty() {
+            let (now, rest) = data.split_at((whole - self.line.len()).min(data.len()));
+            self.line.extend_from_slice(now);
+            data = rest;
+            if self.line.len() == whole {
+                self.row(out);
+            }
         }
     }
-    data.truncate(rows * row);
-    data
+
+    fn end(&mut self, out: &mut dyn FnMut(&[u8])) {
+        if !self.line.is_empty() {
+            self.row(out);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    // どこで切って渡しても、同じになる
+    fn check(make: &dyn Fn() -> Box<dyn Stage>, data: &[u8], expected: &[u8]) {
+        for size in 1..=data.len() {
+            let mut stages = vec![make()];
+            let mut out = Vec::new();
+            let mut sink = |part: &[u8]| {
+                out.extend_from_slice(part);
+                true
+            };
+            data.chunks(size).for_each(|part| assert!(feed(&mut stages, part, &mut sink)));
+            end(&mut stages, &mut sink);
+            assert_eq!(out, expected, "{size}");
+        }
+    }
+
     #[test]
     fn decoders() {
-        assert_eq!(ascii85(b"<~87cURD]i,\"Ebo80~>"), b"Hello World!");
-        assert_eq!(ascii_hex(b"48 65 6C6c 6F7>"), b"Hellop");
-        assert_eq!(run_length(&[2, b'a', b'b', b'c', 254, b'x', 128]), b"abcxxx");
+        check(&|| Box::new(Ascii85::new()), b"<~87cURD]i,\"Ebo80~>", b"Hello World!");
+        check(&|| Box::new(Hex::default()), b"48 65 6C6c 6F7>", b"Hellop");
+        check(&|| Box::new(RunLength::default()), &[2, b'a', b'b', b'c', 254, b'x', 128], b"abcxxx");
         // ISO 32000 の例
-        assert_eq!(
-            lzw(&[0x80, 0x0B, 0x60, 0x50, 0x22, 0x0C, 0x0C, 0x85, 0x01], true),
-            [45, 45, 45, 45, 45, 65, 45, 45, 45, 66]
+        check(
+            &|| Box::new(Lzw::new(true)),
+            &[0x80, 0x0B, 0x60, 0x50, 0x22, 0x0C, 0x0C, 0x85, 0x01],
+            &[45, 45, 45, 45, 45, 65, 45, 45, 45, 66],
         );
+        // 頭が壊れた zlib（中身は無圧縮の「ab」）
+        check(&|| Box::new(Flate::new()), &[0, 0, 1, 2, 0, 0xFD, 0xFF, b'a', b'b'], b"ab");
+        // 左との差、上との差、途中で切れた行
+        check(&|| Box::new(Predictor::new(15, 1, 8, 3)), &[1, 1, 1, 1, 2, 1, 1, 1, 0, 9], &[1, 2, 3, 2, 3, 4, 9, 0, 0]);
     }
 }

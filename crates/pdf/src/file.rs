@@ -1,11 +1,14 @@
 //! ファイルの構造。相互参照の表から、番号のついた値を読む
 use crate::Error;
 use crate::crypt::{Crypt, Method, Params};
-use crate::filter::{self, Predictor};
+use crate::filter::{self, MAX_OUT, Stages};
 use crate::object::{Dict, Lexer, Obj, Stream, Token, is_space};
+use crate::source::Source;
 use alloc::borrow::Cow;
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
@@ -22,61 +25,75 @@ enum Entry {
 type Packed = Rc<(Vec<u8>, Vec<(u32, usize)>)>;
 
 pub struct File {
-    data: Vec<u8>,
+    pub source: Rc<Source>,
+    head: usize, // 「%PDF-」の場所。表に書かれた場所は、ここから数える
     entries: BTreeMap<u32, Entry>,
     pub trailer: Dict,
     crypt: Option<Crypt>,
+    password: String,
     cache: RefCell<BTreeMap<u32, Obj>>,
     packed: RefCell<BTreeMap<u32, Option<Packed>>>,
     busy: RefCell<BTreeSet<u32>>, // 読んでいる途中のもの（自分を参照する壊れたファイルで止まらないように）
 }
 
-/// 解いた中身と、画像の圧縮が残っていればその名前と引数
-pub struct Decoded<'a> {
-    pub data: Cow<'a, [u8]>,
-    pub image: Option<(Vec<u8>, Obj)>,
-}
-
-fn find(data: &[u8], what: &[u8], from: usize) -> Option<usize> {
-    let first = *what.first()?;
-    let mut at = from;
-    loop {
-        at += data.get(at..)?.iter().position(|&b| b == first)?;
-        if data[at..].starts_with(what) {
-            return Some(at);
-        }
-        at += 1;
-    }
+/// これから圧縮を解くストリーム
+pub struct Unpack<'a> {
+    file: &'a File,
+    stream: &'a Stream,
+    stages: Stages,
+    pub image: Option<(Vec<u8>, Obj)>, // 画像の圧縮が残っていれば、その名前と引数
 }
 
 fn find_last(data: &[u8], what: &[u8]) -> Option<usize> {
     (0..data.len().saturating_sub(what.len() - 1)).rev().find(|&at| data[at..].starts_with(what))
 }
 
-impl File {
-    pub fn data(&self) -> &[u8] {
-        &self.data
-    }
-
-    pub fn open(mut data: Vec<u8>) -> Result<File, Error> {
-        // 前にごみがあれば、場所は「%PDF-」から数える
-        let head = find(&data[..data.len().min(4096)], b"%PDF-", 0).ok_or(Error::NotPdf)?;
-        if head > 0 {
-            data.drain(..head);
+// 「xref」で始まる表と、その後の辞書
+fn plain_table(lexer: &mut Lexer) -> Option<(Vec<(u32, Entry)>, Dict)> {
+    let mut entries = Vec::new();
+    lexer.skip_space();
+    lexer.pos += 4;
+    while let Some(mut first) = lexer.integer() {
+        let count = lexer.integer()?;
+        for i in 0..count {
+            let (at, generation) = (lexer.integer()?, lexer.integer()?);
+            let Token::Word(kind) = lexer.next()? else { return None };
+            // 番号が 1 から始まってしまっている表を直す
+            if i == 0 && first == 1 && kind == b"f" && generation == 65535 {
+                first = 0;
+            }
+            if kind == b"n" && first + i <= u64::from(MAX_NUMBER) {
+                entries.push(((first + i) as u32, Entry::At(at as usize, generation as u16)));
+            }
         }
+    }
+    let Token::Word(b"trailer") = lexer.next()? else { return None };
+    Some((entries, (**lexer.object()?.dict()?).clone()))
+}
+
+impl File {
+    pub fn open(source: Rc<Source>, password: &str) -> Result<File, Error> {
+        let head = source.get(0, 4096).windows(5).position(|w| w == b"%PDF-").ok_or(Error::NotPdf)?;
         let mut file = File {
-            data,
+            source,
+            head,
             entries: BTreeMap::new(),
             trailer: Dict::default(),
             crypt: None,
+            password: password.into(),
             cache: RefCell::default(),
             packed: RefCell::default(),
             busy: RefCell::default(),
         };
-        if file.read_tables().is_none() || !file.has_pages() {
-            file.rebuild();
+        // 暗号があると中を読めないので、先に鍵を作る
+        let read = file.read_tables().is_some();
+        if read {
+            file.unlock()?;
         }
-        file.unlock()?;
+        if !read || !file.has_pages() {
+            file.rebuild();
+            file.unlock()?;
+        }
         if !file.has_pages() {
             return Err(Error::Broken);
         }
@@ -88,20 +105,21 @@ impl File {
     }
 
     fn read_tables(&mut self) -> Option<()> {
-        let tail = self.data.len().saturating_sub(2048);
-        let at = tail + find_last(&self.data[tail..], b"startxref")?;
-        let mut next = Some(Lexer::new(&self.data, at + 9).integer()? as usize);
+        let tail = self.source.get(self.source.size().saturating_sub(2048), 2048);
+        let at = find_last(&tail, b"startxref")?;
+        let mut next = Some(Lexer::new(&tail, at + 9).integer()? as usize);
+        drop(tail);
         let mut seen = BTreeSet::new();
         while let Some(at) = next.take() {
             if !seen.insert(at) {
                 break;
             }
-            let trailer = self.read_table(at)?;
+            let trailer = self.read_table(at.checked_add(self.head)?)?;
             // 新しい表と古い表の間に、ストリームの表がはさまる形
             if let Some(at) = trailer.raw("XRefStm").and_then(Obj::int)
                 && seen.insert(at as usize)
             {
-                self.read_table(at as usize);
+                self.read_table((at as usize).saturating_add(self.head));
             }
             next = trailer.raw("Prev").and_then(Obj::int).map(|at| at as usize);
             for (key, value) in trailer.0 {
@@ -114,34 +132,20 @@ impl File {
     }
 
     fn read_table(&mut self, at: usize) -> Option<Dict> {
-        let mut entries = Vec::new();
+        let mut entries;
         let trailer;
-        let mut lexer = Lexer::new(&self.data, at);
-        lexer.skip_space();
-        if self.data[lexer.pos..].starts_with(b"xref") {
-            lexer.pos += 4;
-            loop {
-                let Some(mut first) = lexer.integer() else { break };
-                let count = lexer.integer()?;
-                for i in 0..count {
-                    let (at, generation) = (lexer.integer()?, lexer.integer()?);
-                    let Token::Word(kind) = lexer.next()? else { return None };
-                    // 番号が 1 から始まってしまっている表を直す
-                    if i == 0 && first == 1 && kind == b"f" && generation == 65535 {
-                        first = 0;
-                    }
-                    if kind == b"n" && first + i <= u64::from(MAX_NUMBER) {
-                        entries.push(((first + i) as u32, Entry::At(at as usize, generation as u16)));
-                    }
-                }
-            }
-            let Token::Word(b"trailer") = lexer.next()? else { return None };
-            trailer = (**lexer.object()?.dict()?).clone();
+        let is_plain = |lexer: &mut Lexer| {
+            lexer.skip_space();
+            lexer.data[lexer.pos..].starts_with(b"xref").then_some(())
+        };
+        if self.source.parse(at, is_plain).is_some() {
+            ((entries, trailer), _) = self.source.parse(at, plain_table)?;
         } else {
+            entries = Vec::new();
             let (_, obj) = self.object_at(at)?;
             let Obj::Stream(stream) = &obj else { return None };
             let dict = &stream.dict;
-            let table = self.decode(stream).data.into_owned();
+            let table = self.decode(stream).into_owned();
             let widths: Vec<usize> =
                 self.array(dict, "W")?.iter().map(|w| w.int().unwrap_or(0).clamp(0, 8) as usize).collect();
             let [w0, w1, w2] = widths[..] else { return None };
@@ -170,6 +174,10 @@ impl File {
         }
         // 先に読んだもの（新しいもの）を優先する
         for (number, entry) in entries {
+            let entry = match entry {
+                Entry::At(at, generation) => Entry::At(at.saturating_add(self.head), generation),
+                packed => packed,
+            };
             self.entries.entry(number).or_insert(entry);
         }
         Some(trailer)
@@ -178,29 +186,32 @@ impl File {
     /// 表が壊れているとき、「1 0 obj」を探して作り直す
     fn rebuild(&mut self) {
         self.entries.clear();
+        self.crypt = None;
         self.cache.take();
         self.packed.take();
         let mut trailer = Dict::default();
         let mut streams = Vec::new();
         let mut at = 0;
-        while let Some(found) = find(&self.data, b"obj", at) {
+        while let Some(found) = self.source.find(b"obj", at) {
             at = found + 3;
-            if found >= 3 && self.data[found - 3..found] == *b"end" {
+            let before = self.source.get(found.saturating_sub(64), found.min(64));
+            if before.ends_with(b"end") {
                 continue;
             }
             // 後ろから、世代と番号を読む
-            let mut pos = found;
-            let mut back = |data: &[u8]| {
-                while pos > 0 && is_space(data[pos - 1]) {
+            let mut pos = before.len();
+            let mut back = || {
+                while pos > 0 && is_space(before[pos - 1]) {
                     pos -= 1;
                 }
                 let end = pos;
-                while pos > 0 && data[pos - 1].is_ascii_digit() {
+                while pos > 0 && before[pos - 1].is_ascii_digit() {
                     pos -= 1;
                 }
-                core::str::from_utf8(&data[pos..end]).ok()?.parse::<u32>().ok().map(|v| (v, pos))
+                let value = core::str::from_utf8(&before[pos..end]).ok()?.parse::<u32>().ok()?;
+                Some((value, found - (before.len() - pos)))
             };
-            let (Some((generation, _)), Some((number, start))) = (back(&self.data), back(&self.data)) else { continue };
+            let (Some((generation, _)), Some((number, start))) = (back(), back()) else { continue };
             if number > MAX_NUMBER {
                 continue;
             }
@@ -221,14 +232,13 @@ impl File {
             }
         }
         let mut at = 0;
-        while let Some(found) = find(&self.data, b"trailer", at) {
+        while let Some(found) = self.source.find(b"trailer", at) {
             at = found + 7;
-            if let Some(Obj::Dict(dict)) = Lexer::new(&self.data, at).object() {
+            if let Some((Obj::Dict(dict), _)) = self.source.parse(at, |lexer| lexer.object()) {
                 trailer.0.splice(0..0, dict.0.iter().cloned());
             }
         }
         self.trailer = trailer;
-        // 暗号があると中を読めないので、先に鍵を作る
         let _ = self.unlock();
         // 同じ番号のものは、ファイルの後ろにあるものが新しい
         let mut places: BTreeMap<u32, usize> = self
@@ -265,7 +275,7 @@ impl File {
         let encrypt = self.resolve(raw);
         let Some(dict) = encrypt.dict() else { return Ok(()) };
         if self.name(dict, "Filter").as_deref() != Some(b"Standard") {
-            return Err(Error::Password);
+            return Err(Error::Unknown);
         }
         let version = self.int(dict, "V").unwrap_or(0);
         let revision = self.int(dict, "R").unwrap_or(0);
@@ -287,7 +297,7 @@ impl File {
             strings = method("StrF").unwrap_or(Method::None);
         }
         let text = |key| self.get(dict, key).str().map(<[u8]>::to_vec).unwrap_or_default();
-        let (owner, user, user_key) = (text("O"), text("U"), text("UE"));
+        let (owner, user, user_key, owner_key) = (text("O"), text("U"), text("UE"), text("OE"));
         let id = self
             .array(&self.trailer, "ID")
             .and_then(|id| id.first().and_then(|id| self.resolve(id).str().map(<[u8]>::to_vec)));
@@ -297,8 +307,10 @@ impl File {
             owner: &owner,
             user: &user,
             user_key: &user_key,
+            owner_key: &owner_key,
             permissions: self.int(dict, "P").unwrap_or(0),
             id: id.as_deref().unwrap_or(&[]),
+            password: &self.password,
             streams,
             strings,
             metadata: !matches!(self.get(dict, "EncryptMetadata"), Obj::Bool(false)),
@@ -318,32 +330,39 @@ impl File {
 
     // 「番号 世代 obj」から始まる値
     fn object_at(&self, at: usize) -> Option<(u32, Obj)> {
-        let mut lexer = Lexer::new(&self.data, at);
-        let (number, generation) = (lexer.integer()? as u32, lexer.integer()? as u16);
-        let Token::Word(b"obj") = lexer.next()? else { return None };
-        let obj = lexer.object()?;
+        let read = |lexer: &mut Lexer| {
+            let (number, generation) = (lexer.integer()? as u32, lexer.integer()? as u16);
+            let Token::Word(b"obj") = lexer.next()? else { return None };
+            let obj = lexer.object()?;
+            let mut stream = false;
+            if let Obj::Dict(_) = &obj {
+                lexer.skip_space();
+                if lexer.data[lexer.pos..].starts_with(b"stream") {
+                    stream = true;
+                    lexer.pos += 6;
+                    for end in [b'\r', b'\n'] {
+                        lexer.pos += usize::from(lexer.peek() == Some(end));
+                    }
+                }
+            }
+            Some((number, generation, obj, stream))
+        };
+        let ((number, generation, obj, stream), start) = self.source.parse(at, read)?;
         let Obj::Dict(dict) = &obj else { return Some((number, obj)) };
-        lexer.skip_space();
-        if !self.data[lexer.pos..].starts_with(b"stream") {
+        if !stream {
             return Some((number, obj));
         }
-        let mut start = lexer.pos + 6;
-        if self.data.get(start) == Some(&b'\r') {
-            start += 1;
-        }
-        if self.data.get(start) == Some(&b'\n') {
-            start += 1;
-        }
-        let start = start.min(self.data.len());
+        let size = self.source.size();
         let length = self.get(dict, "Length").int().unwrap_or(-1);
         let end = usize::try_from(length).ok().and_then(|n| start.checked_add(n)).filter(|&end| {
-            let mut lexer = Lexer::new(&self.data, end);
-            end <= self.data.len() && {
+            end <= size && {
+                let after = self.source.get(end, 64);
+                let mut lexer = Lexer::new(&after, 0);
                 lexer.skip_space();
-                self.data[lexer.pos..].starts_with(b"endstream")
+                after[lexer.pos..].starts_with(b"endstream")
             }
         });
-        let end = end.or_else(|| find(&self.data, b"endstream", start)).unwrap_or(self.data.len());
+        let end = end.or_else(|| self.source.find(b"endstream", start)).unwrap_or(size);
         Some((
             number,
             Obj::Stream(Rc::new(Stream { dict: dict.clone(), start, end, id: (number, generation), inline: None })),
@@ -359,7 +378,7 @@ impl File {
             let (_, Obj::Stream(stream)) = self.object_at(*at)? else { return None };
             let count = self.int(&stream.dict, "N")?;
             let first = self.int(&stream.dict, "First")? as usize;
-            let data = self.decode(&stream).data.into_owned();
+            let data = self.decode(&stream).into_owned();
             let mut lexer = Lexer::new(&data, 0);
             let mut places = Vec::new();
             for _ in 0..count {
@@ -369,7 +388,9 @@ impl File {
             Some(Rc::new((data, places)))
         };
         let packed = read();
-        self.packed.borrow_mut().insert(number, packed.clone());
+        if !self.source.failed() {
+            self.packed.borrow_mut().insert(number, packed.clone());
+        }
         packed
     }
 
@@ -396,7 +417,9 @@ impl File {
             None => Obj::Null,
         };
         self.busy.borrow_mut().remove(&number);
-        self.cache.borrow_mut().insert(number, obj.clone());
+        if !self.source.failed() {
+            self.cache.borrow_mut().insert(number, obj.clone());
+        }
         obj
     }
 
@@ -477,8 +500,8 @@ impl File {
         if let Obj::Name(name) = self.get(dict, key) { Some(name) } else { None }
     }
 
-    /// 圧縮を解く。画像の圧縮は残す
-    pub fn decode<'a>(&'a self, stream: &'a Stream) -> Decoded<'a> {
+    /// 圧縮を解く準備をする。画像の圧縮は残す
+    pub fn unpack<'a>(&'a self, stream: &'a Stream) -> Unpack<'a> {
         let list = |long: &str, short: &str| {
             let value = stream.dict.raw(long).or_else(|| stream.dict.raw(short).filter(|_| stream.inline.is_some()));
             let value = value.map_or(Obj::Null, |v| self.resolve(v));
@@ -486,10 +509,7 @@ impl File {
         };
         let filters = list("Filter", "F");
         let params = list("DecodeParms", "DP");
-        let mut data = Cow::Borrowed(match &stream.inline {
-            Some(data) => &**data,
-            None => &self.data[stream.start..stream.end.max(stream.start)],
-        });
+        let mut out = Unpack { file: self, stream, stages: Vec::new(), image: None };
         let own = |name: &Obj| name.name() == Some(b"Crypt");
         let plain =
             stream.inline.is_some()
@@ -497,37 +517,89 @@ impl File {
                 || stream.dict.raw("Type").and_then(Obj::name).is_some_and(|t| {
                     t == b"XRef" || t == b"Metadata" && self.crypt.as_ref().is_some_and(|c| !c.metadata)
                 });
-        if let Some(crypt) = self.crypt.as_ref().filter(|_| !plain) {
-            data = Cow::Owned(crypt.decrypt(crypt.streams, stream.id, &data));
+        if let Some(crypt) = self.crypt.as_ref().filter(|c| !plain && c.streams != Method::None) {
+            out.stages.push(crypt.open_stream(stream.id));
         }
         for (i, filter) in filters.iter().enumerate() {
             let param = params.get(i).cloned().unwrap_or(Obj::Null);
             let int = |key, default| param.dict().and_then(|d| self.int(d, key)).unwrap_or(default);
             let name = filter.name().unwrap_or(b"");
-            let out = match name {
-                b"FlateDecode" | b"Fl" => filter::flate(&data),
-                b"LZWDecode" | b"LZW" => filter::lzw(&data, int("EarlyChange", 1) != 0),
-                b"ASCIIHexDecode" | b"AHx" => filter::ascii_hex(&data),
-                b"ASCII85Decode" | b"A85" => {
-                    let start = data.iter().position(|&b| !is_space(b)).unwrap_or(0);
-                    filter::ascii85(&data[start..])
-                }
-                b"RunLengthDecode" | b"RL" => filter::run_length(&data),
+            out.stages.push(match name {
+                b"FlateDecode" | b"Fl" => Box::new(filter::Flate::new()),
+                b"LZWDecode" | b"LZW" => Box::new(filter::Lzw::new(int("EarlyChange", 1) != 0)),
+                b"ASCIIHexDecode" | b"AHx" => Box::new(filter::Hex::default()),
+                b"ASCII85Decode" | b"A85" => Box::new(filter::Ascii85::new()),
+                b"RunLengthDecode" | b"RL" => Box::new(filter::RunLength::default()),
                 b"Crypt" => continue,
-                _ => return Decoded { data, image: Some((name.to_vec(), param)) },
-            };
-            data = Cow::Owned(if matches!(name, b"FlateDecode" | b"Fl" | b"LZWDecode" | b"LZW") {
-                let predictor = Predictor {
-                    kind: int("Predictor", 1),
-                    colors: int("Colors", 1).clamp(1, 32) as usize,
-                    bits: int("BitsPerComponent", 8).clamp(1, 16) as usize,
-                    columns: int("Columns", 1).clamp(1, 1 << 20) as usize,
-                };
-                filter::predict(out, &predictor)
-            } else {
-                out
+                _ => {
+                    out.image = Some((name.to_vec(), param));
+                    break;
+                }
             });
+            if matches!(name, b"FlateDecode" | b"Fl" | b"LZWDecode" | b"LZW") && int("Predictor", 1) >= 2 {
+                out.stages.push(Box::new(filter::Predictor::new(
+                    int("Predictor", 1),
+                    int("Colors", 1).clamp(1, 32) as usize,
+                    int("BitsPerComponent", 8).clamp(1, 16) as usize,
+                    int("Columns", 1).clamp(1, 1 << 20) as usize,
+                )));
+            }
         }
-        Decoded { data, image: None }
+        out
+    }
+
+    /// 解いた中身
+    pub fn decode<'a>(&'a self, stream: &'a Stream) -> Cow<'a, [u8]> {
+        self.unpack(stream).all()
+    }
+}
+
+impl<'a> Unpack<'a> {
+    // 圧縮されたままの中身
+    fn packed(&self, at: usize, length: usize) -> Cow<'a, [u8]> {
+        match &self.stream.inline {
+            Some(data) => {
+                let at = at.min(data.len());
+                Cow::Borrowed(&data[at..at.saturating_add(length).min(data.len())])
+            }
+            None => {
+                let start = self.stream.start.saturating_add(at);
+                self.file.source.get(start, length.min(self.stream.end.saturating_sub(start)))
+            }
+        }
+    }
+
+    /// まとめて解く。大きすぎれば、途中まで
+    pub fn all(self) -> Cow<'a, [u8]> {
+        if self.stages.is_empty() {
+            return self.packed(0, MAX_OUT);
+        }
+        let mut out: Vec<u8> = Vec::new();
+        self.run(&mut |data| {
+            let data = &data[..data.len().min(MAX_OUT - out.len())];
+            if out.capacity() < out.len() + data.len() {
+                // 2 倍ずつ、上限を超えないように広げる
+                out.reserve_exact(out.len().max(data.len()).min(MAX_OUT - out.len()));
+            }
+            out.extend_from_slice(data);
+            out.len() < MAX_OUT
+        });
+        Cow::Owned(out)
+    }
+
+    /// 少しずつ解いて渡す。sink が false を返したら終わる
+    pub fn run(mut self, sink: &mut dyn FnMut(&[u8]) -> bool) {
+        let mut at = 0;
+        loop {
+            let data = self.packed(at, 256 << 10);
+            if data.is_empty() {
+                break;
+            }
+            at += data.len();
+            if !filter::feed(&mut self.stages, &data, sink) {
+                return;
+            }
+        }
+        filter::end(&mut self.stages, sink);
     }
 }

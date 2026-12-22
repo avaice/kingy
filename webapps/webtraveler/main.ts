@@ -337,6 +337,7 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
 
 renderAll();
 page.src = kingy.argument ? argumentUrl(kingy.argument) : HOME;
+page.focus();
 
 // ほかのアプリ（AI のコネクタなど）がブックマークを変えたら映す
 let revision = kingy.revision();
