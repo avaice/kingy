@@ -1,4 +1,5 @@
 {
-  "steps": ["click .tab[data-tab=\"language\"]"],
+  "size": [480, 476],
+  "steps": ["shot appearance", "click .tab[data-tab=\"language\"]", "shot language"],
   "expect": [{"text": ".tab.on[data-tab=\"language\"]", "is": "Language & Time"}, {"text": ".panel.on[data-panel=\"language\"] [data-t=\"languageLabel\"]", "is": "Language:"}]
 }
