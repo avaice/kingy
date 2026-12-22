@@ -3,8 +3,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 use fetch::inflate::{Format, Inflate};
 
-/// 解いた後の大きさの上限
-pub const MAX_OUT: usize = 128 << 20;
+/// 解いた後の大きさの上限（アプリが使えるメモリは 256 MB まで）
+pub const MAX_OUT: usize = 64 << 20;
 
 // 途中で壊れていても、読めた所までを返す
 pub fn flate(data: &[u8]) -> Vec<u8> {
@@ -14,6 +14,10 @@ pub fn flate(data: &[u8]) -> Vec<u8> {
         for part in data.chunks(16 << 10) {
             let result = inflate.feed(part, &mut |plain| {
                 if out.len() + plain.len() <= MAX_OUT {
+                    if out.capacity() < out.len() + plain.len() {
+                        // 2 倍ずつ、上限を超えないように広げる
+                        out.reserve_exact(out.len().max(64 << 10).min(MAX_OUT - out.len()));
+                    }
                     out.extend_from_slice(plain);
                 }
             });
@@ -195,16 +199,20 @@ pub fn predict(mut data: Vec<u8>, p: &Predictor) -> Vec<u8> {
         }
         return data;
     }
-    let mut out: Vec<u8> = Vec::with_capacity(data.len());
-    for line in data.chunks(row + 1) {
-        let at = out.len();
-        out.extend_from_slice(&line[1..]);
-        out.resize(at + row, 0);
+    // 行の頭の 1 バイトを詰めながら、同じ所に書いていく（書く所は、読む所より後ろにならない）
+    let rows = data.len().div_ceil(row + 1);
+    if data.len() < rows * (row + 1) {
+        data.reserve_exact(rows * (row + 1) - data.len());
+        data.resize(rows * (row + 1), 0);
+    }
+    for y in 0..rows {
+        let (from, at) = (y * (row + 1), y * row);
+        let kind = data[from];
         for i in at..at + row {
-            let left = if i >= at + step { out[i - step] } else { 0 };
-            let up = if at > 0 { out[i - row] } else { 0 };
-            let corner = if at > 0 && i >= at + step { out[i - row - step] } else { 0 };
-            let add = match line[0] {
+            let left = if i >= at + step { data[i - step] } else { 0 };
+            let up = if y > 0 { data[i - row] } else { 0 };
+            let corner = if y > 0 && i >= at + step { data[i - row - step] } else { 0 };
+            let add = match kind {
                 1 => left,
                 2 => up,
                 3 => ((u16::from(left) + u16::from(up)) / 2) as u8,
@@ -222,10 +230,11 @@ pub fn predict(mut data: Vec<u8>, p: &Predictor) -> Vec<u8> {
                 }
                 _ => 0,
             };
-            out[i] = out[i].wrapping_add(add);
+            data[i] = data[from + 1 + i - at].wrapping_add(add);
         }
     }
-    out
+    data.truncate(rows * row);
+    data
 }
 
 #[cfg(test)]

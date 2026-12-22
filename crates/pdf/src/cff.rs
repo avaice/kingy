@@ -1,7 +1,9 @@
 //! CFF（Type 1C）のフォントから、字の番号と輪郭を引く
 use crate::names;
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::OnceCell;
 use tiny_skia::{Path, PathBuilder};
 
 type Index = Vec<(usize, usize)>;
@@ -11,11 +13,12 @@ pub struct Cff {
     chars: Index,
     global: Index,
     strings: Index,
-    locals: Vec<Index>,              // フォントの辞書ごとのサブルーチン
-    select: Vec<u8>,                 // 字ごとの、フォントの辞書の番号
-    matrices: Vec<Option<[f32; 6]>>, // フォントの辞書ごとの行列
-    charset: Vec<u16>,               // 字ごとの、名前の番号か CID
-    encoding: Vec<u16>,              // 符号ごとの字の番号（256 個。標準なら空）
+    locals: Vec<Index>,                      // フォントの辞書ごとのサブルーチン
+    select: Vec<u8>,                         // 字ごとの、フォントの辞書の番号
+    matrices: Vec<Option<[f32; 6]>>,         // フォントの辞書ごとの行列
+    charset: Vec<u16>,                       // 字ごとの、名前の番号か CID
+    encoding: Vec<u16>,                      // 符号ごとの字の番号（256 個。標準なら空）
+    names: OnceCell<BTreeMap<Vec<u8>, u16>>, // 名前ごとの字の番号（要るときに作る）
     pub cid: bool,
     pub matrix: [f32; 6],
 }
@@ -157,7 +160,8 @@ impl Cff {
         } else {
             [0.001, 0.0, 0.0, 0.001, 0.0, 0.0]
         });
-        Some(Cff { chars, global, strings, locals, select, matrices, charset, encoding, cid, matrix, data })
+        let names = OnceCell::new();
+        Some(Cff { chars, global, strings, locals, select, matrices, charset, encoding, names, cid, matrix, data })
     }
 
     pub fn glyphs(&self) -> usize {
@@ -168,17 +172,20 @@ impl Cff {
         self.charset.iter().position(|&c| u32::from(c) == cid).map(|g| g as u16)
     }
 
-    fn name(&self, gid: usize) -> Option<&str> {
-        let id = usize::from(*self.charset.get(gid)?);
-        if id < 391 {
-            return names::string(id);
-        }
-        let &(from, to) = self.strings.get(id - 391)?;
-        core::str::from_utf8(&self.data[from..to]).ok()
-    }
-
     pub fn by_name(&self, name: &str) -> Option<u16> {
-        (0..self.charset.len().min(self.chars.len())).find(|&g| self.name(g) == Some(name)).map(|g| g as u16)
+        let names = self.names.get_or_init(|| {
+            let standard: Vec<&str> = names::strings().collect();
+            let mut names = BTreeMap::new();
+            for (gid, &id) in self.charset.iter().enumerate().take(self.chars.len()) {
+                let id = usize::from(id);
+                let own = || self.strings.get(id - standard.len()).map(|&(from, to)| &self.data[from..to]);
+                if let Some(name) = standard.get(id).map(|name| name.as_bytes()).or_else(own) {
+                    names.entry(name.to_vec()).or_insert(gid as u16);
+                }
+            }
+            names
+        });
+        names.get(name.as_bytes()).copied()
     }
 
     /// フォント自身の符号

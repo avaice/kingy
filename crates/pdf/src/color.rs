@@ -87,9 +87,11 @@ impl Space {
             }
             b"Lab" => {
                 let dict = items.get(1)?.dict()?;
+                let [a, b, c, d] =
+                    file.floats::<4>(dict, "Range").unwrap_or([-100.0, 100.0, -100.0, 100.0]).map(|v| v as f32);
                 Space::Lab {
                     white: file.floats::<3>(dict, "WhitePoint").unwrap_or([0.9505, 1.0, 1.089]).map(|v| v as f32),
-                    range: file.floats::<4>(dict, "Range").unwrap_or([-100.0, 100.0, -100.0, 100.0]).map(|v| v as f32),
+                    range: [a.min(b), a.max(b), c.min(d), c.max(d)],
                 }
             }
             b"Indexed" | b"I" => Space::Indexed {

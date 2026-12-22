@@ -12,6 +12,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
+use core::ops::Range;
 use tiny_skia::{
     BlendMode, Color, FillRule, FilterQuality, LineCap, LineJoin, Mask, MaskType, Paint, Path, PathBuilder,
     PathSegment, PathStroker, Pattern, Pixmap, PixmapPaint, PixmapRef, Point, Rect, SpreadMode, Stroke, StrokeDash,
@@ -22,10 +23,12 @@ const MAX_DEPTH: usize = 12; // フォームとパターンの入れ子
 const MAX_STEPS: u32 = 4_000_000; // 1 ページの命令の数
 const MAX_STATES: usize = 512; // q の入れ子
 const MAX_CELL: f32 = 2048.0; // 繰り返しのパターンの 1 つの大きさ
-const MAX_IMAGES: usize = 32 << 20; // 覚えておく画像の量
+const MAX_KEPT: usize = 32 << 20; // 覚えておく画像とパターンの量
+const MAX_FONTS: usize = 32 << 20; // 覚えておくフォントの量
 const FAR: f32 = 16000.0; // これより遠い点は、ここに寄せる
 
 type Area = [i32; 4]; // 左、上、右、下
+type Key = (usize, u32, u32, Rgb); // 描いた画像とパターンの、ファイルの中の場所、幅、高さ、塗る色
 
 #[derive(Clone)]
 enum Ink {
@@ -95,6 +98,16 @@ impl State {
         self.joined.take();
     }
 
+    // area の大きさの別の画面に描くときの状態。まとめて重ねるときに掛けるもの（透明度など）は除く
+    fn moved(mut self, area: Area) -> State {
+        self.ctm = shift(self.ctm, area);
+        self.clip = [0, 0, area[2] - area[0], area[3] - area[1]];
+        self.mask = self.mask.and_then(|mask| cut(&mask, area)).map(Rc::new);
+        (self.alphas, self.blend, self.soft) = ([1.0; 2], BlendMode::SourceOver, None);
+        self.joined.take();
+        self
+    }
+
     // area に描くときに渡すマスク。切り抜きが要らなければ None
     fn mask(&self, area: Area, (width, height): (u32, u32)) -> Option<Rc<Mask>> {
         let within = cross(area, [0, 0, width as i32, height as i32]);
@@ -107,17 +120,14 @@ impl State {
         let mut joined = self.joined.borrow_mut();
         if joined.is_none() {
             let mut mask = Mask::new(width, height)?;
-            let [x0, y0, x1, y1] = self.clip.map(|v| v as usize);
-            for y in y0..y1.max(y0) {
-                let row = y * width as usize;
-                let (from, to) = (row + x0, row + x1.max(x0));
-                let out = &mut mask.data_mut()[from..to];
+            for row in rows(self.clip, width) {
+                let out = &mut mask.data_mut()[row.clone()];
                 match &self.mask {
-                    Some(mask) => out.copy_from_slice(&mask.data()[from..to]),
+                    Some(mask) => out.copy_from_slice(&mask.data()[row.clone()]),
                     None => out.fill(255),
                 }
                 if let Some(soft) = &self.soft {
-                    multiply(out, &soft.data()[from..to]);
+                    multiply(out, &soft.data()[row]);
                 }
             }
             *joined = Some(Rc::new(mask));
@@ -128,6 +138,27 @@ impl State {
 
 fn multiply(out: &mut [u8], by: &[u8]) {
     out.iter_mut().zip(by).for_each(|(o, b)| *o = ((u32::from(*o) * u32::from(*b) + 127) / 255) as u8);
+}
+
+// area の左上を原点にする
+fn shift(ts: Transform, area: Area) -> Transform {
+    ts.post_translate(-area[0] as f32, -area[1] as f32)
+}
+
+// 画面の幅が width のときの、area の行ごとの画素の場所
+fn rows(area: Area, width: u32) -> impl Iterator<Item = Range<usize>> {
+    let [x0, y0, x1, y1] = area.map(|v| v as usize);
+    (y0..y1).map(move |y| y * width as usize + x0..y * width as usize + x1)
+}
+
+// マスクの area の分だけを取り出す
+fn cut(mask: &Mask, area: Area) -> Option<Mask> {
+    let mut out = Mask::new((area[2] - area[0]) as u32, (area[3] - area[1]) as u32)?;
+    let width = out.width() as usize;
+    for (to, from) in out.data_mut().chunks_exact_mut(width).zip(rows(area, mask.width())) {
+        to.copy_from_slice(&mask.data()[from]);
+    }
+    Some(out)
 }
 
 fn cross(a: Area, b: Area) -> Area {
@@ -259,15 +290,28 @@ fn matrix(file: &File, dict: &Dict) -> Transform {
     })
 }
 
+/// 読んだフォント。次のページでも使う
+#[derive(Default)]
+pub struct Embedded(BTreeMap<u32, Rc<Font>>);
+
+impl Embedded {
+    // more を足すと多くなりすぎるなら、忘れる
+    fn limit(&mut self, more: usize) {
+        if self.0.values().map(|font| font.size()).sum::<usize>() + more > MAX_FONTS {
+            self.0.clear();
+        }
+    }
+}
+
 pub struct Renderer<'a> {
     file: &'a File,
     out: Pixmap,
     base: Transform, // パターンの座標の元
     fonts: &'a mut font::Fonts,
     load: LoadFont,
-    loaded: BTreeMap<u32, Rc<Font>>,
-    images: BTreeMap<(usize, u32, u32, Rgb), Rc<Pixmap>>,
-    images_size: usize,
+    embedded: &'a mut Embedded,
+    kept: BTreeMap<Key, Rc<Pixmap>>,
+    kept_size: usize,
     unicode: &'a dyn Fn() -> Table,
     hidden_groups: &'a BTreeSet<u32>,
     hidden: usize, // 見せない部分の入れ子
@@ -281,20 +325,21 @@ impl<'a> Renderer<'a> {
         file: &'a File,
         out: Pixmap,
         base: Transform,
-        fonts: &'a mut font::Fonts,
+        (fonts, embedded): (&'a mut font::Fonts, &'a mut Embedded),
         load: LoadFont,
         unicode: &'a dyn Fn() -> Table,
         hidden_groups: &'a BTreeSet<u32>,
     ) -> Renderer<'a> {
+        embedded.limit(0);
         Renderer {
             file,
             out,
             base,
             fonts,
             load,
-            loaded: BTreeMap::new(),
-            images: BTreeMap::new(),
-            images_size: 0,
+            embedded,
+            kept: BTreeMap::new(),
+            kept_size: 0,
             unicode,
             hidden_groups,
             hidden: 0,
@@ -630,12 +675,13 @@ impl<'a> Renderer<'a> {
 
     fn read_font(&mut self, obj: &Obj) -> Option<Rc<Font>> {
         let number = if let Obj::Ref(n) = obj { Some(*n) } else { None };
-        if let Some(font) = number.and_then(|n| self.loaded.get(&n)) {
+        if let Some(font) = number.and_then(|n| self.embedded.0.get(&n)) {
             return Some(font.clone());
         }
         let font = Rc::new(Font::read(self.file, self.file.resolve(obj).dict()?));
         if let Some(n) = number {
-            self.loaded.insert(n, font.clone());
+            self.embedded.limit(font.size());
+            self.embedded.0.insert(n, font.clone());
         }
         Some(font)
     }
@@ -689,11 +735,12 @@ impl<'a> Renderer<'a> {
     fn soft_mask(&mut self, dict: &Dict, state: &State, resources: &Rc<Dict>) -> Option<Rc<Mask>> {
         let file = self.file;
         let stream = file.stream(dict, "G")?;
-        if self.depth >= MAX_DEPTH {
+        let area = state.clip; // 後で切り抜きが広がることはない
+        if self.depth >= MAX_DEPTH || is_empty(area) {
             return None;
         }
         let light = file.name(dict, "S").as_deref() == Some(b"Luminosity");
-        let mut out = Pixmap::new(self.out.width(), self.out.height())?;
+        let mut out = Pixmap::new((area[2] - area[0]) as u32, (area[3] - area[1]) as u32)?;
         if light {
             let group = file.dict(&stream.dict, "Group");
             let space = group.and_then(|g| Space::read(file, g.raw("CS")?, Some(resources)));
@@ -701,9 +748,9 @@ impl<'a> Renderer<'a> {
             let [r, g, b] = back.map_or([0; 3], |(v, s)| s.rgb(&v.iter().map(|&v| v as f32).collect::<Vec<_>>()));
             out.fill(Color::from_rgba8(r, g, b, 255));
         }
-        let inner = State::new(state.ctm, self.size());
+        let inner = State::new(shift(state.ctm, area), (out.width(), out.height()));
         let drawn = self.aside(out, |r| r.form(&stream, resources, &inner));
-        let mut mask = Mask::from_pixmap(drawn.as_ref(), if light { MaskType::Luminance } else { MaskType::Alpha });
+        let mut part = Mask::from_pixmap(drawn.as_ref(), if light { MaskType::Luminance } else { MaskType::Alpha });
         if let Some(function) = dict.raw("TR").and_then(|f| Function::read(file, f)) {
             let table: Vec<u8> = (0..=255u8)
                 .map(|v| {
@@ -711,7 +758,12 @@ impl<'a> Renderer<'a> {
                         as u8
                 })
                 .collect();
-            mask.data_mut().iter_mut().for_each(|v| *v = table[usize::from(*v)]);
+            part.data_mut().iter_mut().for_each(|v| *v = table[usize::from(*v)]);
+        }
+        let (width, height) = self.size();
+        let mut mask = Mask::new(width, height)?;
+        for (row, from) in rows(area, width).zip(part.data().chunks_exact(part.width() as usize)) {
+            mask.data_mut()[row].copy_from_slice(from);
         }
         Some(Rc::new(mask))
     }
@@ -735,22 +787,24 @@ impl<'a> Renderer<'a> {
         }
         let resources = file.dict(dict, "Resources").unwrap_or_else(|| resources.clone());
         let decoded = file.decode(stream);
-        let base = core::mem::replace(&mut self.base, inner.ctm);
+        let base = self.base;
         self.depth += 1;
         let plain = state.alphas[0] == 1.0 && state.blend == BlendMode::SourceOver && state.soft.is_none();
         let group = file.dict(dict, "Group").is_some_and(|g| file.name(&g, "S").as_deref() == Some(b"Transparency"));
-        let layer = if group && !plain { Pixmap::new(self.out.width(), self.out.height()) } else { None };
+        let clip = inner.clip;
+        let (width, height) = ((clip[2] - clip[0]) as u32, (clip[3] - clip[1]) as u32);
+        let layer = if group && !plain { Pixmap::new(width, height) } else { None };
         if let Some(layer) = layer {
             // まとめて描いてから、透明度などを 1 度だけ掛ける
-            (inner.alphas, inner.blend, inner.soft) = ([1.0; 2], BlendMode::SourceOver, None);
-            inner.joined.take();
-            let clip = inner.clip;
+            let inner = inner.moved(clip);
+            self.base = inner.ctm;
             let drawn = self.aside(layer, |r| r.run(&decoded.data, &resources, inner));
             let mut outer = state.clone();
             outer.mask = None;
             outer.narrow(clip);
-            self.lay(&drawn, (0, 0), clip, &outer);
+            self.lay(&drawn, (clip[0], clip[1]), clip, &outer);
         } else {
+            self.base = inner.ctm;
             self.run(&decoded.data, &resources, inner);
         }
         self.depth -= 1;
@@ -773,7 +827,9 @@ impl<'a> Renderer<'a> {
         let Some(mut mask) = Mask::new(self.out.width(), self.out.height()) else { return };
         mask.fill_path(path, rule, true, Transform::identity());
         if let Some(old) = &state.mask {
-            multiply(mask.data_mut(), old.data());
+            for row in rows(state.clip, old.width()) {
+                multiply(&mut mask.data_mut()[row.clone()], &old.data()[row]);
+            }
         }
         state.mask = Some(Rc::new(mask));
     }
@@ -869,7 +925,7 @@ impl<'a> Renderer<'a> {
             Ink::Pattern(pattern, color) => {
                 let Some(made) = self.pattern(pattern, *color, seen) else { return };
                 (layer, ts, spread) = made;
-                paint.shader = Pattern::new(layer.as_ref(), spread, FilterQuality::Bilinear, alpha, ts);
+                paint.shader = Pattern::new((*layer).as_ref(), spread, FilterQuality::Bilinear, alpha, ts);
             }
         }
         let mask = state.mask(area, self.size());
@@ -877,7 +933,7 @@ impl<'a> Renderer<'a> {
     }
 
     // パターンの絵と、それを画面に置く変換
-    fn pattern(&mut self, obj: &Obj, color: Rgb, area: Area) -> Option<(Pixmap, Transform, SpreadMode)> {
+    fn pattern(&mut self, obj: &Obj, color: Rgb, area: Area) -> Option<(Rc<Pixmap>, Transform, SpreadMode)> {
         let file = self.file;
         let dict = obj.dict()?.clone();
         let ts = self.base.pre_concat(matrix(file, &dict));
@@ -887,7 +943,7 @@ impl<'a> Renderer<'a> {
                 return None;
             };
             let layer = shading.layer(ts, area, true)?;
-            return Some((layer, Transform::from_translate(area[0] as f32, area[1] as f32), SpreadMode::Pad));
+            return Some((Rc::new(layer), Transform::from_translate(area[0] as f32, area[1] as f32), SpreadMode::Pad));
         }
         let Obj::Stream(stream) = obj else { return None };
         if self.depth >= MAX_DEPTH {
@@ -904,6 +960,12 @@ impl<'a> Renderer<'a> {
         let width = libm::ceilf(dx * sx - 0.01).clamp(1.0, MAX_CELL);
         let height = libm::ceilf(dy * sy - 0.01).clamp(1.0, MAX_CELL);
         let cell = Transform::from_scale(width / dx, height / dy).pre_translate(-x0.min(x1), -y0.min(y1));
+        let place_cell = ts.pre_concat(cell.invert()?);
+        let uncolored = file.int(&dict, "PaintType") == Some(2);
+        let key = (stream.start, width as u32, height as u32, if uncolored { color } else { [0; 3] });
+        if let Some(drawn) = self.kept.get(&key) {
+            return Some((drawn.clone(), place_cell, SpreadMode::Repeat));
+        }
         let out = Pixmap::new(width as u32, height as u32)?;
         let resources = file.dict(&dict, "Resources").unwrap_or_default();
         let decoded = file.decode(stream);
@@ -918,7 +980,7 @@ impl<'a> Renderer<'a> {
                     let ctm = cell.pre_translate(i as f32 * dx, j as f32 * dy);
                     let mut state = State::new(ctm, r.size());
                     state.inks = [Ink::Color(color), Ink::Color(color)];
-                    state.locked = file.int(&dict, "PaintType") == Some(2);
+                    state.locked = uncolored;
                     if let Some(path) = Rect::from_ltrb(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1))
                         && let Some(path) = place(&PathBuilder::from_rect(path), ctm)
                     {
@@ -931,7 +993,18 @@ impl<'a> Renderer<'a> {
         });
         self.depth -= 1;
         self.base = base;
-        Some((drawn, ts.pre_concat(cell.invert()?), SpreadMode::Repeat))
+        let drawn = Rc::new(drawn);
+        self.keep(key, &drawn);
+        Some((drawn, place_cell, SpreadMode::Repeat))
+    }
+
+    fn keep(&mut self, key: Key, pixmap: &Rc<Pixmap>) {
+        self.kept_size += pixmap.data().len();
+        if self.kept_size > MAX_KEPT {
+            self.kept.clear();
+            self.kept_size = pixmap.data().len();
+        }
+        self.kept.insert(key, pixmap.clone());
     }
 
     fn image(&mut self, stream: &Rc<Stream>, state: &State, resources: &Rc<Dict>) {
@@ -951,7 +1024,7 @@ impl<'a> Renderer<'a> {
         };
         let (width, height) = state.ctm.get_scale();
         let key = (stream.start, width as u32, height as u32, color);
-        let kept = if stream.inline.is_none() { self.images.get(&key).cloned() } else { None };
+        let kept = if stream.inline.is_none() { self.kept.get(&key).cloned() } else { None };
         let pixmap = match kept {
             Some(pixmap) => pixmap,
             None => {
@@ -960,13 +1033,8 @@ impl<'a> Renderer<'a> {
                     return;
                 };
                 let pixmap = Rc::new(pixmap);
-                self.images_size += pixmap.data().len();
-                if self.images_size > MAX_IMAGES {
-                    self.images.clear();
-                    self.images_size = pixmap.data().len();
-                }
                 if stream.inline.is_none() {
-                    self.images.insert(key, pixmap.clone());
+                    self.keep(key, &pixmap);
                 }
                 pixmap
             }
@@ -987,13 +1055,14 @@ impl<'a> Renderer<'a> {
         if let (true, Ink::Pattern(pattern, base)) = (stencil, &state.inks[0]) {
             let seen = cross(area, state.clip);
             let Some((layer, pattern_ts, spread)) = self.pattern(pattern, *base, seen) else { return };
-            let Some(mut out) = Pixmap::new(self.out.width(), self.out.height()) else { return };
-            draw(&mut out, (*pixmap).as_ref(), ts, 1.0, BlendMode::SourceOver, None);
+            let Some(mut out) = Pixmap::new((seen[2] - seen[0]) as u32, (seen[3] - seen[1]) as u32) else { return };
+            draw(&mut out, (*pixmap).as_ref(), shift(ts, seen), 1.0, BlendMode::SourceOver, None);
             let mut paint = Paint { blend_mode: BlendMode::SourceIn, ..Paint::default() };
-            paint.shader = Pattern::new(layer.as_ref(), spread, FilterQuality::Bilinear, 1.0, pattern_ts);
+            let pattern_ts = shift(pattern_ts, seen);
+            paint.shader = Pattern::new((*layer).as_ref(), spread, FilterQuality::Bilinear, 1.0, pattern_ts);
             let all = Rect::from_xywh(0.0, 0.0, out.width() as f32, out.height() as f32).unwrap();
             out.fill_rect(all, &paint, Transform::identity(), None);
-            self.lay(&out, (0, 0), area, state);
+            self.lay(&out, (seen[0], seen[1]), seen, state);
             return;
         }
         let mask = state.mask(area, self.size());

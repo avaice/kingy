@@ -157,13 +157,13 @@ pub fn unicode(name: &str) -> Option<char> {
 }
 
 /// CFF の標準の文字列
-pub fn string(id: usize) -> Option<&'static str> {
-    STRINGS.split(' ').nth(id)
+pub fn strings() -> impl Iterator<Item = &'static str> {
+    STRINGS.split(' ')
 }
 
 pub fn standard_name(code: u8) -> Option<&'static str> {
     let &(first, id, _) = STANDARD.iter().find(|(first, _, n)| code >= *first && code - first < *n)?;
-    string(usize::from(id) + usize::from(code - first))
+    strings().nth(usize::from(id) + usize::from(code - first))
 }
 
 /// 符号の字

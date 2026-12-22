@@ -4,6 +4,8 @@ use crate::object::{Lexer, Obj, Token};
 use alloc::vec;
 use alloc::vec::Vec;
 
+const MAX_WORK: usize = 1 << 22; // 1 回に読む量（標本の数。関数 1 つは 4096 個分に数える）
+
 enum Kind {
     Sampled { size: Vec<usize>, encode: Vec<f32>, decode: Vec<f32>, samples: Vec<f32> },
     Power { c0: Vec<f32>, c1: Vec<f32>, n: f32 },
@@ -43,16 +45,17 @@ fn map(v: f32, from: (f32, f32), to: (f32, f32)) -> f32 {
 
 impl Function {
     pub fn read(file: &File, obj: &Obj) -> Option<Function> {
-        Self::read_at(file, obj, 0)
+        Self::read_at(file, obj, 0, &mut { MAX_WORK })
     }
 
-    fn read_at(file: &File, obj: &Obj, depth: usize) -> Option<Function> {
+    fn read_at(file: &File, obj: &Obj, depth: usize, left: &mut usize) -> Option<Function> {
         if depth > 8 {
             return None;
         }
+        *left = left.checked_sub(4096)?;
         let obj = file.resolve(obj);
         if let Some(items) = file.items(&obj) {
-            let parts = items.iter().map(|f| Self::read_at(file, f, depth + 1)).collect::<Option<_>>()?;
+            let parts = items.iter().map(|f| Self::read_at(file, f, depth + 1, left)).collect::<Option<_>>()?;
             return Some(Function { kind: Kind::Join(parts), domain: Vec::new(), range: Vec::new() });
         }
         let dict = obj.dict()?;
@@ -65,8 +68,8 @@ impl Function {
                 let size: Vec<usize> = list("Size")?.iter().map(|&v| (v as usize).max(1)).collect();
                 let bits = file.int(dict, "BitsPerSample")?.clamp(1, 32) as usize;
                 let outputs = range.len() / 2;
-                let total =
-                    size.iter().try_fold(outputs, |t, &s| t.checked_mul(s)).filter(|&t| t > 0 && t <= 1 << 22)?;
+                let total = size.iter().try_fold(outputs, |t, &s| t.checked_mul(s)).filter(|&t| t > 0)?;
+                *left = left.checked_sub(total)?;
                 if size.len() != domain.len() / 2 || size.is_empty() || size.len() > 8 {
                     return None;
                 }
@@ -94,7 +97,7 @@ impl Function {
                 let parts: Vec<Function> = file
                     .array(dict, "Functions")?
                     .iter()
-                    .map(|f| Self::read_at(file, f, depth + 1))
+                    .map(|f| Self::read_at(file, f, depth + 1, left))
                     .collect::<Option<_>>()?;
                 let (bounds, encode) = (list("Bounds")?, list("Encode")?);
                 if parts.is_empty() || bounds.len() + 1 < parts.len() || encode.len() < parts.len() * 2 {

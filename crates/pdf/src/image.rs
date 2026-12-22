@@ -84,7 +84,9 @@ fn jpeg(data: &[u8]) -> Option<Raw<'static>> {
         _ => return None,
     };
     decoder.set_options(options.jpeg_set_out_colorspace(space));
-    if width * height > MAX_PIXELS || width * height == 0 {
+    // 少しずつ細かくなる形式は、途中の値にも 2 倍ほどのメモリを使う
+    let limit = if info.sof.is_progressive() { MAX_OUT / 2 } else { MAX_OUT };
+    if width * height == 0 || width * height * parts > limit {
         return None;
     }
     let size = decoder.output_buffer_size().filter(|&n| n == width * height * parts)?;
@@ -115,13 +117,12 @@ fn raw<'a>(file: &'a File, stream: &'a Stream, parts: Option<usize>, stencil: bo
     let (width, height) = (int("Width", "W").ok_or(Unreadable)?, int("Height", "H").ok_or(Unreadable)?);
     let bits = if stencil { 1 } else { int("BitsPerComponent", "BPC").unwrap_or(8) };
     let parts = if stencil { 1 } else { parts.ok_or(Unreadable)? };
-    if width.checked_mul(height).is_none_or(|n| n == 0 || n > MAX_PIXELS) || !matches!(bits, 1 | 2 | 4 | 8 | 16) {
+    let pixels = width.checked_mul(height).filter(|n| (1..=MAX_PIXELS).contains(n)).ok_or(Unreadable)?;
+    // 色のない色空間（Pattern）の画像はない
+    if parts == 0 || !matches!(bits, 1 | 2 | 4 | 8 | 16) || pixels as u64 * (parts * bits) as u64 / 8 > MAX_OUT as u64 {
         return Err(Unreadable);
     }
     let row = (width * parts * bits).div_ceil(8);
-    if row.saturating_mul(height) > MAX_OUT {
-        return Err(Unreadable);
-    }
     Ok(Raw { data: decoded.data, width, height, parts, bits, row })
 }
 

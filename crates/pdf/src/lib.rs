@@ -22,10 +22,11 @@ mod type1;
 mod widths;
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::OnceCell;
 use file::File;
 use object::{Dict, Obj};
 use tiny_skia::{Color, Pixmap, Point, Transform};
@@ -34,6 +35,8 @@ use tiny_skia::{Color, Pixmap, Point, Transform};
 pub type LoadFont = fn(&str) -> Option<&'static [u8]>;
 
 const MAX_PAGES: usize = 20_000;
+const MAX_NODES: usize = 100_000; // ページの木でたどるもの
+const MAX_NAMES: usize = 1_000_000; // 名前の付いた行き先の木でたどるもの
 /// 1 ページの画素数の上限
 const MAX_PIXELS: f32 = 8_000_000.0;
 
@@ -59,6 +62,8 @@ pub struct Document {
     pages: Vec<Page>,
     hidden: BTreeSet<u32>, // 見せない設定の部分
     fonts: ::font::Fonts,
+    embedded: render::Embedded,
+    names: OnceCell<BTreeMap<Rc<[u8]>, Obj>>, // 名前の付いた行き先（要るときに作る）
     load: LoadFont,
     unicode: Box<dyn Fn() -> font::Table>,
 }
@@ -98,15 +103,23 @@ impl Document {
         let file = File::open(data)?;
         let root = file.dict(&file.trailer, "Root").ok_or(Error::Broken)?;
         let mut pages = Vec::new();
-        let mut seen = BTreeSet::new();
         if let Some(tree) = root.raw("Pages") {
-            collect(&file, tree, &Vec::new(), &mut seen, &mut pages, 0);
+            collect(&file, tree, &Vec::new(), &mut (BTreeSet::new(), 0), &mut pages, 0);
         }
         if pages.is_empty() {
             return Err(Error::Broken);
         }
         let hidden = hidden_groups(&file, &root);
-        Ok(Document { file, pages, hidden, fonts: ::font::Fonts::new(), load, unicode: render::lazy_table() })
+        Ok(Document {
+            file,
+            pages,
+            hidden,
+            fonts: ::font::Fonts::new(),
+            embedded: render::Embedded::default(),
+            names: OnceCell::new(),
+            load,
+            unicode: render::lazy_table(),
+        })
     }
 
     /// 開いたファイルの中身
@@ -161,7 +174,11 @@ impl Document {
                 let mut data = Vec::new();
                 for item in items.iter() {
                     if let Obj::Stream(stream) = file.resolve(item) {
-                        data.extend_from_slice(&file.decode(&stream).data);
+                        let part = file.decode(&stream).data;
+                        if data.len() + part.len() > filter::MAX_OUT {
+                            break;
+                        }
+                        data.extend_from_slice(&part);
                         data.push(b'\n');
                     }
                 }
@@ -170,8 +187,8 @@ impl Document {
             _ => Vec::new(),
         };
         self.fonts.forget();
-        let mut renderer =
-            render::Renderer::new(file, out, base, &mut self.fonts, self.load, &*self.unicode, &self.hidden);
+        let fonts = (&mut self.fonts, &mut self.embedded);
+        let mut renderer = render::Renderer::new(file, out, base, fonts, self.load, &*self.unicode, &self.hidden);
         renderer.page(&data, &page.resources);
         for annotation in file.array(&page.dict, "Annots").unwrap_or_default() {
             if let Some(dict) = annotation.dict() {
@@ -245,29 +262,35 @@ impl Document {
 
     // 名前の付いた行き先
     fn named(&self, name: &[u8]) -> Option<Obj> {
+        let found = self.file.resolve(self.names.get_or_init(|| self.names()).get(name)?);
+        Some(found).filter(|v| !matches!(v, Obj::Null))
+    }
+
+    fn names(&self) -> BTreeMap<Rc<[u8]>, Obj> {
         let file = &self.file;
-        let root = file.dict(&file.trailer, "Root")?;
-        if let Some(found) =
-            file.dict(&root, "Dests").and_then(|d| Some(file.get(&d, core::str::from_utf8(name).ok()?)))
-            && !matches!(found, Obj::Null)
-        {
-            return Some(found);
+        let mut out = BTreeMap::new();
+        let Some(root) = file.dict(&file.trailer, "Root") else { return out };
+        if let Some(list) = file.dict(&root, "Dests") {
+            list.0.iter().rev().for_each(|(name, target)| drop(out.insert(name.clone(), target.clone())));
         }
-        let mut todo = Vec::from([file.dict(&*file.dict(&root, "Names")?, "Dests")?]);
-        let mut budget = 10_000;
+        let mut todo: Vec<Obj> = file.dict(&root, "Names").and_then(|n| n.raw("Dests").cloned()).into_iter().collect();
+        let mut left = MAX_NAMES;
         while let Some(node) = todo.pop() {
-            budget -= 1;
-            if budget == 0 {
-                return None;
-            }
-            for pair in file.array(&node, "Names").unwrap_or_default().chunks_exact(2) {
-                if pair[0].str() == Some(name) {
-                    return Some(pair[1].clone());
+            let node = file.resolve(&node);
+            let Some(dict) = node.dict() else { continue };
+            let (names, kids) = (file.get(dict, "Names"), file.get(dict, "Kids"));
+            let list = |v: &Obj| if let Obj::Arr(items) = v { items.clone() } else { Rc::default() };
+            let (names, kids) = (list(&names), list(&kids));
+            let Some(rest) = left.checked_sub(1 + names.len() + kids.len()) else { break };
+            left = rest;
+            for pair in names.chunks_exact(2) {
+                if let Obj::Str(name) = file.resolve(&pair[0]) {
+                    out.entry(name).or_insert_with(|| pair[1].clone());
                 }
             }
-            todo.extend(file.array(&node, "Kids").unwrap_or_default().iter().filter_map(|k| k.dict().cloned()));
+            todo.extend(kids.iter().cloned());
         }
-        None
+        out
     }
 }
 
@@ -276,12 +299,14 @@ fn collect(
     file: &File,
     node: &Obj,
     above: &Vec<Rc<Dict>>,
-    seen: &mut BTreeSet<u32>,
+    state: &mut (BTreeSet<u32>, usize), // たどった番号と、たどった数
     out: &mut Vec<Page>,
     depth: usize,
 ) {
     let number = if let Obj::Ref(n) = node { Some(*n) } else { None };
-    if depth > 64 || out.len() >= MAX_PAGES || number.is_some_and(|n| !seen.insert(n)) {
+    let (seen, nodes) = &mut *state;
+    *nodes += 1;
+    if depth > 64 || *nodes > MAX_NODES || out.len() >= MAX_PAGES || number.is_some_and(|n| !seen.insert(n)) {
         return;
     }
     let obj = file.resolve(node);
@@ -289,7 +314,7 @@ fn collect(
     let mut chain = above.clone();
     chain.push(dict.clone());
     if let Obj::Arr(kids) = file.get(dict, "Kids") {
-        kids.iter().for_each(|kid| collect(file, kid, &chain, seen, out, depth + 1));
+        kids.iter().for_each(|kid| collect(file, kid, &chain, state, out, depth + 1));
         return;
     }
     let find = |key: &str| chain.iter().rev().map(|d| file.get(d, key)).find(|v| !matches!(v, Obj::Null));

@@ -230,11 +230,18 @@ impl File {
         self.trailer = trailer;
         // 暗号があると中を読めないので、先に鍵を作る
         let _ = self.unlock();
+        // 同じ番号のものは、ファイルの後ろにあるものが新しい
+        let mut places: BTreeMap<u32, usize> = self
+            .entries
+            .iter()
+            .filter_map(|(&n, e)| if let Entry::At(at, _) = e { Some((n, *at)) } else { None })
+            .collect();
         for number in streams {
-            let Some(packed) = self.packed(number) else { continue };
+            let (Some(&place), Some(packed)) = (places.get(&number), self.packed(number)) else { continue };
             for (i, &(inner, _)) in packed.1.iter().enumerate() {
-                if inner <= MAX_NUMBER {
-                    self.entries.entry(inner).or_insert(Entry::Packed(number, i as u32));
+                if inner <= MAX_NUMBER && places.get(&inner).is_none_or(|&p| p < place) {
+                    self.entries.insert(inner, Entry::Packed(number, i as u32));
+                    places.insert(inner, place);
                 }
             }
         }

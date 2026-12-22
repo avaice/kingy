@@ -11,7 +11,7 @@ use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use tiny_skia::{Path, Transform};
 
 pub type Table = Rc<BTreeMap<char, u16>>;
@@ -65,6 +65,7 @@ pub struct Font {
     pub matrix: Transform, // Type 3 の字の座標から 1 em
     pub resources: Option<Rc<Dict>>,
     glyphs: RefCell<BTreeMap<u32, Glyph>>,
+    size: Cell<usize>, // 使っているメモリの目安
 }
 
 fn transform(m: [f32; 6]) -> Transform {
@@ -103,14 +104,20 @@ impl Font {
             matrix: Transform::identity(),
             resources: file.dict(dict, "Resources"),
             glyphs: RefCell::default(),
+            size: Cell::new(0),
         };
         if subtype.as_deref() == Some(b"Type3") {
             font.read_type3(file, dict);
         } else if let Some(descriptor) = &descriptor {
-            font.program = program(file, descriptor);
+            let size;
+            (font.program, size) = program(file, descriptor);
+            font.size.set(size);
         }
         if child.is_some() {
-            font.composite = Some(composite(file, dict, inner));
+            let composite = composite(file, dict, inner);
+            font.size
+                .update(|size| size + composite.to_glyph.as_ref().map_or(0, Vec::len) + composite.widths.len() * 16);
+            font.composite = Some(composite);
         } else {
             font.read_encoding(file, &file.get(dict, "Encoding"));
         }
@@ -168,6 +175,10 @@ impl Font {
         }
     }
 
+    pub fn size(&self) -> usize {
+        self.size.get() + 4096
+    }
+
     pub fn vertical(&self) -> bool {
         self.composite.as_ref().is_some_and(|c| c.cmap.vertical)
     }
@@ -212,6 +223,8 @@ impl Font {
             return glyph.clone();
         }
         let glyph = make();
+        let points = if let Glyph::Path(path) = &glyph { path.points().len() } else { 0 };
+        self.size.update(|size| size + 64 + points * 12);
         self.glyphs.borrow_mut().insert(code, glyph.clone());
         glyph
     }
@@ -343,27 +356,32 @@ fn truetype_path(font: &TrueType, gid: u16) -> Option<Path> {
     font.outline(gid)?.transform(Transform::from_scale(1.0 / font.upem, 1.0 / font.upem))
 }
 
-// 埋め込まれたフォント。種類は、書いてあるものではなく中身で決める
-fn program(file: &File, descriptor: &Dict) -> Program {
+// 埋め込まれたフォントと、その大きさ。種類は、書いてあるものではなく中身で決める
+fn program(file: &File, descriptor: &Dict) -> (Program, usize) {
     let Some(stream) = ["FontFile2", "FontFile3", "FontFile"].iter().find_map(|key| file.stream(descriptor, key))
     else {
-        return Program::None;
+        return (Program::None, 0);
     };
     let data = file.decode(&stream).data.into_owned();
-    if data.starts_with(b"%!") || data.first() == Some(&0x80) {
-        return Type1::open(&data).map_or(Program::None, Program::Type1);
-    }
-    if [&b"\0\x01\0\0"[..], b"true", b"OTTO", b"ttcf"].iter().any(|head| data.starts_with(head)) {
-        let Some(font) = TrueType::open(data) else { return Program::None };
-        return match font.cff {
-            Some(place) => Cff::open(font.table_data(place).to_vec()).map_or(Program::None, Program::Cff),
-            None => Program::TrueType(font),
-        };
-    }
-    if data.first() == Some(&1) {
-        return Cff::open(data).map_or(Program::None, Program::Cff);
-    }
-    Type1::open(&data).map_or(Program::None, Program::Type1)
+    let size = data.len();
+    let type1 = |data: &[u8]| Type1::open(data).map_or(Program::None, Program::Type1);
+    let cff = |data| Cff::open(data).map_or(Program::None, Program::Cff);
+    let program = if data.starts_with(b"%!") || data.first() == Some(&0x80) {
+        type1(&data)
+    } else if [&b"\0\x01\0\0"[..], b"true", b"OTTO", b"ttcf"].iter().any(|head| data.starts_with(head)) {
+        match TrueType::open(data) {
+            Some(font) => match font.cff {
+                Some(place) => cff(font.table_data(place).to_vec()),
+                None => Program::TrueType(font),
+            },
+            None => Program::None,
+        }
+    } else if data.first() == Some(&1) {
+        cff(data)
+    } else {
+        type1(&data)
+    };
+    (program, size)
 }
 
 fn composite(file: &File, dict: &Dict, child: &Dict) -> Composite {
