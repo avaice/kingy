@@ -854,12 +854,12 @@ pub fn new_ime() -> ime::Ime {
     ime::Ime::new(dictionary, convert_sentence, dictionary::prepare)
 }
 
-pub(crate) fn convert_sentence(context: &[u8], reading: &[u8], request: u64, out: &mut [u8]) -> Option<usize> {
+pub(crate) fn convert_sentence(context: &[u8], reading: &[u8], after: &[u8], request: u64, out: &mut [u8]) -> Option<usize> {
     use ime::protocol::MAX_READING;
     if reading.is_empty() || reading.len() > MAX_READING {
         return None;
     }
-    dictionary::convert(context, reading, request, out)
+    dictionary::convert(context, reading, after, request, out)
 }
 
 // 日本語入力の設定（system/config/ime.ini の toggle）を読み直し、ユーザー辞書（system/config/userdict.txt）を読み直させる

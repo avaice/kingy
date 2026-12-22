@@ -25,15 +25,17 @@ pub fn on() -> bool {
 // 辞書から、よみの index 番目の候補を word に写して、その長さを返す。なければ None
 type Lookup = fn(reading: &[u8], index: usize, word: &mut [u8]) -> Option<usize>;
 
-// 文を変換する。context は、reading の手前にある文字
-type Convert = fn(context: &[u8], reading: &[u8], request: u64, out: &mut [u8]) -> Option<usize>;
+// 文を変換する。context は reading の手前にある文字、after は、語の候補を選ぶときの、その語のあとに続く文字
+type Convert = fn(context: &[u8], reading: &[u8], after: &[u8], request: u64, out: &mut [u8]) -> Option<usize>;
 
-// これから変換しそうな読みを伝える（変換の前に、計算を進めておける）
-type Prepare = fn(context: &[u8], reading: &[u8], request: u64);
+// これから変換しそうな読みを、変換しそうな順に伝える（変換の前に、計算を進めておける）。
+// index は 0 から protocol::AHEAD - 1 まで。0 を伝えると、前に伝えた分は捨てられる。空の読みは、何も計算しない
+type Prepare = fn(index: usize, context: &[u8], reading: &[u8], after: &[u8], request: u64);
 
 const READING: usize = protocol::MAX_READING;
 const WORD: usize = READING;
 const RAW: usize = READING;
+const FIRST: u16 = u16::MAX; // 文の変換が選んだ語の rank（候補の並びの何番目かは、まだ分からない）
 
 #[derive(Clone, Copy)]
 struct Token {
@@ -60,7 +62,7 @@ impl Token {
             left: u16::from_le_bytes([header[1], header[2]]),
             right: u16::from_le_bytes([header[3], header[4]]),
             attach: header[5] != 0,
-            rank: 0,
+            rank: FIRST,
         }, word))
     }
 }
@@ -216,7 +218,10 @@ impl Ime {
             }
             Key::Up | Key::Down if self.form.is_some() => {}
             Key::ShiftLeft | Key::ShiftRight if self.token_count != 0 => {
-                self.resize_segment(key == Key::ShiftRight, capacity);
+                if let Some(request) = self.resize(key == Key::ShiftRight) {
+                    let context = self.context(&buffer[..*cursor], self.before(self.active).text_end as usize);
+                    self.replace_sentence(self.active, context, request, capacity);
+                }
             }
             Key::Left if self.token_count != 0 => {
                 if self.active > 0 {
@@ -232,8 +237,8 @@ impl Ime {
                     self.active = next;
                 }
             }
-            Key::Character(b' ') | Key::Down if self.token_count != 0 => self.change_candidate(true, capacity),
-            Key::Up if self.token_count != 0 => self.change_candidate(false, capacity),
+            Key::Character(b' ') | Key::Down if self.token_count != 0 => self.change_candidate(true, &buffer[..*cursor], capacity),
+            Key::Up if self.token_count != 0 => self.change_candidate(false, &buffer[..*cursor], capacity),
             Key::Character(b' ') | Key::Down if self.converting => self.convert(self.index + 1),
             Key::Up if self.converting => self.convert(self.index.saturating_sub(1)),
             Key::Character(b' ') if self.composing() => {
@@ -278,11 +283,44 @@ impl Ime {
             }
             _ => return self.composing(), // 未確定の間は、カーソルを動かしたりしない
         }
-        if !self.converting && self.reading_len > 0 {
-            (self.prepare)(&buffer[..*cursor - self.shown], &self.reading[..self.reading_len], protocol::sentence(self.committed));
-        }
         self.show(buffer, len, cursor);
+        self.look_ahead(&buffer[..*cursor]);
         true
+    }
+
+    // 入力欄の、未確定の文字列の at バイト目より手前にある文字。left は、カーソルの手前の全部
+    fn context<'a>(&self, left: &'a [u8], at: usize) -> &'a [u8] {
+        &left[..left.len() - self.shown + at.min(self.shown)]
+    }
+
+    // 次に変換しそうなものを伝える。打っている間は文の変換。
+    // 変換中は、選んでいる語の次の候補と、選んでいる文節を一字伸ばす・縮める変換
+    fn look_ahead(&self, left: &[u8]) {
+        if self.token_count != 0 {
+            let selected = self.tokens[self.active];
+            let before = self.before(self.active);
+            let context = self.context(left, before.text_end as usize);
+            let rank = if selected.rank == FIRST { 1 } else { selected.rank + 1 };
+            (self.prepare)(
+                0,
+                context,
+                &self.reading[before.reading_end as usize..selected.reading_end as usize],
+                &self.sentence[selected.text_end as usize..self.before(self.token_count).text_end as usize],
+                protocol::alternative(before.right, self.next(self.active), rank),
+            );
+            let reading = &self.reading[before.reading_end as usize..self.reading_len];
+            for (index, request) in [true, false].into_iter().filter_map(|grow| self.resize(grow)).enumerate() {
+                (self.prepare)(index + 1, context, reading, &[], request);
+            }
+        } else {
+            let reading = if self.converting { &[][..] } else { &self.reading[..self.reading_len] };
+            (self.prepare)(0, self.context(left, 0), reading, &[], protocol::sentence(self.committed));
+        }
+    }
+
+    // index 番目の語に続く語の、左の品詞（文末は 0）
+    fn next(&self, index: usize) -> u16 {
+        if index + 1 == self.token_count { 0 } else { self.tokens[index + 1].left }
     }
 
     // ローマ字を打ち終える（n が残っていたら ん にし、ほかはローマ字のまま残す）
@@ -394,14 +432,15 @@ impl Ime {
         true
     }
 
-    fn resize_segment(&mut self, grow: bool, capacity: usize) {
+    // 選んでいる文節の終わりを一字動かす要求。動かせなければ None
+    fn resize(&self, grow: bool) -> Option<u64> {
         let previous = self.before(self.active);
         let start = previous.reading_end as usize;
         let end = self.tokens[self.segment_end() - 1].reading_end as usize;
         let reading = &self.reading[..self.reading_len];
         let boundary = if grow {
             if end == reading.len() {
-                return;
+                return None;
             }
             let mut next = end + 1;
             while reading.get(next).is_some_and(|byte| byte & 0xC0 == 0x80) {
@@ -414,12 +453,11 @@ impl Ime {
                 next -= 1;
             }
             if next == start {
-                return;
+                return None;
             }
             next
         };
-        let request = protocol::resize(previous.right, (boundary - start) as u8);
-        self.replace_sentence(self.active, &[], request, capacity);
+        Some(protocol::resize(previous.right, (boundary - start) as u8))
     }
 
     // 指定した文節より前を残し、読みから変換し直した部分だけを置き換える。
@@ -431,7 +469,7 @@ impl Ime {
         let reading_start = prefix.reading_end as usize;
         let text_start = prefix.text_end as usize;
         let reading = &self.reading[reading_start..self.reading_len];
-        let Some(mut records) = (self.convert_sentence)(context, reading, request, &mut packet).and_then(|n| packet.get(..n)) else {
+        let Some(mut records) = (self.convert_sentence)(context, reading, &[], request, &mut packet).and_then(|n| packet.get(..n)) else {
             return false;
         };
         let (mut count, mut used, mut before) = (0, 0, 0);
@@ -462,32 +500,38 @@ impl Ime {
         true
     }
 
-    fn change_candidate(&mut self, forward: bool, capacity: usize) {
+    // 選んでいる語を、次（forward）か前の候補にする。left は、入力欄のカーソルの手前の全部
+    fn change_candidate(&mut self, forward: bool, left: &[u8], capacity: usize) {
         let index = self.active;
         let selected = self.tokens[index];
         let before = self.before(index);
-        let next = if index + 1 == self.token_count { 0 } else { self.tokens[index + 1].left };
-        if !forward && selected.rank == 0 {
-            return;
-        }
-        let reading = &self.reading[before.reading_end as usize..selected.reading_end as usize];
-        let mut packet = [0; HEADER + READING];
-        let mut rank = if forward { selected.rank + 1 } else { selected.rank.saturating_sub(1) };
-        let (mut token, word) = loop {
-            let request = protocol::alternative(before.right, next, rank);
-            if let Some(result) = (self.convert_sentence)(&[], reading, request, &mut packet)
-                .and_then(|n| packet.get(..n)).and_then(Token::read)
-            {
-                break result;
-            }
-            if !forward || rank == 0 {
-                return;
-            }
-            rank = 0;
-        };
+        let next = self.next(index);
         let start = before.text_end as usize;
         let end = selected.text_end as usize;
         let old_len = self.before(self.token_count).text_end as usize;
+        // 文の変換が選んだ語は、候補の並びの先頭から選び直す
+        let mut rank = match (selected.rank, forward) {
+            (FIRST, true) => 0,
+            (FIRST | 0, false) => return,
+            (rank, true) => rank + 1,
+            (rank, false) => rank - 1,
+        };
+        let reading = &self.reading[before.reading_end as usize..selected.reading_end as usize];
+        let context = self.context(left, start);
+        let mut packet = [0; HEADER + READING];
+        let (mut token, word) = loop {
+            let request = protocol::alternative(before.right, next, rank);
+            let found = (self.convert_sentence)(context, reading, &self.sentence[end..old_len], request, &mut packet)
+                .and_then(|n| packet.get(..n)).and_then(Token::read);
+            match found {
+                // 今出ている語は飛ばす
+                Some((_, word)) if selected.rank == FIRST && rank == 0 && word == &self.sentence[start..end] => rank = 1,
+                Some(result) => break result,
+                // 最後まで出したら、先頭に戻る
+                None if forward && rank != 0 && selected.rank != FIRST => rank = 0,
+                None => return,
+            }
+        };
         let new_len = old_len - (end - start) + word.len();
         if new_len > self.sentence.len().min(capacity) {
             return;

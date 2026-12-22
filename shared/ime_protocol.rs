@@ -7,6 +7,7 @@ pub const PACKET: usize = MAX_TEXT + MAX_TOKENS * HEADER;
 pub const ALTERNATIVE: u64 = 1 << 48;
 pub const RESIZE: u64 = 2 << 48;
 pub const UNKNOWN: u16 = u16::MAX; // 前後の語の品詞が分からない
+pub const AHEAD: usize = 3; // 変換の前に伝えておける読みの数
 
 // 文を変換する。previous は手前の語の右の品詞（0 は文頭）。
 pub fn sentence(previous: u16) -> u64 {

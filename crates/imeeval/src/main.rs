@@ -508,19 +508,19 @@ fn run() -> Result<bool, String> {
                     let mut spent = Vec::new();
                     for (offset, ch) in part.char_indices() {
                         let start = typed.steps();
-                        typed.aim(context.as_bytes(), part[..offset + ch.len_utf8()].as_bytes(), request);
-                        typed.work(&dictionary, b"", &mut scratch, &mut || true);
+                        typed.aim(context.as_bytes(), part[..offset + ch.len_utf8()].as_bytes(), b"", request);
+                        typed.work(&dictionary, b"", &mut scratch, 1, false, &mut || true);
                         spent.push(typed.steps() - start);
                     }
                     tally.last.extend(spent.pop());
                     tally.each.extend(spent);
                     tally.held = tally.held.max(typed.held());
                     let start = direct.steps();
-                    direct.aim(context.as_bytes(), part.as_bytes(), request);
-                    direct.work(&dictionary, b"", &mut scratch, &mut || true);
+                    direct.aim(context.as_bytes(), part.as_bytes(), b"", request);
+                    direct.work(&dictionary, b"", &mut scratch, 1, false, &mut || true);
                     tally.direct.push(direct.steps() - start);
-                    tally.changed += usize::from(typed.result() != direct.result());
-                    written += &String::from_utf8_lossy(&crate::read(direct.result().unwrap_or_default()).0);
+                    tally.changed += usize::from(typed.result(0) != direct.result(0));
+                    written += &String::from_utf8_lossy(&crate::read(direct.result(0).unwrap_or_default()).0);
                 }
                 first = paths;
             }

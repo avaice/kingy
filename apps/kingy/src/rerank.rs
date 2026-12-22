@@ -1,10 +1,12 @@
-// 文変換の上位の候補を、言語モデルで並べ直す。
+// 文変換の上位の候補と、語の候補を、言語モデルで並べ直す。
 // 打っている間に aim で対象を伝えて work を少しずつ進めておくと、変換のときに残る計算が減る。
-use crate::ime::protocol::{HEADER, MAX_READING, PACKET};
+use crate::ime::protocol::{ALTERNATIVE, HEADER, MAX_READING, PACKET, RESIZE};
 use crate::lm::{Arena, Engine, MAX_LENGTH, Model, NONE, Shape};
 use crate::sentence::{self, Dictionary, Scratch};
 
 const TOP: usize = 20; // 並べ直す候補の数
+const BOUNDED: usize = 10; // 文節の終わりを指定した変換（RESIZE）で並べ直す候補の数
+const AFTER: usize = 4; // 語の候補のあとに続けて読ませる文字数
 const NODES: usize = 1024; // 覚えておく文字の数
 const LIMIT: usize = 64; // 文脈として読ませておく文字の上限（モデルが読める長さの残りが、候補の分）
 const FRESH: usize = 32; // 文脈を読ませ直すときの文字数
@@ -20,7 +22,8 @@ struct Candidate {
     len: usize,   // 読ませる文字数（文脈と合わせて、モデルが読める長さまで）
     end: usize,   // total に入れた文字数
     node: u16,    // end 文字を読ませたところ
-    total: i64,   // FINE × コスト − WEIGHT × 入れた分の score。全部入れたときに最小の候補を選ぶ
+    total: i64,   // FINE × コスト − WEIGHT × 入れた分の score。全部入れたときに小さい候補から選ぶ
+    ranked: bool, // 順位が決まった
 }
 
 pub struct Rerank {
@@ -32,9 +35,12 @@ pub struct Rerank {
     reading: [u8; MAX_READING],
     reading_len: usize,
     request: u64,
+    after: [u16; AFTER], // 語の候補のあとに続く文字
+    after_len: usize,
     listed: bool, // 今の読みの候補を作った
     count: usize,
-    winner: usize, // 選んだ候補（選ぶまでは TOP）
+    order: [u8; TOP], // 順位が決まった候補。total の小さい順
+    ranked: usize,
     overflowed: bool, // 今の対象を選んでいる間に、木がいっぱいになった
     forced: u64,      // 木に入りきらず、途中の点で選んだ回数（計測用）
     candidates: [Candidate; TOP],
@@ -59,19 +65,23 @@ impl Rerank {
             reading: [0; MAX_READING],
             reading_len: 0,
             request: 0,
+            after: [0; AFTER],
+            after_len: 0,
             listed: true,
             count: 0,
-            winner: TOP,
+            order: [0; TOP],
+            ranked: 0,
             overflowed: false,
             forced: 0,
-            candidates: [Candidate { cost: 0, used: 0, chars: 0, len: 0, end: 0, node: NONE, total: 0 }; TOP],
+            candidates: [Candidate { cost: 0, used: 0, chars: 0, len: 0, end: 0, node: NONE, total: 0, ranked: false }; TOP],
             chars: arena.take(TOP * MAX_LENGTH)?,
             records: arena.take(TOP * PACKET)?,
         })
     }
 
     // 変換する読みと、その手前にある文字を伝える。空の context は、段落の先頭。
-    pub fn aim(&mut self, context: &[u8], reading: &[u8], request: u64) {
+    // request が語の候補（ALTERNATIVE。rank は 0 にしておく）なら、after は、その語のあとに続く文字。
+    pub fn aim(&mut self, context: &[u8], reading: &[u8], after: &[u8], request: u64) {
         let mut start = context.len();
         let mut count = 0;
         while start > 0 && count < MAX_LENGTH {
@@ -86,13 +96,21 @@ impl Rerank {
         }
         let len = len.max(1);
         let same = want[..len] == self.context[..self.context_len];
-        if same && reading == &self.reading[..self.reading_len] && request == self.request {
+        let mut next = [0; AFTER];
+        let mut next_len = 0;
+        for ch in core::str::from_utf8(after).unwrap_or("").chars().take(AFTER) {
+            next[next_len] = self.engine.model.id(ch);
+            next_len += 1;
+        }
+        let target = reading == &self.reading[..self.reading_len] && request == self.request && next[..next_len] == self.after[..self.after_len];
+        if same && target {
             return;
         }
-        if reading != &self.reading[..self.reading_len] || request != self.request {
+        if !target {
             self.reading_len = reading.len().min(MAX_READING);
             self.reading[..self.reading_len].copy_from_slice(&reading[..self.reading_len]);
             self.request = request;
+            (self.after, self.after_len) = (next, next_len);
             // 長すぎる読みは、並べ直さない。
             self.listed = reading.len() > MAX_READING;
             self.count = 0;
@@ -176,15 +194,18 @@ impl Rerank {
             candidate.end = 0;
             candidate.node = end;
             candidate.total = FINE * candidate.cost as i64;
+            candidate.ranked = false;
         }
-        self.winner = TOP;
+        self.ranked = 0;
     }
 
     fn list(&mut self, dictionary: &Dictionary<'_>, user: &[u8], scratch: &mut Scratch) {
         self.listed = true;
         let (model, candidates, chars, records) = (&self.engine.model, &mut self.candidates, &mut *self.chars, &mut *self.records);
+        let after = &self.after[..self.after_len];
+        let top = if self.request >> 48 == RESIZE >> 48 { BOUNDED } else { TOP };
         let mut count = 0;
-        sentence::paths(dictionary, user, &self.reading[..self.reading_len], self.request, scratch, |cost, found| {
+        let mut visit = |cost: i32, found: &[u8]| {
             records[count * PACKET..][..found.len()].copy_from_slice(found);
             let ids = &mut chars[count * MAX_LENGTH..][..MAX_LENGTH];
             let mut len = 0;
@@ -199,31 +220,53 @@ impl Rerank {
                 }
                 rest = &rest[HEADER + size..];
             }
-            candidates[count] = Candidate { cost, used: found.len(), chars: len, len: 0, end: 0, node: NONE, total: 0 };
+            for &id in after {
+                if len < MAX_LENGTH {
+                    ids[len] = id;
+                    len += 1;
+                }
+            }
+            candidates[count] = Candidate { cost, used: found.len(), chars: len, len: 0, end: 0, node: NONE, total: 0, ranked: false };
             count += 1;
-            count < TOP
-        });
+            count < top
+        };
+        let reading = &self.reading[..self.reading_len];
+        if self.request >> 48 == ALTERNATIVE >> 48 {
+            sentence::alternatives(dictionary, user, reading, self.request, &mut visit);
+        } else {
+            sentence::paths(dictionary, user, reading, self.request, scratch, &mut visit);
+        }
         self.count = count;
         self.rewind();
     }
 
-    // 候補を選ぶ計算を、more が false を返すまで進める。選び終えたら true。
-    // total のいちばん小さい候補から一文字ずつ読ませる。score は 0 以下なので、全部読ませた候補が最小になったら、それが答え。
-    pub fn work(&mut self, dictionary: &Dictionary<'_>, user: &[u8], scratch: &mut Scratch, more: &mut dyn FnMut() -> bool) -> bool {
+    fn rank(&mut self, index: usize) {
+        self.candidates[index].ranked = true;
+        self.order[self.ranked] = index as u8;
+        self.ranked += 1;
+    }
+
+    // 上から need 番目までの順位を決める計算を、more が false を返すまで進める。決め終えたら true。
+    // 順位の決まっていない候補のうち、total のいちばん小さいものから一文字ずつ読ませる。
+    // score は 0 以下なので、全部読ませた候補が最小になったら、それが次の順位。
+    // spare なら、木がいっぱいになったところで、何も捨てずにやめる（true を返す）。
+    pub fn work(
+        &mut self, dictionary: &Dictionary<'_>, user: &[u8], scratch: &mut Scratch, need: usize, spare: bool, more: &mut dyn FnMut() -> bool,
+    ) -> bool {
         if !self.listed {
             self.list(dictionary, user, scratch);
         }
-        while self.winner == TOP && self.count != 0 {
-            let mut best = 0;
-            for index in 1..self.count {
-                if self.candidates[index].total < self.candidates[best].total {
+        while self.ranked < need.min(self.count) {
+            let mut best = TOP;
+            for index in 0..self.count {
+                if !self.candidates[index].ranked && (best == TOP || self.candidates[index].total < self.candidates[best].total) {
                     best = index;
                 }
             }
             let Candidate { len, end, node, .. } = self.candidates[best];
             if end == len {
-                self.winner = best;
-                break;
+                self.rank(best);
+                continue;
             }
             if !self.engine.ready(node) {
                 self.engine.want(node);
@@ -234,11 +277,14 @@ impl Rerank {
             }
             let ch = self.chars[best * MAX_LENGTH + end];
             if self.engine.full() && self.engine.child(node, ch).is_none() {
-                // 木がいっぱい。今の候補が通らない文字を捨てる。それでも入りきらなければ、今の点で選ぶ。
+                // 木がいっぱい。今の候補が通らない文字を捨てる。それでも入りきらなければ、今の点で順位を決める。
+                if spare {
+                    return true;
+                }
                 if self.overflowed {
-                    self.winner = best;
+                    self.rank(best);
                     self.forced += 1;
-                    break;
+                    continue;
                 }
                 self.overflowed = true;
                 self.collect();
@@ -256,9 +302,12 @@ impl Rerank {
         true
     }
 
-    // 選んだ候補（sentence::convert と同じ形式）。候補がなければ None。
-    pub fn result(&self) -> Option<&[u8]> {
-        (self.winner < self.count).then(|| &self.records[self.winner * PACKET..][..self.candidates[self.winner].used])
+    // 上から rank 番目（0 が先頭）の候補（sentence::convert と同じ形式）。順位が決まっていなければ None。
+    pub fn result(&self, rank: usize) -> Option<&[u8]> {
+        (rank < self.ranked).then(|| {
+            let index = self.order[rank] as usize;
+            &self.records[index * PACKET..][..self.candidates[index].used]
+        })
     }
 
     // モデルに読ませた文字の数（計測用）。

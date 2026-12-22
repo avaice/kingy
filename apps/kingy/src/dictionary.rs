@@ -1,13 +1,15 @@
 // かな漢字変換の辞書を引く。辞書と言語モデルのファイルはカーネルが一度だけ読んで、読み取り専用で写す（DICTIONARY）。
 // system/dict.txt は 1行が「よみ<TAB>候補/候補/…」で、よみのバイト列の順に並んでいる。
 // ユーザー辞書（system/config/userdict.txt）は、1行が「よみ 語」。こちらの語を先に出す
-use crate::ime::protocol::{ALTERNATIVE, MAX_READING, RESIZE};
+use crate::ime::protocol::{AHEAD, ALTERNATIVE, MAX_READING, RESIZE};
 use crate::lm::{Arena, MAX_LENGTH, Model};
 use crate::rerank::Rerank;
 use crate::{DICTIONARY, USER_DICTIONARY, ok, reserve, revision, sentence, syscall, ticks, ticks_per_second};
 
 const USER_MAX: usize = 8192; // ユーザー辞書は 8KB まで
 const CONTEXT: usize = 4 * MAX_LENGTH; // 読みの手前の文字を覚えておくバイト数
+const AFTER: usize = 64; // 語のあとに続く文字を覚えておくバイト数
+const RANK: u64 = 0xffff << 32; // ALTERNATIVE の rank
 const SLICE: u64 = 250; // キーを待つ間に先読みを進める時間（1/250 秒）
 
 static mut MAPPED: [Option<&'static [u8]>; 3] = [None; 3];
@@ -16,7 +18,9 @@ static mut USER_LEN: usize = 0;
 static mut USER_REVISION: Option<u64> = None; // 読んだときの REVISION
 static mut SCRATCH: usize = 0; // 文の変換の作業場所（借りるまでは 0）
 static mut RERANK: usize = 0; // 言語モデルで並べ直す場所（借りるまでは 0、使えなければ usize::MAX）
-static mut AHEAD: Ahead = Ahead { context: [0; CONTEXT], context_len: 0, reading: [0; MAX_READING], reading_len: 0, request: 0, waiting: false, slice: 0 };
+// 先頭は、今の変換か、次にいちばん変換しそうな読み。残りは、その次に変換しそうな読み
+static mut NEXT: [Ahead; AHEAD] = [const { Ahead { context: [0; CONTEXT], context_len: 0, reading: [0; MAX_READING], reading_len: 0, after: [0; AFTER], after_len: 0, request: 0, waiting: false } }; AHEAD];
+static mut SLICE_TICKS: u64 = 0; // SLICE を ticks の単位にしたもの
 
 // これから変換しそうな読み。キーを待つ間に、言語モデルの計算を進めておく
 struct Ahead {
@@ -24,13 +28,14 @@ struct Ahead {
     context_len: usize,
     reading: [u8; MAX_READING],
     reading_len: usize,
+    after: [u8; AFTER], // 語の候補のあとに続く文字
+    after_len: usize,
     request: u64,
     waiting: bool, // 計算が残っている
-    slice: u64,    // SLICE を ticks の単位にしたもの
 }
 
 impl Ahead {
-    fn set(&mut self, context: &[u8], reading: &[u8], request: u64) {
+    fn set(&mut self, context: &[u8], reading: &[u8], after: &[u8], request: u64) {
         let mut start = context.len();
         let mut count = 0;
         while start > 0 && count < MAX_LENGTH - 1 && context.len() - start < CONTEXT - 1 {
@@ -43,7 +48,28 @@ impl Ahead {
         self.context[first..self.context_len].copy_from_slice(&context[start..]);
         self.reading_len = reading.len().min(MAX_READING);
         self.reading[..self.reading_len].copy_from_slice(&reading[..self.reading_len]);
+        self.after_len = after.len().min(AFTER);
+        while self.after_len > 0 && after.get(self.after_len).is_some_and(|byte| byte & 0xC0 == 0x80) {
+            self.after_len -= 1;
+        }
+        self.after[..self.after_len].copy_from_slice(&after[..self.after_len]);
         self.request = request;
+    }
+
+    // 上位の候補を、言語モデルで並べ直す計算を進める。request の順位まで決め終えたら true。
+    // spare なら、ほかの計算の結果を捨てない範囲で進める
+    fn work(
+        &self, rerank: &mut Rerank, dictionary: &sentence::Dictionary<'_>, scratch: &mut sentence::Scratch, spare: bool, more: &mut dyn FnMut() -> bool,
+    ) -> bool {
+        // 語の候補は、同じ並びから rank 番目を取り出す
+        let alternative = self.request & (u64::MAX << 48) == ALTERNATIVE;
+        let request = if alternative { self.request & !RANK } else { self.request };
+        rerank.aim(&self.context[..self.context_len], &self.reading[..self.reading_len], &self.after[..self.after_len], request);
+        rerank.work(dictionary, user(), scratch, self.rank() + 1, spare, more)
+    }
+
+    fn rank(&self) -> usize {
+        if self.request & (u64::MAX << 48) == ALTERNATIVE { ((self.request & RANK) >> 32) as usize } else { 0 }
     }
 }
 
@@ -126,54 +152,62 @@ fn rerank() -> Option<&'static mut Rerank> {
     }
 }
 
-// 文の変換（ime::protocol の形で out に書く）。書いた長さを返す。context は、読みの手前にある文字
-pub fn convert(context: &[u8], reading: &[u8], request: u64, out: &mut [u8]) -> Option<usize> {
+// 文の変換（ime::protocol の形で out に書く）。書いた長さを返す。
+// context は読みの手前にある文字、after は語の候補（ALTERNATIVE）のあとに続く文字
+pub fn convert(context: &[u8], reading: &[u8], after: &[u8], request: u64, out: &mut [u8]) -> Option<usize> {
     let user = user();
     let dictionary = sentence::Dictionary::open(mapped(1))?;
-    let whole = match request & (u64::MAX << 48) {
-        ALTERNATIVE => return sentence::candidate(&dictionary, user, reading, request, out),
-        RESIZE => false,
-        0 if request >> 16 == 0 => true,
-        _ => return None,
-    };
+    let kind = request & (u64::MAX << 48);
+    if !(kind == ALTERNATIVE || kind == RESIZE || request >> 16 == 0) {
+        return None;
+    }
     let scratch = scratch()?;
-    if whole {
-        // 上位の候補を、言語モデルで並べ直す
-        let ahead = unsafe { &mut *(&raw mut AHEAD) };
-        ahead.set(context, reading, request);
-        ahead.waiting = false;
-        if let Some(rerank) = rerank() {
-            rerank.aim(&ahead.context[..ahead.context_len], reading, request);
-            rerank.work(&dictionary, user, scratch, &mut || true);
-            if let Some(records) = rerank.result() {
-                out.get_mut(..records.len())?.copy_from_slice(records);
-                return Some(records.len());
-            }
+    // 上位の候補を、言語モデルで並べ直す
+    let next = unsafe { &mut *(&raw mut NEXT) };
+    next.iter_mut().for_each(|ahead| ahead.waiting = false);
+    let ahead = &mut next[0];
+    ahead.set(context, reading, after, request);
+    if let Some(rerank) = rerank() {
+        ahead.work(rerank, &dictionary, scratch, false, &mut || true);
+        if let Some(records) = rerank.result(ahead.rank()) {
+            out.get_mut(..records.len())?.copy_from_slice(records);
+            return Some(records.len());
         }
+    }
+    if kind == ALTERNATIVE {
+        return sentence::candidate(&dictionary, user, reading, request, out);
     }
     sentence::convert(&dictionary, user, reading, request, out, scratch)
 }
 
-// これから convert しそうな読みを伝える。計算は idle が進める
-pub fn prepare(context: &[u8], reading: &[u8], request: u64) {
-    let ahead = unsafe { &mut *(&raw mut AHEAD) };
-    ahead.set(context, reading, request);
-    ahead.waiting = true;
+// これから convert しそうな読みを、変換しそうな順に伝える（index は 0 から）。計算は idle が進める。
+// index が 0 なら、前に伝えられた分は捨てる。空の読みは、何も計算しない
+pub fn prepare(index: usize, context: &[u8], reading: &[u8], after: &[u8], request: u64) {
+    let next = unsafe { &mut *(&raw mut NEXT) };
+    if index == 0 {
+        next.iter_mut().for_each(|ahead| ahead.waiting = false);
+    }
+    if let Some(ahead) = next.get_mut(index).filter(|_| !reading.is_empty()) {
+        ahead.set(context, reading, after, request);
+        ahead.waiting = true;
+    }
 }
 
 // キーを待つ間に呼ぶ。prepare で伝えられた読みの計算を、少しだけ進める
 pub fn idle() {
-    let ahead = unsafe { &mut *(&raw mut AHEAD) };
-    if !ahead.waiting {
-        return;
-    }
+    let next = unsafe { &mut *(&raw mut NEXT) };
+    let Some(index) = next.iter().position(|ahead| ahead.waiting) else { return };
+    let ahead = &mut next[index];
     ahead.waiting = false;
     let Some(dictionary) = sentence::Dictionary::open(mapped(1)) else { return };
     let (Some(scratch), Some(rerank)) = (scratch(), rerank()) else { return };
-    if ahead.slice == 0 {
-        ahead.slice = (ticks_per_second() / SLICE).max(1);
-    }
+    let slice = unsafe {
+        if SLICE_TICKS == 0 {
+            SLICE_TICKS = (ticks_per_second() / SLICE).max(1);
+        }
+        SLICE_TICKS
+    };
     let start = ticks();
-    rerank.aim(&ahead.context[..ahead.context_len], &ahead.reading[..ahead.reading_len], ahead.request);
-    ahead.waiting = !rerank.work(&dictionary, user(), scratch, &mut || ticks().wrapping_sub(start) < ahead.slice);
+    // いちばん変換しそうな読みのほかは、その計算の結果を捨てない範囲で進める
+    ahead.waiting = !ahead.work(rerank, &dictionary, scratch, index != 0, &mut || ticks().wrapping_sub(start) < slice);
 }

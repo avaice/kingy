@@ -1,4 +1,4 @@
 {
-  "steps": ["text hello", "key Convert", "text tijinnnoai", "key Space", "key Enter", "key Enter", "text tabe", "key Space", "key Enter", "text ta", "key Space", "key Enter", "key Enter", "text takaku", "key Space", "key Enter", "text nai", "key Space", "key Enter", "key Enter", "text jikikouteinihakarenomusukodearu", "key Space", "key Enter", "key NonConvert", "key Ctrl+s", "text note", "click #file-ok"],
-  "expect": [{"text": "#s-name", "is": "note.txt"}, {"file": "memo/note.txt", "is": "hello痴人の愛\n食べた\n高くない\n次期皇帝には彼の息子である"}]
+  "steps": ["text hello", "key Convert", "text tijinnnoai", "key Space", "key Enter", "key Enter", "text tabe", "key Space", "key Enter", "text ta", "key Space", "key Enter", "key Enter", "text takaku", "key Space", "key Enter", "text nai", "key Space", "key Enter", "key Enter", "text jikikouteinihakarenomusukodearu", "key Space", "key Enter", "key Enter", "text kumogaderu", "key Space", "key Space", "key Enter", "key Enter", "text karegakurumadematu", "key Space", "key Shift+Right", "key Enter", "key NonConvert", "key Ctrl+s", "text note", "click #file-ok"],
+  "expect": [{"text": "#s-name", "is": "note.txt"}, {"file": "memo/note.txt", "is": "hello痴人の愛\n食べた\n高くない\n次期皇帝には彼の息子である\nクモが出る\n彼がくるまで待つ"}]
 }

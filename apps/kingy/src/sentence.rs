@@ -1,6 +1,6 @@
 // 簡潔なトライから接頭辞を引き、Viterbi で読み全体を変換する。
 use crate::ime::protocol::{
-    ALTERNATIVE, HEADER, MAX_READING, MAX_TEXT, MAX_TOKENS, PACKET, UNKNOWN,
+    ALTERNATIVE, HEADER, MAX_READING, MAX_TEXT, MAX_TOKENS, PACKET, RESIZE, UNKNOWN,
 };
 use core::mem::MaybeUninit;
 
@@ -691,11 +691,12 @@ fn hash(records: &[u8]) -> u64 {
 
 // 表記の違う変換結果を、コストの低い順に visit（コストと、convert と同じ形式の結果）へ渡す。
 // visit が false を返すか、RESULTS 個を渡すか、最小のコストから MARGIN を超えたら終える。
+// request は、文の変換か、先頭の文節の終わりの指定（RESIZE）。
 pub fn paths(
     dictionary: &Dictionary<'_>, user: &[u8], reading: &[u8], request: u64, scratch: &mut Scratch,
     mut visit: impl FnMut(i32, &[u8]) -> bool,
 ) -> Option<Search> {
-    if request >> 16 != 0 {
+    if request >> 16 != 0 && request >> 48 != RESIZE >> 48 {
         return None;
     }
     let (layout, words) = forward(dictionary, user, reading, request, scratch, true)?;
@@ -789,8 +790,11 @@ pub fn paths(
     }
 }
 
-pub fn candidate(
-    dictionary: &Dictionary<'_>, user: &[u8], reading: &[u8], request: u64, out: &mut [u8],
+type Choice = Option<(i32, Token)>;
+
+// 読みの全体に当たる語を、前後の品詞とのコストの低い順に choices へ並べ、その数を返す。表記が同じ語は、低いほうだけ。
+fn choices(
+    dictionary: &Dictionary<'_>, user: &[u8], reading: &[u8], request: u64, choices: &mut [Choice; MAX_ALTERNATIVES],
 ) -> Option<usize> {
     core::str::from_utf8(reading).ok()?;
     if request >> 48 != ALTERNATIVE >> 48 || reading.is_empty() || reading.len() > MAX_READING {
@@ -804,19 +808,17 @@ pub fn candidate(
         UNKNOWN => dictionary.noun.0,
         next => next,
     };
-    let rank = (request >> 32) as u16 as usize;
     if previous as usize >= dictionary.rows || next as usize >= dictionary.columns {
         return None;
     }
 
-    let mut choices = [None; MAX_ALTERNATIVES];
     let mut count = 0;
     let mut emit = |end, token: Token| {
         if end != reading.len() {
             return;
         }
         let score = i32::from(token.cost) + dictionary.cost(previous, token.left) + dictionary.cost(token.right, next);
-        let prior = choices[..count].iter().position(|choice: &Option<(i32, Token)>| {
+        let prior = choices[..count].iter().position(|choice: &Choice| {
             choice.unwrap().1.same(token, dictionary, user, reading)
         });
         if let Some(prior) = prior {
@@ -835,6 +837,34 @@ pub fn candidate(
     };
     user_tokens(dictionary, user, reading, &mut emit);
     dictionary.prefixes(reading, &mut emit);
+    Some(count)
+}
+
+// 読みの全体に当たる語を、コストの低い順に visit（コストと、convert と同じ形式の一語）へ渡す。
+// visit が false を返したら終える。かなのままの候補は渡さない（candidate は、語のあとに出す）。
+pub fn alternatives(
+    dictionary: &Dictionary<'_>, user: &[u8], reading: &[u8], request: u64, mut visit: impl FnMut(i32, &[u8]) -> bool,
+) -> Option<()> {
+    let mut found = [None; MAX_ALTERNATIVES];
+    let count = choices(dictionary, user, reading, request, &mut found)?;
+    let mut record = [0; HEADER + MAX_WORD];
+    for (score, token) in found[..count].iter().flatten() {
+        let mut buffer = [0; MAX_WORD];
+        let used = write_token(&mut record, reading.len(), *token, token.text(dictionary, user, reading, &mut buffer))?;
+        if !visit(*score, &record[..used]) {
+            break;
+        }
+    }
+    Some(())
+}
+
+// request の rank 番目の候補。語をコストの低い順に出し、尽きたら、かなのままの候補を出す。
+pub fn candidate(
+    dictionary: &Dictionary<'_>, user: &[u8], reading: &[u8], request: u64, out: &mut [u8],
+) -> Option<usize> {
+    let mut choices = [None; MAX_ALTERNATIVES];
+    let count = self::choices(dictionary, user, reading, request, &mut choices)?;
+    let rank = (request >> 32) as u16 as usize;
     let mut buffer = [0; MAX_WORD];
     if let Some((_, token)) = choices.get(rank).copied().flatten() {
         return write_token(out, reading.len(), token, token.text(dictionary, user, reading, &mut buffer));

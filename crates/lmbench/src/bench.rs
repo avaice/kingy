@@ -95,12 +95,12 @@ pub fn typing(env: &Env, arena: &mut Arena, data: &[u8], model: &'static [u8]) {
         let ends = reading.char_indices().map(|(offset, ch)| offset + ch.len_utf8());
         for (index, end) in ends.enumerate() {
             let (start, steps) = ((env.now)(), typed.steps());
-            typed.aim(CONTEXT.as_bytes(), &reading.as_bytes()[..end], UNKNOWN);
+            typed.aim(CONTEXT.as_bytes(), &reading.as_bytes()[..end], b"", UNKNOWN);
             // SLICE ずつ進める（合間に、キーが来ていないかを見る）。
             loop {
                 let slice = (env.now)();
                 let mut checked = slice;
-                let done = typed.work(&dictionary, b"", scratch, &mut || {
+                let done = typed.work(&dictionary, b"", scratch, 1, false, &mut || {
                     let now = (env.now)();
                     gap = gap.max(now - checked);
                     checked = now;
@@ -114,10 +114,10 @@ pub fn typing(env: &Env, arena: &mut Arena, data: &[u8], model: &'static [u8]) {
             tally.add((env.now)() - start, typed.steps() - steps);
         }
         let (start, steps) = ((env.now)(), direct.steps());
-        direct.aim(CONTEXT.as_bytes(), reading.as_bytes(), UNKNOWN);
-        direct.work(&dictionary, b"", scratch, &mut || true);
+        direct.aim(CONTEXT.as_bytes(), reading.as_bytes(), b"", UNKNOWN);
+        direct.work(&dictionary, b"", scratch, 1, false, &mut || true);
         whole.add((env.now)() - start, direct.steps() - steps);
-        differ += (typed.result() != direct.result()) as u32;
+        differ += (typed.result(0) != direct.result(0)) as u32;
     }
     say!(env, "type: first key {first} (context {} chars)", CONTEXT.chars().count());
     say!(env, "type: key {key}");
