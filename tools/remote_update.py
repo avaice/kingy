@@ -20,8 +20,9 @@ X86 = os.environ.get("KINGY_ARCH") == "x86"
 BUILD = COMMON / "x86" if X86 else COMMON
 KEY = Path(os.environ.get("KINGY_UPDATE_KEY", Path.home() / ".config/kingy/update-key.pem"))
 REPLACE, SEED, DIRECTORY = range(3)
-# 前のカーネルが REPLACE を受け付けないフォント。SEED で送り、あれば上書きする
-FONTS = {
+# 前のカーネルが REPLACE を受け付けないファイル。SEED で送り、あれば上書きする
+RENEWED = {
+    "system/lm.bin": "lm.bin",
     "system/fonts/font18.bin": "font18.bin",
     "system/fonts/sans.ttf": "fonts/sans.ttf",
     "system/fonts/mono.ttf": "fonts/mono.ttf",
@@ -137,11 +138,11 @@ def user_area():
         yield REPLACE, f"apps/{name}", BUILD / name
     for size in (16, 24):
         yield REPLACE, f"system/fonts/font{size}.bin", COMMON / f"font{size}.bin"
-    for name in ("dict.txt", "sentdict.bin", "lm.bin", "ime-licenses.txt", "KNGYUPD.SIG"):
+    for name in ("dict.txt", "sentdict.bin", "ime-licenses.txt", "KNGYUPD.SIG"):
         yield REPLACE, f"system/{name}", (BUILD if name == "KNGYUPD.SIG" else COMMON) / name
     for name in ("KingyGM.kgm", "KingyGM-LICENSE.txt"):
         yield REPLACE, f"system/media/{name}", ROOT / "assets/kingygm" / name
-    for path, source in FONTS.items():
+    for path, source in RENEWED.items():
         yield SEED, path, COMMON / source
     yield DIRECTORY, DRIVERS.rstrip("/"), None
     for name in DRIVER_NAMES:
@@ -240,7 +241,7 @@ def install_area(image):
                     mtools("mmd", f"::/{path}")
                 elif not exists(path + "/"):
                     blocked.append(path)
-            elif path.startswith(DRIVERS) or path in FONTS or not exists(path):
+            elif path.startswith(DRIVERS) or path in RENEWED or not exists(path):
                 mtools("mcopy", "-D", "o", source, f"::/{path}")
 
 

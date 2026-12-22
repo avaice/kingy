@@ -71,7 +71,7 @@ const FONTS: &[u8] = b"system/fonts/";
 // 古いカーネルの validate も通るよう、SEED で届くもの。あれば上書きする
 fn renewed(path: &[u8]) -> bool {
     owned(path).is_some()
-        || [b"system/fonts/font18.bin".as_slice(), b"system/fonts/sans.ttf", b"system/fonts/mono.ttf"]
+        || [b"system/lm.bin".as_slice(), b"system/fonts/font18.bin", b"system/fonts/sans.ttf", b"system/fonts/mono.ttf"]
             .iter()
             .any(|file| file.eq_ignore_ascii_case(path))
 }
@@ -86,7 +86,6 @@ fn managed(path: &[u8]) -> bool {
     [
         b"system/dict.txt".as_slice(),
         b"system/sentdict.bin",
-        b"system/lm.bin",
         b"system/ime-licenses.txt",
         b"system/media/KingyGM.kgm",
         b"system/media/KingyGM-LICENSE.txt",
