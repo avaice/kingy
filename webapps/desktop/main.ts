@@ -1,10 +1,10 @@
 import { type Entry, copyAll, deleteAll, exists, join, list, split } from "./fs.ts";
+import { type Choice, showDialog } from "./dialog.ts";
 import { setOverlay } from "./overlay.ts";
 import "./shell.ts";
 import { desktopIcon } from "./frames.ts";
 
 type Vars = Record<string, string | number>;
-interface Choice { label: string; value: string }
 type MenuItem = { label: string; key?: string; off?: boolean; run?: () => void; sub?: MenuItem[] } | "-";
 
 declare const kingy: {
@@ -19,7 +19,6 @@ declare const kingy: {
   wallpaper(): string | null;
   revision(): string; // ファイルや背景、音量が変わるたびに変わる
   audio: { save(): boolean };
-  dialog(options: { title?: string; text: string; icon?: string; field?: string; buttons: Choice[]; default?: number }): Promise<{ button: string; text: string }>;
 };
 
 const t = (key: string, vars?: Vars): string => kingy.t(key, vars);
@@ -556,7 +555,7 @@ async function dialog(options: DialogOptions): Promise<{ button: string; text: s
   closeMenu();
   endDrag();
   busy = true;
-  const answer = await kingy.dialog({ title: t("title"), text: options.text, icon: options.warn ? "warning" : undefined, field: options.field, buttons: options.buttons, default: options.focus });
+  const answer = await showDialog({ title: t("title"), text: options.text, icon: options.warn ? "warning" : undefined, field: options.field, buttons: options.buttons, default: options.focus });
   busy = false;
   return answer;
 }

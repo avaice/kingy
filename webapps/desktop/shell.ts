@@ -1,5 +1,6 @@
 // シェル：画面の下のバー、スタートメニュー、アプリの右クリックのメニュー、音量の表示。
 // バーとメニューは、ほかのウィンドウより前に出す（overlay）。その上のポインターは、前面でなくてもここに届く
+import { isDialogOpen, showDialog } from "./dialog.ts";
 import { setOverlay } from "./overlay.ts";
 import { type Shot, cancelPick, copyScreen, isPicking, pick } from "./shot.ts";
 import { appearance, desktopIcon, updateFrames } from "./frames.ts";
@@ -14,7 +15,6 @@ declare const kingy: {
   t(key: string, vars?: Vars): string;
   launch(app: string, argument?: string): boolean;
   open(path: string): number; // 0 開いた、1 アプリがない、2 開けなかった、3 開くアプリの権限がない
-  dialog(options: { title?: string; text: string; icon?: string; buttons: { label: string; value: string }[] }): Promise<{ button: string; text: string }>;
   readFile(path: string): string | null;
   writeFile(path: string, text: string): boolean;
   memory(): { used: number; total: number };
@@ -476,7 +476,7 @@ function openFile({ path, dir }: Found): void {
   closeStart(false);
   release(false);
   const result = dir ? (kingy.launch("explorer", path) ? 0 : 2) : kingy.open(path);
-  if (result !== 0) void kingy.dialog({ title: t("title"), text: t(result === 1 ? "noApp" : "openFailed"), icon: "warning", buttons: [{ label: t("ok"), value: "" }] });
+  if (result !== 0) void showDialog({ title: t("title"), text: t(result === 1 ? "noApp" : "openFailed"), icon: "warning", buttons: [{ label: t("ok"), value: "" }] });
 }
 
 allRow.addEventListener("click", () => {
@@ -569,7 +569,7 @@ function checkScreenshot(): void {
   const shot = kingy.shell.screenshot();
   if (shot === null) return;
   if (!shot.select) return copyScreen(shot);
-  if (isPicking()) return;
+  if (isPicking() || isDialogOpen()) return;
   closeStart(false);
   closeAppMenu(false);
   hold();
