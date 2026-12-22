@@ -1,0 +1,17 @@
+{
+  "title": "Paint", "untitled": "Untitled", "file": "File", "edit": "Edit", "tools": "Tools",
+  "new": "New...", "open": "Open...", "save": "Save", "saveAs": "Save As...", "exit": "Exit",
+  "newFromClipboard": "New from Clipboard", "copy": "Copy", "copying": "Copying…", "copyFailed": "Could not copy", "noImage": "There is no image in the clipboard",
+  "undo": "Undo", "redo": "Redo", "crop": "Crop",
+  "select": "Select", "pen": "Pen", "eraser": "Eraser", "fill": "Fill", "line": "Line", "rect": "Rectangle", "ellipse": "Ellipse",
+  "size": "{w} x {h}", "pos": "{x}, {y}", "width": "Size:", "loading": "Loading…", "saving": "Saving…",
+  "newTitle": "New", "newSize": "Size (width x height):", "badSize": "Enter a size like \"640 x 480\". Width x height can be up to {max}.",
+  "openTitle": "Open", "saveTitle": "Save As", "fileName": "File name:", "openButton": "Open", "saveButton": "Save",
+  "ok": "OK", "cancel": "Cancel", "doSave": "Save", "dontSave": "Don't Save",
+  "askSave": "Save changes to \"{name}\"?", "overwrite": "\"{name}\" already exists. Replace it?",
+  "scaled": "Too large. Reduced to {w} x {h}",
+  "loadFailed": "Could not load", "tooLarge": "The file is too large", "saveFailed": "Could not save",
+  "noMemory": "Not enough memory",
+  "badName": "This name cannot be used", "noFile": "The file was not found",
+  "userSpace": "User Space"
+}
