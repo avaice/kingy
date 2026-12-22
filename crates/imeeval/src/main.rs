@@ -8,6 +8,14 @@ mod ime {
     pub(crate) use crate::ime_protocol as protocol;
 }
 
+// 言語モデルの計算（製品に入れる前のもの）。
+#[allow(dead_code)]
+#[path = "../../lmbench/src/kernels.rs"]
+mod kernels;
+#[allow(dead_code)]
+#[path = "../../lmbench/src/lm.rs"]
+mod lm;
+
 // 製品の変換をそのまま取り込み、辺とコストを見るための子モジュールだけを足す。
 #[allow(dead_code)]
 mod sentence {
@@ -99,6 +107,42 @@ fn listing(dictionary: &Dictionary<'_>, scratch: &mut Scratch, piece: &str, prev
         true
     })?;
     Some((paths, search))
+}
+
+// 採点し直すときに、言語モデルの確からしさ（自然対数）に掛ける重みと、その 500 倍。
+const WEIGHTS: [(&str, i64); 2] = [("1", 500), ("1.5", 750)];
+
+// context に続けて candidates のそれぞれが書かれる確からしさの対数（1/64 単位）。
+// 文脈は、いちばん長い候補が入るだけ残す（tools/ime_lm_score.py の letters と同じ）。
+fn likelihoods(engine: &mut lm::Engine<i16>, context: &str, candidates: &[&str]) -> Vec<i64> {
+    let length = engine.model.length;
+    let longest = candidates.iter().map(|text| text.chars().count()).max().unwrap_or(0);
+    let mut before: Vec<u16> = context.chars().map(|ch| engine.model.id(ch)).collect();
+    before.drain(..before.len().saturating_sub(length.saturating_sub(longest)));
+    if before.is_empty() {
+        before.push(0);
+    }
+    engine.start(before[0]);
+    let mut end = 0;
+    for &id in &before[1..] {
+        end = engine.add(end, id);
+    }
+    // 候補の最後の一字は読ませず、その字が続く確からしさだけを見る。
+    let mut plans = Vec::new();
+    for text in candidates {
+        let ids: Vec<u16> = text.chars().take(length + 1 - before.len()).map(|ch| engine.model.id(ch)).collect();
+        let mut nodes = vec![end];
+        for &id in &ids[..ids.len().saturating_sub(1)] {
+            let parent = nodes[nodes.len() - 1];
+            nodes.push(engine.child(parent, id).unwrap_or_else(|| engine.add(parent, id)));
+        }
+        plans.push((nodes, ids.last().copied()));
+    }
+    engine.run(&mut || true);
+    plans.iter().map(|(nodes, last)| {
+        let read: i64 = nodes[1..].iter().map(|&node| engine.score[node as usize] as i64).sum();
+        read + last.map_or(0, |id| engine.follow(nodes[nodes.len() - 1], id) as i64)
+    }).collect()
 }
 
 // 切った読みごとに、製品の上位の経路から一つずつ選んで target を作るときの、いちばん下の順位。
@@ -355,6 +399,7 @@ struct Tally {
     causes: [usize; 4],
     within: [usize; 5], // RANKS の各順位までに正解が入る問題
     listed: [usize; 2], // 製品の上位の経路の、5 位までと LISTED 位までに正解が入る問題
+    rescored: [usize; 2], // 上位の経路を言語モデルで採点し直したときの正解（WEIGHTS ごと）
     unfaithful: usize,  // 製品の上位の経路のコストが、厳密な順位と違う
     full: usize,        // 製品が上位の経路を探しきれなかった
     kept: usize,        // 製品が伸ばした語の、最大
@@ -377,12 +422,12 @@ fn run() -> Result<bool, String> {
             args.remove(index);
             Ok(Some(args.remove(index)))
         }
-        Some(_) => Err(format!("{name} <出力>")),
+        Some(_) => Err(format!("{name} <ファイル>")),
         None => Ok(None),
     };
-    let (listing_path, typing_path) = (option("--paths")?, option("--typing")?);
+    let (listing_path, typing_path, model_path) = (option("--paths")?, option("--typing")?, option("--model")?);
     if args.len() < 3 {
-        return Err("imeeval <文変換の辞書> <全語彙> <評価データ>... [--detail] [--words] [--paths <出力>] [--typing <出力>]".into());
+        return Err("imeeval <文変換の辞書> <全語彙> <評価データ>... [--detail] [--words] [--paths <出力>] [--typing <出力>] [--model <lm.bin>]".into());
     }
     let read = |path: &String| std::fs::read(path).map_err(|error| format!("{path}: {error}"));
     let text = |path: &String| String::from_utf8(read(path)?).map_err(|error| format!("{path}: {error}"));
@@ -392,6 +437,17 @@ fn run() -> Result<bool, String> {
     let vocabulary = Vocabulary::read(&vocabulary);
     // Scratch は全バイトが 0 で有効。
     let mut scratch: Box<Scratch> = unsafe { Box::from_raw(std::alloc::alloc_zeroed(std::alloc::Layout::new::<Scratch>()).cast()) };
+
+    let mut engine = match &model_path {
+        Some(path) => {
+            let size = 64 << 20;
+            let base = unsafe { std::alloc::alloc_zeroed(std::alloc::Layout::from_size_align(size, 4096).unwrap()) } as usize;
+            let mut arena = lm::Arena { base, size, used: 0 };
+            let model = lm::Model::open(read(path)?.leak(), &mut arena).ok_or_else(|| format!("{path}: 言語モデルでない"))?;
+            Some(lm::Engine::new(model, 4096, &mut arena))
+        }
+        None => None,
+    };
 
     // 製品の上位の経路。評価データごとに「F<TAB>名前」、問題ごとに「Q<TAB>文脈<TAB>正解…」、
     // 経路ごとに「P<TAB>切った読みの番号<TAB>コスト<TAB>表記」。
@@ -443,6 +499,7 @@ fn run() -> Result<bool, String> {
             let mut slow = Duration::ZERO;
             let mut previous = if opens(case.context) { 0 } else { UNKNOWN };
             let mut first = Vec::new();
+            let mut rewritten = [String::new(), String::new()];
             listed += &format!("Q\t{}\t{}\n", case.context, case.answers.join("\t"));
             if typing_path.is_some() {
                 typed += &format!("Q\t{}\t{}\n", case.context, case.answers.join("\t"));
@@ -473,7 +530,24 @@ fn run() -> Result<bool, String> {
                 for (cost, text, _) in &paths {
                     listed += &format!("P\t{index}\t{cost}\t{}\n", String::from_utf8_lossy(text));
                 }
+                if let Some(engine) = &mut engine {
+                    let texts: Vec<&str> = paths.iter().take(LISTED).map(|(_, text, _)| std::str::from_utf8(text).unwrap_or("")).collect();
+                    for ((_, weight), written) in WEIGHTS.iter().zip(&mut rewritten) {
+                        let values = likelihoods(engine, &format!("{}{written}", case.context), &texts);
+                        let mut best = (i64::MAX, 0);
+                        for (rank, (value, path)) in values.iter().zip(&paths).enumerate() {
+                            let total = 64 * path.0 as i64 - weight * value;
+                            if total < best.0 {
+                                best = (total, rank);
+                            }
+                        }
+                        written.push_str(texts[best.1]);
+                    }
+                }
                 first = paths;
+            }
+            for (count, written) in tally.rescored.iter_mut().zip(&rewritten) {
+                *count += usize::from(case.answers.contains(&written.as_str()));
             }
             tally.list_time += slow;
             tally.list_slowest = tally.list_slowest.max(slow);
@@ -534,6 +608,10 @@ fn run() -> Result<bool, String> {
         println!("  正解が上位の経路にある  {}", within.join("  "));
         println!("  製品の上位の経路  5位まで {}  {LISTED}位まで {}  厳密な順位とコストが違う {}  探しきれず {}",
             tally.listed[0], tally.listed[1], tally.unfaithful, tally.full);
+        if engine.is_some() {
+            let rescored: Vec<String> = WEIGHTS.iter().zip(tally.rescored).map(|((name, _), count)| format!("重み {name} で正解 {count}")).collect();
+            println!("  上位 {LISTED} 本を言語モデルで採点し直す  {}", rescored.join("  "));
+        }
         println!("  上位の経路の時間  平均 {:.0}µs  最大 {:.0}µs  語 最大 {}  途中の経路 最大 {}  作業領域 {}KB",
             tally.list_time.as_secs_f64() * 1e6 / items as f64, tally.list_slowest.as_secs_f64() * 1e6, tally.kept, tally.steps, size_of::<Scratch>() / 1024);
         println!("  最小コストの経路を返さなかった {}  変換できず {}", tally.detoured, tally.unconverted);
