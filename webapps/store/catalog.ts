@@ -33,14 +33,25 @@ function texts(v: unknown): Texts {
   return { en: string(en), ja: string(ja) || string(en) };
 }
 
+// カタログからの相対パスを URL にする。できなければ null
+function local(path: string): string | null {
+  try {
+    return new URL(path, CATALOG).href;
+  } catch {
+    return null;
+  }
+}
+
 // カタログの 1 件。使えないものは null
 function app(v: unknown): App | null {
   const o = object(v);
   const p = object(o.package);
-  const local = (path: string): string => new URL(path, CATALOG).href;
+  const icon = local(string(o.icon));
+  const screenshots = strings(o.screenshots).map(local);
+  if (icon === null || !screenshots.every(s => s !== null)) return null;
   const a: App = {
     id: string(o.id), build: count(o.build), version: string(o.version), name: texts(o.name), description: texts(o.description),
-    category: string(o.category), permissions: strings(o.permissions), icon: local(string(o.icon)), screenshots: strings(o.screenshots).map(local),
+    category: string(o.category), permissions: strings(o.permissions), icon, screenshots,
     minKingy: string(o.min_kingy),
     package: { url: string(p.url), size: count(p.size), sha256: string(p.sha256).toLowerCase(), format: count(p.format) },
   };

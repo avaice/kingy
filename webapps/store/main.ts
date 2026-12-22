@@ -1,6 +1,6 @@
 // kingy-apps のカタログを見せて、アプリを入れる。入れる処理と確認はインストーラーと同じ（kingy.unpack）
 import { type App, CATALOG, older, parseCatalog, PUBLIC_KEY, SIGNATURE } from "./catalog.ts";
-import { DIR, packagePath } from "./files.ts";
+import { DIR, newRun, packagePath, runOf } from "./files.ts";
 import { verify } from "./signature.ts";
 
 type Vars = Record<string, string | number>;
@@ -56,10 +56,10 @@ function loadRecords(): Records {
 }
 
 // 入っているビルド番号。入っていなければ null、わからなければ 0
-function installedBuild(id: string): number | null {
+function installedBuild(id: string, records: Records): number | null {
   const size = kingy.size(`apps/${id}`);
   if (size === null) return null;
-  const record = loadRecords()[id];
+  const record = records[id];
   return record?.size === size ? record.build : 0;
 }
 
@@ -78,6 +78,7 @@ const packageFormat = kingy.readBytes("apps/store")?.[HEADER_FORMAT];
 const version = kingy.system().version;
 
 let apps: App[] = [];
+let builds = new Map<string, number | null>(); // installedBuild
 let states = new Map<string, State>();
 let selected = "";
 let job: Job | null = null;
@@ -87,11 +88,13 @@ function supported(app: App): boolean {
 }
 
 function stateOf(app: App): State {
-  const build = installedBuild(app.id);
+  const build = builds.get(app.id) ?? null;
   return build === null ? "none" : build < app.build && supported(app) ? "update" : "installed";
 }
 
 function refreshStates(): void {
+  const records = loadRecords();
+  builds = new Map(apps.map(app => [app.id, installedBuild(app.id, records)]));
   states = new Map(apps.map(app => [app.id, stateOf(app)]));
 }
 
@@ -120,20 +123,42 @@ function subtitle(app: App): string {
   return state === "none" ? t(app.category) : t(state === "update" ? "updatable" : "installed");
 }
 
-function renderList(): void {
-  const shown = shownApps();
-  if (!shown.some(app => app.id === selected)) selected = shown[0]?.id ?? "";
-  $("list").replaceChildren(...shown.map(app => {
-    const row = make("div", { class: app.id === selected ? "app on" : "app", "data-id": app.id },
+let rows = new Map<string, HTMLElement>(); // 一覧の行。絞り込みでは隠すだけで、作り直さない
+const empty = make("div", { class: "empty" }, t("none"));
+
+function makeRows(): void {
+  rows = new Map(apps.map(app => {
+    const row = make("div", { class: "app", "data-id": app.id },
       image(app.icon, { width: "32", height: "32" }),
-      make("div", { class: "about" }, make("div", {}, text(app.name)), make("div", { class: "sub" }, subtitle(app))));
+      make("div", { class: "about" }, make("div", {}, text(app.name)), make("div", { class: "sub" })));
     row.addEventListener("mousedown", () => select(app.id));
-    return row;
+    return [app.id, row];
   }));
-  if (shown.length === 0) $("list").append(make("div", { class: "empty" }, t("none")));
+  $("list").replaceChildren(...rows.values(), empty);
+}
+
+function renderSelected(): void {
+  for (const [id, row] of rows) row.className = id === selected ? "app on" : "app";
+}
+
+function renderList(): void {
+  const shown = new Set(shownApps().map(app => app.id));
+  if (!shown.has(selected)) selected = [...shown][0] ?? "";
+  for (const app of apps) {
+    const row = rows.get(app.id) as HTMLElement;
+    row.hidden = !shown.has(app.id);
+    (row.querySelector(".sub") as HTMLElement).textContent = subtitle(app);
+  }
+  empty.hidden = shown.size > 0;
+  renderSelected();
+  renderStatus();
+}
+
+function renderStatus(): void {
+  const listed = !loading && !$("body").hidden;
   const updates = [...states.values()].filter(state => state === "update").length;
-  $("count").textContent = t("count", { count: shown.length });
-  $("updates").textContent = updates > 0 ? t("updateCount", { count: updates }) : "";
+  $("count").textContent = loading ? t("loading") : listed ? t("count", { count: [...rows.values()].filter(row => !row.hidden).length }) : "";
+  $("updates").textContent = listed && updates > 0 ? t("updateCount", { count: updates }) : "";
 }
 
 function renderDetail(): void {
@@ -166,7 +191,10 @@ function renderDetail(): void {
     $("detail").append(make("div", { id: "progress-row" }, make("k-progress", { id: "progress" }), make("span", { id: "done" })));
     renderProgress();
   }
-  if (!supported(app)) $("detail").append(make("div", { id: "unsupported" }, t("unsupported")));
+  if (!supported(app)) {
+    const build = builds.get(app.id) ?? null;
+    $("detail").append(make("div", { id: "unsupported" }, t(build !== null && build < app.build ? "updateUnsupported" : "unsupported")));
+  }
   $("detail").append(
     make("div", { id: "description" }, text(app.description)),
     row("version", app.version),
@@ -190,10 +218,17 @@ function render(): void {
   renderDetail();
 }
 
+function filterList(): void {
+  if (rows.size === 0) return;
+  const before = selected;
+  renderList();
+  if (selected !== before) renderDetail();
+}
+
 function select(id: string): void {
   if (id === selected) return;
   selected = id;
-  for (const row of Array.from($("list").children) as HTMLElement[]) row.className = row.dataset.id === id ? "app on" : "app";
+  renderSelected();
   renderDetail();
 }
 
@@ -227,20 +262,19 @@ async function fetchCatalog(): Promise<ReturnType<typeof parseCatalog> | "offlin
 async function load(): Promise<void> {
   if (loading || job !== null) return;
   loading = true;
-  $("count").textContent = t("loading");
-  $("updates").textContent = "";
-  const result = await fetchCatalog();
-  loading = false;
-  if (typeof result === "string") {
-    apps = [];
-    $("count").textContent = "";
-    notice(result);
-    return;
+  renderStatus();
+  try {
+    const result = await fetchCatalog();
+    if (job !== null) return; // 待つ間に入れ始めたら、今の一覧のまま続ける
+    apps = typeof result === "string" ? [] : result.sort((a, b) => text(a.name).localeCompare(text(b.name)));
+    notice(typeof result === "string" ? result : null);
+    refreshStates();
+    makeRows();
+  } finally {
+    loading = false;
+    renderStatus();
   }
-  apps = result.sort((a, b) => text(a.name).localeCompare(text(b.name)));
-  notice(null);
-  refreshStates();
-  render();
+  if (!$("body").hidden) render();
 }
 
 // ---- 入れる ----
@@ -253,6 +287,9 @@ class Failure extends Error {
     this.vars = vars;
   }
 }
+
+const RUN = newRun();
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const pause = (): Promise<void> => new Promise(done => setTimeout(done, 20));
 
@@ -279,16 +316,16 @@ async function run(job: Job): Promise<string | null> {
   while (job.done < job.total) {
     await pause(); // 進み具合を描き、キャンセルを受ける
     if (job.cancelled) return "cancelled";
-    job.done += Number(call("download", { id: app.id, url, size: job.total, part: parts, from: job.done }, "download"));
+    job.done += Number(call("download", { id: app.id, run: RUN, url, size: job.total, part: parts, from: job.done }, "download"));
     parts++;
     renderProgress();
   }
   job.step = "installing";
   render();
   await pause();
-  call("join", { id: app.id, parts, size: job.total, sha256 }, "verify");
+  call("join", { id: app.id, run: RUN, parts, size: job.total, sha256 }, "verify");
 
-  const path = packagePath(app.id);
+  const path = packagePath(app.id, RUN);
   const info = kingy.packageInfo(path);
   if (info === null || info.name !== app.id) throw new Failure("package");
   needSpace(info.need, info.free);
@@ -297,6 +334,10 @@ async function run(job: Job): Promise<string | null> {
     renderProgress();
   });
   if (reason === "cancelled") return reason;
+  if (reason === "space") {
+    const now = kingy.packageInfo(path) ?? info;
+    throw new Failure("space", { size: size(Math.max(now.need - (now.free ?? now.need), 0)) });
+  }
   if (reason !== null) throw new Failure(reason);
   if (!record(app)) throw new Failure("write");
   return null;
@@ -321,10 +362,11 @@ async function install(app: App): Promise<void> {
   if (failure !== null) await fail(failure.reason, failure.vars);
 }
 
-// 途中のファイルを消す（前に途中で閉じたときのものも）
+// 途中のファイルを消す。ほかのストアのものは、使っているかもしれないので、1 日たつまで消さない
 function clean(): void {
-  for (const { name, dir } of kingy.readDir(DIR) ?? []) {
-    if (!dir && /\.(part|kpkg)$/.test(name)) kingy.remove(`${DIR}/${name}`);
+  for (const { name } of kingy.readDir(DIR) ?? []) {
+    const run = runOf(name);
+    if (run === RUN || run !== null && Math.abs(Date.now() - parseInt(run, 10)) > DAY_MS) kingy.remove(`${DIR}/${name}`);
   }
 }
 
@@ -341,8 +383,8 @@ document.title = t("title");
 for (const e of Array.from(document.querySelectorAll("[data-t]")) as HTMLElement[]) e.textContent = t(e.dataset.t as string);
 $("retry").textContent = t("reload");
 $("reload").setAttribute("title", t("reload"));
-$("filter").addEventListener("change", render);
-$("query").addEventListener("input", render);
+$("filter").addEventListener("change", filterList);
+$("query").addEventListener("input", filterList);
 $("retry").addEventListener("click", () => void load());
 $("reload").addEventListener("click", () => void load());
 document.addEventListener("keydown", (e: KeyboardEvent) => {
@@ -354,7 +396,7 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
   if (next === undefined || shown[next] === undefined) return;
   e.preventDefault();
   select(shown[next].id);
-  $("list").children[next].scrollIntoView({ block: "nearest" });
+  rows.get(shown[next].id)?.scrollIntoView({ block: "nearest" });
 });
 window.addEventListener("focus", () => {
   // ほかのアプリで入れたり消したりしたもの
