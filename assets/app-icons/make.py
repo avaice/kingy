@@ -172,8 +172,14 @@ def clock(g):
     g.shape(circle((16, 15.5, 9)), '#ffffff', '#6b1e0a', deep='#dfe6ee')
     g.raw('<path d="M16 9.2 V15.5 L20.4 18" fill="none" stroke="#24344d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>')
 
+def paint(g):
+    g.shadow(16, 29.3, 11)
+    g.shape('M15 4 Q28.5 3.5 29 14.5 Q29 20.5 23 20.5 H20 Q17.6 20.5 18.4 23.2 Q19.4 27.5 15 27.5 Q3 27 3 16 Q3.5 4.5 15 4 Z', '#e8b878', '#5a3208', sheen_to=13, deep='#b0702c')
+    for x, y, color, dark in ((9, 13, '#f0503c', '#6b1008'), (15.5, 9.2, '#ffd83a', '#6b5210'), (22.5, 12.5, '#4ac45a', '#0a4a18'), (9.5, 20.5, '#3a8cf0', '#0a2a6a')):
+        g.shape(circle((x, y, 2.6)), color, dark)
+
 APPS = dict(webtraveler=web_, explorer=explorer_, chat=chat, memo=memo, player=player, settings=settings,
-            sysinfo=sysinfo, taskmgr=taskmgr, i3js=i3js, webapp=webapp, desktop=folder, code=code, calc=calc, clock=clock)
+            sysinfo=sysinfo, taskmgr=taskmgr, i3js=i3js, webapp=webapp, desktop=folder, code=code, calc=calc, clock=clock, paint=paint)
 OUT = D
 for name, draw in APPS.items():
     open(os.path.join(OUT, f'{name}-32.svg'), 'w').write(make('aero', False, draw))
