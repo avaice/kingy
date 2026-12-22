@@ -25,19 +25,6 @@ jobs:
           fetch-depth: 0
           submodules: true
 
-      - name: Commit messages
-        if: github.event_name == 'pull_request'
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          failed=
-          for commit in $(git rev-list --no-merges "$BASE..$HEAD"); do
-            git log -1 --format=%B "$commit" > "$RUNNER_TEMP/message"
-            .githooks/commit-msg "$RUNNER_TEMP/message" || failed=1
-          done
-          [ -z "$failed" ]
-
       - name: i3engine is on its main
         run: |
           git -C i3engine fetch --quiet origin main
@@ -70,6 +57,19 @@ jobs:
           done
           [ -z "$failed" ] || { echo "::error::failed:$failed"; exit 1; }
 
+      - name: Commit messages
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          failed=
+          for commit in $(git rev-list --no-merges "$BASE..$HEAD"); do
+            git log -1 --format=%B "$commit" > "$RUNNER_TEMP/message"
+            .githooks/commit-msg "$RUNNER_TEMP/message" || failed=1
+          done
+          [ -z "$failed" ]
+
   qemu:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -96,26 +96,42 @@ jobs:
             build/mozc-*
           key: dict-${{ hashFiles('tools/bake_dict.py', 'tools/bake_sentence_dict.py') }}
 
-      - name: Boot
-        run: ./dev.sh check --arch ${{ matrix.arch }}
+      # main のビルド結果から始める。main では、いつも最初からビルドして保存する
+      - uses: actions/cache/restore@v5
+        if: github.event_name == 'pull_request'
+        with:
+          path: |
+            apps/target
+            crates/package/target
+            crates/sdk/target
+            drivers/target
+            kernel/target
+            build/sources.json
+          key: target-${{ matrix.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: target-${{ matrix.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+
+      - run: python3 tools/source_times.py restore build/sources.json
 
       # HTML アプリは両方で同じものなので、x86 は代表の memo だけ
-      - name: Apps
-        run: |
-          apps=memo
-          if [ "${{ matrix.arch }}" = x86_64 ]; then
-            apps="$(basename -a webapps/*/) taskmgr ttt"
-          fi
-          failed=
-          for app in $apps; do
-            echo "::group::$app"
-            ./dev.sh check "$app" --arch ${{ matrix.arch }} || failed="$failed $app"
-            echo "::endgroup::"
-          done
-          [ -z "$failed" ] || { echo "::error::failed:$failed"; exit 1; }
+      - run: ./dev.sh check ${{ matrix.arch == 'x86_64' && '--all' || 'memo' }} --arch ${{ matrix.arch }}
 
       - name: Cargo.lock is up to date
         run: git diff --exit-code
+
+      - run: python3 tools/source_times.py save build/sources.json
+        if: github.event_name == 'push'
+
+      - uses: actions/cache/save@v5
+        if: github.event_name == 'push'
+        with:
+          path: |
+            apps/target
+            crates/package/target
+            crates/sdk/target
+            drivers/target
+            kernel/target
+            build/sources.json
+          key: target-${{ matrix.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ github.sha }}
 
   ci:
     if: always()
