@@ -691,7 +691,6 @@ fn hash(records: &[u8]) -> u64 {
 
 // 表記の違う変換結果を、コストの低い順に visit（コストと、convert と同じ形式の結果）へ渡す。
 // visit が false を返すか、RESULTS 個を渡すか、最小のコストから MARGIN を超えたら終える。
-#[allow(dead_code)] // 言語モデルで採点し直す段が使う（まだない）
 pub fn paths(
     dictionary: &Dictionary<'_>, user: &[u8], reading: &[u8], request: u64, scratch: &mut Scratch,
     mut visit: impl FnMut(i32, &[u8]) -> bool,

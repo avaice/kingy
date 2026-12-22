@@ -25,7 +25,11 @@ pub fn on() -> bool {
 // 辞書から、よみの index 番目の候補を word に写して、その長さを返す。なければ None
 type Lookup = fn(reading: &[u8], index: usize, word: &mut [u8]) -> Option<usize>;
 
-type Convert = fn(reading: &[u8], request: u64, out: &mut [u8]) -> Option<usize>;
+// 文を変換する。context は、reading の手前にある文字
+type Convert = fn(context: &[u8], reading: &[u8], request: u64, out: &mut [u8]) -> Option<usize>;
+
+// これから変換しそうな読みを伝える（変換の前に、計算を進めておける）
+type Prepare = fn(context: &[u8], reading: &[u8], request: u64);
 
 const READING: usize = protocol::MAX_READING;
 const WORD: usize = READING;
@@ -64,6 +68,7 @@ impl Token {
 pub struct Ime {
     lookup: Lookup,
     convert_sentence: Convert,
+    prepare: Prepare,
     sentence: [u8; MAX_TEXT],
     tokens: [Token; MAX_TOKENS],
     token_count: usize,
@@ -88,10 +93,11 @@ pub struct Ime {
 }
 
 impl Ime {
-    pub const fn new(lookup: Lookup, convert_sentence: Convert) -> Self {
+    pub const fn new(lookup: Lookup, convert_sentence: Convert, prepare: Prepare) -> Self {
         Self {
             lookup,
             convert_sentence,
+            prepare,
             sentence: [0; MAX_TEXT],
             tokens: [Token::EMPTY; MAX_TOKENS],
             token_count: 0,
@@ -204,7 +210,7 @@ impl Ime {
             Key::Character(b' ') if self.form.is_some() => {
                 self.form = None;
                 self.converting = false;
-                if !self.start_sentence(capacity) {
+                if !self.start_sentence(&buffer[..*cursor - self.shown], capacity) {
                     self.convert(0);
                 }
             }
@@ -232,7 +238,7 @@ impl Ime {
             Key::Up if self.converting => self.convert(self.index.saturating_sub(1)),
             Key::Character(b' ') if self.composing() => {
                 self.finish_romaji();
-                if !self.start_sentence(capacity) {
+                if !self.start_sentence(&buffer[..*cursor - self.shown], capacity) {
                     self.convert(0);
                 }
             }
@@ -271,6 +277,9 @@ impl Ime {
                 self.latin &= self.composing();
             }
             _ => return self.composing(), // 未確定の間は、カーソルを動かしたりしない
+        }
+        if !self.converting && self.reading_len > 0 {
+            (self.prepare)(&buffer[..*cursor - self.shown], &self.reading[..self.reading_len], protocol::sentence(self.committed));
         }
         self.show(buffer, len, cursor);
         true
@@ -374,9 +383,10 @@ impl Ime {
         end
     }
 
-    fn start_sentence(&mut self, capacity: usize) -> bool {
+    // context は、未確定の文字列の手前にある文字
+    fn start_sentence(&mut self, context: &[u8], capacity: usize) -> bool {
         self.context = self.committed;
-        if !self.replace_sentence(0, protocol::sentence(self.context), capacity) {
+        if !self.replace_sentence(0, context, protocol::sentence(self.context), capacity) {
             return false;
         }
         self.active = 0;
@@ -409,11 +419,11 @@ impl Ime {
             next
         };
         let request = protocol::resize(previous.right, (boundary - start) as u8);
-        self.replace_sentence(self.active, request, capacity);
+        self.replace_sentence(self.active, &[], request, capacity);
     }
 
     // 指定した文節より前を残し、読みから変換し直した部分だけを置き換える。
-    fn replace_sentence(&mut self, index: usize, request: u64, capacity: usize) -> bool {
+    fn replace_sentence(&mut self, index: usize, context: &[u8], request: u64, capacity: usize) -> bool {
         let mut packet = [0; PACKET];
         let mut tokens = [Token::EMPTY; MAX_TOKENS];
         let mut text = [0; MAX_TEXT];
@@ -421,7 +431,7 @@ impl Ime {
         let reading_start = prefix.reading_end as usize;
         let text_start = prefix.text_end as usize;
         let reading = &self.reading[reading_start..self.reading_len];
-        let Some(mut records) = (self.convert_sentence)(reading, request, &mut packet).and_then(|n| packet.get(..n)) else {
+        let Some(mut records) = (self.convert_sentence)(context, reading, request, &mut packet).and_then(|n| packet.get(..n)) else {
             return false;
         };
         let (mut count, mut used, mut before) = (0, 0, 0);
@@ -465,7 +475,7 @@ impl Ime {
         let mut rank = if forward { selected.rank + 1 } else { selected.rank.saturating_sub(1) };
         let (mut token, word) = loop {
             let request = protocol::alternative(before.right, next, rank);
-            if let Some(result) = (self.convert_sentence)(reading, request, &mut packet)
+            if let Some(result) = (self.convert_sentence)(&[], reading, request, &mut packet)
                 .and_then(|n| packet.get(..n)).and_then(Token::read)
             {
                 break result;

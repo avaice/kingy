@@ -38,6 +38,7 @@ k-select > *, k-list > *, k-field > *, k-textarea > *, k-webview > * { display: 
 ";
 
 const COMPOSE: usize = 256; // 未確定の文字列と、確定した文字列を置く場所
+const CONTEXT: usize = 127; // 日本語入力に渡す、未確定の文字列の手前の文字数
 
 // 入力欄の右クリックメニューの項目
 const UNDO: u32 = 1;
@@ -870,19 +871,25 @@ impl Kit {
     pub fn key(&mut self, key: Key, shift: bool, ctrl: bool, doc: &Document) -> Vec<Effect> {
         let mut out = Vec::new();
         if self.panel.composing().is_some() && !ctrl {
-            // compose の先頭に未確定の文字列を置いて渡す。確定した字は、その手前に入って返ってくる
+            // 入力欄の手前の文字（変換の文脈）と、未確定の文字列を並べて渡す。確定した字は、その間に入って返ってくる
+            let mut buffer = [0; 4 * CONTEXT + COMPOSE];
+            let before = self.field().map_or("", |(_, field)| field.before());
+            let before = &before[before.char_indices().rev().nth(CONTEXT - 1).map_or(0, |(at, _)| at)..];
+            let context = before.len();
+            buffer[..context].copy_from_slice(before.as_bytes());
             let shown = self.ime.shown();
-            let (mut len, mut cursor) = (shown, shown);
-            if self.ime.handle_key(key, &mut self.compose, &mut len, &mut cursor) {
-                let shown = self.ime.shown().min(cursor);
-                let committed = cursor - shown;
+            buffer[context..context + shown].copy_from_slice(&self.compose[..shown]);
+            let (mut len, mut cursor) = (context + shown, context + shown);
+            if self.ime.handle_key(key, &mut buffer[..context + COMPOSE], &mut len, &mut cursor) {
+                let shown = self.ime.shown().min(cursor - context);
+                let committed = cursor - shown - context;
                 if committed > 0 {
                     self.panel.edit(&self.fonts, Edit::Compose("", None));
-                    let text = core::str::from_utf8(&self.compose[..committed]).unwrap_or("");
+                    let text = core::str::from_utf8(&buffer[context..context + committed]).unwrap_or("");
                     let result = self.panel.edit(&self.fonts, Edit::Insert(text));
                     self.effect(result, doc, &mut out);
                 }
-                self.compose.copy_within(committed..cursor, 0);
+                self.compose[..shown].copy_from_slice(&buffer[cursor - shown..cursor]);
                 let text = core::str::from_utf8(&self.compose[..shown]).unwrap_or("");
                 let result = self.panel.edit(&self.fonts, Edit::Compose(text, self.ime.selected()));
                 self.effect(result, doc, &mut out);

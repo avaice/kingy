@@ -4,7 +4,7 @@ use super::{Area, BORDER, Color, FOCUS, FontSize, ON_FACE, PAD_X, SCROLL_WIDTH, 
 pub(super) use crate::ime::Ime;
 
 pub(super) fn new() -> Ime {
-    Ime::new(crate::dictionary, crate::convert_sentence)
+    crate::new_ime()
 }
 
 /// 日本語を打っている間、フォーカスのある入力欄の右上に目印を出します。
