@@ -1424,6 +1424,7 @@ pub struct ToolInfo<'a> {
     pub parameters: &'a str, // 引数の JSON Schema
     pub label: &'a str,      // 今の言語の、チャットに出す文（なければ空）。「する|した|できなかった」を | で区切る
     pub app_argument: bool,  // 引数 path のフォルダーのアプリを動かす（使う権限は、そのアプリの権限のうち permissions にあるもの）
+    pub permission_argument: bool, // 引数 permissions の権限だけで動く（使う権限は、そのうち permissions にあるもの）
 }
 
 impl ToolInfo<'_> {
@@ -1451,7 +1452,8 @@ pub fn tools(buf: &mut [u8]) -> impl Iterator<Item = ToolInfo<'_>> {
             description: text(&tool[40..168]),
             parameters: text(&tool[168..424]),
             label: if japanese && !japanese_label.is_empty() { japanese_label } else { english },
-            app_argument: tool[33] != 0,
+            app_argument: tool[33] == 1,
+            permission_argument: tool[33] == 2,
         }
     })
 }

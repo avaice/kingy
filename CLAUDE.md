@@ -20,13 +20,13 @@
 
 | 変更 | 必須確認 |
 |---|---|
-| Webアプリ | 対象の `apprun --test` が `status: test ok` |
+| Webアプリ | 対象の `./apprun.sh check <名前>` が `status: test ok` |
 | Webアプリの見た目 | 上に加え、[kingy-design-review](.claude/skills/kingy-design-review/SKILL.md) の「直す」が0件 |
-| UIライブラリ・描画 | 全Webアプリの `apprun --test` が合格 |
-| `apps/webview` | 全Webアプリの `apprun --test` と、代表1アプリの `./dev.sh check <名前>` が合格 |
+| UIライブラリ・描画 | 全Webアプリの `./apprun.sh check <名前>` が合格 |
+| `apps/webview` | 全Webアプリの `./apprun.sh check <名前>` と、代表1アプリの `./dev.sh check <名前>` が合格 |
 | ネイティブアプリ／カーネル・ブート | `./dev.sh check <名前>` ／ `./dev.sh check` が `check: ok` |
 | ドライバ | `./dev.sh check --expect "<初期化の行>"` が合格。QEMUにない機器はビルドのみ確認し、未検証と報告 |
 | i3engine本体／参照更新のみ | [i3engineの手順](i3engine/CLAUDE.md)に従い、該当WPT・Test262の回帰0件 ／ 参照更新のみは追加確認なし |
 
 - `dev.sh check` は `--arch x86_64` と `--arch x86` の両方。確認成立後も5秒間エラーがないこと。
-- `apprun` は `cd crates/apprun && cargo build --profile fast` でビルド。画像は見た目の変更時に撮影して確認し、基準画像は管理しない。書式と実行例は [test.json 仕様](docs/test-json.html)。
+- `apprun.sh check` は Cargo で必要な分だけビルドし、画面なしで実行する。画像は見た目の変更時に撮影して確認し、基準画像は管理しない。書式と実行例は [test.json 仕様](docs/test-json.html)。
