@@ -1,4 +1,7 @@
 {
-  "steps": ["click #start-button"],
-  "expect": [{"text": "#start.open #start-search", "is": ""}]
+  "steps": ["click #start-button", "rclick #start .row", "click #app-menu .entry"],
+  "expect": [
+    {"text": "#start.open #start-search", "is": ""},
+    {"file": "system/config/start.ini", "is": "pinned=explorer,chat\nrecent=\n"}
+  ]
 }

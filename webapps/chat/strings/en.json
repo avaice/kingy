@@ -4,9 +4,10 @@
   "connecting": "Connecting...", "thinking": "Thinking...",
   "today": "Today", "yesterday": "Yesterday", "week": "Previous 7 days", "older": "Older",
   "delete": "Delete", "cancel": "Cancel", "allow": "Allow", "deny": "Deny",
-  "deleteTitle": "Delete chat?", "askDelete": "\"{name}\" will be deleted.", "askTool": "Allow this tool?", "appPermissions": "Permissions for the app: {list}",
+  "deleteTitle": "Delete chat?", "askDelete": "\"{name}\" will be deleted.", "askTool": "Allow this tool?", "grantedPermissions": "Permissions to give: {list}",
   "saveFailed": "Could not save the chat", "openFailed": "Could not open the chat",
   "skill": "Load skill: {name}|Loaded skill: {name}|Could not load skill: {name}",
   "usage": "Input {input} · Output {output} · Cache {cache}%", "cost": "~${cost}",
+  "toolsUsed": "Used {n} tools", "success": "Success", "failure": "Failed",
   "tooMany": "Too many tool calls"
 }

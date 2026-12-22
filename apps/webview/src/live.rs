@@ -17,7 +17,7 @@ use web::events::{self, KeyInit, MouseInit, Target};
 use web::geometry::LayoutBox;
 use web::host::Point;
 use web::location::Environment;
-use web::net::{Credentials, NetRequest};
+use web::net::{Credentials, NetRequest, Redirect};
 
 // JS のヒープの上限。番地を予約するだけでメモリは使わない（さわったページだけが物理メモリになる）ので、空きを見ずに固定にする
 pub const HEAP_LIMIT: usize = 256 << 20;
@@ -33,7 +33,7 @@ pub fn now_ms() -> f64 {
 }
 
 // Date.now()（1970 年からのミリ秒）
-fn wall_ms() -> f64 {
+pub fn wall_ms() -> f64 {
     static mut BASE: Option<(f64, f64)> = None;
     let base = unsafe { *(&raw mut BASE).as_mut().unwrap().get_or_insert_with(|| (kingy::time() as f64 * 1000.0, now_ms())) };
     base.0 + now_ms() - base.1
@@ -178,33 +178,53 @@ fn origin_of(url: &str) -> Option<String> {
     })
 }
 
+/// Math.random などの種
+pub(crate) fn random_seed() -> u64 {
+    let mut buf = [0u8; 256];
+    kingy::entropy(&mut buf);
+    let mut h: u64 = kingy::ticks() ^ 0x9E37_79B9_7F4A_7C15;
+    for chunk in buf.chunks(8) {
+        let mut word = [0u8; 8];
+        word[..chunk.len()].copy_from_slice(chunk);
+        h = (h ^ u64::from_le_bytes(word)).wrapping_mul(0xbf58_476d_1ce4_e5b9).rotate_left(31);
+    }
+    h | 1
+}
+
 // JS の fetch を、通信の層に渡す
 pub(crate) fn start_fetch(streams: &mut Streams, id: u32, req: &NetRequest) {
+    start_fetch_as(streams, id, req, true);
+}
+
+// start_fetch の、cookies でなければ Cookie を送らず受け取らないもの
+pub(crate) fn start_fetch_as(streams: &mut Streams, id: u32, req: &NetRequest, cookies: bool) {
     let Ok(url) = Url::parse(&req.url, None) else { return streams.fail(id) };
     let page_origin = origin_of(&req.referrer);
     let same = page_origin.is_some() && page_origin == origin_of(&req.url);
+    // Manual は fetch() と XMLHttpRequest。リダイレクトを1段ずつ追い、各段の Origin を付けるのはエンジン
+    let manual = req.redirect == Redirect::Manual;
     let mut request = Request::new(&req.method, url);
     request.headers.set("User-Agent", web::location::DEFAULT_USER_AGENT.as_bytes());
     request.headers.set("Accept-Language", crate::net::accept_language());
     const SKIP: [&str; 9] = ["host", "content-length", "connection", "cookie", "accept-encoding", "transfer-encoding", "user-agent", "origin", "referer"];
     for (name, value) in &req.headers {
-        if !SKIP.iter().any(|skip| name.eq_ignore_ascii_case(skip)) {
+        if !SKIP.iter().any(|skip| name.eq_ignore_ascii_case(skip)) || manual && name.eq_ignore_ascii_case("origin") {
             request.headers.set(name, value.as_bytes());
         }
     }
     if let Some(origin) = &page_origin {
-        if !same || !matches!(req.method.as_str(), "GET" | "HEAD") {
+        if !manual && (!same || !matches!(req.method.as_str(), "GET" | "HEAD")) {
             request.headers.set("Origin", origin.as_bytes());
         }
         crate::net::Referrer::new(Url::parse(&req.referrer, None).ok(), &req.referrer_policy).apply(&mut request, req.dest, req.mode);
     }
     request.body = req.body.clone();
-    let cookies = match req.credentials {
+    let cookies = cookies && match req.credentials {
         Credentials::Omit => false,
         Credentials::SameOrigin => same,
         Credentials::Include => true,
     };
-    streams.start(id, request, cookies, req.low, req.keep);
+    streams.start_with(id, request, cookies, req.low, req.keep, !manual);
 }
 
 /// 組み込みの JS のコンパイル結果（このプロセスのページと Worker で使い回す）
@@ -366,15 +386,7 @@ impl web::Embedder for Host {
     }
 
     fn random(&mut self) -> u64 {
-        let mut buf = [0u8; 256];
-        kingy::entropy(&mut buf);
-        let mut h: u64 = kingy::ticks() ^ 0x9E37_79B9_7F4A_7C15;
-        for chunk in buf.chunks(8) {
-            let mut word = [0u8; 8];
-            word[..chunk.len()].copy_from_slice(chunk);
-            h = (h ^ u64::from_le_bytes(word)).wrapping_mul(0xbf58_476d_1ce4_e5b9).rotate_left(31);
-        }
-        h | 1
+        random_seed()
     }
 
     fn line_boxes(&mut self, _doc: &Document, node: NodeId) -> Vec<[f64; 4]> {

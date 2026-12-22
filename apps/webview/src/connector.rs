@@ -1,6 +1,9 @@
-// HTML アプリのコネクタ。パッケージの connectors.ts（か .js）を画面なしでモジュールとして動かし、
-// kingy.connector で登録された関数を呼ぶ。戻り値（Promise なら終わった値）が返事。文字列でなければ JSON にする
+// HTML アプリのコネクタ。パッケージの connectors.ts（か .js）を、文書のないページでモジュールとして動かし、
+// kingy.connector で登録された関数を呼ぶ。戻り値（Promise なら終わった値）が返事。文字列でなければ JSON にする。
+// fetch とタイマーが使える。fetch は Cookie を使わず、CORS を検査しない（ページでない実行環境として）
 use crate::api;
+use crate::live::{now_ms, random_seed, start_fetch_as};
+use crate::net::{Delivery, Streams};
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -10,16 +13,59 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use i3engine_js::{R, Value, Vm};
 use package::Package;
+use web::net::NetRequest;
 
-const HEAP: usize = 16 << 20;
+const HEAP: usize = 128 << 20; // 番地だけなので、使うまでメモリは要らない
+const TIME_LIMIT_SECS: u64 = 60;
 
-struct Host(Rc<RefCell<Vec<String>>>);
+#[derive(Default)]
+struct Shared {
+    streams: Option<Streams>,
+    errors: Vec<String>, // 捕まえられなかったエラー
+}
 
-impl i3engine_js::Host for Host {
-    fn uncaught(&mut self, message: &str) {
-        self.0.borrow_mut().push(String::from(message));
+struct Host(Rc<RefCell<Shared>>);
+
+impl web::Embedder for Host {
+    fn console(&mut self, level: u8, message: &str) {
+        if level == 2 && message.starts_with("Uncaught ") && let Ok(mut shared) = self.0.try_borrow_mut() {
+            shared.errors.push(String::from(&message["Uncaught ".len()..]));
+        }
     }
-    fn console(&mut self, _level: u8, _message: &str) {}
+
+    fn now(&mut self) -> f64 {
+        now_ms()
+    }
+
+    fn code_cache(&mut self) -> Option<Rc<web::CodeCache>> {
+        Some(crate::live::code_cache())
+    }
+
+    fn fetch(&mut self, id: u32, req: &NetRequest) {
+        let Ok(mut shared) = self.0.try_borrow_mut() else { return };
+        start_fetch_as(shared.streams.get_or_insert_with(Streams::new), id, req, false);
+    }
+
+    fn abort(&mut self, id: u32) {
+        if let Ok(mut shared) = self.0.try_borrow_mut() && let Some(streams) = shared.streams.as_mut() {
+            streams.abort(id);
+        }
+    }
+
+    fn cors(&mut self) -> bool {
+        false
+    }
+
+    fn environment(&mut self) -> web::location::Environment {
+        web::location::Environment {
+            language: String::from(if kingy::language() == kingy::Language::Japanese { "ja-JP" } else { "en-US" }),
+            ..web::location::Environment::default()
+        }
+    }
+
+    fn random(&mut self) -> u64 {
+        random_seed()
+    }
 }
 
 // "./a/../b.ts" を from（パッケージの中のパス）から見たパスにする
@@ -71,6 +117,30 @@ fn done(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     Ok(Value::UNDEFINED)
 }
 
+// permission_argument のコネクタに残す権限: 引数 permissions のうち、コネクタが持ち、AI に禁止していないもの（preview.rs と同じ）
+fn requested(request: &[u8]) -> Result<u8, String> {
+    const WRONG: &str = "permissions must be an array of \"Read\", \"Write\" and \"External\"";
+    let json = package::json::parse(&String::from_utf8_lossy(request)).map_err(|_| "bad request")?;
+    let names: Vec<&str> = match json.get("permissions") {
+        None => Vec::new(),
+        Some(package::json::Json::Arr(list)) => list.iter().map(|v| v.as_str().ok_or(WRONG)).collect::<Result<_, _>>()?,
+        Some(_) => return Err(String::from(WRONG)),
+    };
+    let mut keep = 0;
+    for name in names {
+        let p = kingy::Permission::ALL.into_iter().find(|&p| api::permission_name(p).eq_ignore_ascii_case(name)).ok_or(WRONG)?;
+        let name = api::permission_name(p);
+        if !api::allowed(p) {
+            return Err(format!("this tool cannot have the {name} permission"));
+        }
+        if kingy::access(p) == kingy::Access::Restrict {
+            return Err(format!("the {name} permission is turned off for AI in Settings"));
+        }
+        keep |= p as u8;
+    }
+    Ok(keep)
+}
+
 // 返事の文字列。うまくいかなければ "error: …"
 pub fn serve(name: &str, bytes: &[u8], connector: &str, request: &[u8]) -> String {
     match run(name, bytes, connector, request) {
@@ -82,9 +152,17 @@ pub fn serve(name: &str, bytes: &[u8], connector: &str, request: &[u8]) -> Strin
 fn run(name: &str, bytes: &[u8], connector: &str, request: &[u8]) -> Result<String, String> {
     let pkg = Package::open(bytes).ok_or("not an app package")?;
     let entry = ["connectors.ts", "connectors.js"].into_iter().find(|p| pkg.file(p).is_some()).ok_or("connectors.ts is missing")?;
-    let errors = Rc::new(RefCell::new(Vec::new()));
-    let mut vm = Vm::new(HEAP);
-    vm.host = Some(Box::new(Host(errors.clone())));
+    if pkg.argument(connector) == Some(package::ARGUMENT_PERMISSIONS) {
+        api::drop_permissions(requested(request)?);
+    }
+    let shared = Rc::new(RefCell::new(Shared::default()));
+    let _page: Box<web::Page>; // vm より後に捨てる（先に宣言したものほど後に捨てられる）
+    let mut vm = Box::new(Vm::new(HEAP));
+    vm.set_discard(|p, n| {
+        kingy::discard(p as usize, n);
+    });
+    _page = web::Page::new(&mut vm, engine::parse(b""), Box::new(Host(shared.clone())));
+    unsafe { i3engine_js::builtins::date::NOW = crate::live::wall_ms }; // 既定は 0（1970 年）
     api::install(&mut vm, &format!("apps/{name}/"), false);
     let id = load(&mut vm, &pkg, entry, &mut BTreeMap::new())?;
     vm.module_link(id)?;
@@ -105,13 +183,33 @@ fn run(name: &str, bytes: &[u8], connector: &str, request: &[u8]) -> Result<Stri
         return Err(vm.error_text(e));
     }
     vm.run_jobs();
-    // kingy.ai の返事を待つ
-    while unsafe { (*DONE.0.get()).is_none() } && crate::ai::pump(&mut vm) {
+    // 通信・タイマー・kingy.ai の返事を待つ
+    let deadline = kingy::ticks() + TIME_LIMIT_SECS * kingy::ticks_per_second();
+    while unsafe { (*DONE.0.get()).is_none() } && pump(&mut vm, &shared) {
+        if kingy::ticks() >= deadline {
+            return Err(format!("the connector '{connector}' did not finish in {TIME_LIMIT_SECS} s"));
+        }
         let _ = kingy::get_key_code(); // 他のタスクに順番を譲る
     }
     if let Some(s) = unsafe { (*DONE.0.get()).take() } {
         return Ok(s);
     }
-    let e = errors.borrow().first().cloned();
+    let e = shared.borrow().errors.first().cloned();
     Err(e.unwrap_or_else(|| format!("the connector '{connector}' did not finish")))
+}
+
+// 届いたものを JS に渡し、時刻が来たタイマーを動かす。まだ待つものがあれば true
+fn pump(vm: &mut Vm, shared: &Rc<RefCell<Shared>>) -> bool {
+    let ai = crate::ai::pump(vm);
+    let deliveries = shared.borrow_mut().streams.as_mut().map(|s| s.poll()).unwrap_or_default();
+    for (id, delivery) in deliveries {
+        match delivery {
+            Delivery::Head { status, text, headers, url } => web::net::net_response(vm, id, status, &text, &headers, &url),
+            Delivery::Data(bytes) => web::net::net_data(vm, id, &bytes),
+            Delivery::Done(error) => web::net::net_done(vm, id, error.as_deref()),
+        }
+    }
+    web::Page::run_timers(vm);
+    let net = shared.borrow().streams.as_ref().is_some_and(Streams::busy);
+    ai || net || web::Page::next_deadline(vm).is_some()
 }

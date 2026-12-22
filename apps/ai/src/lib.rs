@@ -115,9 +115,8 @@ impl Chat {
         self.messages.push(Message::Tool { id: id.to_string(), result: result.to_string() });
     }
 
-    // ツールの結果に付ける画像（PNG・JPEG・GIF・WebP）。直前の画像は捨てる（送る量を増やさないため）
+    // ツールの結果に付ける画像（PNG・JPEG・GIF・WebP）。会話の途中を変えると推論やキャッシュが使えなくなるので、前の画像も残す
     pub fn image(&mut self, bytes: Vec<u8>) {
-        self.messages.retain(|message| !matches!(message, Message::Image(_)));
         self.messages.push(Message::Image(bytes));
     }
 
@@ -169,13 +168,16 @@ impl Chat {
         format!("[{}]", messages.join(","))
     }
 
-    // save で作った JSON のやりとりを、会話の後ろに足す
-    pub fn load(&mut self, json: &str) -> Option<()> {
+    // save で作った JSON のやりとりを、会話の後ろに足す。
+    // role が "image" のものは画像で、content は data URL かファイルのパス（MAX_IMAGE まで）
+    pub fn load(&mut self, json: &str) -> Result<(), String> {
         let string = |value: Option<&json::Value>| value.and_then(json::Value::as_str).unwrap_or("").to_string();
-        for message in json::Value::parse(json)?.items() {
+        let bad = || String::from("bad messages");
+        for message in json::Value::parse(json).ok_or_else(bad)?.items() {
             let text = string(message.get("content"));
-            self.messages.push(match message.get("role")?.as_str()? {
+            self.messages.push(match message.get("role").and_then(json::Value::as_str).ok_or_else(bad)? {
                 "user" => Message::User(text),
+                "image" => Message::Image(image_bytes(&text)?),
                 "tool" => Message::Tool { id: string(message.get("tool_call_id")), result: text },
                 "assistant" => {
                     let calls = message.get("tool_calls").map_or(&[][..], json::Value::items).iter().map(|call| {
@@ -192,10 +194,10 @@ impl Chat {
                     }
                     Message::Assistant { text, calls: calls.collect(), blocks }
                 }
-                _ => return None,
+                _ => return Err(bad()),
             });
         }
-        Some(())
+        Ok(())
     }
 
     // API に送る JSON。prompt は最初の system の後ろに付け足す（system で始まらない会話なら、先頭に足す）
@@ -266,7 +268,7 @@ impl Chat {
             json.push('}');
             json
         };
-        // キャッシュの区切りを置く、画像より前の最後のブロック。画像は次の送信では消えるので、区切りより後ろに置く
+        // キャッシュの区切りを置く、最後のブロック
         let mut last = None;
         for message in &self.messages {
             match message {
@@ -299,7 +301,7 @@ impl Chat {
                     let mut json = format!("{{\"type\":\"image\",\"source\":{{\"type\":\"base64\",\"media_type\":\"{}\",\"data\":\"", image_type(bytes));
                     base64(&mut json, bytes);
                     json += "\"}}";
-                    add("user", json);
+                    last = Some(add("user", json));
                 }
             }
         }
@@ -335,6 +337,28 @@ impl Chat {
         body.push('}');
         body
     }
+}
+
+pub const MAX_IMAGE: usize = 256 * 1024;
+
+// 画像の中身。text は data URL かファイルのパス
+fn image_bytes(text: &str) -> Result<Vec<u8>, String> {
+    let bytes = match text.strip_prefix("data:") {
+        Some(data) => data.split_once(";base64,").filter(|(kind, _)| kind.starts_with("image/")).and_then(|(_, b)| base64_decode(b)).ok_or("bad image")?,
+        None => {
+            let size = kingy::read_file(text, &mut []).ok_or_else(|| format!("cannot read {text}"))?;
+            if size > MAX_IMAGE {
+                return Err(format!("{text} is too large"));
+            }
+            let mut bytes = alloc::vec![0; size];
+            kingy::read_file(text, &mut bytes).ok_or_else(|| format!("cannot read {text}"))?;
+            bytes
+        }
+    };
+    if bytes.len() > MAX_IMAGE {
+        return Err(String::from("the image is too large"));
+    }
+    Ok(bytes)
 }
 
 // 画像の種類（先頭のバイトで見分ける）
