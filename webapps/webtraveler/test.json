@@ -1,5 +1,5 @@
 {
   "argument": "test/page.html",
-  "steps": ["wait 1000", "click 35 175", "wait 1000"],
+  "steps": ["wait 1000", "shot page", "click 35 175", "wait 1000"],
   "expect": [{"text": "#back:not(.off)", "is": ""}, {"text": "title", "is": "Next page"}]
 }
