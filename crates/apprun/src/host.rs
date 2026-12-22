@@ -368,7 +368,7 @@ impl Host {
         let file = self.setup.out.join(format!("{app}.app"));
         std::fs::write(&file, package).ok()?;
         let mut child = Command::new(std::env::current_exe().ok()?)
-            .arg("--connector").args([app, connector]).args([&file, &self.setup.disk]).arg(self.setup.lang.to_string())
+            .arg("--connector").args([app, connector]).args([&file, &self.setup.disk]).args([self.setup.lang.to_string(), self.setup.disk_size.to_string(), self.setup.block.join(",")]).args(&self.setup.usb)
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().ok()?;
         child.stdin.take()?.write_all(request).ok()?;
         let output = child.wait_with_output().ok()?;
