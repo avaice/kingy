@@ -1,6 +1,6 @@
 ---
 name: kingy-review
-description: Kingy の PR や差分を読み、不具合、実用を妨げる仕様、Kingy の決まりに反する変更を探す。PR を出す前、「レビュー」と言われたとき、CI の自動レビューで使う。
+description: Kingy（kingy と kingy-apps）の PR や差分を読み、不具合、実用を妨げる仕様、Kingy の決まりに反する変更を探す。PR を出す前、「レビュー」と言われたとき、CI の自動レビューで使う。
 ---
 
 # Kingy レビュー
@@ -15,8 +15,8 @@ description: Kingy の PR や差分を読み、不具合、実用を妨げる仕
 ### 懸念を上げる役
 
 1. PR の説明と差分をすべて読む。変わったファイルは、差分の外の関係する所（呼び出し元、呼び出し先、同じ値を使う所）まで読む。
-2. `i3engine` の参照が変わっていれば、`git -C i3engine diff <前> <後>` も読む。
-3. `webapps/` の画面が変わっていれば、変わったアプリに `kingy-design-review` の基準も当てる。
+2. submodule（kingy の `i3engine/`、kingy-apps の `kingy/`）の参照が変わっていれば、`git -C <submodule> diff <前> <後>` も読む。`kingy/` は、アプリに影響する所だけでよい。
+3. Web アプリ（kingy の `webapps/`、kingy-apps の `apps/`）の画面が変わっていれば、変わったアプリに `kingy-design-review` の基準も当てる。
 4. 「どんな入力や状態のとき、何が起きるか」を書けるものを挙げる。確信がなくても挙げ、見落とさないことを優先する。
 
 ### 検証する役
@@ -38,6 +38,8 @@ description: Kingy の PR や差分を読み、不具合、実用を妨げる仕
 残すものは、行、分類、見出し、本文の誤りを直す。新しい懸念は足さない。
 
 ## 見る所
+
+kingy-apps では、この文書の `kernel/`、`docs/syscalls.html` などの Kingy 本体のファイルは `kingy/` の中にある。
 
 `CLAUDE.md` の決まりのほかに、下の観点を、変更に関係するものはすべて見る。
 
@@ -80,7 +82,7 @@ description: Kingy の PR や差分を読み、不具合、実用を妨げる仕
 - テストのときだけ通る分岐がないか。変えた動作を、期待値が本当に確かめているか。
 - 出どころの書いていない外部のコード、フォント、音、画像を取り込んでいないか。
 - `strings/` の日本語と英語が揃っているか。画面、README、メッセージに要らない説明がないか。
-- API、システムコール、`app.json`、`test.json` の変更が `docs/` に書かれているか。
+- API、システムコール、`app.json`、`test.json`、`store.json`、`catalog.json` の変更が `docs/` に書かれているか。
 - PR の説明と差分が合っているか。`CLAUDE.md` の必須確認のうち、CI が行わないものが抜けていないか。
 
 ## 書かないこと
