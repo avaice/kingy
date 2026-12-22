@@ -1,5 +1,5 @@
 // AI がツールとして呼ぶコネクタ。引数の JSON をもらって、テキストを返す。失敗は "error: ..." で返す
-import { copyAll, deleteAll, exists, join, list, split } from "./fs.ts";
+import { copyAll, deleteAll, deleteSource, exists, join, list, split } from "./fs.ts";
 
 declare const kingy: {
   connector(name: string, fn: (request: string) => unknown): void;
@@ -147,7 +147,7 @@ kingy.connector("delete", (request: string) => {
 });
 
 // from を to に写す（move なら移す）
-function transfer(request: string, move: boolean): string {
+async function transfer(request: string, move: boolean): Promise<string> {
   const from = pathOf(request, "from");
   const to = pathOf(request, "to");
   if (!from || !to) return "error: not allowed";
@@ -156,11 +156,11 @@ function transfer(request: string, move: boolean): string {
   const dir = isDir(from);
   if (dir && `${to}/`.startsWith(`${from}/`)) return "error: cannot put a folder inside itself";
   if (badName(split(to)[1])) return "error: bad name";
-  if (!copyAll(from, to, dir)) {
+  if (!await copyAll(from, to, dir, async () => {})) {
     deleteAll(to, dir); // 途中まで写した分を片付ける
     return "error: could not copy";
   }
-  if (move && !deleteAll(from, dir)) return "error: copied, but could not delete the original";
+  if (move && !deleteSource(from, to, dir)) return "error: could not delete the original";
   return "ok";
 }
 
