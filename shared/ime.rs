@@ -208,12 +208,11 @@ impl Ime {
         if !self.more || !(self.ready)() {
             return false;
         }
-        let (count, rank) = (self.candidates.count, self.next_rank);
+        let count = self.candidates.count;
         let left = &buffer[..cursor];
         self.step(left, buffer.len() - len + self.shown, &mut 0);
-        if self.next_rank != rank {
-            self.look_ahead(left);
-        }
+        // step の変換は、待っている先読みを取り消す。候補が尽きたときも伝え直す
+        self.look_ahead(left);
         self.candidates.count != count
     }
 
