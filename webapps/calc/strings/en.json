@@ -1,0 +1,4 @@
+{
+  "title": "Calculator", "history": "History", "clearHistory": "Clear",
+  "zero": "Cannot divide by zero", "overflow": "Number is too large"
+}
