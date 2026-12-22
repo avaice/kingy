@@ -14,6 +14,7 @@ const SLICE: u64 = 250; // キーを待つ間に先読みを進める時間（1/
 
 static mut MAPPED: [Option<&'static [u8]>; 3] = [None; 3];
 static mut USER: [u8; USER_MAX] = [0; USER_MAX];
+static mut USER_CHANGED: bool = false;
 static mut USER_LEN: usize = 0;
 static mut USER_REVISION: Option<u64> = None; // 読んだときの REVISION
 static mut SCRATCH: usize = 0; // 文の変換の作業場所（借りるまでは 0）
@@ -71,8 +72,13 @@ impl Ahead {
         // 語の候補は、同じ並びから rank 番目を取り出す
         let alternative = self.request & (u64::MAX << 48) == ALTERNATIVE;
         let request = if alternative { self.request & !RANK } else { self.request };
+        let words = user();
+        // lookup などが先に辞書を読み直した場合も、古い候補を使わない。
+        if unsafe { core::mem::replace(&mut *(&raw mut USER_CHANGED), false) } {
+            rerank.invalidate_words();
+        }
         rerank.aim(&self.context[..self.context_len], &self.reading[..self.reading_len], &self.after[..self.after_len], request);
-        rerank.work(dictionary, user(), scratch, self.rank() + 1, spare, more)
+        rerank.work(dictionary, words, scratch, self.rank() + 1, spare, more)
     }
 
     fn rank(&self) -> usize {
@@ -96,6 +102,7 @@ fn user() -> &'static [u8] {
     unsafe {
         if USER_REVISION != Some(now) {
             USER_REVISION = Some(now);
+            USER_CHANGED = true;
             let buf = &mut *(&raw mut USER);
             USER_LEN = ok(syscall(USER_DICTIONARY, [buf.as_mut_ptr() as u64, USER_MAX as u64, 0, 0, 0, 0])).map_or(0, |len| len as usize);
         }

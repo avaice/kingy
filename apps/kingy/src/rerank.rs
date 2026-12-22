@@ -79,6 +79,14 @@ impl Rerank {
         })
     }
 
+    // 語の追加や削除は候補と順位にだけ影響する。文脈の計算は引き続き使える。
+    pub fn invalidate_words(&mut self) {
+        self.listed = false;
+        self.count = 0;
+        self.ranked = 0;
+        self.overflowed = false;
+    }
+
     // 変換する読みと、その手前にある文字を伝える。空の context は、段落の先頭。
     // request が語の候補（ALTERNATIVE。rank は 0 にしておく）なら、after は、その語のあとに続く文字。
     pub fn aim(&mut self, context: &[u8], reading: &[u8], after: &[u8], request: u64) {
@@ -148,6 +156,8 @@ impl Rerank {
             self.engine.mark(nodes[depth - 1]);
             self.engine.sweep();
             self.depth = depth;
+            // 候補の末尾はスコアだけが求まっていることがある。子より先に計算する。
+            self.engine.want(depth as u16 - 1);
             want[len - added + depth - kept..len].iter().for_each(|&id| self.extend(id));
             return;
         }
