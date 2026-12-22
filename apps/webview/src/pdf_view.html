@@ -1,0 +1,239 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>{{title}}</title>
+<style>
+* { box-sizing: border-box }
+body { margin: 0; background: #d4d4d4; color: #222222; font: 12px/16px sans-serif; cursor: default; user-select: none }
+#bar { position: fixed; z-index: 1; top: 0; left: 0; right: 0; height: 30px; display: flex; align-items: center; gap: 4px; padding: 0 8px; background: #f2f2f2; border-bottom: 1px solid #aaaaaa }
+button { width: 24px; height: 22px; padding: 0; display: flex; align-items: center; justify-content: center; border: 1px solid transparent; border-radius: 3px; background: none; color: #222222; transition: background-color .12s, border-color .12s }
+button:hover, button:focus-visible { border-color: #9c9c9c; background: #d6ecff }
+button:active { background: #b8dcf7 }
+button:disabled { border-color: transparent; background: none; color: #9aa0aa }
+svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.5 }
+#page { width: 44px; height: 22px; padding: 0 4px; border: 1px solid #9c9c9c; border-radius: 3px; background: #ffffff; color: #222222; font: inherit; text-align: right }
+#zoom { width: 40px; text-align: center }
+.sep { width: 1px; height: 16px; margin: 0 4px; background: #d4d4d4 }
+#note { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: right; color: #666c78 }
+#note.error { color: #cf3a2b }
+#view { margin-top: 30px; overflow: hidden; outline: none }
+#pages { position: relative; min-width: 100% }
+#across { position: fixed; z-index: 1; left: 0; right: 0; bottom: 0; height: 12px; overflow-x: auto; overflow-y: hidden; background: #f2f2f2; border-top: 1px solid #aaaaaa }
+#across div { height: 1px }
+.page { position: absolute; background: #ffffff; box-shadow: 0 0 0 1px #9c9c9c }
+.page canvas { display: block; width: 100%; height: 100% }
+.page a { position: absolute }
+[hidden] { display: none }
+</style>
+<div id="bar">
+  <button id="previous" title="{{previous}}" aria-label="{{previous}}"><svg width="16" height="16"><path d="M3 10.5 8 5.5l5 5"/></svg></button>
+  <button id="next" title="{{next}}" aria-label="{{next}}"><svg width="16" height="16"><path d="M3 5.5l5 5 5-5"/></svg></button>
+  <input id="page" inputmode="numeric" aria-label="{{page}}"><span id="count"></span>
+  <i class="sep"></i>
+  <button id="smaller" title="{{smaller}}" aria-label="{{smaller}}"><svg width="16" height="16"><path d="M3 8h10"/></svg></button>
+  <span id="zoom"></span>
+  <button id="larger" title="{{larger}}" aria-label="{{larger}}"><svg width="16" height="16"><path d="M3 8h10M8 3v10"/></svg></button>
+  <button id="fit" title="{{fit}}" aria-label="{{fit}}"><svg width="16" height="16"><path d="M1.75 2v12M14.25 2v12M4 8h8M6 5.5 3.5 8 6 10.5M10 5.5 12.5 8 10 10.5"/></svg></button>
+  <i class="sep savable"></i>
+  <button id="save" class="savable" title="{{save}}" aria-label="{{save}}"><svg width="16" height="16"><path d="M8 2v8M4.5 6.75 8 10.25l3.5-3.5M2.75 11v2.25h10.5V11"/></svg></button>
+  <span id="note" role="status"></span>
+</div>
+<div id="view" tabindex="0"><div id="pages"></div></div>
+<div id="across"><div></div></div>
+<script>
+(() => {
+  const pdf = globalThis.__pdf;
+  delete globalThis.__pdf;
+  const $ = id => document.getElementById(id);
+  const view = $('view'), pages = $('pages'), across = $('across'), field = $('page');
+  const { sizes, place, savable } = JSON.parse(pdf.info(pdf.id));
+  const BAR = 30, GAP = 8, POINT = 96 / 72;
+  const STEPS = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400];
+  const widest = Math.max(...sizes.map(([w]) => w));
+  let zoom = 100, fitted = false, current = 0;
+  let tops = [], height = 0, aim = null; // aim は、並べ直した後にスクロールする所
+  const boxes = new Map(); // 描いてあるページ
+
+  const px = () => zoom / 100 * POINT;
+  const seen = () => innerHeight - BAR; // ページの見える高さ
+  const scroll = y => scrollTo(0, clamp(y, 0, height - seen()));
+  const clamp = (v, low, high) => Math.min(Math.max(v, low), high);
+  const fitZoom = () => clamp(Math.floor((view.clientWidth - GAP * 2) / (widest * POINT) * 100), 25, 400);
+
+  // ページの場所を決め直す。[ページ, その中の割合] を同じ所に見せる
+  function arrange([index, part]) {
+    let top = GAP;
+    tops = sizes.map(([, h]) => { const at = top; top += Math.round(h * px()) + GAP; return at; });
+    const width = Math.ceil(widest * px()) + GAP * 2;
+    pages.style.width = across.firstElementChild.style.width = width + 'px';
+    across.hidden = width <= view.clientWidth;
+    height = top + across.offsetHeight;
+    pages.style.height = Math.max(height, seen()) + 'px';
+    for (const box of boxes.values()) box.remove();
+    boxes.clear();
+    aim = [index, part];
+    $('zoom').textContent = zoom + '%';
+    $('smaller').disabled = zoom <= STEPS[0];
+    $('larger').disabled = zoom >= STEPS.at(-1);
+    settle(5);
+  }
+
+  // 並べ直した高さは次に描くまで決まらないので、届くまで繰り返す
+  function settle(times) {
+    const y = clamp(tops[aim[0]] - GAP + aim[1] * sizes[aim[0]][1] * px(), 0, height - seen());
+    scroll(y);
+    if (Math.abs(scrollY - y) > 1 && times > 0) return requestAnimationFrame(() => aim && settle(times - 1));
+    aim = null;
+    update();
+  }
+
+  // いちばん上に見えているページ
+  function where() {
+    if (aim) return aim;
+    const y = scrollY + GAP;
+    let index = tops.findLastIndex(top => top <= y);
+    if (index < 0) index = 0;
+    return [index, clamp((y - tops[index]) / (sizes[index][1] * px()), 0, 1)];
+  }
+
+  function setZoom(next, fit = false) {
+    const at = where();
+    zoom = clamp(next, STEPS[0], STEPS.at(-1));
+    fitted = fit;
+    arrange(at);
+  }
+  const larger = () => setZoom(STEPS.find(step => step > zoom) ?? zoom);
+  const smaller = () => setZoom(STEPS.findLast(step => step < zoom) ?? zoom);
+
+  function go(index, top = 0) {
+    aim = null;
+    index = clamp(index, 0, sizes.length - 1);
+    scroll(tops[index] - GAP + top * px());
+    update();
+  }
+
+  function update() {
+    if (aim) return;
+    const [index, part] = where();
+    const low = scrollY, high = low + seen();
+    // ページの番号は、画面の真ん中にあるもの
+    const middle = tops.findLastIndex(top => top <= (low + high) / 2);
+    current = high >= height - 1 && low > 0 ? sizes.length - 1 : Math.max(middle, 0);
+    if (document.activeElement !== field) field.value = current + 1;
+    $('previous').disabled = low <= 0;
+    $('next').disabled = high >= height - 1;
+    pdf.place(pdf.id, index * 1000 + Math.min(Math.floor(part * 1000), 999));
+    const near = seen() / 2;
+    for (const [i, box] of boxes) {
+      if (tops[i] + box.offsetHeight < low - near || tops[i] > high + near) {
+        box.remove();
+        boxes.delete(i);
+      }
+    }
+    for (let i = 0; i < sizes.length && tops[i] < high + near; i++) {
+      if (tops[i] + sizes[i][1] * px() >= low - near && !boxes.has(i)) add(i);
+    }
+    draw();
+  }
+
+  function add(i) {
+    const box = document.createElement('div');
+    const [w, h] = sizes[i].map(v => Math.round(v * px()));
+    box.className = 'page';
+    const outer = Math.max(view.clientWidth, Math.ceil(widest * px()) + GAP * 2);
+    box.style.cssText = `left:${Math.floor((outer - w) / 2)}px;top:${tops[i]}px;width:${w}px;height:${h}px`;
+    for (const { rect, url, page, top } of JSON.parse(pdf.links(pdf.id, i))) {
+      const link = document.createElement('a');
+      link.href = url ?? '#page=' + (page + 1);
+      if (!url) link.addEventListener('click', event => { event.preventDefault(); go(page, top); });
+      const [x, y, width, height] = rect.map(v => v * px());
+      link.style.cssText = `left:${x}px;top:${y}px;width:${width}px;height:${height}px`;
+      box.append(link);
+    }
+    pages.append(box);
+    boxes.set(i, box);
+  }
+
+  // まだ描いていないページを、見えているものから 1 つずつ描く
+  let drawing = false;
+  function draw() {
+    if (drawing) return;
+    const middle = scrollY + seen() / 2;
+    const far = i => Math.max(tops[i] - middle, middle - tops[i] - sizes[i][1] * px());
+    const [i] = [...boxes.keys()].filter(i => !boxes.get(i).drawn).sort((a, b) => far(a) - far(b));
+    if (i === undefined) return;
+    drawing = true;
+    setTimeout(() => {
+      drawing = false;
+      const box = boxes.get(i);
+      if (box) {
+        box.drawn = true;
+        const { data, width, missing } = pdf.render(pdf.id, i, px() * devicePixelRatio);
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = data.length / 4 / width;
+        canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(data.buffer), width), 0, 0);
+        box.prepend(canvas);
+        if (missing) note('{{missing}}');
+      }
+      draw();
+    });
+  }
+
+  function note(text, error = false) {
+    $('note').textContent = text;
+    $('note').className = error ? 'error' : '';
+  }
+
+  $('previous').addEventListener('click', () => go(where()[1] > 0.01 ? where()[0] : where()[0] - 1));
+  $('next').addEventListener('click', () => go(where()[0] + 1));
+  $('smaller').addEventListener('click', smaller);
+  $('larger').addEventListener('click', larger);
+  $('fit').addEventListener('click', () => setZoom(fitZoom(), true));
+  $('save').addEventListener('click', () => {
+    const saved = pdf.save(pdf.id);
+    $('save').disabled = saved;
+    note(saved ? '{{saved}}' : '{{unsaved}}', !saved);
+  });
+  field.addEventListener('change', () => {
+    const page = parseInt(field.value.normalize('NFKC'), 10);
+    if (page > 0) go(page - 1);
+    field.value = current + 1;
+  });
+  field.addEventListener('focus', () => field.select());
+  field.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.isComposing) view.focus({ preventScroll: true });
+  });
+  addEventListener('scroll', update);
+  across.addEventListener('scroll', () => view.scrollLeft = across.scrollLeft);
+  addEventListener('wheel', event => {
+    if (!event.ctrlKey) return;
+    event.preventDefault();
+    event.deltaY < 0 ? larger() : smaller();
+  }, { passive: false });
+  addEventListener('keydown', event => {
+    const page = seen() - 40, x = view.scrollLeft, y = scrollY;
+    const act = event.ctrlKey
+      ? { '+': larger, ';': larger, '=': larger, '-': smaller, 0: () => setZoom(100) }[event.key]
+      : event.target === field || event.altKey ? null : {
+        ArrowUp: () => scroll(y - 40), ArrowDown: () => scroll(y + 40),
+        ArrowLeft: () => across.scrollLeft = x - 40, ArrowRight: () => across.scrollLeft = x + 40,
+        PageUp: () => scroll(y - page), PageDown: () => scroll(y + page),
+        Home: () => go(0), End: () => scroll(height),
+        ' ': event.target.closest('button') ? null : () => scroll(y + (event.shiftKey ? -page : page)),
+      }[event.key];
+    if (!act) return;
+    event.preventDefault();
+    act();
+  });
+  addEventListener('resize', () => fitted ? setZoom(fitZoom(), true) : arrange(where()));
+
+  $('count').textContent = '/ ' + sizes.length;
+  for (const part of document.querySelectorAll('.savable')) part.hidden = !savable;
+  zoom = Math.min(fitZoom(), 100);
+  fitted = zoom < 100;
+  const asked = /[#&]page=(\d+)/.exec(location.hash);
+  const first = place ? [Math.floor(place / 1000), place % 1000 / 1000] : [asked ? asked[1] - 1 : 0, 0];
+  arrange([clamp(first[0], 0, sizes.length - 1), first[1]]);
+  view.focus({ preventScroll: true });
+})();
+</script>

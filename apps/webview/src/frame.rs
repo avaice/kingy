@@ -5,6 +5,7 @@ use crate::kit::{Effect, Kit};
 use crate::live::{self, Live, Requests};
 use crate::select;
 use crate::net::{self, Url};
+use crate::pdf_view::{self, Viewer};
 use crate::styled::{Doc, Screen};
 use crate::video_controls::Part;
 use alloc::format;
@@ -68,6 +69,7 @@ pub struct Frame {
     selection_version: u32,     // 画面に写した、文書の選択の版
     pub(crate) frames: Frames,
     pub(crate) scripts: bool,   // スクリプトを動かす
+    pub(crate) pdf: Option<Rc<Viewer>>, // 次の show で、PDF を見る画面に渡す
     pub(crate) early: Option<net::Streams>, // 次の show で、ページの通信に使う（先読みしたスクリプトと画像）
 }
 
@@ -122,6 +124,7 @@ impl Frame {
             selection_version: 0,
             frames: Frames::new(),
             scripts: true,
+            pdf: None,
             early: None,
         }
     }
@@ -194,6 +197,9 @@ impl Frame {
                 }
                 if let Some(base) = self.app.as_ref() {
                     api::install(live.vm(), base, true);
+                }
+                if let Some(pdf) = self.pdf.take() {
+                    pdf_view::install(&mut live, &pdf);
                 }
                 if let Some(early) = self.early.take() {
                     live.use_streams(early);

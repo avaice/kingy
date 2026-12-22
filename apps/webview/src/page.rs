@@ -5,6 +5,7 @@ use crate::form;
 use crate::frame::{Frame, Viewport};
 use crate::live::{HEAP_LIMIT, Requests};
 use crate::net::{self, Download, Opened, Url};
+use crate::pdf_view::{self, Viewer};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use core::cell::RefCell;
@@ -77,7 +78,26 @@ impl State {
 enum Load {
     Waiting(Url, Option<String>, Option<u32>), // 次に描いてから取ってくる（POST の中身、戻したときのスクロール）
     Fetching(net::Visit, Url, Option<u32>),    // 待たずに取っている。前のページは出したまま動かす
+    Receiving(Box<Receiving>, Url, Option<u32>), // PDF を受け取っている
     Images,                                    // 文書は出した。画像を読んでいる
+}
+
+struct Receiving {
+    file: Download,
+    body: Vec<u8>,
+    buf: Vec<u8>,
+}
+
+impl Receiving {
+    // 待たずに少し受け取る。終わったら Some
+    fn poll(&mut self) -> Option<Result<(), String>> {
+        let result = self.file.poll(&mut self.buf);
+        self.body.append(&mut self.file.take());
+        if self.body.len() > pdf_view::MAX_SIZE {
+            return Some(Err(String::from(kingy::tr("The file is too large.", "ファイルが大きすぎます"))));
+        }
+        result
+    }
 }
 
 // 読み込みを始める前の履歴（読み込みをやめたら戻す）
@@ -91,6 +111,7 @@ pub struct Page {
     future: Vec<Entry>,
     load: Option<Load>,
     before: Option<History>,
+    pdf: Option<Rc<Viewer>>, // 出している PDF
     saving: Rc<RefCell<Option<download::Saving>>>, // 受け取っているファイル（保存するか聞いたダイアログからも置く）
 }
 
@@ -122,7 +143,7 @@ fn link_under(frame: &Frame) -> Option<String> {
     None
 }
 
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
@@ -133,7 +154,7 @@ fn local_preview(url: &Url) -> Option<(&'static str, String)> {
     let path = fetch::url::percent_decode(url.path().as_bytes());
     let name = core::str::from_utf8(&path).ok()?.rsplit('/').next()?;
     let kind = net::local_type(name);
-    (kind.starts_with("image/") || kind == "video/mp4").then(|| (kind, escape(name)))
+    (kind.starts_with("image/") || matches!(kind, "video/mp4" | "application/pdf")).then(|| (kind, escape(name)))
 }
 
 pub(crate) fn image_page(url: &Url, name: &str, bytes: &[u8]) -> String {
@@ -181,6 +202,15 @@ fn error_page(url: &Url, message: &str) -> String {
     )
 }
 
+// 開けないファイルのときに出すページ。name は HTML に直したもの
+fn file_error_page(name: &str, message: &str) -> String {
+    format!(
+        "<!doctype html><meta charset=utf-8><title>{name}</title>\
+<style>body{{margin:0;padding:40vh 20px 0;text-align:center;font:12px/16px sans-serif;background:#f2f2f2;color:#cf3a2b}}</style>\
+<p role=alert>{message}</p>"
+    )
+}
+
 // 開いたのがページではないファイルなら、downloads/ に保存するか聞く。保存するなら slot に置いて、受け取り始める
 fn save_dialog(file: Download, slot: Rc<RefCell<Option<download::Saving>>>) -> DialogRequest {
     let size = file.size.map_or(String::new(), |size| format!(" ({})", download::size_text(size)));
@@ -217,7 +247,7 @@ fn save_failed(message: String) -> DialogRequest {
     }
 }
 
-fn json_str(text: &str) -> String {
+pub(crate) fn json_str(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {
@@ -241,13 +271,14 @@ impl Page {
             future: Vec::new(),
             load: None,
             before: None,
+            pdf: None,
             saving: Rc::new(RefCell::new(None)),
         }
     }
 
     fn url(&self) -> Option<&Url> {
         match &self.load {
-            Some(Load::Waiting(url, ..) | Load::Fetching(_, url, _)) => Some(url),
+            Some(Load::Waiting(url, ..) | Load::Fetching(_, url, _) | Load::Receiving(_, url, _)) => Some(url),
             _ => self.current.as_ref().map(|entry| &entry.url),
         }
     }
@@ -262,6 +293,7 @@ impl Page {
             progress: match self.load {
                 Some(Load::Waiting(..)) => 0,
                 Some(Load::Fetching(..)) => 30,
+                Some(Load::Receiving(..)) => 45,
                 Some(Load::Images) => 60,
                 None => 100,
             },
@@ -309,7 +341,7 @@ impl Page {
     // 今のページを履歴に入れる形にする
     fn leave(&mut self) -> Option<Entry> {
         let mut entry = self.current.take()?;
-        entry.scroll = self.frame.scroll;
+        entry.scroll = self.pdf.as_ref().map_or(self.frame.scroll, |pdf| pdf.place.get());
         Some(entry)
     }
 
@@ -366,7 +398,7 @@ impl Page {
 
     fn stop(&mut self) {
         match self.load.take() {
-            Some(Load::Waiting(url, ..) | Load::Fetching(_, url, _)) => {
+            Some(Load::Waiting(url, ..) | Load::Fetching(_, url, _) | Load::Receiving(_, url, _)) => {
                 self.stop_document_at(url);
             }
             Some(Load::Images) => self.frame.screen.borrow_mut().stop_images(),
@@ -417,7 +449,7 @@ impl Page {
 
     // 文書を取ってくる途中（step で進める）
     pub fn loading_document(&self) -> bool {
-        matches!(self.load, Some(Load::Waiting(..) | Load::Fetching(..)))
+        matches!(self.load, Some(Load::Waiting(..) | Load::Fetching(..) | Load::Receiving(..)))
     }
 
     // 待っていた読み込みをする（終わるまで戻らない）
@@ -440,7 +472,29 @@ impl Page {
                 }
                 None => self.load = Some(Load::Fetching(visit, url, scroll)),
             },
+            Some(Load::Receiving(mut receiving, url, scroll)) => match receiving.poll() {
+                Some(result) => {
+                    let Receiving { file, body, .. } = *receiving;
+                    let (shown, name) = (file.url().clone(), file.name.clone());
+                    match file.finish(result) {
+                        Ok(()) => self.open_pdf(view, shown, &name, body, Some(name.clone()), scroll),
+                        Err(message) => self.show(view, url.clone(), error_page(&url, &message).as_bytes(), scroll),
+                    }
+                }
+                None => self.load = Some(Load::Receiving(receiving, url, scroll)),
+            },
             load => self.load = load,
+        }
+    }
+
+    fn open_pdf(&mut self, view: &Viewport, url: Url, name: &str, data: Vec<u8>, save: Option<String>, scroll: Option<u32>) {
+        match Viewer::open(data, save, scroll.unwrap_or(0)) {
+            Ok(viewer) => {
+                self.frame.pdf = Some(viewer.clone());
+                self.show(view, url, viewer.page(name).as_bytes(), None);
+                self.pdf = Some(viewer);
+            }
+            Err(message) => self.show(view, url, file_error_page(name, &message).as_bytes(), None),
         }
     }
 
@@ -460,12 +514,20 @@ impl Page {
             match result.unwrap_or_else(|| Err(String::new())) {
                 Ok(Opened::Page(response)) if response.html => (response.url, response.body),
                 Ok(Opened::Page(response)) => {
+                    if let Some(("application/pdf", name)) = &preview {
+                        return self.open_pdf(view, response.url, name, response.body, None, scroll);
+                    }
                     let html = if let Some((_, name)) = &preview {
                         image_page(&response.url, name, &response.body)
                     } else {
                         text_page(&String::from_utf8_lossy(&response.body))
                     };
                     (response.url, html.into_bytes())
+                }
+                Ok(Opened::File(file)) if file.is_pdf() => {
+                    let receiving = Receiving { file, body: Vec::new(), buf: vec![0u8; 64 << 10] };
+                    self.load = Some(Load::Receiving(Box::new(receiving), url, scroll));
+                    return;
                 }
                 Ok(Opened::File(file)) => {
                     // ページは変えずに、保存するか聞く
@@ -481,8 +543,13 @@ impl Page {
                 Err(message) => (url.clone(), error_page(&url, &message).into_bytes()),
             }
         };
-        if let Err(message) = self.frame.show(shown_url.clone(), &html, HEAP_LIMIT, view) {
-            let _ = self.frame.show(shown_url.clone(), error_page(&url, &message).as_bytes(), HEAP_LIMIT, view);
+        self.show(view, shown_url, &html, scroll);
+    }
+
+    fn show(&mut self, view: &Viewport, shown_url: Url, html: &[u8], scroll: Option<u32>) {
+        self.pdf = None;
+        if let Err(message) = self.frame.show(shown_url.clone(), html, HEAP_LIMIT, view) {
+            let _ = self.frame.show(shown_url.clone(), error_page(&shown_url, &message).as_bytes(), HEAP_LIMIT, view);
         }
         if let Some(scroll) = scroll {
             self.frame.scroll = scroll;

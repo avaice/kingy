@@ -1,0 +1,19 @@
+[package]
+name = "pdf"
+version = "0.1.0"
+edition = "2024"
+
+# PDF を読んで、ページを画素にする。画面にも OS にもよらない（字の足りない分は、渡された内蔵のフォントで描く）
+[dependencies]
+aes = { version = "0.9", default-features = false }
+fetch = { path = "../../i3engine/crates/fetch" }
+font = { path = "../../i3engine/crates/font" }
+libm = "0.2"
+sha2 = { version = "0.11", default-features = false }
+tiny-skia = { version = "0.12", default-features = false, features = ["no-std-float"] }
+zune-core = { version = "0.5", default-features = false }
+zune-jpeg = { version = "0.5", default-features = false }
+
+[profile.release]
+panic = "abort"
+opt-level = 3
