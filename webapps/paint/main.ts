@@ -1,6 +1,6 @@
 import { decode, type Decoded } from "./decode.ts";
 import { fill } from "./fill.ts";
-import { blank, crop, discard, Picture, type Rect, type Sheet } from "./picture.ts";
+import { blank, crop, discard, paste, resize, Picture, type Rect, type Sheet } from "./picture.ts";
 import { encode } from "./png.ts";
 
 type Vars = Record<string, string | number>;
@@ -73,15 +73,17 @@ function name(): string {
 }
 
 function dirty(): boolean {
-  return picture.sheet !== saved;
+  return floating !== null || picture.sheet !== saved;
 }
 
 function render(): void {
+  const canvas = sizing ?? picture.sheet;
+  positionGrips(Math.max(canvas.width, floating?.width ?? 0), Math.max(canvas.height, floating?.height ?? 0));
   $("s-name").textContent = dirty() ? `${name()} *` : name();
   const { width, height } = selection ?? { width: picture.sheet.width, height: picture.sheet.height };
   $("s-size").textContent = t("size", { w: width, h: height });
-  $("undo").classList.toggle("off", !picture.canUndo);
-  $("redo").classList.toggle("off", !picture.canRedo);
+  $("undo").classList.toggle("off", !floating && !picture.canUndo);
+  $("redo").classList.toggle("off", !!floating || !picture.canRedo);
   $("crop").classList.toggle("off", selection === null);
 }
 
@@ -114,6 +116,7 @@ function renderTool(): void {
 }
 
 function setTool(next: Tool): void {
+  finishPaste(true);
   tool = next;
   if (tool !== "select") select(null);
   renderTool();
@@ -122,6 +125,74 @@ function setTool(next: Tool): void {
 // ---- 範囲選択と切り抜き ----
 interface Area { x: number; y: number; width: number; height: number }
 let selection: Area | null = null;
+
+let floating: Sheet | null = null;
+let moving: Point | null = null;
+let sizing: { edge: string; origin: Point; width: number; height: number } | null = null;
+
+function place(x: number, y: number): void {
+  if (!floating) return;
+  const { width, height } = floating;
+  x = Math.max(0, Math.min(x, picture.sheet.width - width));
+  y = Math.max(0, Math.min(y, picture.sheet.height - height));
+  $("floating").style.left = `${x}px`;
+  $("floating").style.top = `${y}px`;
+  select({ x, y, width, height });
+}
+
+function finishPaste(keep: boolean): void {
+  if (!floating || !selection) return;
+  if (keep) picture.replace(paste(picture.sheet, floating, selection.x, selection.y));
+  $("floating").classList.remove("open");
+  $("floating").replaceChildren();
+  discard(floating);
+  floating = moving = null;
+  select(null);
+}
+
+const grips = ["e", "s", "se"].map(edge => {
+  const grip = make("div", "grip " + edge);
+  grip.title = t("resize");
+  $("body").append(grip);
+  grip.addEventListener("mousedown", (e: MouseEvent) => {
+    if (busy || menuOpen || start || e.button !== 0) return;
+    e.preventDefault();
+    finishPaste(true);
+    const { width, height } = picture.sheet;
+    sizing = { edge, origin: pointOf(e), width, height };
+    select({ x: 0, y: 0, width, height });
+  });
+  return grip;
+});
+
+function positionGrips(w: number, h: number): void {
+  const positions = [[w + 1, Math.floor(h / 2) - 5], [Math.floor(w / 2) - 5, h + 1], [w + 1, h + 1]];
+  grips.forEach((grip, i) => {
+    grip.style.left = `${positions[i][0]}px`;
+    grip.style.top = `${positions[i][1]}px`;
+  });
+}
+
+function previewSize(point: Point): void {
+  if (!sizing) return;
+  const { edge, origin } = sizing;
+  const width = Math.max(1, picture.sheet.width + (edge === "s" ? 0 : point.x - origin.x));
+  const height = Math.max(1, picture.sheet.height + (edge === "e" ? 0 : point.y - origin.y));
+  if (width * height > MAX_PIXELS) return;
+  sizing.width = width;
+  sizing.height = height;
+  select({ x: 0, y: 0, width, height });
+}
+
+function finishSize(keep: boolean): void {
+  if (!sizing) return;
+  const { width, height } = sizing;
+  sizing = null;
+  if (keep && (width !== picture.sheet.width || height !== picture.sheet.height)) {
+    picture.replace(resize(picture.sheet, width, height));
+  }
+  select(null);
+}
 
 function select(area: Area | null): void {
   selection = area;
@@ -139,6 +210,7 @@ function select(area: Area | null): void {
 function cropSelection(): void {
   if (selection === null) return;
   const { x, y, width: w, height: h } = selection;
+  finishPaste(true);
   selection = null;
   picture.replace(crop(picture.sheet, { x, y, w, h }));
   $("body").scrollTo(0, 0);
@@ -146,11 +218,13 @@ function cropSelection(): void {
 }
 
 function undo(): void {
+  if (floating) return finishPaste(false);
   picture.undo();
   select(null);
 }
 
 function redo(): void {
+  if (floating) return;
   picture.redo();
   select(null);
 }
@@ -262,6 +336,16 @@ function areaOf(a: Point, b: Point): Area | null {
 }
 
 function press(point: Point): void {
+  if (floating && selection) {
+    const x = point.x - selection.x;
+    const y = point.y - selection.y;
+    if (x >= 0 && y >= 0 && x < selection.width && y < selection.height) {
+      moving = { x, y };
+      return;
+    }
+    finishPaste(true);
+    return;
+  }
   if (tool === "select") {
     start = point;
     select(null);
@@ -319,14 +403,26 @@ function finish(keep: boolean): void {
   render();
 }
 
-paper.addEventListener("mousedown", (e: MouseEvent) => {
+function pointerDown(e: MouseEvent): void {
   if (e.button !== 0 || busy || start !== null || menuOpen) return; // メニューが開いていたら、閉じるだけ
   e.preventDefault();
   (document.activeElement as HTMLElement | null)?.blur(); // Enter をツールバーのボタンに渡さない
   press(pointOf(e));
-});
+}
+paper.addEventListener("mousedown", pointerDown);
+$("floating").addEventListener("mousedown", pointerDown);
 document.addEventListener("mousemove", (e: MouseEvent) => {
   const point = pointOf(e);
+  if (sizing) {
+    if (e.buttons & 1) previewSize(point);
+    else finishSize(true);
+    return;
+  }
+  if (moving) {
+    if (e.buttons & 1) place(point.x - moving.x, point.y - moving.y);
+    else moving = null;
+    return;
+  }
   const inside = point.x >= 0 && point.y >= 0 && point.x < picture.sheet.width && point.y < picture.sheet.height;
   $("s-pos").textContent = inside ? t("pos", point) : "";
   if (start === null) return;
@@ -334,6 +430,16 @@ document.addEventListener("mousemove", (e: MouseEvent) => {
   else drag(point, e.shiftKey);
 });
 document.addEventListener("mouseup", (e: MouseEvent) => {
+  if (e.button === 0 && sizing) {
+    previewSize(pointOf(e));
+    return finishSize(true);
+  }
+  if (e.button === 0 && moving) {
+    const point = pointOf(e);
+    place(point.x - moving.x, point.y - moving.y);
+    moving = null;
+    return;
+  }
   if (e.button !== 0 || start === null) return;
   drag(pointOf(e), e.shiftKey);
   finish(true);
@@ -419,6 +525,7 @@ async function showDecoded(decoded: Decoded | null, file: string | null): Promis
 }
 
 async function write(file: string): Promise<boolean> {
+  finishPaste(true);
   const sheet = picture.sheet;
   const ok = await work("saving", async () => kingy.writeFile(file, await (await encode(sheet)).arrayBuffer()));
   if (!ok) {
@@ -443,6 +550,7 @@ async function saveAs(): Promise<boolean> {
 
 // 変更を捨ててよいか。保存するか聞く。続けてよければ true
 async function settle(): Promise<boolean> {
+  finishPaste(true);
   if (!dirty()) return true;
   const answer = await message(t("askSave", { name: name() }), [
     { label: t("doSave"), value: "save" },
@@ -472,6 +580,7 @@ async function newFile(): Promise<void> {
 // 選んだ範囲か、なければ絵全体
 async function copy(): Promise<void> {
   const area = selection;
+  finishPaste(true);
   const ok = await work("copying", async () => {
     const part = area && crop(picture.sheet, { x: area.x, y: area.y, w: area.width, h: area.height });
     try {
@@ -486,12 +595,30 @@ async function copy(): Promise<void> {
   if (!ok) void message(t("copyFailed"));
 }
 
-async function newFromClipboard(): Promise<void> {
-  const item = (await navigator.clipboard.read()).find(i => i.types.includes("image/png"));
+async function fromClipboard(create: boolean): Promise<void> {
+  const items = await navigator.clipboard.read().catch(() => []);
+  const item = items.find(i => i.types.includes("image/png"));
   if (item === undefined) return void message(t("noImage"));
-  if (!(await settle())) return;
-  const decoded = await work("loading", async () => decode(await item.getType("image/png"), MAX_PIXELS));
-  await showDecoded(decoded, null);
+  if (create && !(await settle())) return;
+  const decoded = await work("loading", async () => decode(await item.getType("image/png"), MAX_PIXELS)).catch(() => null);
+  if (create || !decoded) return showDecoded(decoded, null);
+  finishPaste(true);
+  const { sheet, scaled } = decoded;
+  const { width, height } = picture.sheet;
+  if (Math.max(width, sheet.width) * Math.max(height, sheet.height) > MAX_PIXELS) {
+    discard(sheet);
+    return void message(t("tooLarge"));
+  }
+  if (scaled) await message(t("scaled", { w: sheet.width, h: sheet.height }));
+  setTool("select");
+  floating = sheet;
+  (document.activeElement as HTMLElement | null)?.blur();
+  $("floating").style.width = `${sheet.width}px`;
+  $("floating").style.height = `${sheet.height}px`;
+  $("floating").classList.add("open");
+  $("floating").replaceChildren(...sheet.tiles);
+  if (!selection) $("body").scrollTo(0, 0);
+  place(selection?.x ?? 0, selection?.y ?? 0);
 }
 
 async function openFile(): Promise<void> {
@@ -538,7 +665,7 @@ function menuItems(menu: string): MenuItem[] {
   if (menu === "file") {
     return [
       { label: t("new"), key: "Ctrl+N", run: () => void newFile() },
-      { label: t("newFromClipboard"), key: "Ctrl+V", run: () => void newFromClipboard() },
+      { label: t("newFromClipboard"), run: () => void fromClipboard(true) },
       { label: t("open"), key: "Ctrl+O", run: () => void openFile() },
       { label: t("save"), key: "Ctrl+S", run: () => void save() },
       { label: t("saveAs"), key: "Ctrl+Shift+S", run: () => void saveAs() },
@@ -548,10 +675,11 @@ function menuItems(menu: string): MenuItem[] {
   }
   if (menu === "edit") {
     return [
-      { label: t("undo"), key: "Ctrl+Z", off: !picture.canUndo, run: undo },
-      { label: t("redo"), key: "Ctrl+Y", off: !picture.canRedo, run: redo },
+      { label: t("undo"), key: "Ctrl+Z", off: !floating && !picture.canUndo, run: undo },
+      { label: t("redo"), key: "Ctrl+Y", off: !!floating || !picture.canRedo, run: redo },
       "-",
       { label: t("copy"), key: "Ctrl+C", run: () => void copy() },
+      { label: t("paste"), key: "Ctrl+V", run: () => void fromClipboard(false) },
       { label: t("crop"), key: "Ctrl+Shift+X", off: selection === null, run: cropSelection },
     ];
   }
@@ -698,6 +826,7 @@ $("file-up").addEventListener("click", goUp);
 
 // ---- 入力 ----
 document.addEventListener("mousedown", (e: MouseEvent) => {
+  if (!busy && !menuOpen && e.target === $("body")) finishPaste(true);
   if (!popup.contains(e.target as Node)) closeMenu();
 });
 
@@ -705,15 +834,19 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
   if (e.key === "Escape") {
     if (answerFile) answerFile(null);
     else if (menuOpen) closeMenu();
+    else if (sizing) finishSize(false);
+    else if (busy) return;
+    else if (floating) finishPaste(false);
     else if (start) finish(false);
     else if (selection) select(null);
     return;
   }
-  if (busy || start) return;
+  if (busy || start || sizing || moving) return;
   const key = e.key.toLowerCase();
   if (!e.ctrlKey) {
     if (e.altKey) return;
-    if (key === "enter" && selection) cropSelection();
+    if (key === "enter" && floating) finishPaste(true);
+    else if (key === "enter" && selection) cropSelection();
     else if (Object.hasOwn(KEYS, key)) setTool(KEYS[key]);
     else return;
   } else if (key === "n") void newFile();
@@ -722,7 +855,7 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
   else if (key === "z") (e.shiftKey ? redo : undo)();
   else if (key === "y") redo();
   else if (key === "c") void copy();
-  else if (key === "v") void newFromClipboard();
+  else if (key === "v") void fromClipboard(false);
   else if (key === "x" && e.shiftKey) cropSelection();
   else return;
   closeMenu();

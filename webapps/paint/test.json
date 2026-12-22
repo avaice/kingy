@@ -8,7 +8,12 @@
     "key Ctrl+s", "text art", "click #file-ok", "wait 1000", "shot saved",
     "key Ctrl+n", "text 64 x 48", "key Enter",
     "key Ctrl+o", "text art.png", "click #file-ok", "wait 1000", "shot opened",
-    "key Ctrl+c", "wait 1000", "key Ctrl+n", "text 64 x 48", "key Enter", "key Ctrl+v", "wait 1000", "shot pasted"
+    "key Ctrl+c", "wait 1000", "key Ctrl+n", "text 64 x 48", "key Enter", "key Ctrl+v", "wait 1000", "shot pasted",
+    "key Escape", "key Ctrl+v", "wait 1000", "key Enter", "key Ctrl+z", "key Ctrl+y",
+    "down 314 272", "move 414 322", "up 414 322", "shot enlarged",
+    "click #select", "down 20 80", "up 99 159", "key Ctrl+c", "wait 1000",
+    "key Ctrl+v", "wait 1000", "down 40 100", "up 260 230", "shot moved", "key Enter",
+    "key Ctrl+z", "key Ctrl+z"
   ],
   "expect": [{"text": "#s-name", "is": "Untitled *"}, {"text": "#s-size", "is": "300 x 200"}]
 }

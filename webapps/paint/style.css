@@ -38,7 +38,7 @@ body { font: 12px/16px sans-serif; color: #222222; background: #f2f2f2; cursor: 
 .swatch:hover, .swatch:focus-visible { border-color: #1375bf; transition-duration: 100ms; }
 .swatch:active { border-color: #092740; }
 
-#body { position: absolute; z-index: 0; left: 0; top: 58px; right: 0; bottom: 22px; padding: 8px; overflow: auto; background: #d4d4d4; }
+#body { position: absolute; z-index: 0; left: 0; top: 58px; right: 0; bottom: 22px; padding: 8px 22px 22px 8px; overflow: auto; background: #d4d4d4; }
 #paper { background: #ffffff; cursor: crosshair; }
 /* 描くと canvas が入れ替わり、押した canvas が消えると mouseup が届かないことがあるので、#paper で受ける */
 #paper canvas { display: block; pointer-events: none; }
@@ -67,3 +67,13 @@ body { font: 12px/16px sans-serif; color: #222222; background: #f2f2f2; cursor: 
 #file-list { display: block; height: 180px; margin: 0 12px; }
 #file-name { display: flex; align-items: center; gap: 8px; padding: 8px 12px; }
 #file-field { flex: 1; }
+
+#floating { display: none; position: absolute; margin: 8px; cursor: move; }
+#floating.open { display: block; }
+#floating canvas { display: block; pointer-events: none; }
+#selection.open { border-color: #13549b; }
+.grip { position: absolute; margin: 8px; width: 10px; height: 10px; background: #235a9e; border: 1px solid white; }
+.grip:hover { background: #0095ff; }
+.e { cursor: ew-resize; }
+.s { cursor: ns-resize; }
+.se { cursor: nwse-resize; }

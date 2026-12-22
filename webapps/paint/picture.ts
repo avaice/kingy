@@ -67,8 +67,8 @@ export function readPixels(sheet: Sheet, rect: Rect, out: Uint8Array, stride: nu
   });
 }
 
-export function crop(sheet: Sheet, rect: Rect): Sheet {
-  const result = blank(rect.w, rect.h);
+export function crop(sheet: Sheet, rect: Rect, background?: string): Sheet {
+  const result = blank(rect.w, rect.h, background);
   eachTile(sheet, rect, (index, left, top, part) => {
     const pixels = context(sheet.tiles[index]).getImageData(part.x - left, part.y - top, part.w, part.h);
     const [x, y] = [part.x - rect.x, part.y - rect.y];
@@ -224,4 +224,20 @@ export class Picture {
     const tiles = [...new Set(sheets.flatMap(sheet => sheet.tiles))].filter(tile => !used.has(tile));
     discard({ width: 0, height: 0, tiles });
   }
+}
+
+// 左上を固定し、増えた部分だけ白で埋める。元の透明部分はそのまま写す。
+export function resize(sheet: Sheet, width: number, height: number): Sheet {
+  return crop(sheet, { x: 0, y: 0, w: width, h: height }, "#ffffff");
+}
+
+export function paste(sheet: Sheet, source: Sheet, x: number, y: number): Sheet {
+  const result = resize(sheet, Math.max(sheet.width, x + source.width), Math.max(sheet.height, y + source.height));
+  eachTile(source, { x: 0, y: 0, w: source.width, h: source.height }, (index, left, top, part) => {
+    const dest = { ...part, x: x + left, y: y + top };
+    eachTile(result, dest, (to, tx, ty) => {
+      context(result.tiles[to]).drawImage(source.tiles[index], dest.x - tx, dest.y - ty);
+    });
+  });
+  return result;
 }

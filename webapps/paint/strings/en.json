@@ -1,6 +1,7 @@
 {
   "title": "Paint", "untitled": "Untitled", "file": "File", "edit": "Edit", "tools": "Tools",
   "new": "New...", "open": "Open...", "save": "Save", "saveAs": "Save As...", "exit": "Exit",
+  "paste": "Paste", "resize": "Drag to resize canvas",
   "newFromClipboard": "New from Clipboard", "copy": "Copy", "copying": "Copying…", "copyFailed": "Could not copy", "noImage": "There is no image in the clipboard",
   "undo": "Undo", "redo": "Redo", "crop": "Crop",
   "select": "Select", "pen": "Pen", "eraser": "Eraser", "fill": "Fill", "line": "Line", "rect": "Rectangle", "ellipse": "Ellipse",
