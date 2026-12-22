@@ -35,6 +35,7 @@ mod desktop;
 mod exception;
 mod idt;
 mod syscall;
+mod screenshot;
 mod pic;
 mod timer;
 mod memory;
