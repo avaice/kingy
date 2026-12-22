@@ -30,7 +30,7 @@ SCHEMA = {
                 "required": ["level", "path", "line", "body"],
             },
         },
-        "unchecked": {"type": "string", "description": "確かめられなかったこと。なければ空"},
+        "unchecked": {"type": "string", "description": "人が確かめる必要のあること。1〜2文。CI が確かめること、実行しなかったコマンド、見た範囲の説明は書かない。なければ空"},
     },
     "required": ["findings", "unchecked"],
 }
