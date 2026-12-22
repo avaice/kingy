@@ -1,4 +1,4 @@
-import { type Entry, type Tick, copyAll, deleteAll, exists, join, list, split } from "./fs.ts";
+import { type Entry, type Tick, copyAll, deleteAll, deleteSource, exists, join, list, split } from "./fs.ts";
 import { Input, type Source as ZipSource, ZipError, items as zipItems, pack, unpack } from "./zip.ts";
 
 type Vars = Record<string, string | number>;
@@ -608,6 +608,16 @@ function reload(keep?: string[]): boolean {
   return true;
 }
 
+// 表示中のフォルダを読み直す。選択とスクロールの位置は変えない
+function reread(): boolean {
+  const y = top;
+  const names = [cursor, anchor].map(i => items[i]?.name);
+  if (!reload(selected)) return false;
+  [cursor, anchor] = names.map(n => items.findIndex(e => e.name === n));
+  top = y;
+  return true;
+}
+
 // 押せないときは白黒の絵にする
 function tool(id: string, on: boolean): void {
   const button = $(id);
@@ -812,10 +822,7 @@ async function carryOver(c: Source, target: string, cut: boolean, tick: Tick): P
   if (!await copyAll(c.path, target, c.dir, tick)) throw new Error("copy failed");
   unfinished = null;
   if (!cut) return;
-  if (!deleteAll(c.path, c.dir)) {
-    if (!c.dir) unfinished = { path: target, dir: false }; // フォルダは中身の一部がもう消えているかもしれないので、写したものを残す
-    throw new Error("delete failed");
-  }
+  if (!deleteSource(c.path, target, c.dir)) throw new Error("delete failed");
   const before = path;
   relocate(c.path, target);
   if (path !== before) update(before);
@@ -1015,7 +1022,11 @@ async function runJob(label: string, failed: string, work: (tick: Tick, total: (
   cleanUp();
   job = null;
   const names = made.filter(p => split(p)[0] === path).map(p => split(p)[1]);
-  update(before, names.length ? names : selected);
+  if (names.length || path !== before) update(before, names);
+  else {
+    reread();
+    renderAll();
+  }
   if (error !== null && !mine.cancelled) await alertBox(t(error));
 }
 
@@ -1442,7 +1453,7 @@ setInterval(() => {
   if (filesRevision === revision) return;
   filesRevision = revision;
   favorites = (kingy.readFile(FAVORITES) ?? "").split("\n").filter(Boolean);
-  if (!reload(selected)) {
+  if (!reread()) {
     path = "";
     reload();
   }

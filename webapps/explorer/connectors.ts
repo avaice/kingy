@@ -1,5 +1,5 @@
 // AI がツールとして呼ぶコネクタ。引数の JSON をもらって、テキストを返す。失敗は "error: ..." で返す
-import { copyAll, deleteAll, exists, join, list, split } from "./fs.ts";
+import { copyAll, deleteAll, deleteSource, exists, join, list, split } from "./fs.ts";
 
 declare const kingy: {
   connector(name: string, fn: (request: string) => unknown): void;
@@ -160,7 +160,7 @@ async function transfer(request: string, move: boolean): Promise<string> {
     deleteAll(to, dir); // 途中まで写した分を片付ける
     return "error: could not copy";
   }
-  if (move && !deleteAll(from, dir)) return "error: copied, but could not delete the original";
+  if (move && !deleteSource(from, to, dir)) return "error: could not delete the original";
   return "ok";
 }
 

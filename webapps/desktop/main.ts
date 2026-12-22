@@ -1,4 +1,4 @@
-import { type Entry, type Tick, copyAll, deleteAll, exists, join, list, split } from "./fs.ts";
+import { type Entry, type Tick, copyAll, deleteAll, deleteSource, exists, join, list, split } from "./fs.ts";
 import { type Choice, showDialog } from "./dialog.ts";
 import { setOverlay } from "./overlay.ts";
 import "./shell.ts";
@@ -251,7 +251,7 @@ document.addEventListener("mousemove", (e: MouseEvent) => {
     // 複製は元の場所に置いてあるので、ポインタが動いた分だけずらす
     ghost.style.transform = `translate(${e.clientX - carry.x}px, ${e.clientY - carry.y}px)`;
     const over = under(e.clientX, e.clientY);
-    const next = over >= 0 && items[over].dir && !selected.includes(items[over].name) ? over : -1;
+    const next = over >= 0 && items[over].dir && !copying && !selected.includes(items[over].name) ? over : -1;
     if (next !== dropAt) {
       if (dropAt >= 0) nodes[dropAt].classList.remove("drop");
       if (next >= 0) nodes[next].classList.add("drop");
@@ -272,7 +272,7 @@ document.addEventListener("mouseup", (e: MouseEvent) => {
   }
   if (folder >= 0) {
     const sources = selectedEntries().map(x => ({ path: join(DIR, x.name), dir: x.dir }));
-    if (!copying) void transfer(sources, join(DIR, items[folder].name), !e.ctrlKey).then(finish);
+    void transfer(sources, join(DIR, items[folder].name), !e.ctrlKey).then(finish);
   } else {
     reorder(cell(e.clientX, e.clientY));
   }
@@ -314,6 +314,8 @@ async function copyTo(c: Source, target: string): Promise<boolean> {
   };
   const done = await copyAll(c.path, target, c.dir, tick);
   if (!done) deleteAll(target, c.dir);
+  // このあと選択と並びが変わるので、ドラッグ・メニュー・ダイアログが終わるのを待つ
+  while (carry || band || busy || popup.classList.contains("open")) await new Promise(resolve => setTimeout(resolve, 50));
   copying = false;
   return done;
 }
@@ -328,7 +330,7 @@ async function transfer(sources: Source[], dest: string, cut: boolean): Promise<
     const target = join(dest, split(c.path)[1]);
     if (exists(target)) return "nameUsed"; // 前のものを写している間にできた
     if (!await copyTo(c, target)) return cut ? "moveFailed" : "copyFailed";
-    if (cut && !deleteAll(c.path, c.dir)) return "moveFailed";
+    if (cut && !deleteSource(c.path, target, c.dir)) return "moveFailed";
   }
   return null;
 }
@@ -424,8 +426,7 @@ async function rename(): Promise<void> {
   const to = join(DIR, name);
   // 大文字と小文字だけの違いは、同じ名前として扱われる
   if (name.toLowerCase() === entry.name.toLowerCase() || exists(to)) return alertBox(t("nameUsed"));
-  if (!await copyTo({ path: from, dir: entry.dir }, to)) return finish("renameFailed");
-  const done = deleteAll(from, entry.dir);
+  if (!await copyTo({ path: from, dir: entry.dir }, to) || !deleteSource(from, to, entry.dir)) return finish("renameFailed");
   clip = clip.filter(c => c.path !== from);
   // 途中で読み直していると、新しい名前のものも並んでいる
   items = items.filter(e => e.name !== name);
@@ -433,7 +434,7 @@ async function rename(): Promise<void> {
   if (old) old.name = name;
   selected = [name];
   saveOrder(); // 同じ場所に残す
-  finish(done ? null : "renameFailed");
+  finish(null);
 }
 
 function arrange(key: (e: Entry) => string | number): void {

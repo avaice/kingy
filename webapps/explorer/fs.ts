@@ -80,3 +80,24 @@ export function deleteAll(path: string, dir: boolean): boolean {
   }
   return kingy.remove(path);
 }
+
+// source の中身が、すべて target に写っているか
+function copied(source: string, target: string, dir: boolean): boolean {
+  if (!dir) {
+    const size = kingy.size(source);
+    return size !== null && size === kingy.size(target);
+  }
+  const entries = kingy.readDir(source);
+  return entries !== null && kingy.readDir(target) !== null && entries.every(e => copied(join(source, e.name), join(target, e.name), e.dir));
+}
+
+// target に写し終えた source を消す。写している間に source が変わっていれば、消さずに target を片付ける
+export function deleteSource(source: string, target: string, dir: boolean): boolean {
+  if (!copied(source, target, dir)) {
+    deleteAll(target, dir);
+    return false;
+  }
+  if (deleteAll(source, dir)) return true;
+  if (!dir) deleteAll(target, dir); // フォルダは中身の一部がもう消えているかもしれないので、写したものを残す
+  return false;
+}
