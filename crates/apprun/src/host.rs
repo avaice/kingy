@@ -699,6 +699,7 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             25 => path(a[0], a[1]).and_then(|p| h.writable(p)).and_then(|p| std::fs::create_dir(p).ok()).map_or(ERROR, |()| 0),
             28 => h.setup.scale << 32 | (width as u64) << 16 | height as u64,
             32 => (crate::resident() as u64).min(TOTAL_MEMORY) << 32 | TOTAL_MEMORY,
+            70 => crate::reserve(a[0] as usize).map_or(ERROR, |addr| addr as u64), // RESERVE（文の変換の作業領域）
             72 => if crate::discard(a[0] as usize, a[1] as usize) { 0 } else { ERROR },
             33 => h.setup.lang,
             35 => 1_000_000_000,
