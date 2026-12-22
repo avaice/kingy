@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Kingy: 日本語入力のしくみとコードの場所</title>
+<title>Kingy: 日本語入力の仕組みとコードの場所</title>
 <style>
 body { max-width: 900px; margin: 0 auto; padding: 24px 20px 48px; line-height: 1.7; }
 h2 { margin: 32px 0 8px; }
@@ -16,89 +16,89 @@ pre { overflow-x: auto; }
 
 <p><a href="index.html">日本語入力の開発</a></p>
 
-<h1>しくみとコードの場所</h1>
+<h1>仕組みとコードの場所</h1>
 
 <h2 id="flow">変換の流れ</h2>
-<p>ローマ字をかなにした「読み」を、Space で漢字かな交じりの文にします。変換は 3 段階です。</p>
+<p>ローマ字をかなにした「読み」を、Spaceキーで漢字かな交じりの文に変換します。変換は3段階です。</p>
 <ol>
-  <li><b>語を並べる</b>: 辞書から、読みのどこかに当てはまる語をすべて取り出す。</li>
-  <li><b>コストで絞る</b>: 語には出にくさ、語と語の間には連接しにくさを表すコストがある（Mozc の公開データ。値は −500 × ln 確率）。語を読みの端から端まで並べたものが変換候補で、コストの合計が小さい順に、表記の違う候補を 20 件まで出す。</li>
-  <li><b>言語モデルで選ぶ</b>: 文字単位の言語モデルが、入力欄の手前の文字に続けて候補を 1 文字ずつ読み、確からしさ（確率の対数。0 以下）を出す。「コスト − 500 × 確からしさ」が最小の候補を選ぶ。</li>
+  <li><b>語を並べる</b>: 辞書から、読みの一部に当てはまる語をすべて取り出す。</li>
+  <li><b>コストで絞る</b>: 語には出にくさを表す生起コスト、語と語の間には連接しにくさを表す連接コストがある（Mozcの公開データ。値は−500 × ln 確率）。読みの端から端までを語で埋めたものが変換候補で、コストの合計が小さい順に、表記の異なる候補を20件まで出す。</li>
+  <li><b>言語モデルで選ぶ</b>: 文字単位の言語モデルに、入力欄の手前の文字に続けて候補を1文字ずつ読ませ、確からしさ（確率の対数。0以下）を求める。「コスト − 500 × 確からしさ」が最小の候補を選ぶ。</li>
 </ol>
-<p>言語モデル（<code>system/lm.bin</code>）がないときは、2 のコストだけで選びます。</p>
+<p>言語モデル（<code>system/lm.bin</code>）がないときは、2のコストだけで選びます。</p>
 
 <h2 id="requests">操作と要求</h2>
-<p>キー操作は <code>shared/ime.rs</code> が受け、変換は <code>shared/ime_protocol.rs</code> の要求で頼みます。</p>
+<p>キー操作は <code>shared/ime.rs</code> で受け取り、変換は <code>shared/ime_protocol.rs</code> の要求形式で依頼します。</p>
 <table border="1">
-  <thead><tr><th>操作</th><th>要求</th><th>言語モデルで並べ直すもの</th></tr></thead>
+  <thead><tr><th>操作</th><th>要求</th><th>言語モデルで並べ直す対象</th></tr></thead>
   <tbody>
-    <tr><td>Space（変換）</td><td><code>sentence</code></td><td>変換候補の上位 20 件</td></tr>
-    <tr><td>Shift+←→（文節の長さ）</td><td><code>resize</code></td><td>その区切りでの変換候補の上位 10 件</td></tr>
-    <tr><td>変換中の Space・↑↓（次の候補）</td><td><code>alternative</code></td><td>選んでいる語の候補の上位 20 件。語と、あとに続く 4 文字を読ませる</td></tr>
+    <tr><td>Space（変換）</td><td><code>sentence</code></td><td>変換候補の上位20件</td></tr>
+    <tr><td>Shift+←→（文節の長さを変更）</td><td><code>resize</code></td><td>変更後の区切りでの変換候補の上位10件</td></tr>
+    <tr><td>変換中のSpace・↑↓（次の候補）</td><td><code>alternative</code></td><td>選択中の語の候補の上位20件。その語と後ろに続く4文字を読ませる</td></tr>
   </tbody>
 </table>
 <ul>
-  <li>変換した直後の Space は、候補の先頭から出す（表示中の語は飛ばす）</li>
-  <li>語の候補の 21 件目からと、かなのままの候補は、コストの順に出す</li>
-  <li>文の変換ができなかった読みは、語の辞書（<code>system/dict.txt</code>）から引く</li>
+  <li>変換した直後のSpaceでは、候補を先頭から出す（表示中の語は飛ばす）</li>
+  <li>語の候補の21件目以降と、かなのままの候補はコスト順に出す</li>
+  <li>文として変換できなかった読みは、語の辞書（<code>system/dict.txt</code>）から引く</li>
 </ul>
 
 <h2 id="ahead">先読み</h2>
-<p>言語モデルは、QEMU の 32 ビット版で 1 文字読むのに 4〜8 ミリ秒かかります。変換キーを押してから全部読むと 1 秒を超えるので、キー入力を待つ間に 4 ミリ秒ずつ計算しておきます（<code>dictionary::idle</code>）。</p>
+<p>言語モデルは、QEMUの32ビット版で1文字読むのに4〜8ミリ秒かかります。変換キーを押してからすべて読むと1秒を超えるため、キー入力を待つ間に4ミリ秒ずつ先読みで計算しておきます（<code>dictionary::idle</code>）。</p>
 <table border="1">
   <thead><tr><th>状態</th><th>先に計算しておくもの</th></tr></thead>
   <tbody>
-    <tr><td>打っている間</td><td>今の読みの変換</td></tr>
-    <tr><td>変換中</td><td>選んでいる語の次の候補、選んでいる文節を 1 文字長くした変換、1 文字短くした変換</td></tr>
+    <tr><td>入力中</td><td>現在の読みの変換</td></tr>
+    <tr><td>変換中</td><td>選択中の語の次の候補、選択中の文節を1文字長くした変換、1文字短くした変換</td></tr>
   </tbody>
 </table>
 <ul>
-  <li>読む順番: 順位の決まっていない候補のうち、合計が最小のものを 1 文字ずつ読む。最後まで読んだ候補が最小になったら、それが次の順位になる</li>
-  <li>確からしさは 0 以下なので、読み進めても合計は大きくなるだけ。そのため、先読みの有無や途中でやめた場所によって結果は変わらない</li>
-  <li>書き出しが同じ候補は、同じ部分を 1 回だけ計算する。計算した文字は 1,024 個まで覚えておく</li>
+  <li>読む順番: 順位が決まっていない候補のうち、合計値が最小のものを1文字ずつ読む。最後まで読んだ候補が最小になったら、それが次の順位になる</li>
+  <li>確からしさは0以下のため、読み進めるにつれて合計値は大きくなる一方である。そのため、先読みの有無や計算を中断した位置によって変換結果は変わらない</li>
+  <li>書き出しが同じ候補どうしでは、共通部分の計算を1回で済ませる。計算した文字は1,024個まで保持する</li>
 </ul>
 
 <h2 id="files">ファイル</h2>
 <table border="1">
-  <thead><tr><th>イメージの中</th><th>大きさ</th><th>内容</th><th>作るもの</th></tr></thead>
+  <thead><tr><th>イメージ内のパス</th><th>サイズ</th><th>内容</th><th>生成元</th></tr></thead>
   <tbody>
-    <tr><td><code>system/sentdict.bin</code></td><td>16.2 MB</td><td>文の変換の辞書。Mozc の公開辞書のうち、Kingy のフォントで表示できる約 108 万語と、連接のコスト</td><td><code>tools/bake_sentence_dict.py</code></td></tr>
-    <tr><td><code>system/lm.bin</code></td><td>8.5 MB</td><td>言語モデル。<code>assets/ime/lm.bin</code>（5.7 MB）の重みを 16 ビットにしたもの</td><td><code>tools/bake_lm.py</code></td></tr>
-    <tr><td><code>system/dict.txt</code></td><td>4.5 MB</td><td>語の辞書（SKK-JISYO.L）</td><td><code>tools/bake_dict.py</code></td></tr>
-    <tr><td><code>system/config/userdict.txt</code></td><td>8 KB まで</td><td>ユーザー辞書。1 行が「よみ 語」</td><td>「日本語入力」アプリ（<code>apps/ime</code>）</td></tr>
+    <tr><td><code>system/sentdict.bin</code></td><td>16.2MB</td><td>文変換用の辞書。Mozcの公開辞書のうち、Kingyのフォントで表示できる約108万語と連接コストを収録</td><td><code>tools/bake_sentence_dict.py</code></td></tr>
+    <tr><td><code>system/lm.bin</code></td><td>8.5MB</td><td>言語モデル。<code>assets/ime/lm.bin</code>（5.7MB）の重みを16ビットに変換したもの</td><td><code>tools/bake_lm.py</code></td></tr>
+    <tr><td><code>system/dict.txt</code></td><td>4.5MB</td><td>語の辞書（SKK-JISYO.L）</td><td><code>tools/bake_dict.py</code></td></tr>
+    <tr><td><code>system/config/userdict.txt</code></td><td>8KBまで</td><td>ユーザー辞書。1行あたり「よみ 語」の形式</td><td>「日本語入力」アプリ（<code>apps/ime</code>）</td></tr>
   </tbody>
 </table>
-<p>上の 3 つは <code>./dev.sh</code> がビルドします。カーネルが一度だけ読み、<a href="../syscalls.html">DICTIONARY</a> で各アプリに読み取り専用でマップするので、メモリ上には 1 つずつしかありません。</p>
-<p>アプリごとに使うメモリは、文の変換に 390 KB、言語モデルでの並べ直しに 1.7 MB です。日本語を変換したアプリだけが確保します。</p>
+<p>上の3つは <code>./dev.sh</code> でビルドします。カーネルが一度だけ読み込み、<a href="../syscalls.html">DICTIONARY</a> で各アプリに読み取り専用としてマップするため、メモリ上には各1つしか置かれません。</p>
+<p>アプリごとのメモリ消費量は、文の変換に390KB、言語モデルでの並べ直しに1.7MBです。日本語を変換したアプリだけが確保します。</p>
 
 <h2 id="code">コードの場所</h2>
 <table border="1">
   <thead><tr><th>ファイル</th><th>内容</th></tr></thead>
   <tbody>
-    <tr><td><code>shared/ime.rs</code></td><td>キー操作と未確定の文字列。ローマ字からかな、文節の移動、候補の選び直し、先読みの依頼</td></tr>
-    <tr><td><code>shared/ime_protocol.rs</code></td><td>変換の要求と結果の形式</td></tr>
-    <tr><td><code>apps/kingy/src/dictionary.rs</code></td><td>変換の入口（<code>convert</code>・<code>prepare</code>・<code>idle</code>）。辞書とモデルのマップ、ユーザー辞書の読み込み</td></tr>
-    <tr><td><code>apps/kingy/src/sentence.rs</code></td><td>辞書を引き、コストの小さい変換候補と語の候補を出す</td></tr>
-    <tr><td><code>apps/kingy/src/rerank.rs</code></td><td>言語モデルでの並べ直し</td></tr>
-    <tr><td><code>apps/kingy/src/lm.rs</code></td><td>言語モデルの計算。整数だけを使い、どの機械でも同じ値になる</td></tr>
-    <tr><td><code>apps/webview/src/kit.rs</code></td><td>Web アプリの入力欄から、手前の文字（127 文字まで）を渡す</td></tr>
-    <tr><td><code>crates/imeeval</code>、<code>crates/lmbench</code></td><td><a href="check.html">正解数と速さの計測</a>。本体のコードをそのまま取り込んで測る</td></tr>
+    <tr><td><code>shared/ime.rs</code></td><td>キー操作と未確定文字列の管理。ローマ字かな変換、文節の移動、候補の選び直し、先読みの依頼</td></tr>
+    <tr><td><code>shared/ime_protocol.rs</code></td><td>変換要求と結果の形式定義</td></tr>
+    <tr><td><code>apps/kingy/src/dictionary.rs</code></td><td>変換処理の窓口（<code>convert</code>・<code>prepare</code>・<code>idle</code>）。辞書とモデルのマップ、ユーザー辞書の読み込み</td></tr>
+    <tr><td><code>apps/kingy/src/sentence.rs</code></td><td>辞書の検索と、コストの小さい変換候補・語の候補の生成</td></tr>
+    <tr><td><code>apps/kingy/src/rerank.rs</code></td><td>言語モデルによる候補の並べ直し</td></tr>
+    <tr><td><code>apps/kingy/src/lm.rs</code></td><td>言語モデルの計算。整数演算だけを使い、どのマシンでも同じ値になる</td></tr>
+    <tr><td><code>apps/webview/src/kit.rs</code></td><td>Webアプリの入力欄から手前の文字（127文字まで）を渡す処理</td></tr>
+    <tr><td><code>crates/imeeval</code>、<code>crates/lmbench</code></td><td><a href="check.html">正解数と速度の計測</a>。本体のコードをそのまま取り込んで計測する</td></tr>
     <tr><td><code>tools/ime_lm_*.py</code></td><td><a href="model.html">言語モデルの学習</a></td></tr>
   </tbody>
 </table>
 
 <h2 id="constants">定数</h2>
-<p>値は計測して決めています。変えるときは <a href="check.html">同じ計測</a>で比べます。正解数は AJIMEE-Bench の 200 問です。</p>
+<p>各値は計測して決めています。変更するときは<a href="check.html">同じ計測</a>で比較します。正解数はAJIMEE-Benchの200問での値です。</p>
 <table border="1">
   <thead><tr><th>定数</th><th>値</th><th>決めたときの計測</th></tr></thead>
   <tbody>
-    <tr><td><code>rerank.rs</code> <code>TOP</code>（並べ直す候補）</td><td>20 件</td><td>5 件で 135〜136、10 件で 140〜142、20 件で 140〜141、32 件で 143〜144</td></tr>
-    <tr><td><code>rerank.rs</code> <code>BOUNDED</code>（文節の長さを変えたとき）</td><td>10 件</td><td>正しい区切りを指定した 161 問の正解数は、5 件で 124、10 件と 20 件で 128。読む文字は 20 件の 6 割</td></tr>
-    <tr><td><code>rerank.rs</code> <code>AFTER</code>（語のあとに読ませる文字）</td><td>4 文字</td><td>正解の語が先頭に出る割合は、0 文字で 96.2%、4 文字で 97.3%、8 文字と 16 文字で 97.5%。読む文字は平均 0.3、7.0、15.5、31.3</td></tr>
-    <tr><td><code>rerank.rs</code> <code>NODES</code>（覚えておく文字）</td><td>1,024 個</td><td>512 個では 200 問のうち 15 回入りきらない。1,024 個で 0 回</td></tr>
-    <tr><td><code>rerank.rs</code> <code>FRESH</code>・<code>LIMIT</code>（読ませる手前の文字）</td><td>32〜64 文字</td><td>16 文字だと正解が 1 問減る</td></tr>
-    <tr><td><code>rerank.rs</code> <code>WEIGHT</code>（確からしさの重み）</td><td>500（コストと同じ単位）</td><td>1.5 倍にしても正解数は同じ（141）</td></tr>
-    <tr><td><code>dictionary.rs</code> <code>SLICE</code>（1 回の先読み）</td><td>4 ミリ秒</td><td>QEMU でキーを確かめに行けない時間は最大 17 ミリ秒</td></tr>
+    <tr><td><code>rerank.rs</code> <code>TOP</code>（並べ直す候補数）</td><td>20件</td><td>5件で135〜136、10件で140〜142、20件で140〜141、32件で143〜144</td></tr>
+    <tr><td><code>rerank.rs</code> <code>BOUNDED</code>（文節の長さを変えたとき）</td><td>10件</td><td>正しい区切りを指定した161問の正解数は、5件で124、10件と20件で128。読む文字数は20件の6割</td></tr>
+    <tr><td><code>rerank.rs</code> <code>AFTER</code>（語のあとに読ませる文字数）</td><td>4文字</td><td>正解の語が先頭に出る割合は、0文字で96.2%、4文字で97.3%、8文字と16文字で97.5%。読む文字数は平均0.3、7.0、15.5、31.3</td></tr>
+    <tr><td><code>rerank.rs</code> <code>NODES</code>（保持する文字数）</td><td>1,024個</td><td>512個では200問のうち15回入りきらないが、1,024個では0回</td></tr>
+    <tr><td><code>rerank.rs</code> <code>FRESH</code>・<code>LIMIT</code>（読ませる手前の文字数）</td><td>32〜64文字</td><td>16文字にすると正解が1問減る</td></tr>
+    <tr><td><code>rerank.rs</code> <code>WEIGHT</code>（確からしさの重み）</td><td>500（コストと同じ単位）</td><td>1.5倍にしても正解数は変わらず141</td></tr>
+    <tr><td><code>dictionary.rs</code> <code>SLICE</code>（1回の先読み時間）</td><td>4ミリ秒</td><td>QEMUでキー入力を確認できない間隔は最大17ミリ秒</td></tr>
   </tbody>
 </table>
 

@@ -21,23 +21,23 @@ pre { overflow-x: auto; }
 <p>コマンドはリポジトリのルートで実行します。</p>
 
 <h2 id="required">必須の確認</h2>
-<p><code>CLAUDE.md</code> の表に従います。日本語入力のコードは全アプリが組み込むので、全 Web アプリのテストと QEMU の確認が要ります。日本語を打つテストは Memo にあります（<code>webapps/memo/test.json</code>）。</p>
+<p><code>CLAUDE.md</code> の表に従って確認します。日本語入力のコードは全アプリに組み込まれるため、全WebアプリのテストとQEMUでの確認が必要です。日本語を入力するテストはMemoにあります（<code>webapps/memo/test.json</code>）。</p>
 <pre><code>(cd crates/apprun &amp;&amp; cargo build --profile fast)
 for app in webapps/*; do crates/apprun/target/fast/apprun "$app" --test; done
 ./dev.sh check --arch x86_64
 ./dev.sh check --arch x86
 ./dev.sh check memo --arch x86_64
 ./dev.sh check memo --arch x86</code></pre>
-<p>変換結果は手前の行の内容で変わります。Memo のテストに例を足すときは、テストと同じ並びで打って結果を確かめてから、期待値を書きます。</p>
+<p>変換結果は手前の行の内容によって変わります。Memoのテストに例を追加するときは、テストと同じ順序で入力して結果を確かめてから、期待値を書きます。</p>
 
 <h2 id="imeeval">正解数を測る</h2>
 <pre><code>./imeeval.sh --model build/lm.bin</code></pre>
-<p>本体のコード（<code>sentence.rs</code>・<code>rerank.rs</code>・<code>lm.rs</code>）で、次の 2 つを変換して数えます。評価データと Mozc の辞書は、初回に <code>build/</code> へ取得します。</p>
+<p>本体のコード（<code>sentence.rs</code>・<code>rerank.rs</code>・<code>lm.rs</code>）を使って、次の2つの問題セットを変換し、正解数を数えます。評価データとMozcの辞書は、初回に <code>build/</code> へ取得されます。</p>
 <ul>
-  <li>cases: 自前の 54 問（<code>crates/imeeval/cases.tsv</code>）</li>
-  <li>ajimee: <a href="https://github.com/azooKey/AJIMEE-Bench">AJIMEE-Bench</a> の 200 問</li>
+  <li>cases: 自前の54問（<code>crates/imeeval/cases.tsv</code>）</li>
+  <li>ajimee: <a href="https://github.com/azooKey/AJIMEE-Bench">AJIMEE-Bench</a>の200問</li>
 </ul>
-<p>終了コードは評価の処理の異常だけを表し、正解数の増減では変わりません。出力の数字を次の値と比べます。</p>
+<p>終了コードは評価処理の異常だけを示し、正解数の増減では変わりません。出力された数値を次の表の値と比べます。</p>
 <table border="1">
   <thead><tr><th>出力の行</th><th>cases</th><th>ajimee</th></tr></thead>
   <tbody>
@@ -46,61 +46,61 @@ for app in webapps/*; do crates/apprun/target/fast/apprun "$app" --test; done
     <tr><td>先読みで結果が変わる</td><td>0</td><td>0</td></tr>
     <tr><td>木に入りきらず途中で選んだ</td><td>0</td><td>0</td></tr>
     <tr><td>変換の時点でモデルが読む文字（平均／90%／最大）</td><td>3.4／7／20</td><td>5.9／15／39</td></tr>
-    <tr><td>先頭の文節を正解の区切りにしたときの正解（コストだけ → 言語モデル）</td><td>35 → 40（46 問）</td><td>98 → 128（161 問）</td></tr>
+    <tr><td>先頭の文節を正解の区切りにしたときの正解（コストだけ → 言語モデル）</td><td>35 → 40（46問）</td><td>98 → 128（161問）</td></tr>
     <tr><td>正解の語が候補の先頭に出る割合（コストの順 → 言語モデルの順）</td><td>95.1% → 95.5%</td><td>94.9% → 97.3%</td></tr>
   </tbody>
 </table>
-<p>「先読みで結果が変わる」と「木に入りきらず途中で選んだ」は、0 でなければ不具合です。</p>
+<p>「先読みで結果が変わる」と「木に入りきらず途中で選んだ」が0でない場合は不具合です。</p>
 
-<h3>誤りを見る</h3>
+<h3>誤りを確認する</h3>
 <pre><code>./imeeval.sh --detail</code></pre>
-<p>コストだけで変換したときの誤りを、1 行ずつ出します。並びは、原因・読み・出力・正解・正解の候補の順位です。</p>
+<p>コストだけで変換したときの誤りを1行ずつ出力します。列の並びは、原因・読み・出力・正解・正解候補の順位です。</p>
 <table border="1">
   <thead><tr><th>原因</th><th>意味</th></tr></thead>
   <tbody>
-    <tr><td>モデル</td><td>正解も候補にあるが、別の候補のコストが小さい</td></tr>
+    <tr><td>モデル</td><td>正解も候補にあるが、別の候補のほうがコストが小さい</td></tr>
     <tr><td>探索</td><td>正解のほうがコストが小さいのに、選べていない（不具合）</td></tr>
-    <tr><td>辞書に入れていない</td><td>Mozc の辞書にある語が、<code>sentdict.bin</code> にない</td></tr>
-    <tr><td>全語彙にない</td><td>Mozc の辞書にも語がない</td></tr>
+    <tr><td>辞書に入れていない</td><td>Mozcの辞書にある語が <code>sentdict.bin</code> にない</td></tr>
+    <tr><td>全語彙にない</td><td>Mozcの辞書にも語がない</td></tr>
   </tbody>
 </table>
 
-<h3>問題を足す</h3>
-<p>変換できない文を見つけたら、<code>crates/imeeval/cases.tsv</code> に行を足します。文脈は空でもかまいません。</p>
+<h3>問題を追加する</h3>
+<p>変換できない文を見つけたら、<code>crates/imeeval/cases.tsv</code> に行を追加します。文脈は空でもかまいません。</p>
 <pre><code>読み&lt;TAB&gt;文脈&lt;TAB&gt;正解&lt;TAB&gt;正解…</code></pre>
 
 <h2 id="lmcheck">言語モデルの計算を確かめる</h2>
 <pre><code>./lmbench.sh mac check
 ./lmbench.sh x86_64 check
 ./lmbench.sh x86 check</code></pre>
-<p><code>lm.rs</code> の計算を、学習側が書き出した値（<code>assets/ime/lm.check</code>）と比べます。<code>wrong</code> が 0 なら合格です。<code>x86_64</code> と <code>x86</code> は QEMU の中で動きます。</p>
+<p><code>lm.rs</code> の計算結果を、学習側で書き出した値（<code>assets/ime/lm.check</code>）と比較します。<code>wrong</code> が0なら合格です。<code>x86_64</code> と <code>x86</code> はQEMU上で動きます。</p>
 <pre><code>check: scores 2032 wrong 0  chars 17 wrong 0  0.1 ms per char</code></pre>
 
-<h2 id="speed">速さを測る</h2>
+<h2 id="speed">速度を測る</h2>
 <pre><code>./lmbench.sh x86 type
 ./lmbench.sh x86_64 type
 ./lmbench.sh mac type</code></pre>
-<p>20〜37 文字の読み 6 文を 1 文字ずつ打ち、変換し、次の候補を出し、先頭の文節を 1 文字長くします。時間はミリ秒で、平均／最大です。<code>x86</code> は <code>-cpu pentium3</code> の QEMU です。</p>
+<p>20〜37文字の読み6文を1文字ずつ入力して変換し、次の候補を出して、先頭の文節を1文字長くします。時間はミリ秒単位で、平均／最大です。<code>x86</code> は <code>-cpu pentium3</code> を指定したQEMUです。</p>
 <table border="1">
   <thead><tr><th>行</th><th>測るもの</th><th>x86</th><th>x86_64</th><th>mac</th></tr></thead>
   <tbody>
-    <tr><td><code>first key</code></td><td>最初の 1 文字（手前の 38 文字を読む）</td><td>494</td><td>226</td><td>6.9</td></tr>
-    <tr><td><code>key</code></td><td>1 文字打つごとの先読み</td><td>72／977</td><td>35／482</td><td>1.2／15</td></tr>
-    <tr><td><code>convert</code></td><td>変換キーから結果まで</td><td>79／250</td><td>39／126</td><td>1.4／4.4</td></tr>
+    <tr><td><code>first key</code></td><td>最初の1文字（手前の38文字を読む）</td><td>494</td><td>226</td><td>6.9</td></tr>
+    <tr><td><code>key</code></td><td>1文字打つごとの先読み</td><td>72／977</td><td>35／482</td><td>1.2／15</td></tr>
+    <tr><td><code>convert</code></td><td>変換キーを押してから結果が出るまで</td><td>79／250</td><td>39／126</td><td>1.4／4.4</td></tr>
     <tr><td><code>direct</code></td><td>先読みなしで変換した場合</td><td>1424／2710</td><td>682／1301</td><td>23／40</td></tr>
-    <tr><td><code>next</code></td><td>変換の直後に次の候補を出す</td><td>56／151</td><td>27／73</td><td>0.8／2.4</td></tr>
-    <tr><td><code>resize</code></td><td>変換の直後に文節を 1 文字長くする</td><td>1005／1578</td><td>491／790</td><td>16／25</td></tr>
-    <tr><td><code>ready next</code></td><td>先読みが済んでから次の候補を出す</td><td>13／76</td><td>6.2／37</td><td>0.2／1.3</td></tr>
-    <tr><td><code>ready resize</code></td><td>先読みが済んでから文節を 1 文字長くする</td><td>1.8／2.7</td><td>1.2／1.3</td><td>0.1／0.2</td></tr>
-    <tr><td><code>gap</code></td><td>キーを確かめに行けない時間の最大</td><td>17</td><td>17</td><td>0.3</td></tr>
-    <tr><td><code>differ</code></td><td>先読みの有無で結果が違った数（0 でなければ不具合）</td><td>0</td><td>0</td><td>0</td></tr>
-    <tr><td><code>memory</code></td><td>並べ直しに使うメモリ</td><td colspan="3">1677 KB</td></tr>
+    <tr><td><code>next</code></td><td>変換直後に次の候補を出す処理</td><td>56／151</td><td>27／73</td><td>0.8／2.4</td></tr>
+    <tr><td><code>resize</code></td><td>変換直後に文節を1文字長くする処理</td><td>1005／1578</td><td>491／790</td><td>16／25</td></tr>
+    <tr><td><code>ready next</code></td><td>先読み完了後に次の候補を出す処理</td><td>13／76</td><td>6.2／37</td><td>0.2／1.3</td></tr>
+    <tr><td><code>ready resize</code></td><td>先読み完了後に文節を1文字長くする処理</td><td>1.8／2.7</td><td>1.2／1.3</td><td>0.1／0.2</td></tr>
+    <tr><td><code>gap</code></td><td>キー入力を確認できない間隔の最大値</td><td>17</td><td>17</td><td>0.3</td></tr>
+    <tr><td><code>differ</code></td><td>先読みの有無で結果が異なった数（0でなければ不具合）</td><td>0</td><td>0</td><td>0</td></tr>
+    <tr><td><code>memory</code></td><td>並べ直しに使うメモリ</td><td colspan="3">1677KB</td></tr>
   </tbody>
 </table>
 <ul>
-  <li>先読みは打鍵で止まるので、<code>key</code> の時間だけ入力が待たされることはない。待たされるのは <code>gap</code> まで</li>
-  <li>QEMU の時間は Mac の状態で 1.7 倍ほど変わる。変更の前後は続けて測って比べる</li>
-  <li>実機では測っていない</li>
+  <li>先読みはキー入力で止まるため、<code>key</code> の時間だけ入力が待たされることはない。待たされるのは <code>gap</code> まで</li>
+  <li>QEMUの実行時間はMacの状態によって1.7倍ほど変動する。変更の前後は続けて計測して比較する</li>
+  <li>実機では計測していない</li>
 </ul>
 
 </body>
