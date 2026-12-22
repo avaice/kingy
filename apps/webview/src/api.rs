@@ -1,6 +1,6 @@
 //! JS から Kingy を使うための `kingy` オブジェクト
 //!
-//! readFile(path) → 文字列か null / readBytes(path) → Uint8Array か null / writeFile(path, data) → data が ArrayBuffer・型付き配列・DataView ならそのバイト列、ほかは文字列にして書く。真偽 / remove(path) / createDir(path) → 真偽
+//! readFile(path) → 文字列か null / readBytes(path, offset, length) → offset から length バイトまでの Uint8Array か null（省くと先頭から終わりまで） / writeFile(path, data) → data が ArrayBuffer・型付き配列・DataView ならそのバイト列、ほかは文字列にして書く。真偽 / appendFile(path, data) → あるファイルの後ろに書き足す。真偽 / remove(path) / createDir(path) → 真偽
 //! drives() → 外部の USB メモリ [{ path: "usb1:", label }]。ファイルの関数に "usb1:/a.txt" のように渡すと、その USB メモリを読み書きする
 //! copy(from, to) → 真偽（ファイル 1 つをそのまま写す） / size(path) → ファイルの大きさ（バイト）か null / readDir(path) → [{ name, dir }] か null / open(path) → 0 開いた / 1 関連付けられたアプリがない / 2 開けなかった / 3 開くアプリの権限がない / memory() → { used, total }（KB）
 //! appIcon(path, size) → アプリのファイルのアイコン（size は 16 か 32。省くと 16。PNG の data URL）か null（Read が要る）
@@ -62,6 +62,7 @@ use i3engine_js::{R, Value, Vm};
 use web::binding::str_arg;
 
 const DIR_BUF: usize = 64 << 10;
+const DIR_ENTRY: usize = 32 * 3 + 2; // 一覧の 1 件の最大の長さ（名前と / と改行）
 
 // ネイティブ関数は __kingy に置き、使いやすい形には JS で包む
 const PRELUDE: &str = r#"(() => {
@@ -126,6 +127,7 @@ const PRELUDE: &str = r#"(() => {
         readFile: n.readFile,
         readBytes: n.readBytes,
         writeFile: n.writeFile,
+        appendFile: n.appendFile,
         remove: n.remove,
         size: n.size,
         copy: n.copy,
@@ -469,20 +471,32 @@ fn read_file(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
 fn read_bytes(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     require(vm, kingy::Permission::Read)?;
     let path = str_arg(vm, args, 0)?;
+    let offset = usize_arg(vm, args, 1)?;
+    let length = if builtins::arg(args, 2).is_undefined() { usize::MAX } else { usize_arg(vm, args, 2)? };
     let Some(size) = kingy::read_file(&path, &mut []) else { return Ok(Value::NULL) };
-    let (array, data) = builtins::typed::new_uint8(vm, size)?;
-    Ok(if kingy::read_file(&path, builtins::typed::mem_mut(data, size)).is_some() { array } else { Value::NULL })
+    let length = length.min(size.saturating_sub(offset));
+    let (array, data) = builtins::typed::new_uint8(vm, length)?;
+    let read = kingy::read_file_at(&path, offset, builtins::typed::mem_mut(data, length));
+    Ok(if read == Some(length) { array } else { Value::NULL })
 }
 
 fn write_file(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    write_with(vm, args, kingy::write_file)
+}
+
+fn append_file(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    write_with(vm, args, kingy::append_file)
+}
+
+fn write_with(vm: &mut Vm, args: &[Value], write: fn(&str, &[u8]) -> Option<()>) -> R<Value> {
     require(vm, kingy::Permission::Write)?;
     let path = str_arg(vm, args, 0)?;
     // ArrayBuffer・型付き配列・DataView はバイト列のまま、ほかは文字にして UTF-8 で書く
     if builtins::typed::bytes_ptr(vm, builtins::arg(args, 1)).is_some() {
-        return Ok(Value::bool(kingy::write_file(&path, bytes_arg(vm, args, 1)).is_some()));
+        return Ok(Value::bool(write(&path, bytes_arg(vm, args, 1)).is_some()));
     }
     let text = str_arg(vm, args, 1)?;
-    Ok(Value::bool(kingy::write_file(&path, text.as_bytes()).is_some()))
+    Ok(Value::bool(write(&path, text.as_bytes()).is_some()))
 }
 
 fn size(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
@@ -547,17 +561,24 @@ fn create_dir(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
 fn read_dir(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     require(vm, kingy::Permission::Read)?;
     let path = str_arg(vm, args, 0)?;
-    let mut buf = vec![0u8; DIR_BUF];
-    let Some(entries) = kingy::read_dir(&path, &mut buf) else { return Ok(Value::NULL) };
-    let mut list = String::new();
-    for entry in entries {
-        list.push_str(entry.name);
-        if entry.dir {
-            list.push('/');
+    let mut size = DIR_BUF;
+    loop {
+        let mut buf = vec![0u8; size];
+        let Some(entries) = kingy::read_dir(&path, &mut buf) else { return Ok(Value::NULL) };
+        let mut list = String::new();
+        for entry in entries {
+            list.push_str(entry.name);
+            if entry.dir {
+                list.push('/');
+            }
+            list.push('\n');
         }
-        list.push('\n');
+        // 残りに 1 件が入らないなら、途中で切れたかもしれない
+        if list.len() + DIR_ENTRY <= size {
+            return Ok(vm.new_str(&list));
+        }
+        size *= 2;
     }
-    Ok(vm.new_str(&list))
 }
 
 // アプリのファイル（先頭が KNGY のヘッダ）の、今の言語の名前。なければ null
@@ -1284,8 +1305,9 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
     let natives = vm.new_object(shape);
     vm.roots.push(natives);
     builtins::method(vm, natives, "readFile", 1, read_file);
-    builtins::method(vm, natives, "readBytes", 1, read_bytes);
+    builtins::method(vm, natives, "readBytes", 3, read_bytes);
     builtins::method(vm, natives, "writeFile", 2, write_file);
+    builtins::method(vm, natives, "appendFile", 2, append_file);
     builtins::method(vm, natives, "remove", 1, remove);
     builtins::method(vm, natives, "size", 1, size);
     builtins::method(vm, natives, "copy", 2, copy);
