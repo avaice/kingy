@@ -118,6 +118,7 @@ const FOCUSED: u64 = 89;
 const LOCK_POINTER: u64 = 90;
 const POLL_MOTION: u64 = 91;
 const FULLSCREEN: u64 = 92;
+const SCREENSHOT: u64 = 110;
 const WINDOWS: u64 = 93;
 const WINDOW: u64 = 94;
 const APPS: u64 = 95;
@@ -1122,6 +1123,12 @@ pub fn reserve_area(height: usize) -> Option<()> {
     ok(syscall(RESERVE_AREA, [height as u64, 0, 0, 0, 0, 0])).map(|_| ())
 }
 
+// キーで撮った画面の控えを buf に写して、大きさを返す。なければ 0。buf に入りきれば、控えは消える
+// 中身は u32（リトルエンディアン）の 種類（0 全画面、1 窓か範囲を選ぶ）・幅・高さ・窓の数、窓の x・y・幅・高さ（手前から。画素）、RGBA の画素
+pub fn screenshot(buf: &mut [u8]) -> usize {
+    ok(syscall(SCREENSHOT, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0])).unwrap_or(0) as usize
+}
+
 // TCP の接続の様子（8 本）。0 使っていない、1 つながっている、2 送ったり受け取ったりしている
 pub fn net_lights() -> [u8; 8] {
     let bits = syscall(NET_LIGHTS, [0; 6]);
@@ -1293,15 +1300,32 @@ pub fn read_self(buf: &mut [u8]) -> Option<usize> {
 
 // クリップボード（アプリの間で共有する文字）を text にする。画面のあるアプリだけ
 pub fn write_clipboard(text: &str) -> bool {
-    interactive() && ok(syscall(CLIPBOARD_WRITE, [text.as_ptr() as u64, text.len() as u64, 0, 0, 0, 0])).is_some()
+    write_clipboard_as(ClipFormat::Text, text.as_bytes(), false)
+}
+
+// クリップボードの中身の形式
+#[derive(Clone, Copy)]
+pub enum ClipFormat {
+    Text,
+    Png,
+}
+
+// クリップボードを format の data だけにする。keep なら、ほかの形式の中身を残す。画面のあるアプリだけ
+pub fn write_clipboard_as(format: ClipFormat, data: &[u8], keep: bool) -> bool {
+    interactive() && ok(syscall(CLIPBOARD_WRITE, [data.as_ptr() as u64, data.len() as u64, format as u64, keep as u64, 0, 0])).is_some()
 }
 
 // クリップボードの文字を buf に入るだけ写し、全体の長さを返す。画面のあるアプリだけ
 pub fn read_clipboard(buf: &mut [u8]) -> Option<usize> {
+    read_clipboard_as(ClipFormat::Text, buf)
+}
+
+// クリップボードの format の中身を buf に入るだけ写し、全体の長さを返す（なければ 0）。画面のあるアプリだけ
+pub fn read_clipboard_as(format: ClipFormat, buf: &mut [u8]) -> Option<usize> {
     if !interactive() {
         return None;
     }
-    ok(syscall(CLIPBOARD_READ, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0])).map(|n| n as usize)
+    ok(syscall(CLIPBOARD_READ, [buf.as_mut_ptr() as u64, buf.len() as u64, format as u64, 0, 0, 0])).map(|n| n as usize)
 }
 
 // 外部の USB メモリを探し直して、「usb1:<タブ>ラベル」の行を buf に入るだけ書き、全体の長さを返す。Read の権限が要る

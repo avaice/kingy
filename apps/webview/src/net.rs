@@ -12,7 +12,7 @@ use fetch::url::percent_decode;
 use fetch::{BodyMode, Event, LoadError, Loader, Step};
 use tls::TlsStream;
 
-use crate::{cookie, download};
+use crate::{cookie, download, pdf_view};
 
 pub use fetch::Url;
 
@@ -115,7 +115,8 @@ pub fn read_local(path: &str) -> Option<Vec<u8>> {
         return None;
     }
     let size = kingy::read_file(path, &mut [])?;
-    if size > MAX_PAGE {
+    let max = if local_type(path) == "application/pdf" { pdf_view::MAX_SIZE } else { MAX_PAGE };
+    if size > max {
         return None;
     }
     let mut body = vec![0; size];
@@ -178,6 +179,18 @@ pub struct Download {
 }
 
 impl Download {
+    // PDF を見る画面で開けるもの（添付と書かれていれば、開かずに保存する）
+    pub fn is_pdf(&self) -> bool {
+        let Some(response) = self.job.loader.response() else { return false };
+        let kind = response.headers.get_str("Content-Type").unwrap_or("").split(';').next().unwrap_or("");
+        kind.trim().eq_ignore_ascii_case("application/pdf") && !attachment(response) && self.size.is_none_or(|size| size <= pdf_view::MAX_SIZE as u64)
+    }
+
+    // リダイレクトをたどった後の場所
+    pub fn url(&self) -> &Url {
+        &self.job.at
+    }
+
     // 続きを、待たずに少し受け取る（溜めすぎないように、届いた分ずつ返る）。take で取り出す。読み終えたら Some
     pub fn poll(&mut self, buf: &mut [u8]) -> Option<Result<(), String>> {
         self.job.hold = false;
@@ -1409,6 +1422,7 @@ pub(crate) fn local_type(path: &str) -> &'static str {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
         _ => "application/octet-stream",
     }
 }
