@@ -818,8 +818,8 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             }
             103 => std::fs::remove_file(h.setup.disk.join("apps").join(&*String::from_utf8_lossy(bytes(a[0], a[1])))).map_or(ERROR, |()| 0),
             47 => {
-                // DICTIONARY（kind 0 は語の辞書、1 は文の変換の辞書）。フォントと同じく一度だけ読んで持っておく
-                let name = match a[0] { 0 => "system/dict.txt", 1 => "system/sentdict.bin", _ => return ERROR };
+                // DICTIONARY（kind 0 は語の辞書、1 は文の変換の辞書、2 は言語モデル）。フォントと同じく一度だけ読んで持っておく
+                let name = match a[0] { 0 => "system/dict.txt", 1 => "system/sentdict.bin", 2 => "system/lm.bin", _ => return ERROR };
                 match h.shared(name) {
                     Some(data) => {
                         bytes_mut(a[1], 8).copy_from_slice(&(data.len() as u64).to_le_bytes());

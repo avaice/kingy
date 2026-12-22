@@ -270,7 +270,9 @@ def main(cache, output, notice):
             file.write(data)
     notice.write_text("Mozc " + REVISION + "\n\n" +
                       (cache / "LICENSE").read_text(encoding="utf-8") + "\n" +
-                      (cache / "README.txt").read_text(encoding="utf-8"), encoding="utf-8")
+                      (cache / "README.txt").read_text(encoding="utf-8") + "\n" +
+                      (Path(__file__).resolve().parent.parent / "assets/ime/LICENSE.txt").read_text(encoding="utf-8"),
+                      encoding="utf-8")
     part.replace(output)
     print(f"IME: {len(entries)} 語 / {output.stat().st_size:,} bytes")
 

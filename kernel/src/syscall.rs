@@ -1321,12 +1321,13 @@ fn share(path: &[u8], size: &mut [u8]) -> u64 {
     addr as u64
 }
 
-// かな漢字変換の辞書を、読み取り専用でアプリに写す。kind は 0 が語の辞書、1 が文の変換の辞書
+// かな漢字変換の辞書を、読み取り専用でアプリに写す。kind は 0 が語の辞書、1 が文の変換の辞書、2 が言語モデル
 fn dictionary(kind: u64, size: u64) -> u64 {
     let Some(size) = user_slice_mut(size, 8) else { return ERROR };
     match kind {
         0 => share(b"system/dict.txt", size),
         1 => share(b"system/sentdict.bin", size),
+        2 => share(b"system/lm.bin", size),
         _ => ERROR,
     }
 }

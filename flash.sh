@@ -168,7 +168,7 @@ fi
 mkdir -p "$tmpdir/system/fonts" "$tmpdir/system/media"
 cp -R "$out/drivers" "$tmpdir/system/drivers"
 cp build/font16.bin build/font18.bin build/font24.bin build/fonts/*.ttf "$tmpdir/system/fonts/"
-cp build/dict.txt build/sentdict.bin build/ime-licenses.txt "$out/KNGYUPD.SIG" "$tmpdir/system/"
+cp build/dict.txt build/sentdict.bin build/lm.bin build/ime-licenses.txt "$out/KNGYUPD.SIG" "$tmpdir/system/"
 cp assets/kingygm/KingyGM.kgm assets/kingygm/KingyGM-LICENSE.txt "$tmpdir/system/media/"
 run_mtools mcopy -s -o -D o -i "$fat" "$tmpdir/system" ::/
 mkdir "$tmpdir/apps"

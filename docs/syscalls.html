@@ -608,7 +608,7 @@ int 0x80
       <td>47</td><td>DICTIONARY</td><td>-</td>
       <td>kind, size</td>
       <td>番地</td>
-      <td>かな漢字変換の辞書を、読み取り専用でアプリに写す。kind は 0 が語の辞書（system/dict.txt）、1 が文の変換の辞書（system/sentdict.bin）。大きさを size（8 バイト）に書く。中身はほかのアプリと共有する。引くのはアプリの側（apps/kingy）</td>
+      <td>かな漢字変換の辞書を、読み取り専用でアプリに写す。kind は 0 が語の辞書（system/dict.txt）、1 が文の変換の辞書（system/sentdict.bin）、2 が言語モデル（system/lm.bin）。大きさを size（8 バイト）に書く。中身はほかのアプリと共有する。引くのはアプリの側（apps/kingy）</td>
     </tr>
     <tr>
       <td>99</td><td>USER_DICTIONARY</td><td>-</td>

@@ -86,6 +86,7 @@ fn managed(path: &[u8]) -> bool {
     [
         b"system/dict.txt".as_slice(),
         b"system/sentdict.bin",
+        b"system/lm.bin",
         b"system/ime-licenses.txt",
         b"system/media/KingyGM.kgm",
         b"system/media/KingyGM-LICENSE.txt",

@@ -137,7 +137,7 @@ def user_area():
         yield REPLACE, f"apps/{name}", BUILD / name
     for size in (16, 24):
         yield REPLACE, f"system/fonts/font{size}.bin", COMMON / f"font{size}.bin"
-    for name in ("dict.txt", "sentdict.bin", "ime-licenses.txt", "KNGYUPD.SIG"):
+    for name in ("dict.txt", "sentdict.bin", "lm.bin", "ime-licenses.txt", "KNGYUPD.SIG"):
         yield REPLACE, f"system/{name}", (BUILD if name == "KNGYUPD.SIG" else COMMON) / name
     for name in ("KingyGM.kgm", "KingyGM-LICENSE.txt"):
         yield REPLACE, f"system/media/{name}", ROOT / "assets/kingygm" / name
