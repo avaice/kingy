@@ -12,6 +12,8 @@ use pdf::{Document, Error, Source, Target};
 
 pub const MAX_SIZE: usize = 64 << 20; // Web から受け取りながら開く大きさの上限。超えれば、保存するか聞く
 
+const UNREADABLE: (&str, &str) = ("Could not read the file", "ファイルを読めませんでした");
+
 pub struct Viewer {
     source: Rc<Source>,
     doc: RefCell<Result<Document, Error>>,
@@ -52,9 +54,11 @@ impl Viewer {
             ("save", kingy::tr("Save", "保存")),
             ("saved", kingy::tr("Saved", "保存しました")),
             ("unsaved", kingy::tr("Could not save the file", "保存できませんでした")),
-            ("password", kingy::tr("Enter the password", "パスワードを入力してください")),
+            ("password", kingy::tr("Password:", "パスワード:")),
             ("wrong", kingy::tr("The password is incorrect", "パスワードが違います")),
             ("open", kingy::tr("Open", "開く")),
+            ("rough", kingy::tr("Some images are shown at reduced quality", "粗く表示している画像があります")),
+            ("unreadable", kingy::tr(UNREADABLE.0, UNREADABLE.1)),
             ("missing", kingy::tr("Some images cannot be displayed", "表示できない画像があります")),
         ];
         for (key, word) in words {
@@ -71,6 +75,7 @@ impl Viewer {
             Err(Error::Password) => return format!(r#"{{"locked":true,"savable":{savable}}}"#),
             Err(error) => {
                 let message = match error {
+                    Error::Unreadable => kingy::tr(UNREADABLE.0, UNREADABLE.1),
                     Error::Unknown => kingy::tr("This PDF uses an unsupported kind of encryption", "対応していない方法で暗号化されているため開けません"),
                     _ => kingy::tr("This PDF is damaged and cannot be opened", "PDF が壊れているため開けません"),
                 };
@@ -132,7 +137,7 @@ fn unlock(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     Ok(Value::bool(opened))
 }
 
-// (画面, ページ, 1 pt の画素数, 左, 上, 幅, 高さ) → { data: RGBA, width, missing: 描けないものがあったか }
+// (画面, ページ, 1 pt の画素数, 左, 上, 幅, 高さ) → { data: RGBA, width, missing: 描けないものがあったか, rough: 粗い画像があるか }。ファイルを読めなければ null
 // 描く範囲は、ページの左上からの画素で、省けば全体
 fn render(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let (page, scale) = (number(vm, args, 1)? as usize, number(vm, args, 2)? as f32);
@@ -159,6 +164,7 @@ fn render(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     vm.put_str(out, "data", array, all);
     vm.put_str(out, "width", Value::smi(picture.width as i32), all);
     vm.put_str(out, "missing", Value::bool(picture.missing), all);
+    vm.put_str(out, "rough", Value::bool(picture.rough), all);
     Ok(out)
 }
 

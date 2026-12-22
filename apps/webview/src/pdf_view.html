@@ -23,11 +23,12 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.5 }
 .page canvas { display: block; width: 100%; height: 100% }
 .page canvas.fine { position: absolute }
 .page a { position: absolute }
+body.closed { background: #f2f2f2 }
 #closed { padding: 40vh 20px 0; text-align: center }
-#closed p { margin: 0 0 8px }
-#closed form { display: flex; justify-content: center; gap: 8px }
+#closed p { margin: 0; min-height: 16px }
+#closed form { display: flex; align-items: center; justify-content: center; gap: 8px; margin-bottom: 8px }
 #password { width: 200px; height: 22px; padding: 0 4px; border: 1px solid #9c9c9c; border-radius: 3px; background: #ffffff; color: #222222; font: inherit }
-#closed button { width: auto; min-width: 64px; padding: 0 8px; border-color: #9c9c9c; background: #ffffff }
+#closed button { width: auto; min-width: 64px; padding: 0 8px; border-color: #9c9c9c; background: #ffffff; font: inherit }
 #closed button:hover, #closed button:focus-visible { background: #d6ecff }
 #closed button:active { background: #b8dcf7 }
 .error { color: #cf3a2b }
@@ -47,8 +48,8 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.5 }
   <span id="note" role="status"></span>
 </div>
 <div id="closed" hidden>
-  <p id="reason">{{password}}</p>
-  <form><input id="password" type="password" autocomplete="off" aria-labelledby="reason"><button>{{open}}</button></form>
+  <form><label for="password">{{password}}</label><input id="password" type="password" autocomplete="off" aria-describedby="reason"><button>{{open}}</button></form>
+  <p id="reason" class="error" role="alert"></p>
 </div>
 <div id="view" tabindex="0"><div id="pages"></div></div>
 <div id="across"><div></div></div>
@@ -64,6 +65,11 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.5 }
     $('note').className = error ? 'error' : '';
   }
 
+  // 出したままなら消す
+  function forget(text) {
+    if ($('note').textContent === text) note('');
+  }
+
   // 開けなければ、理由かパスワードの欄を出す。保存はできる
   function start() {
     const state = info();
@@ -73,18 +79,17 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.5 }
     $('bar').hidden = !opened && !state.savable;
     $('view').hidden = $('across').hidden = !opened;
     $('closed').hidden = opened;
+    document.body.className = opened ? '' : 'closed';
     if (opened) return show(state);
     document.querySelector('#closed form').hidden = !state.locked;
     if (state.locked) return $('password').focus();
     $('reason').textContent = state.error;
-    $('reason').className = 'error';
   }
 
   document.querySelector('#closed form').addEventListener('submit', event => {
     event.preventDefault();
     if (pdf.unlock(pdf.id, $('password').value)) return start();
     $('reason').textContent = '{{wrong}}';
-    $('reason').className = 'error';
     $('password').select();
   });
   $('save').addEventListener('click', () => {
@@ -123,6 +128,7 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.5 }
       for (const box of boxes.values()) box.remove();
       boxes.clear();
       aim = [index, part];
+      forget('{{rough}}');
       $('zoom').textContent = zoom + '%';
       $('smaller').disabled = zoom <= STEPS[0];
       $('larger').disabled = zoom >= STEPS.at(-1);
@@ -174,6 +180,10 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.5 }
       $('previous').disabled = low <= 0;
       $('next').disabled = high >= height - 1;
       pdf.place(pdf.id, index * 1000 + Math.min(Math.floor(part * 1000), 999));
+      // 読めなかったページは、スクロールしたらもう一度読む
+      for (const box of boxes.values()) {
+        if (box.failed) box.failed = box.drawn = false;
+      }
       const near = seen() / 2;
       for (const [i, box] of boxes) {
         if (tops[i] + box.offsetHeight < low - near || tops[i] > high + near) {
@@ -223,33 +233,47 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.5 }
 
     // 大きすぎて粗く描いたページの、見えている所がまだ細かく描かれていない
     function isRough(i) {
-      if (!isLarge(i)) return false;
-      const now = area(i, 0), { fine } = boxes.get(i);
+      const { fine, failed } = boxes.get(i);
+      if (failed || !isLarge(i)) return false;
+      const now = area(i, 0);
       return count(now) > 0 && !(fine && now.every((v, at) => at < 2 ? fine[at] <= v : fine[at] >= v));
     }
 
-    function paint(canvas, picture) {
-      const { data, width, missing } = picture;
+    // 描いた絵。ファイルを読めなければ null
+    function render(i, ...where) {
+      const picture = pdf.render(pdf.id, i, ...where);
+      boxes.get(i).failed = !picture;
+      if (!picture) note('{{unreadable}}', true);
+      else if (![...boxes.values()].some((box) => box.failed)) forget('{{unreadable}}');
+      return picture;
+    }
+
+    function paint(canvas, { data, width, missing, rough }) {
       canvas.width = width;
       canvas.height = data.length / 4 / width;
       canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(data.buffer), width), 0, 0);
       if (missing) note('{{missing}}');
+      else if (rough && !$('note').textContent) note('{{rough}}');
     }
 
     function drawPage(i) {
       const box = boxes.get(i), canvas = document.createElement('canvas');
       box.drawn = true;
       const [w, h] = sizes[i];
-      paint(canvas, pdf.render(pdf.id, i, isLarge(i) ? Math.sqrt(ROUGH_DOTS / (w * h)) : dots()));
+      const picture = render(i, isLarge(i) ? Math.sqrt(ROUGH_DOTS / (w * h)) : dots());
+      if (!picture) return;
+      paint(canvas, picture);
+      box.querySelector('canvas:not(.fine)')?.remove();
       box.prepend(canvas);
     }
 
     function drawFine(i) {
       const box = boxes.get(i);
-      box.fine = [0.5, 0.25, 0].map(margin => area(i, margin)).find((area, at) => at === 2 || count(area) <= MAX_DOTS);
-      const [left, top, right, bottom] = box.fine;
-      const picture = pdf.render(pdf.id, i, dots(), left, top, right - left, bottom - top);
+      const next = [0.5, 0.25, 0].map(margin => area(i, margin)).find((area, at) => at === 2 || count(area) <= MAX_DOTS);
+      const [left, top, right, bottom] = next;
+      const picture = render(i, dots(), left, top, right - left, bottom - top);
       if (!picture) return;
+      box.fine = next;
       let canvas = box.querySelector('.fine');
       if (!canvas) {
         canvas = document.createElement('canvas');

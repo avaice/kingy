@@ -5,7 +5,7 @@ use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
 /// 場所を渡すと、そこから読んで、読めた長さを返す
 pub type ReadAt = dyn Fn(usize, &mut [u8]) -> Option<usize>;
@@ -22,41 +22,58 @@ enum Data {
 pub struct Source {
     data: Data,
     size: usize,
+    failed: Cell<bool>,
 }
 
 impl Source {
     pub fn whole(data: Vec<u8>) -> Source {
-        Source { size: data.len(), data: Data::Whole(data) }
+        Source { size: data.len(), data: Data::Whole(data), failed: Cell::new(false) }
     }
 
     pub fn parts(size: usize, read: Box<ReadAt>) -> Source {
-        Source { size, data: Data::Parts { read, blocks: RefCell::default() } }
+        Source { size, data: Data::Parts { read, blocks: RefCell::default() }, failed: Cell::new(false) }
     }
 
     pub fn size(&self) -> usize {
         self.size
     }
 
-    fn fill(read: &ReadAt, at: usize, out: &mut [u8]) -> usize {
+    /// USB メモリが抜かれたなどで、読めない所があった
+    pub fn failed(&self) -> bool {
+        self.failed.get()
+    }
+
+    pub(crate) fn retry(&self) {
+        self.failed.set(false);
+    }
+
+    fn fill(&self, read: &ReadAt, at: usize, out: &mut [u8]) -> usize {
+        let whole = out.len().min(self.size.saturating_sub(at));
         let mut done = 0;
-        while done < out.len() {
-            match read(at + done, &mut out[done..]) {
+        while done < whole {
+            match read(at + done, &mut out[done..whole]) {
                 Some(n) if n > 0 => done += n,
-                _ => break,
+                _ => {
+                    self.failed.set(true);
+                    break;
+                }
             }
         }
         done
     }
 
-    fn block(read: &ReadAt, blocks: &RefCell<Vec<(usize, Rc<Vec<u8>>)>>, index: usize) -> Rc<Vec<u8>> {
+    fn block(&self, read: &ReadAt, blocks: &RefCell<Vec<(usize, Rc<Vec<u8>>)>>, index: usize) -> Rc<Vec<u8>> {
         let mut blocks = blocks.borrow_mut();
         let found = blocks.iter().rposition(|b| b.0 == index).map(|i| blocks.remove(i).1);
         let block = found.unwrap_or_else(|| {
             let mut data = vec![0; BLOCK];
-            let n = Source::fill(read, index * BLOCK, &mut data);
+            let n = self.fill(read, index * BLOCK, &mut data);
             data.truncate(n);
             Rc::new(data)
         });
+        if self.failed() {
+            return block;
+        }
         if blocks.len() >= KEPT {
             blocks.remove(0);
         }
@@ -72,7 +89,7 @@ impl Source {
             Data::Whole(data) => Cow::Borrowed(&data[at..at + length]),
             Data::Parts { read, .. } if length > BLOCK * 2 => {
                 let mut out = vec![0; length];
-                let n = Source::fill(read, at, &mut out);
+                let n = self.fill(read, at, &mut out);
                 out.truncate(n);
                 Cow::Owned(out)
             }
@@ -80,7 +97,7 @@ impl Source {
                 let mut out = Vec::with_capacity(length);
                 while out.len() < length {
                     let from = at + out.len();
-                    let block = Source::block(read, blocks, from / BLOCK);
+                    let block = self.block(read, blocks, from / BLOCK);
                     let Some(rest) = block.get(from % BLOCK..).filter(|rest| !rest.is_empty()) else { break };
                     out.extend_from_slice(&rest[..rest.len().min(length - out.len())]);
                 }
@@ -104,7 +121,7 @@ impl Source {
             if data.len() < length || lexer.pos + 256 < data.len() || length >= MAX_WINDOW {
                 return found.map(|v| (v, at + lexer.pos));
             }
-            length *= 8;
+            length = (length * 8).min(MAX_WINDOW);
         }
     }
 

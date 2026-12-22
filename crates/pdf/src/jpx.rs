@@ -13,6 +13,7 @@ pub struct Image {
     pub bits: usize,         // 8 まで
     pub parts: Vec<Vec<u8>>, // 成分ごとの値
     pub alpha: Option<Vec<u8>>,
+    pub rough: bool,        // メモリが足りず、求めた細かさより粗い
     pub space: Option<u32>, // ファイルに書かれた色空間の番号（16 は RGB、17 は灰色、18 は YCC、12 は CMYK）
 }
 
@@ -94,8 +95,8 @@ impl Head {
     }
 }
 
-/// enough は、縮めた絵の幅と高さで足りるか
-pub fn decode(data: &[u8], enough: &dyn Fn(usize, usize) -> bool) -> Option<Image> {
+/// enough は、縮めた絵の幅と高さで足りるか。exact なら縮めない（値が色の番号のとき）
+pub fn decode(data: &[u8], enough: &dyn Fn(usize, usize) -> bool, exact: bool) -> Option<Image> {
     let mut head = Head::default();
     let mut code = None;
     if data.starts_with(&[0xFF, 0x4F]) {
@@ -110,7 +111,8 @@ pub fn decode(data: &[u8], enough: &dyn Fn(usize, usize) -> bool) -> Option<Imag
         });
     }
     let stream = Stream::read(code?)?;
-    let (mut parts, width, height, mut bits) = stream.decode(enough)?;
+    let exact = exact || !head.palette.is_empty();
+    let (mut parts, width, height, mut bits, rough) = stream.decode(enough, exact)?;
 
     if !head.palette.is_empty() {
         let maps = if head.maps.is_empty() {
@@ -146,7 +148,7 @@ pub fn decode(data: &[u8], enough: &dyn Fn(usize, usize) -> bool) -> Option<Imag
             *r = byte(l + 1.772 * cb);
         }
     }
-    (!parts.is_empty()).then_some(Image { width, height, bits, parts, alpha, space: head.space })
+    (!parts.is_empty()).then_some(Image { width, height, bits, parts, alpha, rough, space: head.space })
 }
 
 fn byte(v: f32) -> u8 {
@@ -396,8 +398,12 @@ impl<'a> Stream<'a> {
         (good && !tiles.is_empty()).then_some(Stream { size, parts, tiles })
     }
 
-    // 成分ごとの値、幅、高さ、ビット数
-    fn decode(&self, enough: &dyn Fn(usize, usize) -> bool) -> Option<(Vec<Vec<u8>>, usize, usize, usize)> {
+    // 成分ごとの値、幅、高さ、ビット数、粗いか
+    fn decode(
+        &self,
+        enough: &dyn Fn(usize, usize) -> bool,
+        exact: bool,
+    ) -> Option<(Vec<Vec<u8>>, usize, usize, usize, bool)> {
         let [x1, y1, x0, y0, tw, th, tx, ty] = self.size;
         let area = |part: &Part, less: usize| {
             [x0, y0, x1, y1]
@@ -424,7 +430,7 @@ impl<'a> Stream<'a> {
             tile * (4 + 2 * count) <= MAX_WORK && w as u64 * h as u64 * count <= crate::filter::MAX_OUT as u64
         };
         let mut less = 0;
-        while less < most && (!fits(less) || enough(sides(less + 1).0, sides(less + 1).1)) {
+        while less < most && !exact && (!fits(less) || enough(sides(less + 1).0, sides(less + 1).1)) {
             less += 1;
         }
         if !fits(less) {
@@ -493,7 +499,7 @@ impl<'a> Stream<'a> {
                 *part = wide.collect();
             }
         }
-        Some((out, width, height, bits as usize))
+        Some((out, width, height, bits as usize, less > 0 && !enough(width, height)))
     }
 
     fn tile(&self, tile: &Tile, place: [u32; 4], less: usize) -> Option<Vec<Plane>> {

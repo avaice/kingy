@@ -204,10 +204,13 @@ fn error_page(url: &Url, message: &str) -> String {
 // head は、もう受け取った分
 fn save_dialog(file: Download, head: Vec<u8>, slot: Rc<RefCell<Option<download::Saving>>>) -> DialogRequest {
     let size = file.size.map_or(String::new(), |size| format!(" ({})", download::size_text(size)));
-    let text = if kingy::language() == kingy::Language::Japanese {
-        format!("{}{size} を保存しますか？", file.name)
-    } else {
-        format!("Save {}{size}?", file.name)
+    let japanese = kingy::language() == kingy::Language::Japanese;
+    let text = match (file.is_pdf(), japanese) {
+        // 開けるのに聞くのは、大きすぎるときだけ
+        (true, true) => format!("{}{size} は大きいため、保存しないと開けません。保存しますか？", file.name),
+        (true, false) => format!("{}{size} is too large to open without saving. Save it?", file.name),
+        (false, true) => format!("{}{size} を保存しますか？", file.name),
+        (false, false) => format!("Save {}{size}?", file.name),
     };
     DialogRequest {
         title: "WebTraveler".into(),
@@ -531,7 +534,7 @@ impl Page {
                     };
                     (response.url, html.into_bytes())
                 }
-                Ok(Opened::File(file)) if file.is_pdf() => {
+                Ok(Opened::File(file)) if file.is_pdf() && file.size.is_none_or(|size| size <= pdf_view::MAX_SIZE as u64) => {
                     let receiving = Receiving { file, body: Vec::new(), buf: vec![0u8; 64 << 10] };
                     self.load = Some(Load::Receiving(Box::new(receiving), url, scroll));
                     return;

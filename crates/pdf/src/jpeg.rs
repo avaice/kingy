@@ -176,6 +176,7 @@ pub struct Jpeg<'a> {
     pub width: usize, // 縮めた後の大きさ
     pub height: usize,
     pub parts: usize,
+    pub rough: bool,      // メモリが足りず、求めた細かさより粗い
     full: (usize, usize), // 元の大きさ
     list: Vec<Part>,
     most: (usize, usize), // いちばん細かい成分の、間引き
@@ -351,7 +352,8 @@ impl<'a> Jpeg<'a> {
         let shapes: Vec<_> = (0..count).map(|at| shape(at, unit, drop)).collect();
         list.iter_mut().zip(shapes).for_each(|(part, shape)| part.size = shape);
         let (width, height) = small(unit);
-        Some(Jpeg { data, at, width, height, parts: count, full, list, most, tables, whole, transform })
+        let rough = unit < 8 && !enough(width, height);
+        Some(Jpeg { rough, data, at, width, height, parts: count, full, list, most, tables, whole, transform })
     }
 
     fn scan(&self, body: &[u8]) -> Option<Scan> {
@@ -373,20 +375,23 @@ impl<'a> Jpeg<'a> {
     }
 
     /// 上から 1 行ずつ渡す。false が返ったら終わる。途中で切れている画像は、残りの行を渡さない
-    pub fn run(mut self, sink: &mut dyn FnMut(usize, &[u8]) -> bool) {
+    /// from より上の行は渡さなくてよい
+    pub fn run(mut self, from: usize, sink: &mut dyn FnMut(usize, &[u8]) -> bool) {
         for part in &mut self.list {
             part.strip = vec![0; part.stride() * part.v * part.size.1];
             part.before = vec![0; part.stride() * (part.v * part.size.1 + 1)];
         }
         let data = core::mem::take(&mut self.data);
         let Some(scan) = first_scan(&data).and_then(|body| self.scan(body)) else { return };
-        let mut writer = Writer::new(&self);
+        let mut writer = Writer::new(&self, from);
         if self.whole {
             self.collect(&data, scan);
             let down = self.units().1;
             for row in 0..down {
                 for part in &mut self.list {
-                    part.draw_kept(row, &self.tables.quant[part.table]);
+                    if writer.needs(row) {
+                        part.draw_kept(row, &self.tables.quant[part.table]);
+                    }
                 }
                 if !writer.push(&mut self.list, row == down - 1, sink) {
                     return;
@@ -399,6 +404,7 @@ impl<'a> Jpeg<'a> {
         let (across, down) = self.units();
         let mut left = self.tables.interval;
         for row in 0..down {
+            let needed = writer.needs(row);
             for column in 0..across {
                 if self.tables.interval > 0 {
                     if left == 0 {
@@ -434,6 +440,9 @@ impl<'a> Jpeg<'a> {
                                 block[at] = value.wrapping_mul(i32::from(quant[at]));
                             }
                             k += 1;
+                        }
+                        if !needed {
+                            continue;
                         }
                         let stride = part.stride();
                         let (w, h) = part.size;
@@ -761,6 +770,7 @@ struct Writer {
     height: usize,
     row: usize,  // 次に渡す行
     rows: usize, // 1 段の行の数
+    from: usize, // これより上の行は作らない
     transform: bool,
     first: bool,
     places: Vec<Vec<(u32, u32)>>, // 成分ごとの、（左の画素, その右の画素の重み（16 分のいくつ））
@@ -775,7 +785,7 @@ fn between(at: usize, own: usize, whole: usize) -> (i32, u32) {
 }
 
 impl Writer {
-    fn new(jpeg: &Jpeg) -> Writer {
+    fn new(jpeg: &Jpeg, from: usize) -> Writer {
         // 全体の画素に対する、成分の画素の割合
         let unit = jpeg.list.iter().map(|part| part.h * part.size.0).max().unwrap_or(8);
         let place = |part: &Part| {
@@ -797,6 +807,7 @@ impl Writer {
             width: jpeg.width,
             height: jpeg.height,
             row: 0,
+            from,
             rows: jpeg.list.iter().map(|part| part.v * part.size.1).max().unwrap_or(8),
             transform: jpeg.transform,
             first: true,
@@ -804,6 +815,11 @@ impl Writer {
             lines: vec![vec![0; jpeg.width]; jpeg.list.len()],
             out: vec![0; jpeg.width * jpeg.list.len()],
         }
+    }
+
+    // 渡す行に使う段か（すぐ上の段の、最後の行も使う）
+    fn needs(&self, row: usize) -> bool {
+        (row + 2) * self.rows > self.from
     }
 
     // 次の段ができた。下の段の画素も使うので、1 つ前の段を渡す
@@ -822,6 +838,10 @@ impl Writer {
 
     fn give(&mut self, parts: &[Part], last: bool, sink: &mut dyn FnMut(usize, &[u8]) -> bool) -> bool {
         let count = parts.len();
+        if self.row + self.rows <= self.from && !last {
+            self.row += self.rows;
+            return true;
+        }
         for y in 0..self.rows {
             if self.row >= self.height {
                 return false;

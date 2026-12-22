@@ -26,6 +26,7 @@ struct Raw<'a> {
     height: usize,
     parts: usize,
     bits: usize,
+    rough: bool, // メモリが足りず、求めた細かさより粗い
     rows: Rows<'a>,
 }
 
@@ -57,8 +58,8 @@ impl Raw<'_> {
         if self.bits >= 8 { 255.0 } else { ((1u16 << self.bits) - 1) as f32 }
     }
 
-    // 上から 1 行ずつ渡す。false が返ったら終わる。途中で切れている画像は、残りの行を渡さない
-    fn run(self, sink: &mut Sink) {
+    // 上から 1 行ずつ渡す。from より上の行は、中身が違ってもよく、渡さないこともある。false が返ったら終わる。途中で切れている画像は、残りの行を渡さない
+    fn run(self, from: usize, sink: &mut Sink) {
         let count = self.width * self.parts;
         let mut line = vec![0u8; count];
         match self.rows {
@@ -101,7 +102,7 @@ impl Raw<'_> {
                     }
                 }
             }
-            Rows::Jpeg(jpeg) => jpeg.run(sink),
+            Rows::Jpeg(jpeg) => jpeg.run(from, sink),
             Rows::Planes(planes) => {
                 for y in 0..self.height {
                     for (i, plane) in planes.iter().enumerate() {
@@ -140,6 +141,7 @@ fn raw<'a>(
     stream: &'a Stream,
     parts: Option<usize>,
     stencil: bool,
+    indexed: bool,
     size: (f32, f32),
 ) -> Result<Read<'a>> {
     let dict = &stream.dict;
@@ -154,13 +156,17 @@ fn raw<'a>(
             let transform = param.and_then(|d| file.int(d, "ColorTransform")).map(|v| v != 0);
             let jpeg = Jpeg::open(unpack.all(), &enough, transform).ok_or(Unreadable)?;
             let (width, height, parts) = (jpeg.width, jpeg.height, jpeg.parts);
-            return Ok((Raw { width, height, parts, bits: 8, rows: Rows::Jpeg(jpeg) }, None, None));
+            return Ok((Raw { width, height, parts, bits: 8, rough: jpeg.rough, rows: Rows::Jpeg(jpeg) }, None, None));
         }
         Some(b"JPXDecode") => {
-            let image = jpx::decode(&unpack.all(), &enough).ok_or(Unreadable)?;
+            let image = jpx::decode(&unpack.all(), &enough, indexed).ok_or(Unreadable)?;
             let (width, height, bits, parts) = (image.width, image.height, image.bits, image.parts.len());
             let alpha = image.alpha.filter(|_| int("SMaskInData", "").is_some_and(|v| v > 0));
-            return Ok((Raw { width, height, parts, bits, rows: Rows::Planes(image.parts) }, alpha, image.space));
+            return Ok((
+                Raw { width, height, parts, bits, rough: image.rough, rows: Rows::Planes(image.parts) },
+                alpha,
+                image.space,
+            ));
         }
         _ => {}
     }
@@ -173,7 +179,7 @@ fn raw<'a>(
         if !(1..=32).contains(&parts) || !matches!(bits, 1 | 2 | 4 | 8 | 16) {
             return Err(Unreadable);
         }
-        return Ok((Raw { width, height, parts, bits, rows: Rows::Plain(unpack) }, None, None));
+        return Ok((Raw { width, height, parts, bits, rough: false, rows: Rows::Plain(unpack) }, None, None));
     };
     if (width as u64) * (height as u64) > MAX_BITMAP as u64 {
         return Err(Unreadable);
@@ -198,7 +204,7 @@ fn raw<'a>(
         }
         _ => return Err(Unreadable),
     };
-    Ok((Raw { width, height, parts: 1, bits: 1, rows }, None, None))
+    Ok((Raw { width, height, parts: 1, bits: 1, rough: false, rows }, None, None))
 }
 
 // 縮める割合。描く大きさを下回らない
@@ -223,13 +229,23 @@ fn range(n: usize, from: f32, to: f32) -> Range<usize> {
     start..((to * n as f32) as usize + 3).clamp(start + 1, n)
 }
 
+// n のうちの range を、両側に、長さが most になるまで広げる
+fn widen(range: Range<usize>, n: usize, most: usize) -> Range<usize> {
+    let length = most.clamp(range.len(), n);
+    let start = range.start.saturating_sub((length - range.len()) / 2).min(n - length);
+    start..start + length
+}
+
 impl Cells {
-    fn new(width: usize, height: usize, size: (f32, f32), part: Part) -> Cells {
+    // wide なら、次に見える所も入るように、part の周りも読む
+    fn new(width: usize, height: usize, size: (f32, f32), part: Part, wide: bool) -> Cells {
         let mut by = (shrink(width, size.0), shrink(height, size.1));
         loop {
             let total = (width.div_ceil(by.0), height.div_ceil(by.1));
             let (x, y) = (range(total.0, part[0], part[2]), range(total.1, part[1], part[3]));
             if x.len() * y.len() <= MAX_PIXELS {
+                let y = if wide { widen(y, total.1, MAX_PIXELS / x.len()) } else { y };
+                let x = if wide { widen(x, total.0, MAX_PIXELS / y.len()) } else { x };
                 return Cells { by, total, x, y };
             }
             if x.len() >= y.len() { by.0 += 1 } else { by.1 += 1 }
@@ -259,7 +275,7 @@ impl Cells {
         let (left, right) = (self.x.start * self.by.0, (self.x.end * self.by.0).min(raw.width));
         let mut sums = vec![S::default(); self.x.len()];
         let mut now = None; // 集めている行
-        raw.run(&mut |y, line| {
+        raw.run(self.y.start * self.by.1, &mut |y, line| {
             let cell = y / self.by.1;
             if cell < self.y.start {
                 return true;
@@ -288,14 +304,16 @@ impl Cells {
 struct Plane {
     data: Vec<u8>,
     cells: Cells,
+    rough: bool,
 }
 
 // 1 成分の画像（濃さ）
-fn plane(file: &File, stream: &Stream, size: (f32, f32), part: Part, stencil: bool) -> Result<Plane> {
-    let raw = raw(file, stream, Some(1), stencil, size)?.0;
+fn plane(file: &File, stream: &Stream, size: (f32, f32), part: Part, stencil: bool, wide: bool) -> Result<Plane> {
+    let raw = raw(file, stream, Some(1), stencil, false, size)?.0;
     let decode = entry(file, &stream.dict, "Decode", "D");
     let invert = file.items(&decode).and_then(|d| d.first()?.num()).unwrap_or(0.0) > 0.5;
-    let cells = Cells::new(raw.width, raw.height, size, part);
+    let rough = raw.rough;
+    let cells = Cells::new(raw.width, raw.height, size, part, wide);
     let finish = |v: u8| if invert { 255 - v } else { v };
     let mut data = vec![finish(0); cells.len()];
     let top = raw.top() as u32;
@@ -305,7 +323,7 @@ fn plane(file: &File, stream: &Stream, size: (f32, f32), part: Part, stencil: bo
             *out = finish((u64::from(sum) * 255 / u64::from(n.max(1) * top)) as u8);
         }
     });
-    Ok(Plane { data, cells })
+    Ok(Plane { data, cells, rough })
 }
 
 fn pixmap(data: Vec<u8>, width: usize, height: usize) -> Result<Pixmap> {
@@ -322,12 +340,16 @@ fn premultiply([r, g, b]: Rgb, a: u8) -> [u8; 4] {
 pub struct Loaded {
     pub pixmap: Pixmap,
     pub part: Part,
+    pub rough: bool, // 求めた細かさより粗い
 }
 
-fn loaded(data: Vec<u8>, total: (usize, usize), x: Range<usize>, y: Range<usize>) -> Result<Loaded> {
+fn loaded(data: Vec<u8>, total: (usize, usize), x: Range<usize>, y: Range<usize>, rough: bool) -> Result<Loaded> {
+    Ok(Loaded { pixmap: pixmap(data, x.len(), y.len())?, part: fractions(total, &x, &y), rough })
+}
+
+fn fractions(total: (usize, usize), x: &Range<usize>, y: &Range<usize>) -> Part {
     let at = |v: usize, n: usize| v as f32 / n as f32;
-    let part = [at(x.start, total.0), at(y.start, total.1), at(x.end, total.0), at(y.end, total.1)];
-    Ok(Loaded { pixmap: pixmap(data, x.len(), y.len())?, part })
+    [at(x.start, total.0), at(y.start, total.1), at(x.end, total.0), at(y.end, total.1)]
 }
 
 /// size は画面での大きさ（画素）、part は要る部分、color は型抜き（ImageMask）を塗る色
@@ -342,17 +364,22 @@ pub fn load(
     let dict = &stream.dict;
     if is_stencil(file, stream) {
         // 0 の所を塗る
-        let Plane { data, cells } = plane(file, stream, size, part, true)?;
+        let Plane { data, cells, rough } = plane(file, stream, size, part, true, true)?;
         let data = data.iter().flat_map(|&v| premultiply(color, 255 - v)).collect();
-        return loaded(data, cells.total, cells.x, cells.y);
+        return loaded(data, cells.total, cells.x, cells.y, rough);
     }
     let space = Space::read(file, &entry(file, dict, "ColorSpace", "CS"), resources);
-    let (raw, clear, own) = raw(file, stream, space.as_ref().map(|s| s.inputs()), false, size)?;
+    let (raw, clear, own) = {
+        let indexed = matches!(space.as_deref(), Some(Space::Indexed { .. }));
+        raw(file, stream, space.as_ref().map(|s| s.inputs()), false, indexed, size)?
+    };
+    let rough = raw.rough;
+    let extra = matches!(raw.rows, Rows::Planes(_)); // JPEG 2000 には、余分な成分があることがある
     // 色空間が書かれていないか、画像と合わなければ、画像の中の決まりか、成分の数から決める
-    let space = space.filter(|s| s.inputs() == raw.parts).unwrap_or_else(|| {
+    let space = space.filter(|s| s.inputs() == raw.parts || extra && s.inputs() < raw.parts).unwrap_or_else(|| {
         Rc::new(match (own, raw.parts) {
             (Some(17), _) | (_, 1 | 2) => Space::Gray,
-            (_, 3) => Space::Rgb,
+            (Some(16 | 18), _) | (_, 3) => Space::Rgb,
             _ => Space::Cmyk,
         })
     });
@@ -360,7 +387,7 @@ pub fn load(
         .items(&entry(file, dict, "Decode", "D"))
         .map(|d| d.iter().map(|v| v.num().unwrap_or(0.0) as f32).collect());
     let usual = space.decode(raw.bits.min(8));
-    let decode: Vec<f32> = decode.filter(|d: &Vec<f32>| d.len() >= raw.parts * 2).unwrap_or_else(|| usual.clone());
+    let decode: Vec<f32> = decode.filter(|d: &Vec<f32>| d.len() >= space.inputs() * 2).unwrap_or_else(|| usual.clone());
     let top = raw.top();
     let inputs = space.inputs().min(raw.parts).min(32);
     let convert = |sample: &[u8]| {
@@ -379,22 +406,30 @@ pub fn load(
     let mask = file.get(dict, "Mask");
     let key: Option<Vec<i64>> = file.items(&mask).map(|m| m.iter().map(|v| v.int().unwrap_or(0)).collect());
     let key = key.filter(|k| k.len() >= raw.parts * 2);
-    let cells = Cells::new(raw.width, raw.height, size, part);
+    let cells = Cells::new(raw.width, raw.height, size, part, true);
+    let part = fractions(cells.total, &cells.x, &cells.y);
     let alpha = match (file.get(dict, "SMask"), &mask) {
-        (Obj::Stream(soft), _) => plane(file, &soft, size, part, false).ok(),
-        (_, Obj::Stream(hard)) => plane(file, hard, size, part, true).ok().map(|mut p| {
+        (Obj::Stream(soft), _) => plane(file, &soft, size, part, false, false).ok(),
+        (_, Obj::Stream(hard)) => plane(file, hard, size, part, true, false).ok().map(|mut p| {
             p.data.iter_mut().for_each(|v| *v = 255 - *v);
             p
         }),
         _ => clear.map(|clear| {
-            let raw = Raw { width: raw.width, height: raw.height, parts: 1, bits: 8, rows: Rows::Planes(vec![clear]) };
-            let cells = Cells::new(raw.width, raw.height, size, part);
+            let raw = Raw {
+                width: raw.width,
+                height: raw.height,
+                parts: 1,
+                bits: 8,
+                rough: false,
+                rows: Rows::Planes(vec![clear]),
+            };
+            let cells = Cells::new(raw.width, raw.height, size, part, false);
             let mut data = vec![0; cells.len()];
             let add = |sum: &mut (u32, u32), sample: &[u8]| *sum = (sum.0 + u32::from(sample[0]), sum.1 + 1);
             cells.run(raw, add, |y, sums| {
                 data[y * sums.len()..].iter_mut().zip(sums).for_each(|(out, sum)| *out = (sum.0 / sum.1.max(1)) as u8);
             });
-            Plane { data, cells }
+            Plane { data, cells, rough }
         }),
     };
 
@@ -430,7 +465,7 @@ pub fn load(
             out.copy_from_slice(&premultiply(color, (seen * 255 / all.max(1)) as u8));
         }
     });
-    let Some(alpha) = alpha else { return loaded(data, cells.total, cells.x, cells.y) };
+    let Some(alpha) = alpha else { return loaded(data, cells.total, cells.x, cells.y, rough) };
     // 透明度のほうが細かければ、そちらに合わせる
     let total = (cells.total.0.max(alpha.cells.total.0), cells.total.1.max(alpha.cells.total.1));
     if total == cells.total {
@@ -439,7 +474,7 @@ pub fn load(
             let clear = alpha.data[alpha.cells.at(x, y, total)];
             color.copy_from_slice(&premultiply([color[0], color[1], color[2]], clear));
         }
-        return loaded(data, total, cells.x, cells.y);
+        return loaded(data, total, cells.x, cells.y, rough);
     }
     let (x, y) = (range(total.0, part[0], part[2]), range(total.1, part[1], part[3]));
     let mut out = Vec::with_capacity(x.len() * y.len() * 4);
@@ -450,5 +485,5 @@ pub fn load(
             out.extend(premultiply([data[at], data[at + 1], data[at + 2]], clear));
         }
     }
-    loaded(out, total, x, y)
+    loaded(out, total, x, y, rough)
 }

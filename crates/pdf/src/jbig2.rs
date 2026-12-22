@@ -7,7 +7,8 @@ use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
 
-const MAX_PIXELS: u64 = 1 << 28;
+const MAX_PIXELS: u64 = 600 << 20; // 600dpi の A0 が入る
+const MAX_ALL: u64 = 1 << 30;
 const MAX_SYMBOLS: usize = 1 << 20;
 
 // 残りの仕事の量（画素）。小さなデータで止まらなくなるのを防ぐ
@@ -69,7 +70,7 @@ impl<'a> Reader<'a> {
 /// 読めた所までの絵（1 が黒）。globals は、ページの間で共有する部分
 pub fn decode(globals: &[u8], data: &[u8], width: usize, height: usize) -> Option<Bitmap> {
     let mut page =
-        Page { out: None, parts: BTreeMap::new(), how: 0, budget: Budget(MAX_PIXELS * 4), size: (width, height) };
+        Page { out: None, blank: None, parts: BTreeMap::new(), how: 0, budget: Budget(MAX_ALL), size: (width, height) };
     for data in [globals, data] {
         let mut reader = Reader { data, at: 0 };
         while let Some(segment) = segment(&mut reader) {
@@ -77,6 +78,7 @@ pub fn decode(globals: &[u8], data: &[u8], width: usize, height: usize) -> Optio
             let _ = page.read(&segment);
         }
     }
+    page.fill();
     page.out
 }
 
@@ -139,6 +141,7 @@ fn info(r: &mut Reader) -> Option<Info> {
 
 struct Page {
     out: Option<Bitmap>,
+    blank: Option<(usize, usize, bool)>, // まだ何も描いていないページの、幅、高さ、黒か
     parts: BTreeMap<u32, Part>,
     how: u32,
     budget: Budget,
@@ -146,6 +149,15 @@ struct Page {
 }
 
 impl Page {
+    // まだなければ、ページの絵を作る
+    fn fill(&mut self) {
+        let Some((width, height, black)) = self.blank.take() else { return };
+        self.out = self.budget.bitmap(width, height);
+        if let (true, Some(out)) = (black, &mut self.out) {
+            out.data.fill(0xFF);
+        }
+    }
+
     fn read(&mut self, s: &Segment) -> Option<()> {
         let mut r = Reader { data: s.data, at: 0 };
         match s.kind {
@@ -169,7 +181,10 @@ impl Page {
             }
             36 | 38 | 39 => {
                 let mut info = info(&mut r)?;
-                info.height = info.height.min(self.size.1.max(self.out.as_ref().map_or(0, |o| o.height)));
+                info.height = info.height.min(self.size.1.max(match (&self.out, self.blank) {
+                    (_, Some((_, height, _))) => height,
+                    (out, _) => out.as_ref().map_or(0, |out| out.height),
+                }));
                 let flags = r.uint(1)?;
                 let template = flags >> 1 & 3;
                 let region = if flags & 1 != 0 {
@@ -195,6 +210,7 @@ impl Page {
                     Some(region) => region,
                     None => {
                         // 今のページの同じ所を直す
+                        self.fill();
                         let mut part = self.budget.bitmap(info.width, info.height)?;
                         part.combine(self.out.as_ref()?, info.x.checked_neg()?, info.y.checked_neg()?, 4);
                         part
@@ -211,12 +227,8 @@ impl Page {
                 r.at += 8;
                 let flags = r.uint(1)?;
                 let height = if height == u32::MAX { self.size.1 } else { height as usize };
-                let mut out = self.budget.bitmap(width, height)?;
-                if flags & 4 != 0 {
-                    out.data.fill(0xFF);
-                }
                 self.how = flags >> 3 & 3;
-                self.out = Some(out);
+                (self.out, self.blank) = (None, Some((width, height, flags & 4 != 0)));
             }
             53 => {
                 let table = Huffman::parse(r.data)?;
@@ -230,7 +242,16 @@ impl Page {
     fn put(&mut self, s: &Segment, info: Info, region: Bitmap, keep: bool) {
         if keep {
             self.parts.insert(s.number, Part::Region(region));
-        } else if let Some(out) = &mut self.out {
+            return;
+        }
+        // 白いページの全体に描くなら、2 枚は持たない
+        let whole = self.blank == Some((region.width, region.height, false)) && (info.x, info.y) == (0, 0);
+        if whole && matches!(info.how, 0 | 2 | 4) {
+            (self.out, self.blank) = (Some(region), None);
+            return;
+        }
+        self.fill();
+        if let Some(out) = &mut self.out {
             out.combine(&region, info.x, info.y, info.how);
         }
     }

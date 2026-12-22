@@ -313,3 +313,27 @@ fn opens_with_either_password() {
         assert!(dark(&picture) > 200);
     }
 }
+
+#[test]
+fn reads_again_after_a_failure() {
+    // 中身はブロックとして覚えられない長さ
+    let data = build("", &format!("1 0 0 rg 0 0 10 20 re f{}", " ".repeat(40_000)), &[]);
+    let broken = Rc::new(std::cell::Cell::new(false));
+    let (size, now) = (data.len(), broken.clone());
+    let source = Rc::new(Source::parts(
+        size,
+        Box::new(move |at, out| {
+            let n = out.len().min(data.len() - at);
+            out[..n].copy_from_slice(&data[at..at + n]);
+            (!now.get()).then_some(n)
+        }),
+    ));
+    broken.set(true);
+    assert_eq!(Document::open(source.clone(), "", load).err(), Some(Error::Unreadable));
+    broken.set(false);
+    let mut doc = Document::open(source.clone(), "", load).unwrap();
+    broken.set(true);
+    assert!(doc.render(0, 1.0, None).is_none() && source.failed());
+    broken.set(false);
+    assert_eq!(at(&doc.render(0, 1.0, None).unwrap(), 5, 185), [255, 0, 0]);
+}

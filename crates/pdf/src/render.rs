@@ -304,6 +304,33 @@ impl Embedded {
     }
 }
 
+/// 読んだ画像。拡大したページをスクロールしたときや、次のページでも使う
+#[derive(Default)]
+pub struct Images(Vec<(Key, Rc<image::Loaded>)>); // 後ろほど、最近使ったもの
+
+impl Images {
+    // part が入っているもの。なければ、同じ画像の別の部分は忘れて、読む場所を空ける
+    fn get(&mut self, key: Key, part: image::Part) -> Option<Rc<image::Loaded>> {
+        let inside = |[a, b, c, d]: image::Part| a <= part[0] && b <= part[1] && c >= part[2] && d >= part[3];
+        let at = self.0.iter().rposition(|(k, image)| *k == key && inside(image.part));
+        let Some(at) = at else {
+            self.0.retain(|(k, _)| *k != key);
+            return None;
+        };
+        let found = self.0.remove(at);
+        self.0.push(found);
+        self.0.last().map(|(_, image)| image.clone())
+    }
+
+    fn keep(&mut self, key: Key, image: Rc<image::Loaded>) {
+        self.0.push((key, image));
+        let size = |list: &[(Key, Rc<image::Loaded>)]| list.iter().map(|(_, i)| i.pixmap.data().len()).sum::<usize>();
+        while self.0.len() > 1 && size(&self.0) > MAX_KEPT {
+            self.0.remove(0);
+        }
+    }
+}
+
 pub struct Renderer<'a> {
     file: &'a File,
     out: Pixmap,
@@ -312,7 +339,7 @@ pub struct Renderer<'a> {
     load: LoadFont,
     embedded: &'a mut Embedded,
     patterns: BTreeMap<Key, Rc<Pixmap>>,
-    images: BTreeMap<(Key, [u32; 4]), Rc<image::Loaded>>, // 画像の、読んだ部分ごと
+    images: &'a mut Images,
     kept_size: usize,
     unicode: &'a dyn Fn() -> Table,
     hidden_groups: &'a BTreeSet<u32>,
@@ -320,6 +347,7 @@ pub struct Renderer<'a> {
     depth: usize,
     steps: u32,
     pub missing: bool, // 描けないものがあった
+    pub rough: bool,   // 粗くしか描けない画像があった
 }
 
 impl<'a> Renderer<'a> {
@@ -327,7 +355,7 @@ impl<'a> Renderer<'a> {
         file: &'a File,
         out: Pixmap,
         base: Transform,
-        (fonts, embedded): (&'a mut font::Fonts, &'a mut Embedded),
+        (fonts, embedded, images): (&'a mut font::Fonts, &'a mut Embedded, &'a mut Images),
         load: LoadFont,
         unicode: &'a dyn Fn() -> Table,
         hidden_groups: &'a BTreeSet<u32>,
@@ -340,7 +368,7 @@ impl<'a> Renderer<'a> {
             load,
             embedded,
             patterns: BTreeMap::new(),
-            images: BTreeMap::new(),
+            images,
             kept_size: 0,
             unicode,
             hidden_groups,
@@ -348,6 +376,7 @@ impl<'a> Renderer<'a> {
             depth: 0,
             steps: MAX_STEPS,
             missing: false,
+            rough: false,
         }
     }
 
@@ -1006,7 +1035,6 @@ impl<'a> Renderer<'a> {
         self.kept_size += pixmap.data().len();
         if self.kept_size > MAX_KEPT {
             self.patterns.clear();
-            self.images.clear();
             self.kept_size = pixmap.data().len();
         }
     }
@@ -1031,8 +1059,8 @@ impl<'a> Renderer<'a> {
         let seen = cross(area, state.clip);
         let part =
             if size.0 * size.1 > MAX_IMAGE && seen != area { part_in(state.ctm, seen) } else { [0.0, 0.0, 1.0, 1.0] };
-        let key = ((stream.start, size.0 as u32, size.1 as u32, color), part.map(f32::to_bits));
-        let kept = if stream.inline.is_none() { self.images.get(&key).cloned() } else { None };
+        let key = (stream.start, size.0 as u32, size.1 as u32, color);
+        let kept = if stream.inline.is_none() { self.images.get(key, part) } else { None };
         let image = match kept {
             Some(image) => image,
             None => {
@@ -1042,12 +1070,12 @@ impl<'a> Renderer<'a> {
                 };
                 let image = Rc::new(image);
                 if stream.inline.is_none() {
-                    self.make_room(&image.pixmap);
-                    self.images.insert(key, image.clone());
+                    self.images.keep(key, image.clone());
                 }
                 image
             }
         };
+        self.rough |= image.rough;
         let pixmap = &image.pixmap;
         let ctm = state.ctm;
         let (w, h) = (pixmap.width() as f32, pixmap.height() as f32);

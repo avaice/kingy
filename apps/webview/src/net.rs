@@ -13,7 +13,7 @@ use fetch::url::percent_decode;
 use fetch::{BodyMode, Event, LoadError, Loader, Step};
 use tls::TlsStream;
 
-use crate::{cookie, download, pdf_view};
+use crate::{cookie, download};
 
 pub use fetch::Url;
 
@@ -195,11 +195,11 @@ pub struct Download {
 }
 
 impl Download {
-    // PDF を見る画面で開けるもの（添付と書かれていれば、開かずに保存する）
+    // PDF を見る画面で開くもの（添付と書かれていれば、開かずに保存する）
     pub fn is_pdf(&self) -> bool {
         let Some(response) = self.job.loader.response() else { return false };
         let kind = response.headers.get_str("Content-Type").unwrap_or("").split(';').next().unwrap_or("");
-        kind.trim().eq_ignore_ascii_case("application/pdf") && !attachment(response) && self.size.is_none_or(|size| size <= pdf_view::MAX_SIZE as u64)
+        kind.trim().eq_ignore_ascii_case("application/pdf") && !attachment(response)
     }
 
     // リダイレクトをたどった後の場所

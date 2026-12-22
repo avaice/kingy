@@ -25,7 +25,7 @@ enum Entry {
 type Packed = Rc<(Vec<u8>, Vec<(u32, usize)>)>;
 
 pub struct File {
-    source: Rc<Source>,
+    pub source: Rc<Source>,
     head: usize, // 「%PDF-」の場所。表に書かれた場所は、ここから数える
     entries: BTreeMap<u32, Entry>,
     pub trailer: Dict,
@@ -85,10 +85,15 @@ impl File {
             packed: RefCell::default(),
             busy: RefCell::default(),
         };
-        if file.read_tables().is_none() || !file.has_pages() {
-            file.rebuild();
+        // 暗号があると中を読めないので、先に鍵を作る
+        let read = file.read_tables().is_some();
+        if read {
+            file.unlock()?;
         }
-        file.unlock()?;
+        if !read || !file.has_pages() {
+            file.rebuild();
+            file.unlock()?;
+        }
         if !file.has_pages() {
             return Err(Error::Broken);
         }
@@ -181,6 +186,7 @@ impl File {
     /// 表が壊れているとき、「1 0 obj」を探して作り直す
     fn rebuild(&mut self) {
         self.entries.clear();
+        self.crypt = None;
         self.cache.take();
         self.packed.take();
         let mut trailer = Dict::default();
@@ -233,7 +239,6 @@ impl File {
             }
         }
         self.trailer = trailer;
-        // 暗号があると中を読めないので、先に鍵を作る
         let _ = self.unlock();
         // 同じ番号のものは、ファイルの後ろにあるものが新しい
         let mut places: BTreeMap<u32, usize> = self
@@ -383,7 +388,9 @@ impl File {
             Some(Rc::new((data, places)))
         };
         let packed = read();
-        self.packed.borrow_mut().insert(number, packed.clone());
+        if !self.source.failed() {
+            self.packed.borrow_mut().insert(number, packed.clone());
+        }
         packed
     }
 
@@ -410,7 +417,9 @@ impl File {
             None => Obj::Null,
         };
         self.busy.borrow_mut().remove(&number);
-        self.cache.borrow_mut().insert(number, obj.clone());
+        if !self.source.failed() {
+            self.cache.borrow_mut().insert(number, obj.clone());
+        }
         obj
     }
 

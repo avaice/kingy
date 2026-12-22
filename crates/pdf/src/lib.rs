@@ -56,6 +56,8 @@ pub enum Error {
     Password,
     /// 知らない暗号
     Unknown,
+    /// ファイルを読めない
+    Unreadable,
 }
 
 struct Page {
@@ -73,6 +75,7 @@ pub struct Document {
     hidden: BTreeSet<u32>, // 見せない設定の部分
     fonts: ::font::Fonts,
     embedded: render::Embedded,
+    images: render::Images,
     names: OnceCell<BTreeMap<Rc<[u8]>, Obj>>, // 名前の付いた行き先（要るときに作る）
     load: LoadFont,
     unicode: Box<dyn Fn() -> font::Table>,
@@ -84,6 +87,8 @@ pub struct Picture {
     pub rgba: Vec<u8>,
     /// 描けないもの（読めない形式の画像など）があった
     pub missing: bool,
+    /// メモリが足りず、粗く描いた画像があった
+    pub rough: bool,
 }
 
 pub enum Target {
@@ -111,6 +116,12 @@ fn text(bytes: &[u8]) -> String {
 impl Document {
     /// password は、要らなければ空
     pub fn open(source: Rc<Source>, password: &str, load: LoadFont) -> Result<Document, Error> {
+        source.retry();
+        let doc = Document::read(source.clone(), password, load);
+        if source.failed() { Err(Error::Unreadable) } else { doc }
+    }
+
+    fn read(source: Rc<Source>, password: &str, load: LoadFont) -> Result<Document, Error> {
         let file = File::open(source, password)?;
         let root = file.dict(&file.trailer, "Root").ok_or(Error::Broken)?;
         let mut pages = Vec::new();
@@ -127,6 +138,7 @@ impl Document {
             hidden,
             fonts: ::font::Fonts::new(),
             embedded: render::Embedded::default(),
+            images: render::Images::default(),
             names: OnceCell::new(),
             load,
             unicode: render::lazy_table(),
@@ -164,7 +176,21 @@ impl Document {
     }
 
     /// ページを描く。scale は 1 pt の画素数、area は描く範囲（ページの左上からの、左、上、幅、高さの画素。なければ全体）
+    /// ファイルを読めなければ None
     pub fn render(&mut self, page: usize, scale: f32, area: Option<[u32; 4]>) -> Option<Picture> {
+        self.file.source.retry();
+        let picture = self.draw(page, scale, area);
+        if !self.file.source.failed() {
+            return picture;
+        }
+        // 読めなかったまま覚えたものは、次に読み直す
+        self.embedded = render::Embedded::default();
+        self.images = render::Images::default();
+        self.names = OnceCell::new();
+        None
+    }
+
+    fn draw(&mut self, page: usize, scale: f32, area: Option<[u32; 4]>) -> Option<Picture> {
         let (w, h) = self.size(page);
         let [x, y, width, height] = area.unwrap_or([0, 0, u32::MAX, u32::MAX]);
         // 全体が大きすぎるときは、粗く描く
@@ -199,7 +225,7 @@ impl Document {
             _ => Vec::new(),
         };
         self.fonts.forget();
-        let fonts = (&mut self.fonts, &mut self.embedded);
+        let fonts = (&mut self.fonts, &mut self.embedded, &mut self.images);
         let mut renderer = render::Renderer::new(file, out, base, fonts, self.load, &*self.unicode, &self.hidden);
         renderer.page(&data, &page.resources);
         for annotation in file.array(&page.dict, "Annots").unwrap_or_default() {
@@ -207,8 +233,8 @@ impl Document {
                 renderer.annotation(dict);
             }
         }
-        let missing = renderer.missing;
-        Some(Picture { width, height, rgba: renderer.finish().take(), missing })
+        let (missing, rough) = (renderer.missing, renderer.rough);
+        Some(Picture { width, height, rgba: renderer.finish().take(), missing, rough })
     }
 
     pub fn links(&self, page: usize) -> Vec<Link> {
