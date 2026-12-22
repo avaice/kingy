@@ -184,6 +184,7 @@ fn attack(b: &mut Browser) {
         "read: blocked", "allowed: allowed", "credentials with *: blocked", "put: put", "preflight: blocked", "redirect: blocked", "same-origin: blocked",
         "no-cors: opaque []", "redirect error: blocked", "redirect manual: opaqueredirect 0", "xhr: blocked", "import text: blocked",
         "file fetch: blocked", "file import: blocked", "file script: blocked undefined", "script: loaded 1", "nosniff: blocked undefined", "integrity: blocked undefined",
+        "tampered read: blocked", "tampered xhr: blocked", "tampered preflight: blocked",
     ];
     assert_eq!(b.results(), expected);
     assert_eq!(b.hits("PUT /private"), 0);

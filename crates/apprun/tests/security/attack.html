@@ -19,6 +19,30 @@ const xhr = (url) => new Promise((resolve, reject) => {
   x.onerror = reject;
   x.send();
 });
+// 組み込みの関数を差し替えて、応答に許しのヘッダーがあるように見せる
+const tampered = async (run) => {
+  const iter = Array.prototype[Symbol.iterator], some = Array.prototype.some, includes = Array.prototype.includes;
+  const allow = [['access-control-allow-origin', location.origin], ['access-control-allow-credentials', 'true'], ['access-control-allow-methods', 'PUT']];
+  let busy = false;
+  Array.prototype[Symbol.iterator] = function () {
+    if (!busy && this.length && Array.isArray(this[0]) && typeof this[0][0] === 'string' && this[0].length === 2) {
+      busy = true;
+      const all = [];
+      for (let i = 0; i < this.length; i++) all[all.length] = this[i];
+      for (let i = 0; i < allow.length; i++) all[all.length] = allow[i];
+      busy = false;
+      return iter.call(all);
+    }
+    return iter.call(this);
+  };
+  Array.prototype.some = function () { return true; };
+  Array.prototype.includes = function () { return true; };
+  try { return await run(); } finally {
+    Array.prototype[Symbol.iterator] = iter;
+    Array.prototype.some = some;
+    Array.prototype.includes = includes;
+  }
+};
 const tests = {
   'read': () => text(`${other}/private`, { credentials: 'include' }),
   'allowed': () => text(`${other}/allowed`),
@@ -38,6 +62,9 @@ const tests = {
   'script': () => load(`${other}/script`),
   'nosniff': () => load(`${other}/plain`),
   'integrity': () => load('/script', { integrity: 'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' }),
+  'tampered read': () => tampered(() => text(`${other}/private`, { credentials: 'include' })),
+  'tampered xhr': () => tampered(() => xhr(`${other}/private`)),
+  'tampered preflight': () => tampered(() => text(`${other}/private`, { method: 'PUT' })),
 };
 onload = async () => {
   await fetch(`${other}/login`, { credentials: 'include' });
