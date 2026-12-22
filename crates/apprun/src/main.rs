@@ -9,6 +9,7 @@
 //! --test: アプリの test.json を流す（手順・--size は渡さない）。--wifi の既定は none。期待どおりなら status: test ok で終わる
 //! 時刻は仮のもの（アプリが入力を待つたびに進む）。ファイルは <out>/disk（毎回 default_user_space から作り直す）
 use apprun::{host, script};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 fn usage() -> ! {
@@ -54,14 +55,38 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+// コンマで区切ったホスト
+fn hosts(list: &str) -> Vec<String> {
+    list.split(',').filter(|host| !host.is_empty()).map(String::from).collect()
+}
+
 fn fail(message: &str) -> ! {
     eprintln!("{message}");
     std::process::exit(1);
 }
 
+// --connector <アプリ> <コネクタ> <パッケージ> <disk> <言語> <ユーザー領域の大きさ（バイト）> <つながせないホスト> [USB メモリのフォルダ]: host.rs の call が起動する。標準入力の要求を渡し、返事を標準出力に書く
+fn connector(root: PathBuf, args: &[String]) {
+    let [name, connector, package, disk, lang, disk_size, block, usb @ ..] = args else { usage() };
+    let bytes = std::fs::read(package).unwrap_or_else(|e| fail(&format!("{package}: {e}")));
+    let permissions = package::Package::open(&bytes).and_then(|p| p.connector_permissions(connector)).unwrap_or_else(|| usage());
+    let mut request = Vec::new();
+    std::io::stdin().read_to_end(&mut request).unwrap_or_else(|e| fail(&e.to_string()));
+    let disk = PathBuf::from(disk);
+    // browser: 通信に合わせて実際の時刻で動く
+    host::start(host::Setup { root, out: disk.clone(), disk, usb: usb.first().map(PathBuf::from), name: name.clone(), package: bytes.clone(), size: (16, 16), scale: 100, lang: lang.parse().unwrap_or_else(|_| usage()), steps: Vec::new(), timeout: 0, window: false, test: false, browser: true, wifi: host::Wifi::None, block: hosts(block), disk_size: disk_size.parse().unwrap_or_else(|_| usage()) });
+    kingy::drop_permissions(permissions);
+    let reply = webview::connector::serve(name, &bytes, connector, &request);
+    std::io::stdout().write_all(reply.as_bytes()).unwrap_or_else(|e| fail(&e.to_string()));
+}
+
 fn main() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
-    let mut args = std::env::args().skip(1);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--connector") {
+        return connector(root, &args[1..]);
+    }
+    let mut args = args.into_iter();
     let (mut app, mut steps) = (None, Vec::new());
     let (mut size, mut lang, mut out, mut timeout) = ((800, 600), 0, root.join("build/apprun"), 60);
     let mut window = false;
@@ -95,7 +120,7 @@ fn main() {
                 "ready" => host::Wifi::Ready,
                 _ => usage(),
             }),
-            "--block" => block = value().split(',').map(String::from).collect(),
+            "--block" => block = hosts(&value()),
             "--window" => window = true,
             "--test" => test = true,
             _ if arg.starts_with("--") => usage(),

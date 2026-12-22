@@ -172,6 +172,12 @@ def clock(g):
     g.shape(circle((16, 15.5, 9)), '#ffffff', '#6b1e0a', deep='#dfe6ee')
     g.raw('<path d="M16 9.2 V15.5 L20.4 18" fill="none" stroke="#24344d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>')
 
+def store(g):
+    g.shadow(16, 29.5, 11)
+    g.raw(f'<path d="M11 12 V8.5 Q11 3.5 16 3.5 Q21 3.5 21 8.5 V12" fill="none" stroke="#0a4a2a" stroke-width="{3 if g.small else 2.4}" stroke-linecap="round"/>')
+    g.shape('M5.5 9 H26.5 L28 26.2 Q28.2 28.5 26 28.5 H6 Q3.8 28.5 4 26.2 Z', '#3ccf8a', '#0a4a2a', sheen_to=16, deep='#0f8a55')
+    g.raw('<path d="M16 13.5 V23 M11.8 19 L16 23.2 L20.2 19" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>')
+
 def paint(g):
     g.shadow(16, 29.3, 11)
     g.shape('M15 4 Q28.5 3.5 29 14.5 Q29 20.5 23 20.5 H20 Q17.6 20.5 18.4 23.2 Q19.4 27.5 15 27.5 Q3 27 3 16 Q3.5 4.5 15 4 Z', '#e8b878', '#5a3208', sheen_to=13, deep='#b0702c')
@@ -179,7 +185,7 @@ def paint(g):
         g.shape(circle((x, y, 2.6)), color, dark)
 
 APPS = dict(webtraveler=web_, explorer=explorer_, chat=chat, memo=memo, player=player, settings=settings,
-            sysinfo=sysinfo, taskmgr=taskmgr, i3js=i3js, webapp=webapp, desktop=folder, code=code, calc=calc, clock=clock, paint=paint)
+            sysinfo=sysinfo, taskmgr=taskmgr, i3js=i3js, webapp=webapp, desktop=folder, code=code, calc=calc, clock=clock, store=store, paint=paint)
 OUT = D
 for name, draw in APPS.items():
     open(os.path.join(OUT, f'{name}-32.svg'), 'w').write(make('aero', False, draw))

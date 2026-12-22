@@ -163,6 +163,7 @@ fn run(name: &str, bytes: &[u8], connector: &str, request: &[u8]) -> Result<Stri
     });
     _page = web::Page::new(&mut vm, engine::parse(b""), Box::new(Host(shared.clone())));
     unsafe { i3engine_js::builtins::date::NOW = crate::live::wall_ms }; // 既定は 0（1970 年）
+    web::Page::set_url(&mut vm, &format!("file:///apps/{name}/{entry}")); // 画面と同じ場所にする（crypto.subtle は安全な場所でだけ使える）
     api::install(&mut vm, &format!("apps/{name}/"), false);
     let id = load(&mut vm, &pkg, entry, &mut BTreeMap::new())?;
     vm.module_link(id)?;

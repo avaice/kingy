@@ -421,6 +421,11 @@ impl<'a> Package<'a> {
         self.table().map(connector_name)
     }
 
+    /// コネクタの権限（Read=1, Write=2, External=4）
+    pub fn connector_permissions(&self, name: &str) -> Option<u8> {
+        self.table().find(|c| connector_name(c) == name).map(|c| c[ARGUMENT - 1])
+    }
+
     /// コネクタ name の、権限を決める引数の種類（ARGUMENT_*）。表にない名前は None
     pub fn argument(&self, name: &str) -> Option<u8> {
         self.table().find(|c| connector_name(c) == name).map(|c| c[ARGUMENT])
