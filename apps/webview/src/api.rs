@@ -3,7 +3,7 @@
 //! readFile(path) → 文字列か null / readBytes(path, offset, length) → offset から length バイトまでの Uint8Array か null（省くと先頭から終わりまで） / writeFile(path, data) → data が ArrayBuffer・型付き配列・DataView ならそのバイト列、ほかは文字列にして書く。真偽 / appendFile(path, data) → あるファイルの後ろに書き足す。真偽 / remove(path) / createDir(path) → 真偽
 //! drives() → 外部の USB メモリ [{ path: "usb1:", label }]。ファイルの関数に "usb1:/a.txt" のように渡すと、その USB メモリを読み書きする
 //! copy(from, to) → 真偽（ファイル 1 つをそのまま写す） / size(path) → ファイルの大きさ（バイト）か null / readDir(path) → [{ name, dir }] か null / open(path) → 0 開いた / 1 関連付けられたアプリがない / 2 開けなかった / 3 開くアプリの権限がない / memory() → { used, total }（KB）
-//! openers(path) → path の種類を開けるアプリ [{ name, title, chosen }]。chosen はユーザーが選んだもの（Read が要る）
+//! openers(path) → path の種類を開けるアプリ [{ name, title, chosen }]。title の順。chosen はユーザーが選んだもの（Read が要る）
 //! appIcon(path, size) → アプリのファイルのアイコン（size は 16 か 32。省くと 16。PNG の data URL）か null（Read が要る）
 //! ファイルの関数は、app.json の permissions に Read・Write がなければ例外になる
 //! apps/ に書けるのは copy・remove だけで、カーネルがユーザーに確かめる（画面のあるときだけ）
@@ -610,6 +610,7 @@ fn openers(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     if !chosen.is_empty() && !apps.iter().any(|(name, _)| *name == chosen) {
         apps.push((chosen, title_of(&alloc::format!("apps/{chosen}")).unwrap_or_else(|| String::from(chosen))));
     }
+    apps.sort_by(|a, b| a.1.cmp(&b.1)); // カーネルが返す順は、ディスクに置いた順で変わる
     let items: Vec<String> = apps.iter().map(|(name, title)| alloc::format!(r#"{{"name":{},"title":{},"chosen":{}}}"#, json_str(name), json_str(title), *name == chosen)).collect();
     Ok(vm.new_str(&alloc::format!("[{}]", items.join(","))))
 }
