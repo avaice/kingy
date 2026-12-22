@@ -10,8 +10,10 @@ description: Kingy の Web アプリ（kingy の webapps/、kingy-apps の apps/
 ## 手順
 
 1. 主な画面をすべて撮る。起動直後、各タブ、開いたメニュー、ダイアログ、データが空のとき、多いとき、エラー、無効なボタン。
-   `python3 <このフォルダ>/shots.py <アプリのフォルダ> "wait 500" "shot start" "click .tab:nth-child(2)" "shot tab2" --size 400x320`
-   `--size` は、アプリが開くウィンドウの中身の大きさにする。画像は `build/design-review/<名前>/ja・en/` に出る。
+   `python3 <kingy>/tools/shots.py <アプリのフォルダ>`
+   `test.json` の `shot` の所を撮り、`<kingy>/build/shots/<名前>/ja・en/` に出す。`size` は、アプリが開くウィンドウの中身の大きさにする。
+   `shot` は、代表の画面と今回変えた画面に付ける。変更前と変更後は、CI がこれを撮って PR に貼る。
+   PR に貼るほどでない状態は、手順を渡して撮る: `... "click .tab:nth-child(2)" "shot tab2" --size 400x320`
 2. 画像を全部見る。似た型の既存アプリも撮って並べる。
 3. `index.html`、`style.css`、画面を作るコードを、下の基準と照らす。
 4. 指摘を書く。自分が作っているアプリなら「直す」を直し、撮り直して消えたことを確かめる。
