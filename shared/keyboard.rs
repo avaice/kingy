@@ -96,6 +96,7 @@ impl Keyboard {
                 return None;
             }
             return match code {
+                0x1C => Some(Key::Enter), // テンキー
                 0x47 => Some(Key::Home),
                 0x4F => Some(Key::End),
                 0x49 => Some(Key::PageUp),

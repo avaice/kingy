@@ -42,6 +42,13 @@ impl Ahead {
             start -= 1;
             count += usize::from(context[start] & 0xC0 != 0x80);
         }
+        // 空行だけが続くときも、文頭を表す改行は一つだけ渡す。
+        let context = if context[start..].trim_ascii().is_empty() {
+            start = 0;
+            &[][..]
+        } else {
+            context
+        };
         let first = usize::from(start == 0);
         self.context[0] = b'\n';
         self.context_len = first + context.len() - start;

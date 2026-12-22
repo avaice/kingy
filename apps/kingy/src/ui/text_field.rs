@@ -94,6 +94,7 @@ impl<'a> TextField<'a> {
             underline(composing, self.cursor, false);
             if let Some(range) = &selection {
                 underline(composing + range.start, composing + range.end, true);
+                ime::queue(&self.ime, Area { x: inner.x + x((composing + range.start).max(first)), ..inner });
             }
         }
         if focused && selection.is_none() && cursor_on() {

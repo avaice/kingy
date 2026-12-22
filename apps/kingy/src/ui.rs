@@ -78,6 +78,7 @@ fn draw_frame(draw: impl FnOnce()) {
     key_hints::clear_actions();
     CURSOR_DRAWN.store(false, Relaxed);
     draw();
+    ime::draw_candidates();
     if buffered {
         crate::syscall(crate::PRESENT_FRAME, [0; 6]);
     } else {

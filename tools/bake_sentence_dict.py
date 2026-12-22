@@ -51,6 +51,10 @@ def fits_font(char):
 
 def words(cache):
     """フォントにある字だけの語を、読み・表記・左右の品詞・コストで返す。"""
+    # Mozc のこの版にないパソコン用語（一般名詞）
+    yield "ぐらぼ".encode(), "グラボ".encode(), SPECIAL[0], SPECIAL[0], 4500
+    # 「解体」と同じ読みの「買いたい」も一語で選べるようにする（買いの左品詞、たいの右品詞）
+    yield "かいたい".encode(), "買いたい".encode(), 829, 152, 2000
     for name in TABLES:
         with (cache / name).open(encoding="utf-8") as file:
             for line in file:

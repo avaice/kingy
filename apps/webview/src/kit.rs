@@ -91,6 +91,7 @@ pub struct Kit {
     showing: bool,                      // dialogs の先頭を出している
     answers: Vec<(api::DialogCallback, usize, String)>, // ダイアログの答え（callback, ボタンの番号, 入力欄の字）
     ime: kingy::ime::Ime,
+    candidate_box: Rect,
     compose: [u8; COMPOSE],
     bar: Option<(Id, [i32; 6])>, // ページのスクロールバーと、最後に渡した場所・total・page・top
     bar_moved: bool,             // スクロールバーが動かされた
@@ -217,7 +218,7 @@ impl Kit {
         let mut panel = Panel::new(look, ui::skin::FACE);
         let owner = panel.add(Rect::default(), Label::new(""));
         panel.hide(&fonts, owner, true);
-        Some(Kit { fonts, panel, slots: Vec::new(), owner, dialogs: Vec::new(), showing: false, answers: Vec::new(), ime: kingy::new_ime(), compose: [0; COMPOSE], bar: None, bar_moved: false, told: None, revealed: None, options: Vec::new(), menu: false })
+        Some(Kit { fonts, panel, slots: Vec::new(), owner, dialogs: Vec::new(), showing: false, answers: Vec::new(), ime: kingy::new_ime(), candidate_box: Rect::default(), compose: [0; COMPOSE], bar: None, bar_moved: false, told: None, revealed: None, options: Vec::new(), menu: false })
     }
 
     fn slot(&self, id: Id) -> Option<usize> {
@@ -917,14 +918,58 @@ impl Kit {
         self.panel.touch(Rect::new(rect[0], rect[1], rect[2], rect[3]));
     }
 
+    fn candidate_anchor(&self) -> Option<Rect> {
+        if self.panel.menu_open() || self.panel.dialog_open() || self.ime.candidates().rows().len() == 0 {
+            return None;
+        }
+        let id = self.panel.focused()?;
+        let rect = self.panel.rect(id);
+        if let Some(field) = self.panel.get::<PageField>(id) {
+            let at = field.caret_range().1.checked_sub(self.ime.shown())? + self.ime.selected()?.start;
+            let (x, y, h) = field.place.caret(field.text(), at)?;
+            return Some(Rect::new(rect.x + x, rect.y + y, 1, h));
+        }
+        Some(rect)
+    }
+
     // 変わった部品を描いて、描いた範囲を返す（何も描かなければ None）
     // under は、部品の下のページを描き直す
     pub fn paint(&mut self, pixels: &mut [u32], width: usize, height: usize, stride: usize, all: bool, mut under: impl FnMut(&mut [u32], [i32; 4])) -> Option<[i32; 4]> {
         let look = self.panel.look;
+        let anchor = self.candidate_anchor();
+        self.panel.damage(core::mem::take(&mut self.candidate_box));
         let mut canvas = Canvas::with_stride(pixels, width, height, stride, &mut self.fonts, look);
         let bounds = canvas.bounds();
         let mut under = |pixels: &mut [u32], rect: Rect| under(pixels, [rect.x, rect.y, rect.w, rect.h]);
-        let rect = self.panel.paint_over(&mut canvas, all, Some(&mut under)).intersect(bounds);
+        let mut rect = self.panel.paint_over(&mut canvas, all, Some(&mut under)).intersect(bounds);
+        if let Some(anchor) = anchor {
+            use ui::skin;
+            let list = self.ime.candidates();
+            let pad = look.px(8);
+            let number = look.px(18);
+            let row = look.px(22).max(1);
+            let edge = look.line();
+            let w = (list.rows().map(|(s, _)| canvas.text_width(s)).max().unwrap_or(0) + 2 * pad + number)
+                .max(look.px(96)).min(bounds.w);
+            let h = row * list.rows().len() as i32 + 2 * edge;
+            let below = anchor.bottom() + edge;
+            let top = if below + h <= bounds.h || bounds.h - below >= anchor.y { below } else { anchor.y - h - edge };
+            let popup = Rect::new(anchor.x.clamp(0, bounds.w - w), top.clamp(0, (bounds.h - h).max(0)), w, h);
+            canvas.set_clip(bounds);
+            canvas.fill(popup, skin::LINE);
+            canvas.fill(popup.inset(edge), skin::CONTENT);
+            for (i, (word, selected)) in list.rows().enumerate() {
+                let band = Rect::new(popup.x + edge, popup.y + edge + row * i as i32, w - 2 * edge, row);
+                if selected {
+                    canvas.fill(band, skin::SELECT);
+                }
+                let digit = &"123456789"[i..i + 1];
+                canvas.text(Rect { x: popup.x + pad, w: number, ..band }, ui::Align::Left, skin::SHORTCUT, digit);
+                canvas.text(Rect { x: popup.x + pad + number, w: w - 2 * pad - number, ..band }, ui::Align::Left, skin::INK, word);
+            }
+            self.candidate_box = popup.intersect(bounds);
+            rect = rect.union(self.candidate_box);
+        }
         self.menu = self.panel.menu_open() || self.panel.dialog_open();
         (rect.w > 0 && rect.h > 0).then_some([rect.x, rect.y, rect.w, rect.h])
     }

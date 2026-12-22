@@ -55,6 +55,11 @@ const ALT: (u8, u8) = (0x38, 0xB8);
 fn named(name: &str) -> Option<(bool, u8)> {
     let code = match name {
         "Enter" => (false, 0x1C),
+        "NumpadEnter" => (true, 0x1C),
+        key if key.starts_with("Numpad") => {
+            let digit = key[6..].parse::<usize>().ok()?;
+            (false, *[0x52, 0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47, 0x48, 0x49].get(digit)?)
+        }
         "Tab" => (false, 0x0F),
         "Escape" | "Esc" => (false, 0x01),
         "Backspace" => (false, 0x0E),

@@ -127,6 +127,11 @@ impl<'a> TextArea<'a> {
 
         if focused {
             ime::draw_mark(area);
+            if let Some(range) = &selection {
+                let at = composing.start + range.start;
+                let (row, start) = self.locate(at);
+                ime::queue(&self.ime, Area { x: inner.x + width(start, at), ..row_area(row.max(first_row)) });
+            }
         }
         if focused && selection.is_none() && cursor_on() {
             Area {

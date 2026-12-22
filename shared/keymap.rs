@@ -13,6 +13,12 @@ pub fn to_ascii(code: u8, shift: bool) -> Option<u8> {
         0x0A => (b'9', b'('),
         0x0B => (b'0', b')'),
 
+        // テンキー（拡張キーの矢印などは Keyboard が先に処理する）
+        0x4F..=0x51 => return Some(b'1' + (code - 0x4F)),
+        0x4B..=0x4D => return Some(b'4' + (code - 0x4B)),
+        0x47..=0x49 => return Some(b'7' + (code - 0x47)),
+        0x52 => return Some(b'0'),
+
         // 記号
         0x0C => (b'-', b'_'),
         0x0D => (b'=', b'+'),
