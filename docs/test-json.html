@@ -32,7 +32,9 @@
 <p>リポジトリのルートで実行します。</p>
 <pre><code>./apprun.sh check memo --out build/memo-test
 ./dev.sh check memo --arch x86_64
-./dev.sh check memo --arch x86</code></pre>
+./dev.sh check memo --arch x86
+./dev.sh check memo calc
+./dev.sh check --all</code></pre>
 <p><code>apprun.sh check</code> は Cargo で必要な分だけビルドし、画面を開かずにテストします。<code>--out</code> などのオプションはアプリ名の後に指定します。操作は <code>test.json</code> に書き、コマンド行には操作命令や <code>--window</code> を併記しません。</p>
 
 <h2 id="fields">項目</h2>
