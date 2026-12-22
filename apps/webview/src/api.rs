@@ -62,6 +62,7 @@ use i3engine_js::{R, Value, Vm};
 use web::binding::str_arg;
 
 const DIR_BUF: usize = 64 << 10;
+const DIR_ENTRY: usize = 32 * 3 + 2; // 一覧の 1 件の最大の長さ（名前と / と改行）
 
 // ネイティブ関数は __kingy に置き、使いやすい形には JS で包む
 const PRELUDE: &str = r#"(() => {
@@ -560,17 +561,24 @@ fn create_dir(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
 fn read_dir(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     require(vm, kingy::Permission::Read)?;
     let path = str_arg(vm, args, 0)?;
-    let mut buf = vec![0u8; DIR_BUF];
-    let Some(entries) = kingy::read_dir(&path, &mut buf) else { return Ok(Value::NULL) };
-    let mut list = String::new();
-    for entry in entries {
-        list.push_str(entry.name);
-        if entry.dir {
-            list.push('/');
+    let mut size = DIR_BUF;
+    loop {
+        let mut buf = vec![0u8; size];
+        let Some(entries) = kingy::read_dir(&path, &mut buf) else { return Ok(Value::NULL) };
+        let mut list = String::new();
+        for entry in entries {
+            list.push_str(entry.name);
+            if entry.dir {
+                list.push('/');
+            }
+            list.push('\n');
         }
-        list.push('\n');
+        // 残りに 1 件が入らないなら、途中で切れたかもしれない
+        if list.len() + DIR_ENTRY <= size {
+            return Ok(vm.new_str(&list));
+        }
+        size *= 2;
     }
-    Ok(vm.new_str(&list))
 }
 
 // アプリのファイル（先頭が KNGY のヘッダ）の、今の言語の名前。なければ null

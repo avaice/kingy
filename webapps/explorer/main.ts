@@ -29,6 +29,7 @@ declare const kingy: {
 const t = (key: string, vars?: Vars): string => kingy.t(key, vars);
 const ROW = 20;
 const NAME_MAX = 32;
+const PATH_MAX = 256; // UTF-8 のバイト数（syscall.rs の MAX_PATH）
 
 function $(id: string): HTMLElement {
   return document.getElementById(id) as HTMLElement;
@@ -922,7 +923,7 @@ function extensionOf(name: string): string {
 // 途中まで作ったファイルかフォルダー
 let unfinished: Source | null = null;
 function cleanUp(): void {
-  if (unfinished !== null) deleteAll(unfinished.path, unfinished.dir);
+  if (unfinished !== null && deleteAll(unfinished.path, unfinished.dir)) relocate(unfinished.path, null);
   unfinished = null;
 }
 window.addEventListener("beforeunload", cleanUp);
@@ -996,9 +997,10 @@ async function runJob(label: string, work: (tick: Tick, total: (bytes: number) =
   } catch (e) {
     error = e instanceof ZipError ? e.message : `${label}Failed`;
   }
+  const before = path;
   cleanUp();
   job = null;
-  update(path, made !== null && split(made)[0] === path ? [split(made)[1]] : selected);
+  update(before, made !== null && split(made)[0] === path ? [split(made)[1]] : selected);
   if (error !== null && !mine.cancelled) await alertBox(t(error));
 }
 
@@ -1055,7 +1057,7 @@ async function extract(source: Source): Promise<void> {
     }
     total(found.reduce((n, item) => n + item.packed, 0));
 
-    const folders = new Map<string, string>([["", root]]); // ZIP の中のフォルダー → 作ったフォルダー
+    const folders = new Map<string, string>(); // ZIP の中のフォルダー → 作ったフォルダー
     const used = new Set<string>(); // 大文字と小文字は区別されない
     let renamed = 0;
     const numbers = new Map<string, number>(); // 重なった道すじ → 次に付ける番号
@@ -1071,19 +1073,25 @@ async function extract(source: Source): Promise<void> {
         to = safeName(whole.slice(0, whole.length - extension.length) + end, NAME_MAX, end);
         numbers.set(first, n + 1);
       }
+      if (new TextEncoder().encode(join(parent, to)).length > PATH_MAX) throw new ZipError("pathTooLong");
       if (to !== wanted) renamed++;
       used.add(join(parent, to).toLowerCase());
       return join(parent, to);
     };
     const folder = (names: string[]): string => {
-      const key = names.join("/");
-      let made = folders.get(key);
-      if (made === undefined) {
-        made = place(folder(names.slice(0, -1)), names[names.length - 1], true);
-        if (!kingy.createDir(made)) throw new ZipError("extractFailed");
-        folders.set(key, made);
+      let key = "";
+      let parent = root;
+      for (const name of names) {
+        key += `/${name}`;
+        let made = folders.get(key);
+        if (made === undefined) {
+          made = place(parent, name, true);
+          if (!kingy.createDir(made)) throw new ZipError("extractFailed");
+          folders.set(key, made);
+        }
+        parent = made;
       }
-      return made;
+      return parent;
     };
     if (!kingy.createDir(root)) throw new ZipError("extractFailed");
     unfinished = { path: root, dir: true };

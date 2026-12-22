@@ -8,7 +8,7 @@
   "createLink": "Create shortcut", "createDesktopLink": "Create shortcut on desktop",
   "compress": "Compress to ZIP", "extract": "Extract", "compressing": "Compressing… {n}%", "extracting": "Extracting… {n}%",
   "compressFailed": "Could not compress", "extractFailed": "Could not extract", "zipBroken": "The ZIP file is damaged", "zipUnsupported": "This ZIP format is not supported", "zipLocked": "ZIP files with a password are not supported",
-  "zipOutside": "Cannot extract: an item points outside the folder", "tooLarge": "Cannot create a ZIP file over 4 GB", "renamed": "{n} items were renamed because their names cannot be used",
+  "zipOutside": "Cannot extract: an item points outside the folder", "pathTooLong": "Cannot extract: a path is too long", "tooLarge": "Cannot create a ZIP file over 4 GB", "renamed": "{n} items were renamed because their names cannot be used",
   "ok": "OK", "cancel": "Cancel", "newFolderName": "New folder name", "renameTo": "New name",
   "deleteOne": "Delete \"{name}\"?", "deleteLink": "Delete \"{name} (shortcut)\"?", "deleteMany": "Delete {n} items?",
   "noApp": "No app is associated with this file", "openFailed": "Could not open", "loadFailed": "Could not load",
