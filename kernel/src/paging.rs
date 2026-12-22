@@ -67,12 +67,12 @@ pub fn init() {
         pdpt
     };
 
-    map_huge(pdpt, 0, 0, PRESENT | WRITABLE);
+    map_range(pdpt, 0, memory::high_start(), PRESENT | WRITABLE); // カーネルまで
     if enable_write_combining() {
         unsafe { VRAM_FLAGS = WRITE_COMBINE };
     }
     map_framebuffer(pdpt);
-    // memory.rs が貸し出す 2MB より上のメモリも、同じ番地のまま見えるようにする
+    // memory.rs が貸し出す、カーネルより上のメモリも、同じ番地のまま見えるようにする
     memory::for_each_high(|start, end| map_range(pdpt, start, end, PRESENT | WRITABLE));
 
     unsafe {

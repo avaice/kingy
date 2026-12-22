@@ -15,7 +15,13 @@ boot:
     mov es, ax                                      ; エクストラセグメント
     cld                                             ; 方向フラグを++側にする（lodsbで前から読む）
 
-    ; kernelはboot.asmが0x20000に読み込み済み
+    mov ax, BOOT_SECTORS - 1                        ; 起動USBを識別するID（shared/remote_update.rs の BOOT_ID_ADDR）
+    mov bx, 0xA000
+    mov cx, 1
+    call read_sectors
+
+    call enable_a20
+    call load_kernel
 
 %ifndef QEMU_WIDTH
     ; モニタの推奨解像度を EDID から読む
@@ -216,17 +222,6 @@ boot:
 .e820_done:
     mov [e820_count], bp
 
-    mov ax, 0x2401          ; A20ゲートを有効にする
-    int 0x15
-    jnc .a20_done           ; 成功ならFast A20は飛ばす
-
-    in  al, 0x92            ; ダメならFast A20
-    or  al, 0x02            ; bit1 = A20を有効にする
-    and al, 0xFE            ; bit0 = リセットなので必ず0にする
-    out 0x92, al
-
-.a20_done:
-
     cli
     lgdt [gdt_descriptor]                           ; GDTの場所と大きさをCPUに伝える
     mov eax, cr0                                    ; cr0の値を取得する
@@ -234,8 +229,108 @@ boot:
     mov cr0, eax                                    ; 変更したeaxをcr0に入れる
     jmp dword 0x08:protected_mode                   ; csに0x08を入れて32bitモードに切り替える
 
+; 1MB より上のメモリを使えるようにする
+enable_a20:
+    mov ax, 0x2401          ; A20ゲートを有効にする
+    int 0x15
+    jnc .done               ; 成功ならFast A20は飛ばす
+
+    in  al, 0x92            ; ダメならFast A20
+    or  al, 0x02            ; bit1 = A20を有効にする
+    and al, 0xFE            ; bit0 = リセットなので必ず0にする
+    out 0x92, al
+.done:
+    ret
+
+; kernel をディスクから KERNEL_ADDR に読み込む。
+; BIOS は 1MB より上に読めないので、load_buffer に読んでは写す
+load_kernel:
+    mov ax, KERNEL_LBA
+    mov cx, 1
+    call .read                                      ; 先頭のセクタの見出しに、大きさが書いてある（kernel/kernel.ld）
+    mov ax, load_buffer >> 4
+    mov es, ax
+    cmp dword [es:0], KERNEL_MAGIC
+    jne kernel_error
+    mov ecx, [es:4]
+    add ecx, 511
+    shr ecx, 9                                      ; ecx = セクタ数
+    cmp ecx, KERNEL_MAX_SECTORS
+    ja kernel_error
+
+    mov ax, KERNEL_LBA
+    mov edi, KERNEL_ADDR
+.next:
+    push cx                                         ; 残りのセクタ数
+    cmp cx, LOAD_RUN
+    jbe .run
+    mov cx, LOAD_RUN
+.run:
+    push ax
+    push cx
+    call .read
+    pop cx
+    call copy_high
+    pop ax
+    add ax, cx
+    mov dx, cx
+    pop cx
+    sub cx, dx
+    jnz .next
+    xor ax, ax
+    mov es, ax
+    ret
+
+; ax から cx セクタを load_buffer に読む
+.read:
+    push edi
+    mov bx, load_buffer >> 4
+    mov es, bx
+    xor bx, bx
+    call read_sectors
+    pop edi
+    ret
+
+; load_buffer の cx セクタを edi に写して、edi を進める。
+; 一瞬だけプロテクトモードに入って ds・es の範囲を 4GB に広げると、リアルモードに戻っても 1MB より上を指せる
+copy_high:
+    push ax
+    push cx
+    cli
+    lgdt [gdt_descriptor]
+    mov eax, cr0
+    or al, 1
+    mov cr0, eax
+    jmp short .protected
+.protected:
+    mov bx, 0x10
+    mov ds, bx
+    mov es, bx
+    and al, 0xFE
+    mov cr0, eax
+    jmp short .real
+.real:
+    xor bx, bx
+    mov ds, bx
+    mov es, bx
+    movzx ecx, cx
+    shl ecx, 7                                      ; 512byte = 4byte × 128
+    mov esi, load_buffer
+    a32 rep movsd
+    sti
+    pop cx
+    pop ax
+    ret
+
+kernel_error:
+    mov si, msg_kernel_error
+    jmp print_error
+
 vbe_error:
     mov si, msg_vbe_error                           ; まだテキストモードなので文字で知らせる
+print_error:
+    xor ax, ax
+    mov ds, ax
     mov ah, 0x0E                                    ; 0x0E = 1文字表示してカーソルを進める
     xor bh, bh
 .print:
@@ -250,6 +345,15 @@ halt:
 .loop:
     hlt                                             ; CPUを停止
     jmp .loop                                       ; 無限ループ
+
+; KERNEL_LBA と BOOT_SECTORS は dev.sh から -D で渡す
+read_sectors equ 0x7C5F                             ; boot.asm の読み込み。ax = LBA、cx = セクタ数、es:bx = 読み込み先
+KERNEL_MAX_SECTORS equ BOOT_SECTORS - 1 - KERNEL_LBA
+load_buffer equ 0x20000
+LOAD_RUN equ 64                                     ; 一度に写すセクタ数（32KB）
+KERNEL_ADDR equ 0x200000                            ; kernel/kernel.ld と同じにする
+KERNEL_MAGIC equ 0x59474E4B                         ; "KNGY"
+BOOT_MAP equ 16                                     ; 起動直後に使えるようにするメモリ（2MB 単位）。kernel と .bss が入ること
 
 ; カーネルに渡す画面の情報（kernel/src/graphics.rs の Mode と同じ並び）
 fb_addr equ 0x600                                   ; equは数値に名前をつける
@@ -286,6 +390,7 @@ max_height dw 0xFFFF
 %endif
 best_mode dw 0
 best_area dd 0
+msg_kernel_error db 'kernel not found', 0
 msg_vbe_error db 'No 32-bit VBE mode', 0
 
 gdt_start:
@@ -317,10 +422,19 @@ protected_mode:
     ; stosd = 4byte書き込み
     rep stosd                                       ; ediが指すアドレスから16KB分 eaxの値(0)で埋める
 
+    ; 最初の BOOT_MAP × 2MB を、同じ番地のまま見えるようにする
+    mov edi, 0x12000
+    mov eax, 0x83
+    mov ecx, BOOT_MAP
+.map:
+    mov [edi], eax
+    add edi, 8
+    add eax, 0x200000
+    loop .map
+
 %ifdef KINGY_X86
-    ; PAE の PDPT では R/W と U/S は予約ビット。最初の 2 MiB だけを写す。
+    ; PAE の PDPT では R/W と U/S は予約ビット
     mov dword [0x11000], 0x12001
-    mov dword [0x12000], 0x83
     mov eax, cr4
     or eax, 1 << 5
     mov cr4, eax
@@ -329,11 +443,10 @@ protected_mode:
     mov eax, cr0
     or eax, 1 << 31
     mov cr0, eax
-    call 0x20000
+    call [KERNEL_ADDR + 8]
 %else
     mov dword [0x10000], 0x11003
     mov dword [0x11000], 0x12003
-    mov dword [0x12000], 0x83
 
     mov eax, [fb_addr]
     mov ebx, eax
@@ -366,7 +479,8 @@ protected_mode:
 bits 64
 long_mode:
     mov rsp, kernel_stack
-    jmp 0x20000
+    mov eax, [KERNEL_ADDR + 8]
+    jmp rax
 %endif
 
 ; ---- ここから下は、起動した後にカーネルから呼ばれる ----
@@ -603,4 +717,4 @@ qemu_vbe_registers:
 qemu_vbe_registers_end:
 %endif
 
-times 1536-($-$$) db 0
+times (KERNEL_LBA - 1) * 512-($-$$) db 0

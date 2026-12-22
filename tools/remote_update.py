@@ -123,7 +123,7 @@ def pack_parts(*parts):
 
 
 def package(binary, data):
-    header = struct.pack("<8sII32s", b"KNGYPKG2", int(X86), len(data), sha256(data).digest())
+    header = struct.pack("<8sII32s", b"KNGYPKG3", int(X86), len(data), sha256(data).digest())
     return b"".join((header, sign(binary, header), data))
 
 

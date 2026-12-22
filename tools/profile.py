@@ -15,7 +15,6 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 USER_BASE = 0x80_0000_0000  # これより下の番地はカーネル
-FAT_OFFSET = 2048 * 512     # dev.sh の BOOT_SECTORS
 TOP = 30
 WIDTH = 100  # 関数名を表示する長さ
 
@@ -44,7 +43,10 @@ def lookup(table, addr):
 def read_from_disk():
     with tempfile.TemporaryDirectory() as tmp:
         out = pathlib.Path(tmp) / "profile.bin"
-        run("mcopy", "-i", f"{ROOT / 'build/disk.img'}@@{FAT_OFFSET}", "::/profile.bin", str(out))
+        disk = ROOT / "build/disk.img"
+        with disk.open("rb") as image:
+            start, = struct.unpack_from("<I", image.read(512), 470)  # MBR のパーティション2の位置
+        run("mcopy", "-i", f"{disk}@@{start * 512}", "::/profile.bin", str(out))
         return out.read_bytes()
 
 

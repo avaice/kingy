@@ -4,12 +4,11 @@ const CLEAR_ON_FREE: bool = true; // メモリを解放するときに0でクリ
 pub const PAGE_SIZE: usize = 4096;
 
 // 貸し出すメモリ
-//   1MB〜1.5MB: 起動直後から使える（stage2 が最初の2MBだけページングに登録している）。ページングの表はここから借りる
-//   1.5MB〜2MB: カーネルの .bss（kernel.ld）。貸し出さない
-//   HIGH_START〜LIMIT: BIOS の一覧（E820）で「使ってよい」とされた場所。paging::init が登録してから使える
+//   1MB〜2MB: 起動直後から使える（stage2 がページングに登録している）。ページングの表はここから借りる
+//   2MB〜high_start(): カーネル（kernel.ld）。貸し出さない
+//   high_start()〜LIMIT: BIOS の一覧（E820）で「使ってよい」とされた場所。paging::init が登録してから使える
 const LOW_START: usize = 0x10_0000;
-const LOW_END: usize = 0x18_0000;
-pub const HIGH_START: usize = 0x20_0000; // 最初の 2MB はカーネルと起動時の表
+const LOW_END: usize = 0x20_0000;
 const INITIAL_PAGES: usize = (512 << 20) / PAGE_SIZE;
 #[cfg(target_arch = "x86")]
 const LIMIT: usize = INITIAL_PAGES * PAGE_SIZE;
@@ -43,6 +42,11 @@ static mut TOTAL: usize = 0; // 貸し出せるページの数
 static mut USED: usize = 0;  // 貸し出し中のページの数
 static mut HINT: usize = 0;  // ここより前の HIGH には空きがない（探し始める位置）
 
+// カーネルの終わり
+pub fn high_start() -> usize {
+    (&raw const crate::__bss_end as usize).next_multiple_of(PAGE_SIZE)
+}
+
 fn is_free(index: usize) -> bool {
     unsafe { *FREE.add(index / 8) & (1 << (index % 8)) != 0 }
 }
@@ -68,7 +72,7 @@ fn add_range(start: usize, end: usize) {
     }
 }
 
-// BIOS の一覧で「使ってよい」とされた範囲のうち、HIGH_START〜LIMIT にかかる部分ごとに f を呼ぶ
+// BIOS の一覧で「使ってよい」とされた範囲のうち、high_start()〜LIMIT にかかる部分ごとに f を呼ぶ
 pub fn for_each_high(mut f: impl FnMut(usize, usize)) {
     let count = unsafe { core::ptr::read_volatile(E820_COUNT as *const u16) } as usize;
     for i in 0..count.min(64) {
@@ -76,7 +80,7 @@ pub fn for_each_high(mut f: impl FnMut(usize, usize)) {
         if entry.kind != E820_USABLE || entry.ext & 1 == 0 {
             continue; // 使ってはいけない場所（ext の bit0 が 0 の行は無視する決まり）
         }
-        let start = entry.base.max(HIGH_START as u64).min(LIMIT as u64) as usize;
+        let start = entry.base.max(high_start() as u64).min(LIMIT as u64) as usize;
         let end = entry.base.saturating_add(entry.len).min(LIMIT as u64) as usize;
         if start < end {
             f(start, end);
@@ -88,7 +92,7 @@ pub fn for_each_high(mut f: impl FnMut(usize, usize)) {
 pub fn init() {
     add_range(LOW_START, LOW_END);
     for_each_high(|start, end| add_range(start, end.min(INITIAL_PAGES * PAGE_SIZE)));
-    unsafe { HINT = HIGH_START / PAGE_SIZE };
+    unsafe { HINT = high_start() / PAGE_SIZE };
     refill_pool();
 }
 
@@ -182,7 +186,7 @@ pub fn alloc() -> Option<usize> {
 
 fn alloc_free() -> Option<usize> {
     let addr = without_interrupts(|| {
-        // ページングの表などは、先に 1MB〜1.5MB から借りる（HIGH はページングに登録されるまで触れないため）
+        // ページングの表などは、先に 1MB〜2MB から借りる（HIGH はページングに登録されるまで触れないため）
         if let Some(index) = (LOW_START / PAGE_SIZE..LOW_END / PAGE_SIZE).find(|&i| is_free(i)) {
             return Some(reserve(index));
         }
@@ -199,7 +203,7 @@ fn alloc_free() -> Option<usize> {
 pub fn alloc_contiguous(count: usize) -> Option<usize> {
     let addr = without_interrupts(|| {
         let mut run = 0;
-        for index in HIGH_START / PAGE_SIZE..unsafe { PAGE_COUNT.min(DMA_PAGES) } {
+        for index in high_start() / PAGE_SIZE..unsafe { PAGE_COUNT.min(DMA_PAGES) } {
             run = if is_free(index) { run + 1 } else { 0 };
             if run == count {
                 let first = index + 1 - count;
@@ -229,7 +233,7 @@ pub fn alloc_table<T, const N: usize>() -> Option<&'static mut [Option<T>; N]> {
 pub fn free(addr: usize) -> Option<usize> {
     let index = addr / PAGE_SIZE;
     let low = (LOW_START..LOW_END).contains(&addr);
-    let high = addr >= HIGH_START && index < unsafe { PAGE_COUNT };
+    let high = addr >= high_start() && index < unsafe { PAGE_COUNT };
     if !(low || high) || addr % PAGE_SIZE != 0 || is_free(index) {
         return None; // 範囲外やページサイズがおかしいアドレス、二重の解放は無視
     }

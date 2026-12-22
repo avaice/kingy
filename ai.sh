@@ -50,7 +50,7 @@ if [ -n "${KINGY_AI_PROMPT_FILE:-}" ]; then
     files+=("$tmpdir/ai_prompt.txt")
 fi
 
-fat="build/disk.img@@$((2048 * 512))"
+fat="build/disk.img@@$(($(od -An -t u4 -j 470 -N 4 build/disk.img) * 512))" # 位置は MBR のパーティション2から
 mmd -D s -i "$fat" ::/system ::/system/config 2>/dev/null || true
 mcopy -o -i "$fat" "${files[@]}" ::/system/config/
 echo "書き込みました"
