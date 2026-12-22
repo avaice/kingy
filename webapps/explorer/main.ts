@@ -224,8 +224,12 @@ function scrollTo(y: number): void {
   renderList();
 }
 
-function renderStatus(): void {
+function renderCount(): void {
   $("s-count").textContent = job ? t(job.label, { n: job.percent }) : t("items", { n: items.length });
+}
+
+function renderStatus(): void {
+  renderCount();
   $("s-sel").textContent = selected.length ? t("selected", { n: selected.length }) : "";
   let bytes = 0;
   let files = 0;
@@ -892,18 +896,21 @@ function isZip(c: Source): boolean {
   return !c.dir && name.length > ZIP.length && name.toLowerCase().endsWith(ZIP);
 }
 
-// カーネルが受け付ける名前にする（fat32.rs の valid_name）。extension は縮めるときに残す
-function safeName(name: string, max = NAME_MAX, extension = ""): string {
-  const clean = (s: string): string => s.replace(/[\x00-\x1f\x7f"*/:<>?\\|]/g, "_").replace(/^ +|[ .]+$/g, "");
-  const whole = clean(name) || "_";
+// カーネルが受け付ける文字だけにする（fat32.rs の valid_name）
+function cleanName(name: string): string {
+  return name.replace(/[\x00-\x1f\x7f"*/:<>?\\|]/g, "_").replace(/^ +|[ .]+$/g, "") || "_";
+}
+
+// カーネルが受け付ける名前にする。長ければ、end を残して縮める
+function safeName(name: string, max = NAME_MAX, end = ""): string {
+  const whole = cleanName(name);
   if (whole.length <= max) return whole;
-  const end = whole.endsWith(extension) ? extension : "";
   let base = "";
   for (const c of whole.slice(0, whole.length - end.length)) {
     if (base.length + c.length + end.length > max) break;
     base += c;
   }
-  return clean(base + end) || "_";
+  return cleanName(base + end);
 }
 
 function extensionOf(name: string): string {
@@ -911,24 +918,23 @@ function extensionOf(name: string): string {
   return dot > 0 && name.length - dot <= NAME_MAX / 2 ? name.slice(dot) : "";
 }
 
-// work を、画面を止めずに進める。終わったら、できたものを選ぶ
+// work を、画面を止めずに進める。終わったら、できたもの（work が返す道すじ）を選ぶ
 async function runJob(label: string, work: (tick: Tick, total: (bytes: number) => void) => Promise<string>): Promise<void> {
   if (job) return;
   const mine: Job = { label: `${label}ing`, percent: 0, cancelled: false };
   job = mine;
-  renderStatus();
-  const dir = path;
+  renderCount();
   let total = 0;
   let done = 0;
   let last = 0;
   let error: string | null = null;
-  let name = "";
+  let made: string | null = null;
   try {
-    name = await work(async bytes => {
+    made = await work(async bytes => {
       done += bytes;
       if (performance.now() - last >= 30) {
         mine.percent = total ? Math.min(99, Math.floor((done / total) * 100)) : 0;
-        renderStatus();
+        renderCount();
         await new Promise(resolve => setTimeout(resolve, 0));
         last = performance.now();
       }
@@ -940,7 +946,7 @@ async function runJob(label: string, work: (tick: Tick, total: (bytes: number) =
     error = e instanceof ZipError ? e.message : `${label}Failed`;
   }
   job = null;
-  update(path, name && path === dir ? [name] : selected);
+  update(path, made !== null && split(made)[0] === path ? [split(made)[1]] : selected);
   if (error !== null && !mine.cancelled) await alertBox(t(error, { n: MAX_MB }));
 }
 
@@ -976,13 +982,27 @@ function compress(sources: Source[]): Promise<void> {
     for (const c of sources) await add(c, split(c.path)[1]);
     total(bytes);
     const zip = await pack(found, tick);
+    if (zip.length > MAX_BYTES) throw new ZipError("tooLarge"); // 展開できる大きさにする
     if (exists(target)) throw new ZipError("nameUsed");
     if (!kingy.writeFile(target, zip)) {
       kingy.remove(target);
       throw new ZipError("compressFailed");
     }
-    return name;
+    return target;
   });
+}
+
+// 途中まで展開したフォルダーを消す
+let unfinished: string | null = null;
+function cleanUp(): void {
+  if (unfinished !== null) deleteAll(unfinished, true);
+  unfinished = null;
+}
+window.addEventListener("beforeunload", cleanUp);
+
+function close(): void {
+  cleanUp();
+  kingy.exit();
 }
 
 // ZIP を、同じ場所の同じ名前のフォルダーに展開する
@@ -1004,14 +1024,18 @@ async function extract(source: Source): Promise<void> {
 
     const folders = new Map<string, string>([["", root]]); // ZIP の中のフォルダー → 作ったフォルダー
     const used = new Set<string>(); // 大文字と小文字は区別されない
+    const numbers = new Map<string, number>(); // 重なった道すじ → 次に付ける番号
     // parent の中で使える道すじを決める
     const place = (parent: string, name: string, dir: boolean): string => {
       const wanted = name.normalize("NFC");
-      const extension = dir ? "" : extensionOf(wanted);
-      let to = safeName(wanted, NAME_MAX, extension);
-      for (let n = 2; used.has(join(parent, to).toLowerCase()); n++) {
+      const whole = cleanName(wanted);
+      const extension = dir ? "" : extensionOf(whole);
+      let to = safeName(whole, NAME_MAX, extension);
+      const first = join(parent, to).toLowerCase();
+      for (let n = numbers.get(first) ?? 2; used.has(join(parent, to).toLowerCase()); n++) {
         const end = ` ${n}${extension}`;
-        to = safeName(wanted.slice(0, wanted.length - extension.length) + end, NAME_MAX, end);
+        to = safeName(whole.slice(0, whole.length - extension.length) + end, NAME_MAX, end);
+        numbers.set(first, n + 1);
       }
       if (to !== wanted) renamed++;
       used.add(join(parent, to).toLowerCase());
@@ -1028,6 +1052,7 @@ async function extract(source: Source): Promise<void> {
       return made;
     };
     if (!kingy.createDir(root)) throw new ZipError("extractFailed");
+    unfinished = root;
     try {
       for (const item of found) {
         await tick(0);
@@ -1042,11 +1067,12 @@ async function extract(source: Source): Promise<void> {
         if (!kingy.writeFile(place(parent, names[names.length - 1], false), data)) throw new ZipError("extractFailed");
       }
     } catch (e) {
-      deleteAll(root, true); // 途中まで展開した分を片付ける
+      cleanUp();
       renamed = 0;
       throw e;
     }
-    return name;
+    unfinished = null;
+    return root;
   });
   if (renamed) await alertBox(t("renamed", { n: renamed }));
 }
@@ -1120,7 +1146,7 @@ function menuItems(name: string): MenuItem[] {
   const copy = { label: t("copy"), key: "Ctrl+C", off: !hasSel(), run: () => pick(false) };
   const pasteItem = { label: t("paste"), key: "Ctrl+V", off: !clip.length, run: () => paste() };
   if (name === "file") {
-    return [open, { label: t("newFolder"), key: "Ctrl+Shift+N", run: () => void newFolder() }, "-", rename, del, "-", ...zipMenu(selectedSources()), "-", { label: t("close"), run: () => kingy.exit() }];
+    return [open, { label: t("newFolder"), key: "Ctrl+Shift+N", run: () => void newFolder() }, "-", rename, del, "-", ...zipMenu(selectedSources()), "-", { label: t("close"), run: close }];
   }
   if (name === "edit") return [cut, copy, pasteItem, "-", { label: t("selectAll"), key: "Ctrl+A", off: !items.length, run: selectAll }];
   return [{ label: t("refresh"), key: "F5", run: refresh }];
