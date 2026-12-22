@@ -41,8 +41,9 @@
 //!   apps() → [{ name, title }]（一覧に出すアプリ） / reserve(height) → 画面の下に height だけ取る（ほかの窓はその上に置く）
 //!   netLights() → [0〜2] × 8（TCP の接続。0 使っていない・1 つながっている・2 送受信中） / battery() → { ac, percent } か null
 //!   power(restart) → 電源を切るか、再起動する
-//! tools() → AI が呼べるコネクタ [{ app, name, description, parameters, label, permissions: ["Read", …], appArgument }]
+//! tools() → AI が呼べるコネクタ [{ app, name, description, parameters, label, permissions: ["Read", …], appArgument, permissionArgument }]
 //!   appArgument が "path" なら、引数 path のフォルダーのアプリを動かすコネクタ。使う権限は、そのアプリの権限のうち permissions にあるもの
+//!   permissionArgument が "permissions" なら、引数 permissions（権限名の配列）の権限だけで動くコネクタ。使う権限は、そのうち permissions にあるもの
 //! access(permission) → AI にその権限を使わせるか（設定アプリで決める）。"always"・"ask"・"restrict"（Read がなければ例外）
 //! preview(dir, steps, { width, height }) → { image, console, permissions }（コネクタだけ。preview.rs）
 //!   dir のフォルダー（app.json のあるところ）のアプリを、画面に出さずに動かし、steps（apprun と同じ手順）をしてから絵を撮る。
@@ -229,12 +230,12 @@ const PRELUDE: &str = r#"(() => {
         },
         access: n.access,
         ai: Object.freeze({
-            send({ system = "", messages = [], tools = [], image = "" } = {}) {
+            send({ system = "", messages = [], tools = [] } = {}) {
                 const queue = [];
                 let wake = null;
                 let over = false;
                 const list = tools.map(t => ({ name: String(t.name), description: String(t.description ?? ""), parameters: typeof t.parameters === "string" ? t.parameters : JSON.stringify(t.parameters ?? { type: "object", properties: {} }) }));
-                const id = n.aiSend(String(system), JSON.stringify(messages), JSON.stringify(list), String(image ?? ""), s => {
+                const id = n.aiSend(String(system), JSON.stringify(messages), JSON.stringify(list), s => {
                     queue.push(JSON.parse(s));
                     if (wake) {
                         const w = wake;
@@ -394,8 +395,9 @@ fn read_bytes(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
 fn write_file(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     require(vm, kingy::Permission::Write)?;
     let path = str_arg(vm, args, 0)?;
-    if let Some((data, size)) = builtins::typed::bytes_ptr(vm, builtins::arg(args, 1)) {
-        return Ok(Value::bool(kingy::write_file(&path, builtins::typed::mem(data, size)).is_some()));
+    // ArrayBuffer・型付き配列・DataView はバイト列のまま、ほかは文字にして UTF-8 で書く
+    if builtins::typed::bytes_ptr(vm, builtins::arg(args, 1)).is_some() {
+        return Ok(Value::bool(kingy::write_file(&path, bytes_arg(vm, args, 1)).is_some()));
     }
     let text = str_arg(vm, args, 1)?;
     Ok(Value::bool(kingy::write_file(&path, text.as_bytes()).is_some()))
@@ -1135,7 +1137,8 @@ fn tools(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
         out.push_str(",\"permissions\":[");
         let names: Vec<String> = kingy::Permission::ALL.into_iter().filter(|&p| tool.permissions & p as u8 != 0).map(|p| alloc::format!("\"{}\"", permission_name(p))).collect();
         out.push_str(&names.join(","));
-        out.push_str(if tool.app_argument { "],\"appArgument\":\"path\"}" } else { "],\"appArgument\":null}" });
+        out.push_str(if tool.app_argument { "],\"appArgument\":\"path\"" } else { "],\"appArgument\":null" });
+        out.push_str(if tool.permission_argument { ",\"permissionArgument\":\"permissions\"}" } else { ",\"permissionArgument\":null}" });
     }
     out.push(']');
     Ok(vm.new_str(&out))

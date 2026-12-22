@@ -100,3 +100,31 @@ fn errors() {
     f[0] = file("app.json", "{ \"name\": ");
     assert!(pack(&f).unwrap_err().starts_with("app.json:1:"));
 }
+
+// 権限を決める引数の種類は、コネクタの表に入り、名前で引ける
+#[test]
+fn arguments() {
+    const TOOL: &str = r#""description": "x", "parameters": { "type": "object" }"#;
+    let mut f = files();
+    let manifest = format!(
+        r#"{{ "name": {{ "en": "x" }}, "connectors": {{ "add": {{ {TOOL}, "permission_argument": "permissions" }}, "run": {{ {TOOL}, "app_argument": "path" }}, "count": {{}} }} }}"#
+    );
+    f[0] = file("app.json", &manifest);
+    let bytes = pack(&f).unwrap();
+    let p = Package::open(&bytes).unwrap();
+    assert_eq!(p.argument("add"), Some(package::ARGUMENT_PERMISSIONS));
+    assert_eq!(p.argument("run"), Some(package::ARGUMENT_APP));
+    assert_eq!(p.argument("count"), Some(package::ARGUMENT_NONE));
+    assert_eq!(p.argument("nope"), None);
+
+    let errors = [
+        (format!(r#"{{ {TOOL}, "permission_argument": "path" }}"#), "permission_argument must be \"permissions\""),
+        (format!(r#"{{ {TOOL}, "permission_argument": "permissions", "app_argument": "path" }}"#), "cannot be used together"),
+        (String::from(r#"{ "permission_argument": "permissions" }"#), "permission_argument is for an AI tool"),
+    ];
+    for (connector, error) in errors {
+        let mut f = files();
+        f[0] = file("app.json", &format!(r#"{{ "name": {{ "en": "x" }}, "connectors": {{ "a": {connector} }} }}"#));
+        assert!(pack(&f).unwrap_err().contains(error), "{connector}");
+    }
+}
