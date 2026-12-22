@@ -1,0 +1,12 @@
+{
+  "name": { "en": "App Store", "ja": "アプリストア" },
+  "icon": "icon.png",
+  "small_icon": "small_icon.png",
+  "permissions": ["Read", "Write", "External"],
+  "min_width": 520,
+  "min_height": 320,
+  "connectors": {
+    "download": { "permissions": ["Write", "External"] },
+    "join": { "permissions": ["Read", "Write"] }
+  }
+}

@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>App Store</title>
+<link rel="stylesheet" href="style.css">
+<div id="app">
+  <div id="toolbar">
+    <k-select id="filter">
+      <option value="all" data-t="all"></option><option value="update" data-t="updates"></option><option value="installed" data-t="installed"></option>
+      <option value="game" data-t="game"></option><option value="tool" data-t="tool"></option><option value="office" data-t="office"></option><option value="media" data-t="media"></option><option value="internet" data-t="internet"></option><option value="education" data-t="education"></option><option value="developer" data-t="developer"></option>
+    </k-select>
+    <span class="space"></span>
+    <label data-t="search"></label><k-field id="query"></k-field>
+    <div class="tool" id="reload"><img src="icons/reload-16.png" width="16" height="16" alt=""></div>
+  </div>
+  <div id="body">
+    <div id="list"></div>
+    <div id="detail"></div>
+  </div>
+  <div id="notice" hidden><img src="icons/warning-32.png" width="32" height="32" alt=""><span id="notice-text"></span><k-button id="retry"></k-button></div>
+  <div id="status"><span id="count"></span><span id="updates"></span></div>
+</div>
+<script type="module" src="main.ts"></script>
