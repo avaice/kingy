@@ -1,5 +1,5 @@
 // 計測の本体。Kingy のアプリと Mac の両方から呼ぶ。
-use crate::lm::{Arena, Engine, Shape, Weight};
+use crate::lm::{Arena, Engine, Model, Shape, Weight};
 use crate::sentence;
 use core::fmt::Write;
 
@@ -57,15 +57,15 @@ impl core::fmt::Display for Ms {
     }
 }
 
-// 形ごとに、一文字読むのにかかる時間（文脈が 50 字前後のときと、170 字前後のとき）。
+// 形ごとに、一文字読むのにかかる時間（文脈が 50 字前後のときと、110 字前後のとき）。重みは乱数。
 pub fn shapes<W: Weight>(env: &Env, arena: &mut Arena) {
     for (name, shape) in SHAPES {
         arena.used = 0;
-        let mut engine = Engine::<W>::new(shape, 200, arena);
+        let mut engine = Engine::new(Model::<W>::random(shape, arena), 128, arena);
         engine.run(&mut || true);
         let mut spans = [0u64; 2];
         let mut last = 0;
-        for depth in 1..180 {
+        for depth in 1..120 {
             last = engine.add(last, id(char::from_u32(0x4e00 + depth * 7).unwrap_or('一')));
             let start = (env.now)();
             engine.run(&mut || true);
@@ -73,14 +73,14 @@ pub fn shapes<W: Weight>(env: &Env, arena: &mut Arena) {
             if (40..60).contains(&depth) {
                 spans[0] += spent;
             }
-            if (160..180).contains(&depth) {
+            if (100..120).contains(&depth) {
                 spans[1] += spent;
             }
         }
         let rate = shape.body() as u64 * 20 * 1000 / spans[0].max(1); // 100 万回/秒
-        say!(env, "step {} {name}: {} ms (ctx 50)  {} ms (ctx 170)  {} M/s  body {} k  weights {} KB  node {} B  sum {}",
+        say!(env, "step {} {name}: {} ms (ctx 50)  {} ms (ctx 110)  {} M/s  body {} k  weights {} KB  node {} B  sum {}",
             W::NAME, Ms(spans[0] / 20), Ms(spans[1] / 20), rate, shape.body() / 1000,
-            shape.weights() * size_of::<W>() / 1024, shape.node::<W>(), engine.sum());
+            (shape.body() * size_of::<W>() + (shape.classes * shape.members + shape.classes) * shape.d) / 1024, shape.node(), engine.sum());
     }
 }
 
@@ -125,14 +125,14 @@ pub fn sessions<W: Weight>(env: &Env, arena: &mut Arena, data: &[u8], shape: Sha
     let scratch = unsafe { &mut *(arena.take::<u8>(size_of::<sentence::Scratch>()).as_mut_ptr() as *mut sentence::Scratch) };
     let chars = arena.take::<u16>(TOP * CHARS);
     let tokens = arena.take::<(u8, u8, u32)>(TOP * TOKENS);
-    let mut engine = Engine::<W>::new(shape, 4096, arena);
+    let mut engine = Engine::new(Model::<W>::random(shape, arena), 4096, arena);
     let policies = [("all", Policy::All), ("merge4", Policy::Merge(4)), ("first", Policy::First)];
     let mut tallies = [Tally::default(), Tally::default(), Tally::default()];
     let mut convert = (0u64, 0u64);
     let mut context = 0;
     for reading in SENTENCES {
         // 左文脈を読ませておく。
-        engine.reset(0);
+        engine.start(0);
         let mut last = 0;
         for ch in CONTEXT.chars() {
             last = engine.add(last, id(ch));
@@ -142,7 +142,7 @@ pub fn sessions<W: Weight>(env: &Env, arena: &mut Arena, data: &[u8], shape: Sha
         context = (env.now)() - start;
         let keep = engine.len;
         for ((_, policy), tally) in policies.iter().zip(&mut tallies) {
-            engine.reset(keep);
+            engine.keep(keep);
             let mut spent = 0;
             for (offset, ch) in reading.char_indices() {
                 let prefix = &reading.as_bytes()[..offset + ch.len_utf8()];
@@ -204,7 +204,7 @@ pub fn sessions<W: Weight>(env: &Env, arena: &mut Arena, data: &[u8], shape: Sha
                     for &ch in &chars[rank * CHARS..][..stop] {
                         node = match engine.child(node, ch) {
                             Some(child) => child,
-                            None if engine.full() => break,
+                            None if !engine.room(node) => break,
                             None => engine.add(node, ch),
                         };
                     }
@@ -251,6 +251,45 @@ pub fn sessions<W: Weight>(env: &Env, arena: &mut Arena, data: &[u8], shape: Sha
         say!(env, "type {} {name} {policy}: per key {}.{} chars, avg {} max {} ms; last key avg {} max {} ms; gap {} ms; tree {} ({} KB); sum {}",
             W::NAME, tally.nodes / keys, tally.nodes * 10 / keys % 10, Ms(tally.model.0 / keys), Ms(tally.model.1),
             Ms(tally.last.0 / SENTENCES.len() as u64), Ms(tally.last.1), Ms(tally.gap), tally.tree,
-            tally.tree * shape.node::<W>() / 1024, tally.nodes);
+            tally.tree * shape.node() / 1024, tally.nodes);
     }
+}
+
+// lm.bin で計算した確からしさと文字の番号を、lm.check（tools/ime_lm_export.py が書いた値）と比べる。
+pub fn check<W: Weight>(env: &Env, arena: &mut Arena, data: &'static [u8], expected: &str) {
+    arena.used = 0;
+    let Some(model) = Model::<W>::open(data, arena) else {
+        say!(env, "check: bad model");
+        return;
+    };
+    let mut engine = Engine::new(model, 128, arena);
+    let (mut scores, mut wrong, mut chars, mut other, mut spent) = (0u32, 0u32, 0u32, 0u32, 0u64);
+    for line in expected.lines() {
+        let mut fields = line.split('\t');
+        let (kind, left, right) = (fields.next(), fields.next().unwrap_or(""), fields.next().unwrap_or(""));
+        if kind == Some("T") {
+            let mut ids = left.split(' ').filter_map(|word| word.parse::<u16>().ok());
+            engine.start(ids.next().unwrap_or(0));
+            let mut node = 0;
+            for id in ids {
+                node = engine.add(node, id);
+            }
+            let start = (env.now)();
+            engine.run(&mut || true);
+            spent += (env.now)() - start;
+            let mut wanted = right.split(' ').map(|word| word.parse::<i32>().ok());
+            for node in 1..engine.len {
+                scores += 1;
+                wrong += (wanted.next() != Some(Some(engine.score[node]))) as u32;
+            }
+        } else if kind == Some("C") {
+            let codes = left.split(' ').map(|word| u32::from_str_radix(word, 16).ok().and_then(char::from_u32));
+            for (ch, id) in codes.zip(right.split(' ').map(|word| word.parse::<u16>().ok())) {
+                chars += 1;
+                other += (ch.map(|ch| engine.model.id(ch)) != id || id.is_none()) as u32;
+            }
+        }
+    }
+    say!(env, "check {}: scores {scores} wrong {wrong}  chars {chars} wrong {other}  {} ms per char  sum {}",
+        W::NAME, Ms(spent / (scores as u64 + 16).max(1)), engine.sum());
 }

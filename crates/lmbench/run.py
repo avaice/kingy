@@ -1,6 +1,6 @@
 """計測アプリを ./dev.sh check のディスクイメージの複製に入れ、QEMU を画面なしで起動して、アプリのログを出す。
 
-  run.py <x86_64|x86> <アプリのファイル> <引数>
+  run.py <x86_64|x86> <アプリのファイル> <引数> [<system に入れるファイル>...]
 """
 
 import os
@@ -17,6 +17,7 @@ LIMIT = 300
 
 def main():
     arch, app, argument = sys.argv[1:4]
+    extras = sys.argv[4:]
     out = os.path.join(ROOT, "build" if arch == "x86_64" else "build/x86")
     qemu = ["qemu-system-x86_64"] if arch == "x86_64" else ["qemu-system-i386", "-cpu", "pentium3"]
     layout = open(os.path.join(ROOT, "shared/remote_update.rs")).read()
@@ -25,6 +26,8 @@ def main():
         disk = os.path.join(directory, "disk.img")
         subprocess.run(["cp", "-c", os.path.join(out, "check.img"), disk], check=True)
         subprocess.run(["mcopy", "-o", "-i", f"{disk}@@{boot}", app, "::/apps/lmbench"], check=True)
+        for extra in extras:
+            subprocess.run(["mcopy", "-o", "-i", f"{disk}@@{boot}", extra, f"::/system/{os.path.basename(extra)}"], check=True)
         log = os.path.join(directory, "serial.txt")
         open(log, "w").close()
         # 機器の並びは dev.sh の check と同じ

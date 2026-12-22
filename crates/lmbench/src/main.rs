@@ -129,6 +129,19 @@ fn main() {
                 }
             }
         }
+        "check8" | "check16" => {
+            let buffer: &'static mut [u8] = area(24 << 20);
+            let len = read_file("system/lm.bin", buffer).unwrap_or(0);
+            let data: &'static [u8] = buffer;
+            let text: &mut [u8] = area(1 << 20);
+            let size = read_file("system/lm.check", text).unwrap_or(0);
+            let expected = core::str::from_utf8(&text[..size]).unwrap_or("");
+            if mode == "check8" {
+                bench::check::<i8>(&env, &mut arena, &data[..len], expected);
+            } else {
+                bench::check::<i16>(&env, &mut arena, &data[..len], expected);
+            }
+        }
         _ => kernels(),
     }
     say!("done");

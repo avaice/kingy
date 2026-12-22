@@ -138,11 +138,20 @@ fn main() {
                 }
             }
         }
+        Some(mode @ ("check8" | "check16")) => {
+            let data: &'static [u8] = std::fs::read(&args[1]).expect("lm.bin").leak();
+            let expected = std::fs::read_to_string(&args[2]).expect("lm.check");
+            if mode == "check8" {
+                bench::check::<i8>(&env, &mut arena, data, &expected);
+            } else {
+                bench::check::<i16>(&env, &mut arena, data, &expected);
+            }
+        }
         Some("count") => {
             let data = std::fs::read(DICTIONARY).expect(DICTIONARY);
             let list = std::fs::read_to_string(&args[1]).expect("list");
             count(&data, &list, args.get(2).map_or(64, |value| value.parse().expect("chunk")));
         }
-        _ => eprintln!("usage: host <step8|step16|type8 [形]|type16 [形]|count <一覧> [字数]>"),
+        _ => eprintln!("usage: host <step8|step16|type8 [形]|type16 [形]|check8 <lm.bin> <lm.check>|check16 …|count <一覧> [字数]>"),
     }
 }

@@ -2,7 +2,8 @@
 """学習したモデルを、整数だけで計算する形式（lm.bin）に変換する。
 
   変換したあと、整数の計算での損失と、上位の経路を採点し直したときの正解の数を、元のモデルと並べて出す。
-  整数の計算は Packed.follow のとおり。製品もこれと同じ結果を出す。
+  整数の計算は Packed.follow のとおり。製品もこれと同じ結果を出す。それを確かめるための値を、lm.bin の
+  となりの lm.check に書く（「T<TAB>文字の番号…<TAB>二文字目からの確からしさ…」と「C<TAB>文字…<TAB>番号…」）。
 
   tools/ime_lm_export.py <chars.txt と corpus.bin のフォルダ> <model.pt> <lm.bin> <imeeval --paths の出力>
 """
@@ -173,7 +174,10 @@ class Packed:
         return (self.pick(apply(last, self.classes, -math.inf, math.inf), group) + self.pick(members, targets % MEMBERS)) / FINE
 
     def write(self, path, chars):
-        """ヘッダー、ずらす数、文字の一覧、重みの順。数は下位バイトが先で、配列は 4 バイトの境界から始まる。"""
+        """ヘッダー、ずらす数、文字の一覧（番号の順と、文字コードの順に並べた番号）、重みの順。
+
+        数は下位バイトが先で、配列は 4 バイトの境界から始まる。
+        """
         out = bytearray()
 
         def put(code, values):
@@ -189,6 +193,7 @@ class Packed:
             put("B", [layer[name][2] for name in ("q", "k", "v", "o", "up", "down")] + [layer["look"][1]])
             put("H", [layer["look"][0]])
         put("I", [ord(ch) for ch in chars])
+        put("H", sorted(range(len(chars)), key=chars.__getitem__))
         put("b", self.embed), put("H", self.enter), put("H", self.leave), put("h", self.position)
         for layer in self.layers:
             for name in ("q", "k", "v", "o", "up", "down"):
@@ -225,6 +230,12 @@ def main(data, saved, output, listing):
     torch.manual_seed(1)
     packed = Packed(folded, folded.ranges(early[(torch.arange(64) * 16000)[:, None] + torch.arange(LENGTH)].to("cuda").long()))
     print(f"{output}: {packed.write(output, chars)} バイト")
+    batch = tokens[(torch.arange(16) * 500_000)[:, None] + torch.arange(LENGTH)].to("cuda").long()
+    lines = ["T\t" + " ".join(map(str, row)) + "\t" + " ".join(str(round(value * FINE)) for value in scores)
+             for row, scores in zip(batch.tolist(), packed.follow(batch[:, :-1], batch[:, 1:]).tolist())]
+    text = "今日は、𠮷野家でＡ定食を食べた。\n"
+    lines.append("C\t" + " ".join(f"{ord(ch):x}" for ch in text) + "\t" + " ".join(str(table.get(ch, 1)) for ch in text))
+    output.with_suffix(".check").write_text("\n".join(lines) + "\n", encoding="utf-8")
     sets = read(listing)
     for label, score in (("元のモデル", partial(follow, model)), ("整数の計算", packed.follow)):
         print(f"{label}: 損失 {held(score, tokens):.3f} ビット/字  " + "  ".join(
