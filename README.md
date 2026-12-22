@@ -18,8 +18,7 @@ Tested on ThinkPad X61 (Core 2 Duo T9300 @ 2.93GHz / 8GB)
 brew install nasm qemu mtools
 
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-rustup target add x86_64-unknown-none x86_64-unknown-linux-musl i586-unknown-linux-musl
-rustup component add llvm-tools
+rustup toolchain install
 ```
 
 ## build & run

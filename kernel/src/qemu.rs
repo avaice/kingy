@@ -1,5 +1,5 @@
 // QEMU の fw_cfg で渡されたテスト用の指示（実機では署名が合わないので何も起きない）
-//   opt/kingy/autorun: 「アプリ 引数」。ホームが出たらそのアプリを開く
+//   opt/kingy/autorun: 「アプリ 引数」。ホームが出たらそのアプリを開く。16KB まで
 //   opt/kingy/serial: あれば、ログの行を COM1 にも出す
 use crate::io::{inb, outb, outw};
 
@@ -8,7 +8,7 @@ const DATA: u16 = 0x511;
 const COM1: u16 = 0x3F8;
 
 static mut SERIAL: bool = false;
-static mut AUTORUN: [u8; 256] = [0; 256];
+static mut AUTORUN: [u8; 16384] = [0; 16384];
 static mut AUTORUN_LEN: usize = 0;
 
 fn select(key: u16) {
@@ -71,9 +71,10 @@ pub fn init() {
     }
     if let Some((key, size)) = find(b"opt/kingy/autorun") {
         select(key);
-        let len = size.min(256);
-        for i in 0..len {
-            unsafe { (*(&raw mut AUTORUN))[i] = byte() };
+        let buffer = unsafe { &mut *(&raw mut AUTORUN) };
+        let len = size.min(buffer.len());
+        for b in &mut buffer[..len] {
+            *b = byte();
         }
         unsafe { AUTORUN_LEN = len };
     }
