@@ -102,6 +102,7 @@ enum Hotkey {
     Kana, // 日本語入力の切り替え
     Volume(isize), // 音量を変える段数（0 = 消音の切り替え）
     Screenshot(screenshot::Kind),
+    Repeat, // 撮ったキーの押しっぱなし。アプリにも渡さない
 }
 
 static mut EXTENDED: bool = false;
@@ -114,6 +115,7 @@ static mut SUPER: bool = false;
 static mut SUPER_ALONE: bool = false; // Super を押してから、ほかのキーを押していない
 static mut Y_DOWN: bool = false;
 static mut PRINT_DOWN: bool = false;
+static mut SELECT_DOWN: bool = false; // Super+Shift+S で撮ってから、S を離していない
 
 fn hotkey(code: u8) -> Option<Hotkey> {
     unsafe {
@@ -158,7 +160,12 @@ fn hotkey(code: u8) -> Option<Hotkey> {
                 return Some(Hotkey::Screenshot(screenshot::Kind::Screen)); // PrintScreen
             }
             (true, 0xB7) => PRINT_DOWN = false,
-            (false, 0x1F) if SUPER && (LEFT_SHIFT || RIGHT_SHIFT) => return Some(Hotkey::Screenshot(screenshot::Kind::Select)), // S
+            (false, 0x1F) if SELECT_DOWN => return Some(Hotkey::Repeat),
+            (false, 0x1F) if SUPER && (LEFT_SHIFT || RIGHT_SHIFT) => {
+                SELECT_DOWN = true;
+                return Some(Hotkey::Screenshot(screenshot::Kind::Select)); // S
+            }
+            (false, 0x9F) => SELECT_DOWN = false,
             _ => {}
         }
         None
@@ -214,6 +221,7 @@ extern "C" fn keyboard_handler() {
         Some(Hotkey::Next) => process::next(),
         Some(Hotkey::Kana) => push(0x70), // カタカナひらがなキーとして、アプリに渡す
         Some(Hotkey::Screenshot(kind)) => screenshot::take(kind),
+        Some(Hotkey::Repeat) => {}
         Some(Hotkey::Volume(change)) => {
             crate::audio::press_volume(change);
             push(0xE0);

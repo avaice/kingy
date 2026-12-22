@@ -107,7 +107,10 @@ box.addEventListener("mouseup", (e: MouseEvent) => {
   e.stopPropagation();
   if (e.button !== 0 || !start) return;
   start = null;
-  if (area && (!area.width || !area.height)) area = null;
+  if (area && (!area.width || !area.height)) {
+    area = null;
+    return show();
+  }
   take();
 });
 
