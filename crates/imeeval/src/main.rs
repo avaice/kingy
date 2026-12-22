@@ -372,8 +372,16 @@ fn run() -> Result<bool, String> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut flag = |name: &str| args.iter().position(|arg| arg == name).map(|index| args.remove(index)).is_some();
     let (detail, words) = (flag("--detail"), flag("--words"));
+    let listing_path = match args.iter().position(|arg| arg == "--paths") {
+        Some(index) if index + 1 < args.len() => {
+            args.remove(index);
+            Some(args.remove(index))
+        }
+        Some(_) => return Err("--paths <出力>".into()),
+        None => None,
+    };
     if args.len() < 3 {
-        return Err("imeeval <文変換の辞書> <全語彙> <評価データ>... [--detail] [--words]".into());
+        return Err("imeeval <文変換の辞書> <全語彙> <評価データ>... [--detail] [--words] [--paths <出力>]".into());
     }
     let read = |path: &String| std::fs::read(path).map_err(|error| format!("{path}: {error}"));
     let text = |path: &String| String::from_utf8(read(path)?).map_err(|error| format!("{path}: {error}"));
@@ -384,6 +392,9 @@ fn run() -> Result<bool, String> {
     // Scratch は全バイトが 0 で有効。
     let mut scratch: Box<Scratch> = unsafe { Box::from_raw(std::alloc::alloc_zeroed(std::alloc::Layout::new::<Scratch>()).cast()) };
 
+    // 製品の上位の経路。評価データごとに「F<TAB>名前」、問題ごとに「Q<TAB>文脈<TAB>正解…」、
+    // 経路ごとに「P<TAB>切った読みの番号<TAB>コスト<TAB>表記」。
+    let mut listed = String::new();
     let mut sound = true;
     if words {
         // 辞書に、全語彙がそのまま入っているか。
@@ -396,6 +407,8 @@ fn run() -> Result<bool, String> {
     }
     for path in &args[2..] {
         let source = text(path)?;
+        let name = std::path::Path::new(path).file_stem().and_then(|stem| stem.to_str()).unwrap_or(path);
+        listed += &format!("F\t{name}\n");
         let mut tally = Tally::default();
         for case in cases(&source, path)? {
             let parts = pieces(case.reading);
@@ -426,7 +439,8 @@ fn run() -> Result<bool, String> {
             let mut slow = Duration::ZERO;
             let mut previous = if opens(case.context) { 0 } else { UNKNOWN };
             let mut first = Vec::new();
-            for part in &parts {
+            listed += &format!("Q\t{}\t{}\n", case.context, case.answers.join("\t"));
+            for (index, part) in parts.iter().enumerate() {
                 let mut fastest = Duration::MAX;
                 let mut found = None;
                 for _ in 0..3 {
@@ -440,6 +454,9 @@ fn run() -> Result<bool, String> {
                 tally.kept = tally.kept.max(search.words);
                 tally.steps = tally.steps.max(search.steps);
                 previous = if opens(part) { 0 } else { paths.first().map_or(0, |path| path.2) };
+                for (cost, text, _) in &paths {
+                    listed += &format!("P\t{index}\t{cost}\t{}\n", String::from_utf8_lossy(text));
+                }
                 first = paths;
             }
             tally.list_time += slow;
@@ -491,7 +508,6 @@ fn run() -> Result<bool, String> {
             }
         }
 
-        let name = std::path::Path::new(path).file_stem().and_then(|stem| stem.to_str()).unwrap_or(path);
         let items = tally.items.max(1);
         println!("{name}  {} 問", tally.items);
         println!("  正解  {}（{:.1}%）  文脈あり {}/{}", tally.correct, 100.0 * tally.correct as f64 / items as f64, tally.context[0], tally.context[1]);
@@ -510,6 +526,9 @@ fn run() -> Result<bool, String> {
             println!("  評価側の辺が変換と合わない {}", tally.broken);
             sound = false;
         }
+    }
+    if let Some(path) = listing_path {
+        std::fs::write(&path, listed).map_err(|error| format!("{path}: {error}"))?;
     }
     Ok(sound)
 }
