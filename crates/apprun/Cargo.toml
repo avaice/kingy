@@ -12,6 +12,10 @@ canvas = { path = "../canvas" }
 ui = { path = "../ui" }
 minifb = "0.29"
 
+[dev-dependencies]
+fetch = { path = "../../i3engine/crates/fetch" }
+web = { path = "../../i3engine/crates/web" }
+
 [profile.release]
 opt-level = 3
 

@@ -1,4 +1,5 @@
 // ページを取ってくる。HTTP・圧縮・文字コードは fetch クレートが受け持ち、ここは Kingy の通信をつなぐだけ
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -6,12 +7,15 @@ use alloc::vec;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell, UnsafeCell};
+use web::net::{Credentials, Redirect, Tainting};
+use web::security::{self, Context, Policies};
 use core::net::Ipv4Addr;
 use fetch::http::{Request, Response as HttpResponse};
 use fetch::url::percent_decode;
 use fetch::{BodyMode, Event, LoadError, Loader, Step};
 use tls::TlsStream;
 
+use crate::guard::{FAILED, Guard, Initiator, Sheet, Visiting, policies};
 use crate::{cookie, download};
 
 pub use fetch::Url;
@@ -133,7 +137,7 @@ fn local(url: &Url) -> Result<Response, String> {
     let body = read_local(path).ok_or_else(|| format!("cannot open {path}"))?;
     let lower = path.to_ascii_lowercase();
     let html = lower.ends_with(".html") || lower.ends_with(".htm");
-    Ok(Response { url: url.clone(), body, html })
+    Ok(Response { url: url.clone(), headers: Vec::new(), body, html })
 }
 
 pub fn read_media_file(url: &str) -> Option<Vec<u8>> {
@@ -160,6 +164,7 @@ pub fn local_url(path: &str) -> Option<Url> {
 
 pub struct Response {
     pub url: Url, // リダイレクトをたどった後の場所
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>, // UTF-8 に直した本文
     pub html: bool,
 }
@@ -232,8 +237,8 @@ struct Pool {
     idle: Vec<(Conn, Target)>,
     encoding: fetch::encoding::Encoding, // 今のページの文字コード。charset のない CSS はこれで読む
     pictures: Vec<Rc<Picture>>,
-    sheets: Vec<Sheet>,
-    ahead: Vec<(String, Result<Vec<u8>, String>)>, // 文書を出す前に読んでおいたスタイルシート（求めた URL）
+    sheets: Vec<KeptSheet>,
+    ahead: Vec<(String, Result<Vec<u8>, String>)>, // 文書を出す前に読んでおいたスタイルシート（guard::Sheet::key）
 }
 struct Shared(UnsafeCell<Pool>);
 unsafe impl Sync for Shared {} // アプリは1つの流れでしか動かない
@@ -332,12 +337,16 @@ fn target(url: &Url) -> Option<Target> {
 struct Job {
     loader: Loader,
     bytes: bool, // 本文をバイト列のまま受け取る
+    limited: bool, // データが来ないまま待つ時間に上限がある
     preview: Option<bool>, // 上限まで読むときは Some。本文を途中で切ったら true
     body: Vec<u8>,
     head: Option<(Url, bool, bool)>, // 場所、HTML か、文字として読めるか
     hold: bool,                      // ファイルと分かったところで止まる
     stream: bool,                    // 届いた分ずつ受け取る（JS の通信）
-    cookies: bool,                   // cookie を送り、受け取る
+    guard: Option<RefCell<Guard>>,   // ページが頼んだもの
+    scope: Cell<Option<cookie::Scope>>, // 扱う cookie（None なら送らず、受け取らない）
+    preflight: Option<(Box<Job>, Vec<String>)>, // 先に許しを求める通信と、確かめるヘッダーの名前
+    stopped: bool,                   // リダイレクトをたどらずに終えた（redirect: "manual"）
     at: Url,                         // いまリクエストしている場所（リダイレクトでも変わる）
     file: Option<(String, Option<u64>)>, // ファイルとして受け取る（名前、大きさ）
     conn: Conn,
@@ -351,50 +360,141 @@ struct Job {
     timing: Timing,
 }
 
+// CORS で、先に許しを求めるなら、その通信
+fn ask(guard: &Guard, request: &Request) -> Option<(Box<Job>, Vec<String>)> {
+    let (request, names) = guard.preflight(request)?;
+    let mut job = Job::build(request, true, None);
+    job.loader.max_redirects = 0;
+    Some((Box::new(job), names))
+}
+
 // (リダイレクトをたどった後の場所, 本文, HTML か, 文字として読めたか, ステータス)
 type Loaded = (Url, Vec<u8>, bool, bool, u16);
 
 impl Job {
-    // cookie を送らず、受け取らない
-    fn without_cookies(request: Request) -> Job {
-        let mut job = Job::with_request(request, true);
-        job.cookies = false;
-        job.loader.request_mut().headers.remove("Cookie");
+    // guard は、admit を済ませたもの（利用者が開いたものなら None）
+    fn new(request: Request, bytes: bool, guard: Option<Guard>) -> Job {
+        let scope = guard.as_ref().map_or(Some(cookie::Scope::ALL), |guard| guard.cookies(&request));
+        // 許しを求める通信を先に作って、空いている接続を使わせる
+        let preflight = guard.as_ref().and_then(|guard| ask(guard, &request));
+        let mut job = Job::build(request, bytes, scope);
+        job.guard = guard.map(RefCell::new);
+        job.preflight = preflight;
         job
     }
 
-    fn with_request(mut request: Request, bytes: bool) -> Job {
-        cookie::apply(&mut request);
+    fn build(mut request: Request, bytes: bool, scope: Option<cookie::Scope>) -> Job {
+        cookie::apply(&mut request, scope);
         let at = request.url.clone();
-        let to = target(&request.url);
         let mut loader = Loader::with_request(request);
         if bytes {
             loader.body_mode = BodyMode::Bytes;
         }
-        // 同じつなぎ先の空いている接続があれば使う
+        let mut job = Job { loader, bytes, limited: !bytes, preview: None, body: Vec::new(), head: None, hold: false, stream: false, guard: None, scope: Cell::new(scope), preflight: None, stopped: false, at, file: None, conn: Conn::None, to: None, reused: false, untouched: true, sent: None, recv_deadline: None, shaking: None, start: kingy::ticks(), timing: Timing::default() };
+        job.take_idle();
+        job
+    }
+
+    // 同じつなぎ先の空いている接続があれば使う
+    fn take_idle(&mut self) {
+        let to = target(&self.at);
         let idle = &mut pool().idle;
-        let (conn, to) = match idle.iter().position(|(_, kept)| Some(kept) == to.as_ref()) {
-            Some(at) => {
-                let (conn, to) = idle.remove(at);
-                loader.reuse(to.0, &to.1, to.2);
-                (conn, Some(to))
+        if let Some(at) = idle.iter().position(|(_, kept)| Some(kept) == to.as_ref()) {
+            let (conn, to) = idle.remove(at);
+            self.loader.reuse(to.0, &to.1, to.2);
+            (self.conn, self.to, self.reused) = (conn, Some(to), true);
+        }
+    }
+
+    // 応答の見せ方
+    fn tainting(&self) -> Tainting {
+        match &self.guard {
+            _ if self.stopped => Tainting::Redirect,
+            Some(guard) => guard.borrow().tainting,
+            None => Tainting::Basic,
+        }
+    }
+
+    // 許しを求める通信を進める。許されたら Some(Ok)
+    fn ask(&mut self, wait: bool, buf: &mut [u8]) -> Option<Result<(), String>> {
+        let Some((asking, _)) = self.preflight.as_mut() else { return Some(Ok(())) };
+        let result = asking.advance(wait, buf, &mut |_| {})?;
+        let (asking, names) = self.preflight.take()?;
+        let response = asking.loader.response().cloned();
+        if let (Err(message), _) = asking.finish(result) {
+            return Some(Err(message));
+        }
+        let method = self.loader.request_mut().method.clone();
+        let allowed = response.is_some_and(|response| self.guard.as_ref().is_some_and(|guard| guard.borrow().preflight_ok(&response, &method, &names)));
+        if !allowed {
+            return Some(Err(FAILED.into()));
+        }
+        if self.untouched && self.to.is_none() {
+            self.take_idle();
+        }
+        Some(Ok(()))
+    }
+
+    // リダイレクトされた。次の行き先を確かめて、リクエストを直す
+    fn redirected(&mut self) -> Result<(), String> {
+        let request = self.loader.request_mut();
+        if let Some(guard) = &self.guard {
+            let mut guard = guard.borrow_mut();
+            match guard.redirect {
+                Redirect::Error => return Err(FAILED.into()),
+                Redirect::Manual => {
+                    self.head = Some((self.at.clone(), false, false));
+                    self.stopped = true;
+                    return Ok(());
+                }
+                Redirect::Follow => {}
             }
-            None => (Conn::None, None),
-        };
-        let reused = to.is_some();
-        Job { loader, bytes, preview: None, body: Vec::new(), head: None, hold: false, stream: false, cookies: true, at, file: None, conn, to, reused, untouched: true, sent: None, recv_deadline: None, shaking: None, start: kingy::ticks(), timing: Timing::default() }
+            guard.admit(request)?;
+            self.scope.set(guard.cookies(request));
+            self.preflight = ask(&guard, request);
+        }
+        self.at = request.url.clone();
+        cookie::apply(request, self.scope.get());
+        Ok(())
     }
 
     // 進められるだけ進める。wait なら届くのを待って最後まで。読み終えたら結果を返す
     fn advance(&mut self, wait: bool, buf: &mut [u8], progress: &mut dyn FnMut(&str)) -> Option<Result<(), String>> {
-        let Job { loader, bytes, preview, body, head, hold, stream, cookies, at, file, conn, to, reused, untouched, sent, recv_deadline, shaking, timing, .. } = self;
-        let (paused, overflow, redirected, grown) = (Cell::new(false), Cell::new(false), Cell::new(false), Cell::new(0usize));
+        loop {
+            if let Err(message) = self.ask(wait, buf)? {
+                return Some(Err(message));
+            }
+            match self.run(wait, buf, progress)? {
+                Ok(true) => {}
+                result => return Some(result.map(|_| ())),
+            }
+            if let Err(message) = self.redirected() {
+                return Some(Err(message));
+            }
+            if self.stopped {
+                return Some(Ok(()));
+            }
+        }
+    }
+
+    // リダイレクトされるか、読み終えるまで進める。リダイレクトなら true
+    fn run(&mut self, wait: bool, buf: &mut [u8], progress: &mut dyn FnMut(&str)) -> Option<Result<bool, String>> {
+        let Job { loader, bytes, limited, preview, body, head, hold, stream, guard, scope, at, file, conn, to, reused, untouched, sent, recv_deadline, shaking, timing, .. } = self;
+        let (paused, overflow, redirected, refused, grown) = (Cell::new(false), Cell::new(false), Cell::new(false), Cell::new(false), Cell::new(0usize));
+        let accepts = |response: &HttpResponse| {
+            let ok = guard.as_ref().is_none_or(|guard| guard.borrow().accepts(response));
+            refused.set(!ok);
+            ok
+        };
         // request は loader.max_body で制限済み。ページの上限で途中までにしない
         let keep = file.is_some() || *stream || preview.is_some();
         let mut sink = |event: Event| match event {
             Event::Head(head_event) => {
-                if let (true, Some(response)) = (*cookies, head_event.response) {
-                    cookie::store(head_event.url, response);
+                if let (Some(scope), Some(response)) = (scope.get(), head_event.response) {
+                    cookie::store(head_event.url, response, scope);
+                }
+                if !head_event.response.is_none_or(accepts) {
+                    return;
                 }
                 let html = head_event.content_type.is_none_or(|kind| kind.essence.contains("html"));
                 *head = Some((head_event.url.clone(), html, head_event.text));
@@ -404,6 +504,7 @@ impl Job {
                     paused.set(true);
                 }
             }
+            Event::Text(_) | Event::Bytes(_) if refused.get() => {}
             Event::Text(text) => {
                 grown.set(grown.get() + text.len());
                 collect(body, text.as_bytes(), file.is_some(), keep, &overflow)
@@ -414,20 +515,22 @@ impl Job {
                     collect(body, part, file.is_some(), keep, &overflow);
                 }
             }
-            Event::Redirect { response, to } => {
-                if *cookies {
-                    cookie::store(at, response);
+            Event::Redirect { response, .. } => {
+                if let Some(scope) = scope.get() {
+                    cookie::store(at, response, scope);
                 }
-                *at = to.clone();
-                redirected.set(true);
+                redirected.set(accepts(response));
             }
         };
         loop {
             if overflow.get() {
                 return Some(Err("file too large".into()));
             }
+            if refused.get() {
+                return Some(Err(FAILED.into()));
+            }
             if paused.get() {
-                return Some(Ok(()));
+                return Some(Ok(false));
             }
             if let Some(start) = *shaking {
                 match conn.shake(wait) {
@@ -476,15 +579,15 @@ impl Job {
                             lap(sent, &mut timing.wait);
                         }
                         loader.feed(&buf[..n], &mut sink);
-                        if redirected.replace(false) && *cookies {
-                            cookie::apply(loader.request_mut());
+                        if redirected.get() {
+                            return Some(Ok(true));
                         }
                         if *stream && grown.get() >= STREAM_CHUNK {
                             return None; // 届いた分を先に渡す
                         }
                     }
                     None => {
-                        if !*bytes {
+                        if *limited {
                             let now = kingy::ticks();
                             let deadline = *recv_deadline.get_or_insert_with(|| now + TEXT_RECV_TIMEOUT_SECS * kingy::ticks_per_second());
                             if now >= deadline {
@@ -494,10 +597,10 @@ impl Job {
                         return None;
                     }
                 },
-                Step::Done => return Some(Ok(())),
+                Step::Done => return Some(Ok(false)),
                 Step::Failed(LoadError::TooLarge) if preview.is_some() => {
                     *preview = Some(true);
-                    return Some(Ok(()));
+                    return Some(Ok(false));
                 }
                 Step::Failed(error) => return Some(Err(format!("{error:?}"))),
             }
@@ -571,88 +674,15 @@ pub fn accept_language() -> &'static [u8] {
     }
 }
 
-// 取りに行くもとの文書（Referer に入れる）
-#[derive(Clone, Default)]
-pub struct Referrer {
-    url: Option<Url>,
-    policy: String, // <meta name=referrer> の値
-}
-
-impl Referrer {
-    pub fn new(url: Option<Url>, policy: &str) -> Referrer {
-        Referrer { url: url.filter(|url| url.scheme().starts_with("http")), policy: policy.trim().to_ascii_lowercase() }
-    }
-
-    pub fn of(doc: &engine::Document, url: &Url) -> Referrer {
-        Referrer::new(Some(url.clone()), web::net::referrer_policy(doc).unwrap_or(""))
-    }
-
-    // to へ送る値（Referrer Policy）
-    pub fn value(&self, to: &Url) -> Option<String> {
-        let url = self.url.as_ref()?;
-        let same = url.same_origin(to);
-        let down = url.scheme() == "https" && to.scheme() != "https";
-        let (full, origin) = match self.policy.as_str() {
-            "no-referrer" | "never" => (false, false),
-            "same-origin" => (same, false),
-            "origin" => (false, true),
-            "strict-origin" => (false, !down),
-            "origin-when-cross-origin" | "origin-when-crossorigin" => (same, true),
-            "no-referrer-when-downgrade" | "default" => (!down, false),
-            "unsafe-url" | "always" => (true, true),
-            _ => (same, !down),
-        };
-        if full {
-            return Some(String::from(url.as_str().split('#').next().unwrap_or("")));
-        }
-        let port = url.port().map_or(String::new(), |port| format!(":{port}"));
-        origin.then(|| format!("{}://{}{port}/", url.scheme(), url.host().unwrap_or("")))
-    }
-
-    // Referer と Sec-Fetch-*（Fetch Metadata）を付ける
-    pub fn apply(&self, request: &mut Request, dest: &str, mode: &str) {
-        if trustworthy(&request.url) {
-            let to = &request.url;
-            let site = match &self.url {
-                None => "none",
-                Some(url) if url.same_origin(to) => "same-origin",
-                Some(url) if url.scheme() == to.scheme() && site(url) == site(to) => "same-site",
-                Some(_) => "cross-site",
-            };
-            for (name, value) in [("Sec-Fetch-Dest", dest), ("Sec-Fetch-Mode", mode), ("Sec-Fetch-Site", site)] {
-                request.headers.set(name, value.as_bytes());
-            }
-        }
-        if let Some(value) = self.value(&request.url) {
-            request.headers.set("Referer", value.as_bytes());
-        }
-    }
-}
-
-// 通信の途中で書き換えられないとみなせる相手か（Secure Contexts）
-fn trustworthy(url: &Url) -> bool {
-    let host = url.host().unwrap_or("");
-    url.scheme() == "https" || matches!(host, "localhost" | "127.0.0.1" | "[::1]") || host.ends_with(".localhost")
-}
-
-// 登録できるドメイン（同じサイトかを比べる）。公開サフィックスは、よくあるものだけを見分ける
-fn site(url: &Url) -> &str {
-    const SHARED: [&str; 14] = ["github.io", "gitlab.io", "pages.dev", "workers.dev", "vercel.app", "netlify.app", "web.app", "firebaseapp.com", "herokuapp.com", "appspot.com", "cloudfront.net", "amazonaws.com", "blogspot.com", "azurewebsites.net"];
-    let host = url.host().unwrap_or("");
-    let tail = |n: usize| host.rmatch_indices('.').nth(n - 1).map_or(host, |(i, _)| &host[i + 1..]);
-    if host.starts_with('[') || host.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
-        return host;
-    }
-    let two = tail(2);
-    let country = two.split_once('.').is_some_and(|(second, top)| top.len() == 2 && matches!(second, "co" | "com" | "ne" | "net" | "or" | "org" | "ac" | "edu" | "go" | "gov" | "gr" | "ed" | "lg" | "ad"));
-    if country || SHARED.contains(&two) { tail(3) } else { two }
-}
-
 pub(crate) fn page_request(method: &str, url: Url) -> Request {
     let mut request = Request::new(method, url);
     request.headers.set("Accept", ACCEPT_PAGE);
     request.headers.set("Accept-Language", accept_language());
-    Referrer::default().apply(&mut request, "document", "navigate");
+    if crate::guard::trustworthy(&request.url) {
+        for (name, value) in [("Sec-Fetch-Dest", "document"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Site", "none")] {
+            request.headers.set(name, value.as_bytes());
+        }
+    }
     request
 }
 
@@ -661,7 +691,7 @@ pub fn fetch(url: Url, progress: impl FnMut(&str)) -> Result<Response, String> {
     if url.scheme() == "file" {
         return local(&url);
     }
-    match load(page_request("GET", url), false, progress)? {
+    match load(Job::new(page_request("GET", url), false, None), false, progress)? {
         Opened::Page(response) => Ok(response),
         Opened::File(_) => Err("cannot show this kind of file".into()),
     }
@@ -675,7 +705,7 @@ pub struct HttpResult {
 }
 
 pub fn request(request: Request, max_body: usize) -> Result<HttpResult, String> {
-    let mut job = Job::with_request(request, true);
+    let mut job = Job::new(request, true, None);
     job.preview = Some(false);
     job.loader.max_body = max_body as u64;
     let result = job.advance(true, &mut vec![0u8; 64 * 1024], &mut |_| {}).unwrap_or(Err("stopped".into()));
@@ -698,29 +728,33 @@ pub fn encoding() -> fetch::encoding::Encoding {
     pool().encoding
 }
 
-// url を取ってくる。body があれば、フォームの内容として POST する。ファイルなら、ヘッダまでで止める
-pub fn visit(url: Url, body: Option<String>, progress: impl FnMut(&str)) -> Result<Opened, String> {
-    if url.scheme() == "file" {
+// ページを取ってくる。ファイルなら、ヘッダまでで止める
+pub fn visit(to: Visiting, progress: impl FnMut(&str)) -> Result<Opened, String> {
+    match visit_job(to)? {
+        Ok(job) => load(job, true, progress),
+        Err(response) => Ok(Opened::Page(response)),
+    }
+}
+
+// ページを取る通信。file: なら、読んだものを Err で返す
+fn visit_job(to: Visiting) -> Result<Result<Job, Response>, String> {
+    let mut request = page_request(if to.body.is_some() { "POST" } else { "GET" }, to.url);
+    if let Some(body) = to.body {
+        request.headers.append("Content-Type", b"application/x-www-form-urlencoded");
+        request.body = body.into_bytes();
+    }
+    let mut guard = to.from.map(|from| Guard::page(from, to.form));
+    if let Some(guard) = &mut guard {
+        guard.admit(&mut request)?;
+    }
+    if request.url.scheme() == "file" {
         pool().encoding = fetch::encoding::Encoding::Utf8;
-        return local(&url).map(Opened::Page);
+        return local(&request.url).map(Err);
     }
-    load(visit_request(url, body), true, progress)
+    Ok(Ok(Job::new(request, false, guard)))
 }
 
-fn visit_request(url: Url, body: Option<String>) -> Request {
-    match body {
-        Some(body) => {
-            let mut request = page_request("POST", url);
-            request.headers.append("Content-Type", b"application/x-www-form-urlencoded");
-            request.body = body.into_bytes();
-            request
-        }
-        None => page_request("GET", url),
-    }
-}
-
-fn load(request: Request, hold: bool, mut progress: impl FnMut(&str)) -> Result<Opened, String> {
-    let mut job = Job::with_request(request, false);
+fn load(mut job: Job, hold: bool, mut progress: impl FnMut(&str)) -> Result<Opened, String> {
     job.hold = hold;
     let result = job.advance(true, &mut vec![0u8; 64 * 1024], &mut progress).unwrap_or(Err("stopped".into()));
     opened(job, result)
@@ -733,7 +767,8 @@ fn opened(job: Job, result: Result<(), String>) -> Result<Opened, String> {
     if let Some(encoding) = job.loader.encoding() {
         pool().encoding = encoding;
     }
-    text_response(job.finish(result).0?).map(Opened::Page)
+    let headers = job.loader.response().map(header_list).unwrap_or_default();
+    text_response(job.finish(result).0?).map(|response| Opened::Page(Response { headers, ..response }))
 }
 
 // visit を、待たずに少しずつ進める（DNS と TCP の接続だけは待つ）。
@@ -748,16 +783,18 @@ pub struct Visit {
 }
 
 impl Visit {
-    pub fn start(url: Url, body: Option<String>) -> Visit {
+    pub fn start(to: Visiting) -> Visit {
         forget_ahead();
         forget_early();
-        if url.scheme() == "file" {
-            pool().encoding = fetch::encoding::Encoding::Utf8;
-            return Visit { job: None, ahead: None, early: None, scanned: 0, done: Some(local(&url).map(Opened::Page)), buf: Vec::new() };
-        }
-        let mut job = Job::with_request(visit_request(url, body), false);
-        job.hold = true;
-        Visit { job: Some(job), ahead: None, early: None, scanned: 0, done: None, buf: vec![0u8; 64 * 1024] }
+        let (job, done) = match visit_job(to) {
+            Ok(Ok(mut job)) => {
+                job.hold = true;
+                (Some(job), None)
+            }
+            Ok(Err(response)) => (None, Some(Ok(Opened::Page(response)))),
+            Err(message) => (None, Some(Err(message))),
+        };
+        Visit { job, ahead: None, early: None, scanned: 0, done, buf: vec![0u8; 64 * 1024] }
     }
 
     // 読み終えていれば結果を返す
@@ -769,7 +806,7 @@ impl Visit {
             match &job.head {
                 Some((url, true, true)) if job.file.is_none() => {
                     if self.ahead.as_ref().is_none_or(|ahead| ahead.base != *url) {
-                        self.ahead = Some(Ahead::new(url.clone()));
+                        self.ahead = Some(Ahead::new(url.clone(), &job.loader.response().map(header_list).unwrap_or_default()));
                         self.scanned = 0;
                     }
                     if let Some(ahead) = self.ahead.as_mut()
@@ -886,9 +923,11 @@ fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
 // 文書を出す前に、スタイルシートを並行して読んでおく
 struct Ahead {
     base: Url,
+    csp: Policies,
+    policy: String, // <meta name=referrer> の値
     batch: Batch,
-    urls: Vec<String>, // start に渡した番号の URL
-    queue: VecDeque<(usize, Url)>, // まだ始めていないもの（同時に MAX_IMAGES まで）
+    urls: Vec<String>, // start_sheet に渡した番号の Sheet::key
+    queue: VecDeque<(usize, Sheet)>, // まだ始めていないもの（同時に MAX_IMAGES まで）
     got: Vec<(String, Result<Vec<u8>, String>)>,
     streams: Streams, // スクリプトと画像の先読み
     early: Vec<String>, // 先読みを始めた URL
@@ -901,22 +940,34 @@ const EARLY_IMAGES: usize = 12;
 const EARLY_ID: u32 = 0xFFF0_0000;
 
 impl Ahead {
-    fn new(base: Url) -> Ahead {
-        let mut batch = Batch::new(Referrer::new(Some(base.clone()), ""));
+    fn new(base: Url, headers: &[(String, String)]) -> Ahead {
+        let mut batch = Batch::new(Initiator::default());
         batch.ahead = true;
-        Ahead { base, batch, urls: Vec::new(), queue: VecDeque::new(), got: Vec::new(), streams: Streams::new(), early: Vec::new() }
+        let csp = policies(headers, &base);
+        let mut ahead = Ahead { base, csp, policy: String::new(), batch, urls: Vec::new(), queue: VecDeque::new(), got: Vec::new(), streams: Streams::new(), early: Vec::new() };
+        ahead.settle();
+        ahead
     }
 
-    // HTML の一部から、<meta name=referrer> と <link rel=stylesheet> を拾って読み始める
+    // 要求元を、分かっている決まりに合わせる
+    fn settle(&mut self) {
+        let context = Context { sandbox: self.csp.sandbox(), csp: Rc::new(self.csp.clone()), ..Context::default() };
+        self.batch.from = Initiator::new(context.client(self.base.as_str()), &self.policy);
+    }
+
+    // HTML の一部から、<meta> と <link rel=stylesheet> を拾って読み始める
     fn scan(&mut self, html: &[u8]) {
         each_tag(html, b"meta", |attrs| {
-            if attr(attrs, "name").is_some_and(|name| name.eq_ignore_ascii_case("referrer"))
-                && let Some(content) = attr(attrs, "content").filter(|content| !content.trim().is_empty())
-            {
-                self.batch.from = Referrer::new(Some(self.base.clone()), content);
+            let content = attr(attrs, "content").unwrap_or("");
+            if attr(attrs, "name").is_some_and(|name| name.eq_ignore_ascii_case("referrer")) && !content.trim().is_empty() {
+                self.policy = String::from(content);
+            }
+            if attr(attrs, "http-equiv").is_some_and(|name| name.eq_ignore_ascii_case("content-security-policy")) {
+                self.csp.add(content, self.base.as_str(), true);
             }
             true
         });
+        self.settle();
         each_tag(html, b"link", |attrs| {
             let rel = attr(attrs, "rel").unwrap_or("").to_ascii_lowercase();
             let words = || rel.split_ascii_whitespace();
@@ -924,9 +975,10 @@ impl Ahead {
             if words().any(|word| word == "stylesheet") && !words().any(|word| word == "alternate") && !href.is_empty()
                 && let Some(url) = join(&self.base, href).filter(|url| matches!(url.scheme(), "http" | "https"))
             {
-                let asked = String::from(bare(url.as_str()));
+                let sheet = Sheet::link(url, String::from(attr(attrs, "nonce").unwrap_or("")), attr(attrs, "crossorigin"), attr(attrs, "integrity"));
+                let asked = sheet.key();
                 if !self.urls.contains(&asked) {
-                    self.queue.push_back((self.urls.len(), url));
+                    self.queue.push_back((self.urls.len(), sheet));
                     self.urls.push(asked);
                 }
             }
@@ -940,7 +992,7 @@ impl Ahead {
             if classic && attr(attrs, "nomodule").is_none() && attr(attrs, "crossorigin").is_none()
                 && let Some(src) = attr(attrs, "src")
             {
-                scripts += usize::from(self.early(src, "script"));
+                scripts += usize::from(self.early(src, "script", attrs));
             }
             scripts < EARLY_SCRIPTS
         });
@@ -950,14 +1002,14 @@ impl Ahead {
             if !lazy && attr(attrs, "srcset").is_none() && attr(attrs, "crossorigin").is_none()
                 && let Some(src) = attr(attrs, "src")
             {
-                images += usize::from(self.early(src, "image"));
+                images += usize::from(self.early(src, "image", attrs));
             }
             images < EARLY_IMAGES
         });
     }
 
     // ページの JS が頼むのと同じ形で、先読みを始める。始めたら true
-    fn early(&mut self, src: &str, dest: &str) -> bool {
+    fn early(&mut self, src: &str, dest: &'static str, attrs: &[(String, String)]) -> bool {
         let Some(url) = join(&self.base, src.trim()).filter(|url| matches!(url.scheme(), "http" | "https")) else { return false };
         let asked = String::from(bare(url.as_str()));
         if self.early.contains(&asked) {
@@ -968,9 +1020,12 @@ impl Ahead {
         request.headers.set("Accept-Language", accept_language());
         // web の <img> と <script> が付けるものと同じ（画像は、描く側と分け合う印にもなる）
         request.headers.set("Accept", if dest == "image" { b"image/webp,image/png,image/*;q=0.8,*/*;q=0.5".as_slice() } else { b"*/*".as_slice() });
-        self.batch.from.apply(&mut request, dest, "no-cors");
+        let mut guard = Guard::new(self.batch.from.clone(), dest, "no-cors", Credentials::Include);
+        if dest == "script" {
+            guard.set_script(attr(attrs, "nonce").unwrap_or(""), attr(attrs, "integrity").unwrap_or(""));
+        }
         let id = EARLY_ID + self.early.len() as u32;
-        self.streams.prefetch(id, request, dest == "image");
+        self.streams.prefetch(id, request, guard, dest == "image");
         if dest == "image"
             && let Some(picture) = Picture::find(&asked)
         {
@@ -984,9 +1039,9 @@ impl Ahead {
     fn pump(&mut self) {
         self.streams.poll();
         while self.batch.len() < MAX_IMAGES
-            && let Some((id, url)) = self.queue.pop_front()
+            && let Some((id, sheet)) = self.queue.pop_front()
         {
-            self.batch.start(id, url, "style");
+            self.batch.start_sheet(id, &sheet);
         }
         for fetched in self.batch.poll() {
             if let Some(url) = self.urls.get(fetched.id) {
@@ -1021,11 +1076,11 @@ fn text_response((url, body, html, text, status): Loaded) -> Result<Response, St
     if body.is_empty() && status >= 400 {
         return Err(format!("HTTP {status}"));
     }
-    Ok(Response { url, body, html })
+    Ok(Response { url, headers: Vec::new(), body, html })
 }
 
 // CSS などをいくつかずつ並行して読み、指定順に返す
-pub fn fetch_texts(from: Referrer, mut urls: impl Iterator<Item = Option<Url>>) -> impl Iterator<Item = Option<String>> {
+pub fn fetch_texts(from: Initiator, mut sheets: impl Iterator<Item = Option<Sheet>>) -> impl Iterator<Item = Option<String>> {
     let mut batch = Batch::new(from);
     let mut ready = Vec::new().into_iter();
     core::iter::from_fn(move || {
@@ -1033,9 +1088,9 @@ pub fn fetch_texts(from: Referrer, mut urls: impl Iterator<Item = Option<Url>>) 
             return Some(text);
         }
         let mut group = Vec::new();
-        for url in urls.by_ref().take(MAX_IMAGES) {
-            if let Some(url) = url {
-                batch.start(group.len(), url, "style");
+        for sheet in sheets.by_ref().take(MAX_IMAGES) {
+            if let Some(sheet) = sheet {
+                batch.start_sheet(group.len(), &sheet);
             }
             group.push(None);
         }
@@ -1054,11 +1109,25 @@ pub fn fetch_texts(from: Referrer, mut urls: impl Iterator<Item = Option<Url>>) 
 // 画像や CSS などをいくつも同時に取ってくる
 pub struct Batch {
     ahead: bool, // 文書を出す前に読んでいる（読んだスタイルシートを、文書を出すまで覚えておく）
-    jobs: Vec<(usize, Job)>,
-    from: Referrer,
-    shared: Vec<(usize, Url, Rc<Picture>, u64)>, // JS が取っているもの（始めた時刻）
+    jobs: Vec<Reading>,
+    pub from: Initiator,
+    shared: Vec<Joined>, // JS が取っているもの
     ready: Vec<Fetched>, // file: の URL は、読んだらすぐここに入れる
     buf: Vec<u8>,
+}
+
+struct Reading {
+    id: usize,
+    job: Job,
+    sheet: Option<Sheet>, // スタイルシートを取っている
+}
+
+struct Joined {
+    id: usize,
+    request: Request,
+    guard: Guard,
+    picture: Rc<Picture>,
+    start: u64,
 }
 
 // 読み終えたもの。id は start に渡した番号
@@ -1069,7 +1138,7 @@ pub struct Fetched {
 }
 
 impl Batch {
-    pub fn new(from: Referrer) -> Batch {
+    pub fn new(from: Initiator) -> Batch {
         Batch { ahead: false, from, jobs: Vec::new(), shared: Vec::new(), ready: Vec::new(), buf: Vec::new() }
     }
 
@@ -1080,54 +1149,80 @@ impl Batch {
 
     // start に渡した id の読み込みをやめる
     pub fn cancel(&mut self, id: usize) {
-        self.jobs.retain(|(job, _)| *job != id);
-        self.shared.retain(|(shared, ..)| *shared != id);
+        self.jobs.retain(|reading| reading.id != id);
+        self.shared.retain(|joined| joined.id != id);
         self.ready.retain(|fetched| fetched.id != id);
     }
 
-    // dest は何に使うか（Fetch の destination）。style は文字として読む
-    pub fn start(&mut self, id: usize, url: Url, dest: &str) {
-        let bytes = dest != "style";
-        if url.scheme() == "file" {
-            let start = kingy::ticks();
-            let body = local(&url).map(|response| response.body);
+    fn refuse(&mut self, id: usize, message: String) {
+        self.ready.push(Fetched { id, body: Err(message), timing: Timing::default() });
+    }
+
+    // 画像かフォントを取る。dest は何に使うか（Fetch の destination）
+    pub fn start(&mut self, id: usize, url: Url, dest: &'static str) {
+        // 手元のファイルのフォントは描くだけで、中身を JS に渡さないので、手元の文書なら使える
+        let cors = dest == "font" && !(url.scheme() == "file" && self.from.client.is_file());
+        let (mode, credentials) = if cors { ("cors", Credentials::SameOrigin) } else { ("no-cors", Credentials::Include) };
+        let mut guard = Guard::new(self.from.clone(), dest, mode, credentials);
+        let mut request = Request::get(url);
+        if let Err(message) = guard.admit(&mut request) {
+            return self.refuse(id, message);
+        }
+        let start = kingy::ticks();
+        if request.url.scheme() == "file" {
+            let body = local(&request.url).map(|response| response.body);
             let timing = Timing { all: kingy::ticks() - start, ..Timing::default() };
             self.ready.push(Fetched { id, body, timing });
             return;
         }
-        if bytes && url.scheme() == "data" {
-            let body = fetch::data_url::decode(&url).map(|data| data.body).ok_or_else(|| "data URL".into());
+        if request.url.scheme() == "data" {
+            let body = fetch::data_url::decode(&request.url).map(|data| data.body).ok_or_else(|| "data URL".into());
             self.ready.push(Fetched { id, body, timing: Timing::default() });
             return;
         }
-        if bytes && let Some(picture) = Picture::find(url.as_str()) {
+        // 別のサイトのフォントは、JS も CORS で取ったものだけを使う
+        if let Some(picture) = Picture::find(request.url.as_str()).filter(|picture| !guard.cors() || picture.reader.as_deref() == Some(guard.origin())) {
             picture.wanted.set(true);
-            self.shared.push((id, url, picture, kingy::ticks()));
+            self.shared.push(Joined { id, request, guard, picture, start });
             return;
         }
-        self.request(id, url, dest);
+        self.request(id, request, guard);
     }
 
-    fn request(&mut self, id: usize, url: Url, dest: &str) {
-        let bytes = dest != "style";
-        if !bytes && let Some(sheet) = Sheet::take(true, url.as_str()) && sheet.utf8() {
-            self.ready.push(Fetched { id, body: Ok(sheet.body), timing: Timing::default() });
+    fn request(&mut self, id: usize, mut request: Request, guard: Guard) {
+        request.headers.set("Accept-Language", accept_language());
+        self.jobs.push(Reading { id, job: Job::new(request, true, Some(guard)), sheet: None });
+    }
+
+    // スタイルシートを取る。UTF-8 の文字にして返す
+    pub fn start_sheet(&mut self, id: usize, sheet: &Sheet) {
+        let mut guard = Guard::sheet(self.from.clone(), sheet);
+        let mut request = Request::get(sheet.url.clone());
+        if let Err(message) = guard.admit(&mut request) {
+            return self.refuse(id, message);
+        }
+        let start = kingy::ticks();
+        if request.url.scheme() == "file" {
+            let body = local(&request.url).map(|response| response.body).and_then(|body| verified(sheet, guard.tainting, body));
+            let timing = Timing { all: kingy::ticks() - start, ..Timing::default() };
+            self.ready.push(Fetched { id, body, timing });
             return;
         }
-        if !bytes && let Some(at) = pool().ahead.iter().position(|(asked, _)| asked == bare(url.as_str())) {
+        if let Some(body) = js_sheet(sheet, guard.origin()) {
+            self.ready.push(Fetched { id, body, timing: Timing::default() });
+            return;
+        }
+        let key = sheet.key();
+        if let Some(at) = pool().ahead.iter().position(|(asked, _)| *asked == key) {
             let (_, body) = pool().ahead.remove(at);
             self.ready.push(Fetched { id, body, timing: Timing::default() });
             return;
         }
-        let mut request = Request::get(url);
-        self.from.apply(&mut request, dest, if dest == "font" { "cors" } else { "no-cors" });
         request.headers.set("Accept-Language", accept_language());
-        if !bytes {
-            request.headers.set("Accept", ACCEPT_CSS);
-        }
-        let mut job = Job::with_request(request, bytes);
-        job.loader.fallback = pool().encoding;
-        self.jobs.push((id, job));
+        request.headers.set("Accept", ACCEPT_CSS);
+        let mut job = Job::new(request, true, Some(guard));
+        job.limited = true;
+        self.jobs.push(Reading { id, job, sheet: Some(sheet.clone()) });
     }
 
     // 待たずに進めて、読み終えたものを返す。つなぐときと送るときは待つ
@@ -1139,76 +1234,100 @@ impl Batch {
         done.extend(self.ready.drain(..));
         let mut i = 0;
         while i < self.shared.len() {
-            if let Progress::Loading = *self.shared[i].2.progress.borrow() {
+            if let Progress::Loading = *self.shared[i].picture.progress.borrow() {
                 i += 1;
                 continue;
             }
-            let (id, url, picture, start) = self.shared.remove(i);
+            let Joined { id, request, guard, picture, start } = self.shared.remove(i);
             let timing = Timing { all: kingy::ticks() - start, ..Timing::default() };
             match &*picture.progress.borrow() {
                 Progress::Done => done.push(Fetched { id, body: Ok(picture.take()), timing }),
                 Progress::Failed(message) => done.push(Fetched { id, body: Err(message.clone()), timing }),
-                _ => self.request(id, url, "image"), // JS がやめたので、自分で取る
+                _ => self.request(id, request, guard), // JS がやめたので、自分で取る
             }
         }
         let mut i = 0;
         while i < self.jobs.len() {
-            let Some(result) = self.jobs[i].1.advance(false, &mut self.buf, &mut |_| {}) else {
+            let Some(result) = self.jobs[i].job.advance(false, &mut self.buf, &mut |_| {}) else {
                 i += 1;
                 continue;
             };
-            let (id, job) = self.jobs.remove(i);
-            let bytes = job.bytes;
-            let head = job.loader.response().filter(|_| !bytes).map(|response| (response.status, String::from(response.reason()), header_list(response)));
-            let asked = String::from(bare(job.at.as_str()));
+            let Reading { id, job, sheet } = self.jobs.remove(i);
+            let tainting = job.tainting();
+            let head = job.loader.response().filter(|_| sheet.is_some()).map(|response| (response.status, String::from(response.reason()), header_list(response), response.content_type()));
+            let owner = job.guard.as_ref().map_or(String::new(), |guard| guard.borrow().origin().into());
             let (loaded, timing) = job.finish(result);
-            if let (Some((status, reason, mut headers)), Ok((_, body, ..))) = (head, &loaded) {
-                for (name, value) in &mut headers {
-                    if name == "content-type" {
-                        *value = format!("{}; charset=utf-8", value.split(';').next().unwrap_or(""));
+            let body = loaded.and_then(|(_, body, _, _, status)| match (sheet, head) {
+                (Some(sheet), Some((status, reason, headers, kind))) => {
+                    let mime = headers.iter().find(|(name, _)| name == "content-type").map_or("", |(_, value)| value.as_str());
+                    let nosniff = security::nosniff(&headers);
+                    if status >= 400 || (nosniff || tainting == Tainting::Opaque) && !web::net::sheet_type_ok(mime, nosniff) {
+                        return Err(format!("HTTP {status}"));
                     }
+                    let body = verified(&sheet, tainting, body)?;
+                    if sheet.cors.is_none() {
+                        KeptSheet { js: false, ahead: self.ahead, owner, tainting, url: bare(sheet.url.as_str()).into(), status, reason, headers, body: body.clone() }.keep();
+                    }
+                    Ok(decode(body, kind.as_ref()))
                 }
-                Sheet { js: false, ahead: self.ahead, url: asked, status, reason, headers, body: body.clone() }.keep();
-            }
-            let body = if bytes {
-                loaded.and_then(|(_, body, _, _, status)| if status >= 400 { Err(format!("HTTP {status}")) } else { Ok(body) })
-            } else {
-                loaded.and_then(text_response).map(|response| response.body)
-            };
+                _ if status >= 400 => Err(format!("HTTP {status}")),
+                _ => Ok(body),
+            });
             done.push(Fetched { id, body, timing });
         }
         done
     }
 }
 
+// integrity の指定に合う中身か
+fn verified(sheet: &Sheet, tainting: Tainting, body: Vec<u8>) -> Result<Vec<u8>, String> {
+    let known = tainting != Tainting::Opaque || !security::has_integrity(&sheet.integrity);
+    if known && security::integrity_ok(&sheet.integrity, core::iter::once(body.as_slice())) { Ok(body) } else { Err("integrity".into()) }
+}
+
+// スタイルシートを UTF-8 にする
+fn decode(body: Vec<u8>, kind: Option<&fetch::http::ContentType>) -> Vec<u8> {
+    let mut decoder = fetch::encoding::TextDecoder::new(kind.and_then(|kind| kind.charset.as_deref()).map(str::as_bytes), false);
+    decoder.set_fallback(pool().encoding);
+    let mut text = Vec::with_capacity(body.len());
+    decoder.feed(&body, &mut |part| text.extend_from_slice(part.as_bytes()));
+    decoder.finish(&mut |part| text.extend_from_slice(part.as_bytes()));
+    text
+}
+
 // 読んだスタイルシート。描く側と JS の <link> の両方が使うので、先に取った側が、もう一方のために置いておく
-struct Sheet {
+struct KeptSheet {
     js: bool, // JS が取った
+    owner: String, // 取った文書の出どころ
+    tainting: Tainting,
     ahead: bool, // 文書を出す前に取った（出すまでは forget_sheets で捨てない）
     url: String,
     status: u16,
     reason: String,
     headers: Vec<(String, String)>,
-    body: Vec<u8>, // 描く側が取ったものは UTF-8 に直してある
+    body: Vec<u8>,
 }
 
-// JS が取り終えたスタイルシートの中身（UTF-8 のときだけ。描く側が使う）
-pub fn js_sheet(url: &str) -> Option<Vec<u8>> {
-    let sheet = Sheet::take(true, url)?;
-    if sheet.utf8() {
-        return Some(sheet.body);
+// JS が取り終えたスタイルシートの中身（UTF-8 のときだけ。描く側が使う）。owner は使う文書の出どころ
+pub fn js_sheet(sheet: &Sheet, owner: &str) -> Option<Result<Vec<u8>, String>> {
+    if sheet.cors.is_some() {
+        return None;
     }
-    sheet.keep();
+    let kept = KeptSheet::take(true, sheet.url.as_str(), owner)?;
+    if kept.utf8() {
+        return Some(verified(sheet, kept.tainting, kept.body));
+    }
+    kept.keep();
     None
 }
 
 // 覚えておくスタイルシートの量
 const MAX_SHEETS: usize = 8 << 20;
 
-impl Sheet {
+impl KeptSheet {
     fn keep(self) {
         let sheets = &mut pool().sheets;
-        sheets.retain(|old| old.js != self.js || old.url != self.url);
+        sheets.retain(|old| old.js != self.js || old.url != self.url || old.owner != self.owner);
         sheets.push(self);
         let mut total: usize = sheets.iter().map(|sheet| sheet.body.len()).sum();
         while total > MAX_SHEETS {
@@ -1216,9 +1335,9 @@ impl Sheet {
         }
     }
 
-    fn take(js: bool, url: &str) -> Option<Sheet> {
+    fn take(js: bool, url: &str, owner: &str) -> Option<KeptSheet> {
         let sheets = &mut pool().sheets;
-        let at = sheets.iter().position(|sheet| sheet.js == js && sheet.url == bare(url))?;
+        let at = sheets.iter().position(|sheet| sheet.js == js && sheet.url == bare(url) && sheet.owner == owner)?;
         Some(sheets.remove(at))
     }
 
@@ -1231,7 +1350,7 @@ impl Sheet {
 }
 
 // JS に渡すヘッダー
-fn header_list(response: &HttpResponse) -> Vec<(String, String)> {
+pub(crate) fn header_list(response: &HttpResponse) -> Vec<(String, String)> {
     response
         .headers
         .iter()
@@ -1243,6 +1362,7 @@ fn header_list(response: &HttpResponse) -> Vec<(String, String)> {
 // JS の <img> が取っている・取った画像。描く側が同じものを取り直さないように分け合う
 struct Picture {
     url: String,
+    reader: Option<String>, // CORS で取ったときの、要求元の出どころ
     wanted: Cell<bool>, // 描く側が待っている
     early: Cell<bool>,  // 文書を出す前に読み始めた（次のページへ移るまで捨てない）
     body: RefCell<Vec<u8>>,
@@ -1280,8 +1400,8 @@ impl Picture {
 struct Feed(Rc<Picture>);
 
 impl Feed {
-    fn new(request: &Request) -> Option<Feed> {
-        let image = request.method == "GET" && (request.headers.get_str("Accept").is_some_and(|accept| accept.starts_with("image/")) || request.headers.get_str("Sec-Fetch-Dest") == Some("font"));
+    fn new(request: &Request, guard: &Guard) -> Option<Feed> {
+        let image = request.method == "GET" && (request.headers.get_str("Accept").is_some_and(|accept| accept.starts_with("image/")) || guard.key().0 == "font");
         if !image {
             return None;
         }
@@ -1291,7 +1411,7 @@ impl Feed {
             }
             pool().pictures.retain(|kept| !Rc::ptr_eq(kept, &old));
         }
-        let picture = Rc::new(Picture { url: bare(request.url.as_str()).into(), wanted: Cell::new(false), early: Cell::new(false), body: RefCell::default(), progress: RefCell::new(Progress::Loading) });
+        let picture = Rc::new(Picture { url: bare(request.url.as_str()).into(), reader: guard.cors().then(|| guard.origin().into()), wanted: Cell::new(false), early: Cell::new(false), body: RefCell::default(), progress: RefCell::new(Progress::Loading) });
         pool().pictures.push(picture.clone());
         Some(Feed(picture))
     }
@@ -1349,7 +1469,7 @@ pub fn forget_sheets() {
 // JS の通信（fetch・XHR・スクリプト）。届いた分ずつ返す
 #[derive(Clone)]
 pub enum Delivery {
-    Head { status: u16, text: String, headers: Vec<(String, String)>, url: String },
+    Head { status: u16, text: String, headers: Vec<(String, String)>, url: String, tainting: Tainting },
     Data(Vec<u8>),
     Done(Option<String>),
 }
@@ -1359,21 +1479,24 @@ struct Streaming {
     job: Job,
     head: bool, // Head を渡した
     feed: Option<Feed>,
-    sheet: Option<Sheet>,
+    sheet: Option<KeptSheet>,
 }
 
 struct Waiting {
     id: u32,
     low: bool, // ほかの通信のあとでよい
     request: Request,
-    cookies: bool,
+    guard: Guard,
     feed: Option<Feed>,
 }
+
+// URL・何に使うか・mode・cookie を送るか
+type KeptKey = (String, &'static str, &'static str, bool);
 
 // 先読み（link rel=preload）の結果。同じものを取る次の通信に渡す
 struct Kept {
     id: u32,
-    key: (String, String, bool), // URL・何に使うか・cookie を送るか
+    key: KeptKey,
     log: Vec<Delivery>,
     size: usize,
     done: bool,
@@ -1417,28 +1540,34 @@ impl Streams {
         Streams { silent: Vec::new(), kept: Vec::new(), waiting: Default::default(), jobs: Vec::new(), ready: Vec::new(), buf: Vec::new() }
     }
 
-    // 始める。cookies なら cookie を送り、受け取る。low は急がない。keep なら、結果を次の同じ通信のために覚えておく
-    pub fn start(&mut self, id: u32, request: Request, cookies: bool, low: bool, keep: bool) {
+    // 始める。low は急がない。keep なら、結果を次の同じ通信のために覚えておく
+    pub fn start(&mut self, id: u32, mut request: Request, mut guard: Guard, low: bool, keep: bool) {
+        if let Err(message) = guard.admit(&mut request) {
+            self.ready.push((id, Delivery::Done(Some(message))));
+            return;
+        }
+        let tainting = guard.tainting;
         if request.url.scheme() == "file" {
             let url = String::from(request.url.as_str());
             match local(&request.url) {
                 Ok(response) => {
                     let kind = local_type(request.url.path());
                     let headers = vec![(String::from("content-type"), String::from(kind)), (String::from("content-length"), format!("{}", response.body.len()))];
-                    self.ready.push((id, Delivery::Head { status: 200, text: String::from("OK"), headers, url }));
+                    self.ready.push((id, Delivery::Head { status: 200, text: String::from("OK"), headers, url, tainting }));
                     for part in response.body.chunks(STREAM_CHUNK) {
                         self.ready.push((id, Delivery::Data(part.to_vec())));
                     }
                     self.ready.push((id, Delivery::Done(None)));
                 }
                 Err(_) => {
-                    self.ready.push((id, Delivery::Head { status: 404, text: String::from("Not Found"), headers: Vec::new(), url }));
+                    self.ready.push((id, Delivery::Head { status: 404, text: String::from("Not Found"), headers: Vec::new(), url, tainting }));
                     self.ready.push((id, Delivery::Done(None)));
                 }
             }
             return;
         }
-        let key = (String::from(bare(request.url.as_str())), request.headers.get_str("Sec-Fetch-Dest").map_or(String::new(), String::from), cookies);
+        let (dest, mode) = guard.key();
+        let key: KeptKey = (String::from(bare(request.url.as_str())), dest, mode, guard.cookies(&request).is_some());
         if keep {
             self.kept.push(Kept { id, key, log: Vec::new(), size: 0, done: false, to: Vec::new() });
         } else if request.method == "GET" && let Some(at) = self.kept.iter().position(|k| k.key == key) {
@@ -1453,14 +1582,14 @@ impl Streams {
             }
             return;
         }
-        let feed = Feed::new(&request);
-        self.waiting.push_back(Waiting { id, low, request, cookies, feed });
+        let feed = Feed::new(&request, &guard);
+        self.waiting.push_back(Waiting { id, low, request, guard, feed });
     }
 
     // 文書の中のスクリプトや画像を、ページが頼む前に読み始める。ページが同じものを頼んだら、その結果を渡す
-    pub fn prefetch(&mut self, id: u32, request: Request, low: bool) {
+    pub fn prefetch(&mut self, id: u32, request: Request, guard: Guard, low: bool) {
         self.silent.push(id);
-        self.start(id, request, true, low, true);
+        self.start(id, request, guard, low, true);
     }
 
     // 先読みで始めたものが、すぐ要るようになった
@@ -1524,20 +1653,17 @@ impl Streams {
             let at = self.waiting.iter().position(|w| wanted(w) && free(&w.request))
                 .or_else(|| self.waiting.iter().position(|w| !w.low && free(&w.request)))
                 .or_else(|| self.waiting.iter().position(|w| w.low && free(&w.request)));
-            let Some(Waiting { id, mut request, cookies, feed, .. }) = at.and_then(|at| self.waiting.remove(at)) else { break };
-            let style = request.method == "GET" && request.headers.get_str("Sec-Fetch-Dest") == Some("style") && request.headers.get_str("Origin").is_none();
-            if style && let Some(sheet) = Sheet::take(false, request.url.as_str()) {
+            let Some(Waiting { id, request, guard, feed, .. }) = at.and_then(|at| self.waiting.remove(at)) else { break };
+            let style = request.method == "GET" && guard.key() == ("style", "no-cors");
+            if style && let Some(sheet) = KeptSheet::take(false, request.url.as_str(), guard.origin()) {
                 let url = String::from(request.url.as_str());
-                self.ready.push((id, Delivery::Head { status: sheet.status, text: sheet.reason, headers: sheet.headers, url }));
+                self.ready.push((id, Delivery::Head { status: sheet.status, text: sheet.reason, headers: sheet.headers, url, tainting: sheet.tainting }));
                 self.ready.push((id, Delivery::Data(sheet.body)));
                 self.ready.push((id, Delivery::Done(None)));
                 continue;
             }
-            let sheet = style.then(|| Sheet { js: true, ahead: false, url: bare(request.url.as_str()).into(), status: 0, reason: String::new(), headers: Vec::new(), body: Vec::new() });
-            if !cookies {
-                request.headers.remove("Cookie");
-            }
-            let mut job = if cookies { Job::with_request(request, true) } else { Job::without_cookies(request) };
+            let sheet = style.then(|| KeptSheet { js: true, ahead: false, owner: guard.origin().into(), tainting: guard.tainting, url: bare(request.url.as_str()).into(), status: 0, reason: String::new(), headers: Vec::new(), body: Vec::new() });
+            let mut job = Job::new(request, true, Some(guard));
             job.stream = true;
             job.preview = None;
             self.jobs.push(Streaming { id, job, head: false, feed, sheet });
@@ -1562,8 +1688,9 @@ impl Streams {
                 if let Some(sheet) = &mut s.sheet {
                     sheet.status = status;
                     sheet.headers = headers.clone();
+                    sheet.tainting = s.job.tainting();
                 }
-                out.push((s.id, Delivery::Head { status, text, headers, url }));
+                out.push((s.id, Delivery::Head { status, text, headers, url, tainting: s.job.tainting() }));
             }
             if !s.job.body.is_empty() {
                 let part = core::mem::take(&mut s.job.body);

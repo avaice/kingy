@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use ui::Point;
 use webview::frame::Viewport;
+use webview::guard::Visiting;
 use webview::page::Page;
 use webview::{api, net};
 
@@ -182,7 +183,7 @@ fn main() {
         Ok(html) => net::Url::parse(&format!("data:text/html;charset=utf-8,{}", html.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>()), None).expect("data URL"),
         Err(_) => net::address(&target).expect("URL"),
     };
-    page.navigate(url, None, false);
+    page.navigate(Visiting::user(url), false);
     let mut site = Site { page, view, size, pixels: vec![0xffffff; size.0 * size.1], out };
     for step in &steps {
         if let Err(e) = site.act(step) {

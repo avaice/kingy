@@ -1,31 +1,40 @@
 // ページが読み込むスタイルシートを集めて、スタイルを計算する
+use crate::guard::{Initiator, Sheet};
 use crate::net::{self, Url};
 use alloc::rc::Rc;
 use alloc::sync::Arc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use engine::css::{self, Env, Origin, SheetId, States, StyleSheets, StyleSource, Styles};
-use engine::{Document, NodeId, NodeKind};
+use engine::css::{self, Origin, SheetId, StyleSheets, StyleSource};
+use engine::{Document, NodeId, NodeKind, names};
+use web::security::Inline;
 
 const MAX_SHEETS: usize = 64; // 取りに行くスタイルシートの数の上限
 const IMPORT_ROUNDS: usize = 3; // @import の中の @import をたどる深さ
 const CACHE_MAX: usize = 64; // 覚えておくスタイルシートの数
 const CACHE_BYTES: usize = 512 << 10; // 覚えておくスタイルシートの大きさの合計の上限（これより大きな1つは覚えない）
 
-// 取ってきたスタイルシート（URL, 中身）。JS が <style> を足すたびに作り直すので、取り直さずに使う
+// 取ってきたスタイルシート（Sheet::key, 中身）。JS が <style> を足すたびに作り直すので、取り直さずに使う
 pub type Cache = Vec<(String, Rc<str>)>;
 
-// base は文書の場所（相対の URL を解決するのに使う）。progress には、取りに行く URL を渡す
-pub fn compute(doc: &Document, base: Option<&Url>, env: &Env, progress: impl FnMut(&str)) -> Styles {
-    collect(doc, base, &mut Vec::new(), false, "", progress).compute(doc, env, &States::default())
+// スタイルシートを読む文書
+pub struct Reader<'a> {
+    pub doc: &'a Document,
+    pub base: &'a Url, // 相対の URL を解決するのに使う
+    pub from: Initiator,
+    pub nonce: &'a dyn Fn(NodeId) -> String,
 }
 
-// 文書のスタイルシートを集める。script なら JS が動いているページ（<noscript> を隠す）
-// extra は、ページのスタイルシートより先に入れる決まり（アプリの部品の大きさなど）
-pub fn collect(doc: &Document, base: Option<&Url>, cache: &mut Cache, script: bool, extra: &str, progress: impl FnMut(&str)) -> StyleSheets {
-    let mut sheets = fresh(doc, script, extra);
-    update(&mut sheets, &mut Parts::default(), doc, base, cache, progress);
-    sheets
+impl Reader<'_> {
+    fn link(&self, node: NodeId, href: &str) -> Option<Sheet> {
+        let doc = self.doc;
+        Some(Sheet::link(net::join(self.base, href)?, (self.nonce)(node), doc.attr(node, names::CROSSORIGIN), doc.attr(node, names::INTEGRITY)))
+    }
+
+    // <style> の中身を使ってよいか（CSP）。JS が CSSOM で変えたものは調べ直さない
+    fn allows(&self, node: NodeId, text: &str) -> bool {
+        self.doc.has_sheet_text(node) || self.from.client.csp.allows_inline(Inline::Style, &(self.nonce)(node), text)
+    }
 }
 
 // 文書のスタイルシートを足した記録。何を足したか（中身の指紋）を持ち、変わった所だけ足し直すのに使う
@@ -48,22 +57,24 @@ struct Part {
 #[derive(Default)]
 pub struct Later {
     batch: Option<net::Batch>,
-    urls: Vec<(String, bool)>,       // batch に渡した番号の URL と、受け取ったか
-    ready: Vec<(String, Rc<str>)>,   // 届いて、まだ足していないもの
+    urls: Vec<(Sheet, bool)>,        // batch に渡した番号のものと、受け取ったか
+    ready: Vec<(String, Rc<str>)>,   // 届いて、まだ足していないもの（Sheet::key）
 }
 
 impl Later {
-    fn want(&mut self, from: &net::Referrer, url: &Url) {
-        if self.urls.iter().any(|(asked, _)| asked == url.as_str()) {
+    fn want(&mut self, from: &Initiator, sheet: &Sheet) {
+        if self.urls.iter().any(|(asked, _)| asked.key() == sheet.key()) {
             return;
         }
         let batch = self.batch.get_or_insert_with(|| net::Batch::new(from.clone()));
-        batch.start(self.urls.len(), url.clone(), "style");
-        self.urls.push((String::from(url.as_str()), false));
+        batch.from = from.clone();
+        batch.start_sheet(self.urls.len(), sheet);
+        self.urls.push((sheet.clone(), false));
     }
 
-    fn take(&mut self, url: &Url) -> Option<Rc<str>> {
-        let at = self.ready.iter().position(|(asked, _)| asked == url.as_str())?;
+    fn take(&mut self, sheet: &Sheet) -> Option<Rc<str>> {
+        let key = sheet.key();
+        let at = self.ready.iter().position(|(asked, _)| *asked == key)?;
         Some(self.ready.remove(at).1)
     }
 
@@ -72,21 +83,21 @@ impl Later {
         let Some(batch) = self.batch.as_mut() else { return false };
         let mut bodies: Vec<(usize, Result<Vec<u8>, String>)> = Vec::new();
         // JS の <link> が先に取り終えていれば、それを使う（load が出たときには、もう並べに入っているように）
-        for (id, (url, got)) in self.urls.iter().enumerate() {
-            if !*got && let Some(body) = net::js_sheet(url) {
+        for (id, (sheet, got)) in self.urls.iter().enumerate() {
+            if !*got && let Some(body) = net::js_sheet(sheet, &batch.from.client.origin) {
                 batch.cancel(id);
-                bodies.push((id, Ok(body)));
+                bodies.push((id, body));
             }
         }
         bodies.extend(batch.poll().into_iter().map(|fetched| (fetched.id, fetched.body)));
         let mut arrived = false;
         for (id, body) in bodies {
-            let Some((url, got)) = self.urls.get_mut(id).filter(|(_, got)| !*got) else { continue };
+            let Some((sheet, got)) = self.urls.get_mut(id).filter(|(_, got)| !*got) else { continue };
             *got = true;
             // 取れなかったものは空にする（取り直さない）
             let text = body.map(|body| String::from_utf8(body).unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned())).unwrap_or_default();
-            let text = Url::parse(url, None).ok().and_then(|base| absolute(&text, &base)).unwrap_or(text);
-            self.ready.push((url.clone(), Rc::from(text)));
+            let text = absolute(&text, &sheet.url).unwrap_or(text);
+            self.ready.push((sheet.key(), Rc::from(text)));
             arrived = true;
         }
         if batch.len() == 0 && self.ready.is_empty() {
@@ -105,7 +116,7 @@ impl Later {
 #[derive(PartialEq)]
 enum Key {
     Inline { media: Option<String>, len: usize, hash: u64 },
-    Link { href: String, media: Option<String> },
+    Link { href: String, media: Option<String>, cors: Option<String>, integrity: Option<String> },
     Adopted(Arc<str>),
 }
 
@@ -166,28 +177,26 @@ fn key_of(doc: &Document, source: &Source) -> Key {
             let (len, hash) = fingerprint(doc, *node);
             Key::Inline { media: media.map(String::from), len, hash }
         }
-        StyleSource::Link { href, media, .. } => Key::Link { href: String::from(*href), media: media.map(String::from) },
+        StyleSource::Link { node, href, media } => {
+            let attr = |name| doc.attr(*node, name).map(String::from);
+            Key::Link { href: String::from(*href), media: media.map(String::from), cors: attr(names::CROSSORIGIN), integrity: attr(names::INTEGRITY) }
+        }
     }
 }
 
 // 文書のスタイルシートに合わせて sheets を直す。増えた・変わったものだけ解析し、
 // 減ったものは外す。前から変わっていないものは、解析し直さない
-pub fn update(sheets: &mut StyleSheets, parts: &mut Parts, doc: &Document, base: Option<&Url>, cache: &mut Cache, mut progress: impl FnMut(&str)) {
+pub fn update(sheets: &mut StyleSheets, parts: &mut Parts, reader: &Reader, cache: &mut Cache) {
+    let doc = reader.doc;
     let links = |parts: &[Part]| parts.iter().filter(|part| matches!(part.key, Key::Link { .. }) && part.id.is_some()).count();
     let later = &mut parts.later;
     let mut fetched = links(&parts.document) + parts.shadows.iter().map(|(_, parts)| links(parts)).sum::<usize>();
-    let mut request = |href: &str| -> Option<Url> {
-        if fetched >= MAX_SHEETS {
-            return None;
-        }
+    let mut room = || {
         fetched += 1;
-        let url = net::join(base?, href)?;
-        progress(url.as_str());
-        Some(url)
+        fetched <= MAX_SHEETS
     };
-    let from = base.map_or_else(net::Referrer::default, |base| net::Referrer::of(doc, base));
     let (sources, keys) = sources_of(doc, doc.root());
-    sync(&from, sheets, &mut parts.document, 0, doc, &sources, keys, cache, later, &mut request);
+    sync(reader, sheets, &mut parts.document, 0, &sources, keys, cache, later, &mut room);
     // shadow の木。並びが同じものは、範囲を分け合う
     let mut scopes: Vec<(NodeId, u16)> = Vec::new();
     for root in doc.shadow_roots() {
@@ -201,7 +210,7 @@ pub fn update(sheets: &mut StyleSheets, parts: &mut Parts, doc: &Document, base:
             None => {
                 let Some(scope) = (1..u16::MAX - 1).find(|scope| parts.shadows.iter().all(|(used, _)| used != scope)) else { continue };
                 let mut added = Vec::new();
-                sync(&from, sheets, &mut added, scope, doc, &sources, keys, cache, later, &mut request);
+                sync(reader, sheets, &mut added, scope, &sources, keys, cache, later, &mut room);
                 parts.shadows.push((scope, added));
                 scope
             }
@@ -223,9 +232,9 @@ pub fn update(sheets: &mut StyleSheets, parts: &mut Parts, doc: &Document, base:
         if pending.is_empty() {
             break;
         }
-        let urls = pending.iter().map(|(_, href)| request(href)).collect();
+        let urls = pending.iter().map(|(_, href)| room().then(|| net::join(reader.base, href)).flatten().map(Sheet::plain)).collect();
         let mut added = false;
-        for ((id, _), (text, waiting)) in pending.iter().zip(fetch_cached(&from, urls, cache, parts.later.as_mut())) {
+        for ((id, _), (text, waiting)) in pending.iter().zip(fetch_cached(&reader.from, urls, cache, parts.later.as_mut())) {
             // 取っている途中のものは、届いてから足す
             if !waiting {
                 sheets.add_import(*id, text.as_deref().unwrap_or_default());
@@ -240,7 +249,7 @@ pub fn update(sheets: &mut StyleSheets, parts: &mut Parts, doc: &Document, base:
 
 // 1 つの木のスタイルシートを、前の記録 old から keys の並びに直す
 #[allow(clippy::too_many_arguments)]
-fn sync(from: &net::Referrer, sheets: &mut StyleSheets, old: &mut Vec<Part>, scope: u16, doc: &Document, sources: &[Source], keys: Vec<Key>, cache: &mut Cache, later: &mut Option<Later>, request: &mut impl FnMut(&str) -> Option<Url>) {
+fn sync(reader: &Reader, sheets: &mut StyleSheets, old: &mut Vec<Part>, scope: u16, sources: &[Source], keys: Vec<Key>, cache: &mut Cache, later: &mut Option<Later>, room: &mut impl FnMut() -> bool) {
     // 前と後ろで変わっていない所を除いた、まん中だけを入れ替える（取っている途中だったものは、足し直す）
     let same = |part: &Part, key: &Key| part.key == *key && !part.waiting;
     let head = old.iter().zip(&keys).take_while(|(part, key)| same(part, key)).count();
@@ -254,20 +263,23 @@ fn sync(from: &net::Referrer, sheets: &mut StyleSheets, old: &mut Vec<Part>, sco
     // 後ろに残るもののうち、先頭の手前に入れる
     let before = old[head..].iter().find_map(|part| part.id);
     let middle = &sources[head..sources.len() - tail];
-    let urls: Vec<Option<Url>> = middle
+    let urls: Vec<Option<Sheet>> = middle
         .iter()
         .filter_map(|source| match source {
-            Source::Node(StyleSource::Link { href, .. }) => Some(*href),
+            Source::Node(StyleSource::Link { node, href, .. }) => Some((*node, *href)),
             _ => None,
         })
-        .map(request)
+        .map(|(node, href)| room().then(|| reader.link(node, href)).flatten())
         .collect();
-    let mut texts = fetch_cached(from, urls, cache, later.as_mut()).into_iter();
+    let mut texts = fetch_cached(&reader.from, urls, cache, later.as_mut()).into_iter();
     let mut added = Vec::new();
     for (source, key) in middle.iter().zip(keys.into_iter().skip(head)) {
         let mut waiting = false;
         let id = match source {
-            Source::Node(StyleSource::Inline { node, media }) => Some(sheets.insert(before, &css::style_text(doc, *node), Origin::Author, *media)),
+            Source::Node(StyleSource::Inline { node, media }) => {
+                let text = css::style_text(reader.doc, *node);
+                reader.allows(*node, &text).then(|| sheets.insert(before, &text, Origin::Author, *media))
+            }
             Source::Node(StyleSource::Link { media, .. }) => {
                 let (text, wait) = texts.next().unwrap_or_default();
                 waiting = wait;
@@ -364,10 +376,10 @@ fn absolute(css: &str, base: &Url) -> Option<String> {
 
 // 覚えているものはそれを使い、ほかは並行して取ってくる。
 // later があれば待たずに取り始めて、届くまでは (None, true) を返す
-fn fetch_cached(from: &net::Referrer, urls: Vec<Option<Url>>, cache: &mut Cache, mut later: Option<&mut Later>) -> Vec<(Option<Rc<str>>, bool)> {
-    let known = |url: &Option<Url>, cache: &Cache| url.as_ref().and_then(|url| cache.iter().find(|(u, _)| u == url.as_str()).map(|(_, text)| text.clone()));
+fn fetch_cached(from: &Initiator, urls: Vec<Option<Sheet>>, cache: &mut Cache, mut later: Option<&mut Later>) -> Vec<(Option<Rc<str>>, bool)> {
+    let known = |sheet: &Option<Sheet>, cache: &Cache| sheet.as_ref().map(Sheet::key).and_then(|key| cache.iter().find(|(k, _)| *k == key).map(|(_, text)| text.clone()));
     let mut out = Vec::new();
-    let mut missing: Vec<Option<Url>> = Vec::new();
+    let mut missing: Vec<Option<Sheet>> = Vec::new();
     for url in &urls {
         if let Some(text) = known(url, cache) {
             out.push(Some((Some(text), false)));
@@ -402,7 +414,7 @@ fn fetch_cached(from: &net::Referrer, urls: Vec<Option<Url>>, cache: &mut Cache,
             if let Some(done) = done {
                 return done;
             }
-            let got: Option<Rc<str>> = got.map(|text| Rc::from(url.as_ref().and_then(|url| absolute(&text, url)).unwrap_or(text)));
+            let got: Option<Rc<str>> = got.map(|text| Rc::from(url.as_ref().and_then(|sheet| absolute(&text, &sheet.url)).unwrap_or(text)));
             if let (Some(url), Some(text)) = (url, &got) {
                 remember(cache, url, text);
             }
@@ -412,11 +424,11 @@ fn fetch_cached(from: &net::Referrer, urls: Vec<Option<Url>>, cache: &mut Cache,
 }
 
 // 大きすぎるものは覚えない。合計が上限を超える間は、古いものから捨てる
-fn remember(cache: &mut Cache, url: &Url, text: &Rc<str>) {
+fn remember(cache: &mut Cache, sheet: &Sheet, text: &Rc<str>) {
     if text.len() <= CACHE_BYTES / 2 {
         while cache.len() >= CACHE_MAX || cache.iter().map(|(_, t)| t.len()).sum::<usize>() + text.len() > CACHE_BYTES {
             cache.remove(0);
         }
-        cache.push((String::from(url.as_str()), text.clone()));
+        cache.push((sheet.key(), text.clone()));
     }
 }

@@ -1,0 +1,377 @@
+// 通信の見張り。どの文書が頼んだかを持ち、送る前とリダイレクトのたびに行き先を確かめて、応答を見せてよいかを決める
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use engine::Document;
+use fetch::Url;
+use fetch::http::{Request, Response};
+use web::net::{Credentials, NetRequest, Redirect, Tainting};
+use web::security::{self, Client, Context, Kind, Policies, ScriptMeta};
+
+use crate::cookie::Scope;
+
+pub const FAILED: &str = "net::ERR_FAILED";
+
+// 通信を頼んだ文書
+#[derive(Clone, Default)]
+pub struct Initiator {
+    pub client: Client,
+    policy: String, // Referrer Policy
+}
+
+impl Initiator {
+    pub fn new(client: Client, policy: &str) -> Initiator {
+        Initiator { client, policy: policy.trim().to_ascii_lowercase() }
+    }
+
+    pub fn of(doc: &Document, url: &Url, context: &Context) -> Initiator {
+        Initiator::new(context.client(url.as_str()), web::net::referrer_policy(doc).unwrap_or(""))
+    }
+
+    // この文書から url へ移ってよいか（file: は file: の文書からだけ）
+    pub fn may_open(&self, url: &Url) -> bool {
+        url.scheme() != "file" || self.client.is_file()
+    }
+
+    // to へ送る Referer（Referrer Policy）
+    pub fn referrer(&self, to: &Url) -> Option<String> {
+        let url = Url::parse(&self.client.url, None).ok().filter(|url| matches!(url.scheme(), "http" | "https"))?;
+        let same = url.same_origin(to);
+        let down = url.scheme() == "https" && to.scheme() != "https";
+        let (full, origin) = match self.policy.as_str() {
+            "no-referrer" | "never" => (false, false),
+            "same-origin" => (same, false),
+            "origin" => (false, true),
+            "strict-origin" => (false, !down),
+            "origin-when-cross-origin" | "origin-when-crossorigin" => (same, true),
+            "no-referrer-when-downgrade" | "default" => (!down, false),
+            "unsafe-url" | "always" => (true, true),
+            _ => (same, !down),
+        };
+        if full {
+            return Some(String::from(url.as_str().split('#').next().unwrap_or("")));
+        }
+        origin.then(|| format!("{}/", origin_of(&url)))
+    }
+
+    // CORS でない通信の Origin に、出どころを入れてよいか
+    fn shows_origin(&self, to: &Url) -> bool {
+        match self.policy.as_str() {
+            "no-referrer" | "never" => false,
+            "same-origin" => relation(&self.client, to) == Relation::SameOrigin,
+            "origin" | "origin-when-cross-origin" | "origin-when-crossorigin" | "unsafe-url" | "always" => true,
+            _ => !self.client.origin.starts_with("https:") || to.scheme() == "https",
+        }
+    }
+}
+
+// "https://example.com:8443" の形
+fn origin_of(url: &Url) -> String {
+    let port = url.port().map_or(String::new(), |port| format!(":{port}"));
+    format!("{}://{}{port}", url.scheme(), url.host().unwrap_or(""))
+}
+
+// 要求元と行き先の近さ
+#[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
+enum Relation {
+    SameOrigin,
+    SameSite,
+    CrossSite,
+}
+
+fn relation(client: &Client, to: &Url) -> Relation {
+    match Url::parse(&client.origin, None) {
+        Ok(from) if from.same_origin(to) => Relation::SameOrigin,
+        Ok(from) if same_site(&from, to) => Relation::SameSite,
+        _ => Relation::CrossSite,
+    }
+}
+
+pub fn same_site(a: &Url, b: &Url) -> bool {
+    a.scheme() == b.scheme() && site(a) == site(b)
+}
+
+// 通信の途中で書き換えられないとみなせる相手か（Secure Contexts）
+pub fn trustworthy(url: &Url) -> bool {
+    web_url(url).is_some_and(|url| security::trustworthy(&url))
+}
+
+fn web_url(url: &Url) -> Option<web::url::Url> {
+    web::url::Url::parse(url.as_str(), None)
+}
+
+pub fn is_ip(host: &str) -> bool {
+    host.starts_with('[') || host.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+}
+
+// 誰でも下に名前を取れるドメインか。よくあるものだけを見分ける
+pub fn public_suffix(domain: &str) -> bool {
+    const SHARED: [&str; 14] = ["github.io", "gitlab.io", "pages.dev", "workers.dev", "vercel.app", "netlify.app", "web.app", "firebaseapp.com", "herokuapp.com", "appspot.com", "cloudfront.net", "amazonaws.com", "blogspot.com", "azurewebsites.net"];
+    let Some((second, top)) = domain.split_once('.') else { return true };
+    top.len() == 2 && matches!(second, "co" | "com" | "ne" | "net" | "or" | "org" | "ac" | "edu" | "go" | "gov" | "gr" | "ed" | "lg" | "ad") || SHARED.contains(&domain)
+}
+
+// 登録できるドメイン（同じサイトかを比べる）
+fn site(url: &Url) -> &str {
+    let host = url.host().unwrap_or("");
+    if is_ip(host) {
+        return host;
+    }
+    let tail = |n: usize| host.rmatch_indices('.').nth(n - 1).map_or(host, |(i, _)| &host[i + 1..]);
+    if public_suffix(tail(2)) { tail(3) } else { tail(2) }
+}
+
+// 応答のヘッダーにある CSP
+pub fn policies(headers: &[(String, String)], url: &Url) -> Policies {
+    let mut policies = Policies::default();
+    for (_, value) in headers.iter().filter(|(name, _)| name == "content-security-policy") {
+        policies.add(value, url.as_str(), false);
+    }
+    policies
+}
+
+// ページの移動の頼み。from はページが頼んだときの文書で、利用者が開いたときは None
+#[derive(Clone)]
+pub struct Visiting {
+    pub url: Url,
+    pub body: Option<String>, // POST の中身
+    pub form: bool,
+    pub from: Option<Initiator>,
+}
+
+impl Visiting {
+    // ページの頼みを受けてよいか
+    pub fn allowed(&self) -> bool {
+        self.from.as_ref().is_none_or(|from| {
+            from.may_open(&self.url) && (!self.form || web_url(&self.url).is_some_and(|url| from.client.csp.allows_form(&url, false)))
+        })
+    }
+
+    pub fn user(url: Url) -> Visiting {
+        Visiting { url, body: None, form: false, from: None }
+    }
+}
+
+// 取りに行くスタイルシートと、<link> に書いてある条件
+#[derive(Clone)]
+pub struct Sheet {
+    pub url: Url,
+    pub integrity: String,
+    pub nonce: String,
+    pub cors: Option<Credentials>, // crossorigin 属性があるとき
+}
+
+impl Sheet {
+    pub fn plain(url: Url) -> Sheet {
+        Sheet { url, integrity: String::new(), nonce: String::new(), cors: None }
+    }
+
+    // <link> に書いてあるもの
+    pub fn link(url: Url, nonce: String, cors: Option<&str>, integrity: Option<&str>) -> Sheet {
+        let cors = cors.map(|v| if v.eq_ignore_ascii_case("use-credentials") { Credentials::Include } else { Credentials::SameOrigin });
+        Sheet { url, integrity: String::from(integrity.unwrap_or("")), nonce, cors }
+    }
+
+    // 同じ結果になるものを見分ける名前
+    pub fn key(&self) -> String {
+        let url = self.url.as_str().split('#').next().unwrap_or("");
+        if self.cors.is_none() && self.integrity.is_empty() { String::from(url) } else { format!("{url} {:?} {}", self.cors, self.integrity) }
+    }
+}
+
+pub struct Guard {
+    from: Initiator,
+    embedder: Option<Client>, // iframe の中に出すとき、その iframe のある文書
+    kind: Kind,
+    dest: &'static str,
+    mode: &'static str,
+    script: Option<ScriptMeta>,
+    form: bool,
+    credentials: Credentials,
+    pub redirect: Redirect,
+    named: Vec<(String, String)>, // ページが付けたヘッダー
+    pub tainting: Tainting,
+    at: Option<Url>,     // 前に確かめた行き先
+    forgotten: bool,     // 別の出どころを経由して、要求元の出どころを名乗れない
+    relation: Relation,  // リダイレクトも含めて、一番遠いもの
+}
+
+impl Guard {
+    pub fn new(from: Initiator, dest: &'static str, mode: &'static str, credentials: Credentials) -> Guard {
+        Guard {
+            from, embedder: None, kind: Kind::of(dest), dest, mode, script: None, form: false, credentials, redirect: Redirect::Follow,
+            named: Vec::new(), tainting: Tainting::Basic, at: None, forgotten: false, relation: Relation::SameOrigin,
+        }
+    }
+
+    // ページの移動
+    pub fn page(from: Initiator, form: bool) -> Guard {
+        Guard { form, ..Guard::new(from, "document", "navigate", Credentials::Include) }
+    }
+
+    // iframe の中の移動
+    pub fn frame(from: Initiator, embedder: Client, form: bool) -> Guard {
+        Guard { form, embedder: Some(embedder), ..Guard::new(from, "iframe", "navigate", Credentials::Include) }
+    }
+
+    pub fn sheet(from: Initiator, sheet: &Sheet) -> Guard {
+        let mode = if sheet.cors.is_some() { "cors" } else { "no-cors" };
+        let script = Some(ScriptMeta { nonce: sheet.nonce.clone(), ..Default::default() });
+        Guard { script, ..Guard::new(from, "style", mode, sheet.cors.unwrap_or(Credentials::Include)) }
+    }
+
+    // JS の通信
+    pub fn script(req: &NetRequest) -> Guard {
+        let from = Initiator::new(req.client.clone(), &req.referrer_policy);
+        Guard { script: req.script.clone(), redirect: req.redirect, named: req.headers.clone(), ..Guard::new(from, req.dest, req.mode, req.credentials) }
+    }
+
+    // <script> の情報（CSP の判定に使う）
+    pub fn set_script(&mut self, nonce: &str, integrity: &str) {
+        self.script = Some(ScriptMeta { nonce: nonce.into(), integrity: integrity.into(), parser_inserted: true });
+    }
+
+    fn navigates(&self) -> bool {
+        self.mode == "navigate"
+    }
+
+    pub fn cors(&self) -> bool {
+        self.mode == "cors"
+    }
+
+    pub fn origin(&self) -> &str {
+        &self.from.client.origin
+    }
+
+    // 同じ通信とみなせるものを見分ける名前
+    pub fn key(&self) -> (&'static str, &'static str) {
+        (self.dest, self.mode)
+    }
+
+    // request を送ってよいか確かめ、ヘッダーを行き先に合わせる。リダイレクトのたびにも呼ぶ
+    pub fn admit(&mut self, request: &mut Request) -> Result<(), String> {
+        let redirected = self.at.is_some();
+        let mut url = web_url(&request.url).ok_or(FAILED)?;
+        let client = self.embedder.as_ref().unwrap_or(&self.from.client);
+        if !self.navigates() || self.embedder.is_some() {
+            security::upgrade(client, self.kind, &mut url);
+            request.url = Url::parse(&url.href(), None).map_err(|_| FAILED)?;
+        }
+        if self.navigates() {
+            if redirected && url.scheme == "file" || !self.from.may_open(&request.url) {
+                return Err("net::ERR_UNKNOWN_URL_SCHEME".into());
+            }
+            if self.form && !self.from.client.csp.allows_form(&url, redirected) {
+                return Err("net::ERR_BLOCKED_BY_CSP".into());
+            }
+        } else if self.mode == "same-origin" && !client.same_origin(&url) {
+            return Err(FAILED.into());
+        }
+        if !self.navigates() || self.embedder.is_some() {
+            security::check(client, self.kind, self.script.as_ref(), self.cors(), &url, redirected)?;
+        }
+        if let Some(last) = &self.at
+            && !last.same_origin(&request.url)
+            && relation(&self.from.client, last) != Relation::SameOrigin
+        {
+            self.forgotten = true;
+        }
+        let same = url.scheme == "data" || client.same_origin(&url);
+        if !self.navigates() && !(same && self.tainting == Tainting::Basic) {
+            self.tainting = if self.mode == "no-cors" { Tainting::Opaque } else { Tainting::Cors };
+        }
+        let relation = relation(&self.from.client, &request.url);
+        if relation > self.relation {
+            self.relation = relation;
+        }
+        self.at = Some(request.url.clone());
+        self.mark(request);
+        Ok(())
+    }
+
+    // Origin・Referer・Sec-Fetch-*
+    fn mark(&self, request: &mut Request) {
+        let url = request.url.clone();
+        let mut set = |name: &str, value: Option<&str>| {
+            request.headers.remove(name);
+            if let Some(value) = value {
+                request.headers.set(name, value.as_bytes());
+            }
+        };
+        let site = match self.relation {
+            Relation::SameOrigin => "same-origin",
+            Relation::SameSite => "same-site",
+            Relation::CrossSite => "cross-site",
+        };
+        let safe = trustworthy(&url);
+        for (name, value) in [("Sec-Fetch-Dest", self.dest), ("Sec-Fetch-Mode", self.mode), ("Sec-Fetch-Site", site)] {
+            set(name, safe.then_some(value));
+        }
+        set("Referer", self.from.referrer(&url).as_deref());
+        let asks = self.asks();
+        let shown = !self.forgotten && (asks || self.from.shows_origin(&url));
+        let needed = asks || !matches!(request.method.as_str(), "GET" | "HEAD");
+        request.headers.remove("Origin");
+        if needed {
+            request.headers.set("Origin", if shown { self.origin().as_bytes() } else { b"null" });
+        }
+    }
+
+    // CORS で許しを求める相手か
+    fn asks(&self) -> bool {
+        self.cors() && self.tainting == Tainting::Cors
+    }
+
+    fn sent_origin(&self) -> &str {
+        if self.forgotten { "null" } else { self.origin() }
+    }
+
+    fn includes(&self) -> bool {
+        self.credentials == Credentials::Include
+    }
+
+    // どの cookie を扱うか。None なら送らず、受け取らない
+    pub fn cookies(&self, request: &Request) -> Option<Scope> {
+        if !self.includes() && !(self.credentials == Credentials::SameOrigin && self.tainting == Tainting::Basic) {
+            return None;
+        }
+        let far = |client: &Client| client.third_party || relation(client, &request.url) == Relation::CrossSite;
+        if self.navigates() && self.embedder.is_none() {
+            let cross = relation(&self.from.client, &request.url) == Relation::CrossSite;
+            return Some(if !cross { Scope::ALL } else { Scope { strict: false, lax: matches!(request.method.as_str(), "GET" | "HEAD"), keep: true } });
+        }
+        let cross = far(&self.from.client) || self.embedder.as_ref().is_some_and(far);
+        Some(if cross { Scope::CROSS } else { Scope::ALL })
+    }
+
+    // 応答（リダイレクトも）を受け取ってよいか（CORS check）
+    pub fn accepts(&self, response: &Response) -> bool {
+        !self.asks() || security::cors_ok(&crate::net::header_list(response), self.sent_origin(), self.includes())
+    }
+
+    // 先に許しを求めるリクエスト（preflight）と、確かめるヘッダーの名前
+    pub fn preflight(&self, request: &Request) -> Option<(Request, Vec<String>)> {
+        if !self.asks() {
+            return None;
+        }
+        let named: Vec<(String, String)> = self.named.iter().filter(|(name, _)| request.headers.contains(name)).cloned().collect();
+        let names = security::preflight(&request.method, &named)?;
+        let mut ask = Request::new("OPTIONS", request.url.clone());
+        ask.headers.set("Accept", b"*/*");
+        ask.headers.set("Access-Control-Request-Method", request.method.as_bytes());
+        if !names.is_empty() {
+            ask.headers.set("Access-Control-Request-Headers", names.join(",").as_bytes());
+        }
+        for name in ["User-Agent", "Accept-Language"] {
+            if let Some(value) = request.headers.get(name) {
+                ask.headers.set(name, value);
+            }
+        }
+        self.mark(&mut ask);
+        Some((ask, names))
+    }
+
+    pub fn preflight_ok(&self, response: &Response, method: &str, names: &[String]) -> bool {
+        security::preflight_ok(response.status, &crate::net::header_list(response), self.sent_origin(), self.includes(), method, names)
+    }
+}

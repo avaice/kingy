@@ -1,0 +1,261 @@
+//! 別のサイトから守られているか。手元のサーバーを、悪いサイト（127.0.0.1）と相手のサイト（localhost）として開く
+use apprun::host;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use ui::Point;
+use web::net::Credentials;
+use web::security::Context;
+use webview::cookie::{self, Scope};
+use webview::frame::Viewport;
+use webview::guard::{Guard, Initiator, Visiting};
+use webview::net::Url;
+use webview::page::Page;
+
+struct Hit {
+    line: String, // "GET /path"
+    headers: HashMap<String, String>,
+}
+
+type Log = Arc<Mutex<Vec<Hit>>>;
+
+const OK: &str = "Content-Type: text/plain";
+const JS: &str = "Content-Type: text/javascript";
+const HTML: &str = "Content-Type: text/html";
+
+// 応答（状態、ヘッダー、本文）。%own% と %other% は、悪いサイトと相手のサイトになる
+fn answer(line: &str) -> (u16, String, &'static str) {
+    let (code, headers, body) = match line {
+        "GET /attack" => (200, HTML, include_str!("security/attack.html")),
+        "GET /frames" => (200, HTML, include_str!("security/frames.html")),
+        "GET /child" => (200, HTML, "<body style='margin:0'><a target=_top href='/moved' style='display:block;height:100px'>x</a><script>top.location.href = '/hijacked'</script>"),
+        "GET /boxed" => (200, HTML, "<form method=post action='/sent'></form><script>document.forms[0].submit(); parent.postMessage('boxed ' + origin, '*')</script>"),
+        "GET /denied" => (200, "Content-Type: text/html\r\nX-Frame-Options: DENY", "<script>parent.postMessage('denied shown', '*')</script>"),
+        "GET /csp" => (200, "Content-Type: text/html\r\nContent-Security-Policy: script-src 'nonce-a'; connect-src 'none'", "<script>window.bad = 1</script><script nonce=a>window.results = ['inline ' + window.bad]; fetch('/ok').then(() => results.push('sent'), () => results.push('blocked')).then(() => window.done = 1)</script>"),
+        "GET /slow" => {
+            std::thread::sleep(Duration::from_millis(1500));
+            (200, HTML, "slow")
+        }
+        "GET /login" => (200, "Content-Type: text/plain\r\nSet-Cookie: id=1; SameSite=Strict\r\nSet-Cookie: any=1; SameSite=None; Secure\r\nAccess-Control-Allow-Origin: %own%\r\nAccess-Control-Allow-Credentials: true", "in"),
+        "GET /allowed" => (200, "Content-Type: text/plain\r\nAccess-Control-Allow-Origin: *", "allowed"),
+        "OPTIONS /allowed" => (204, "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: PUT", ""),
+        "PUT /allowed" => (200, "Content-Type: text/plain\r\nAccess-Control-Allow-Origin: *", "put"),
+        "GET /jump" => (302, "Location: %other%/private", ""),
+        "GET /script" => (200, JS, "window.ran = 1"),
+        "GET /plain" => (200, "Content-Type: text/plain\r\nX-Content-Type-Options: nosniff", "window.ran = 2"),
+        _ => (200, OK, "private"),
+    };
+    (code, headers.into(), body)
+}
+
+fn serve(stream: TcpStream, own: &str, other: &str, log: &Log) -> std::io::Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut stream = stream;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+        let line = line.rsplit_once(" HTTP").map_or("", |(line, _)| line).to_string();
+        let mut headers = HashMap::new();
+        loop {
+            let mut header = String::new();
+            reader.read_line(&mut header)?;
+            let Some((name, value)) = header.trim_end().split_once(':') else { break };
+            headers.insert(name.to_ascii_lowercase(), value.trim().to_string());
+        }
+        let length = headers.get("content-length").and_then(|n| n.parse().ok()).unwrap_or(0);
+        reader.read_exact(&mut vec![0; length])?;
+        log.lock().unwrap().push(Hit { line: line.clone(), headers });
+        let (code, headers, body) = answer(&line);
+        let fill = |text: &str| text.replace("%own%", own).replace("%other%", other);
+        let (headers, body) = (fill(&headers), fill(body));
+        write!(stream, "HTTP/1.1 {code} x\r\n{headers}\r\nContent-Length: {}\r\n\r\n{body}", body.len())?;
+    }
+}
+
+struct Browser {
+    page: Page,
+    view: Viewport,
+    own: String,
+    log: Log,
+}
+
+impl Browser {
+    fn new() -> Browser {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (own, other) = (format!("http://127.0.0.1:{port}"), format!("http://localhost:{port}"));
+        let log = Log::default();
+        {
+            let (own, log) = (own.clone(), log.clone());
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let (own, other, log) = (own.clone(), other.clone(), log.clone());
+                    std::thread::spawn(move || serve(stream, &own, &other, &log));
+                }
+            });
+        }
+        let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("security");
+        let disk = out.join("disk");
+        let _ = std::fs::remove_dir_all(&disk);
+        std::fs::create_dir_all(disk.join("system/storage")).unwrap();
+        std::fs::write(disk.join("secret.txt"), "secret").unwrap();
+        std::fs::write(disk.join("secret.js"), "window.ran = 3").unwrap();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let size = (600, 400);
+        host::start(host::Setup { root, out, disk, usb: None, name: "security".into(), package: Vec::new(), size, scale: 100, lang: 1, steps: Vec::new(), timeout: 0, window: false, test: false, browser: true, wifi: host::Wifi::None, block: Vec::new(), disk_size: 256 << 20 });
+        let view = Viewport { screen: (size.0 as u64, size.1 as u64), outer: None };
+        let mut page = Page::new(100);
+        page.frame.use_host_scrollbar();
+        page.frame.place([0, 0, size.0 as i32, size.1 as i32], 100, &view);
+        Browser { page, view, own, log }
+    }
+
+    fn step(&mut self) {
+        if self.page.loading_document() {
+            self.page.step(&self.view);
+        }
+        if let Some(requests) = self.page.frame.tick(&self.view) {
+            self.page.requests(requests);
+        }
+        self.page.follow();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    fn until(&mut self, what: &str, mut done: impl FnMut(&mut Browser) -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !done(self) {
+            assert!(Instant::now() < end, "timeout: {what}: {}", self.eval("String(window.results)"));
+            self.step();
+        }
+    }
+
+    fn wait(&mut self, ms: u64) {
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            self.step();
+        }
+    }
+
+    fn open(&mut self, path: &str) {
+        let url = Url::parse(&format!("{}{path}", self.own), None).unwrap();
+        self.page.navigate(Visiting::user(url), false);
+        self.until(path, |b| !b.page.loading_document());
+    }
+
+    fn eval(&mut self, js: &str) -> String {
+        self.page.frame.live.as_mut().map_or(String::new(), |live| live.evaluate(js).unwrap_or_else(|e| e))
+    }
+
+    fn hits(&self, line: &str) -> usize {
+        self.log.lock().unwrap().iter().filter(|hit| hit.line == line).count()
+    }
+
+    fn header(&self, line: &str, name: &str) -> Option<String> {
+        self.log.lock().unwrap().iter().rev().filter(|hit| hit.line == line).find_map(|hit| hit.headers.get(name).cloned())
+    }
+
+    fn results(&mut self) -> Vec<String> {
+        self.until("results", |b| b.eval("String(window.done)") == "1");
+        self.eval("results.join('\\n')").lines().map(String::from).collect()
+    }
+}
+
+// Embedder と通信の置き場はプロセスに 1 つなので、1 つの試験で順に確かめる
+#[test]
+fn security() {
+    let mut b = Browser::new();
+    attack(&mut b);
+    frames(&mut b);
+    b.open("/csp");
+    assert_eq!(b.results(), ["inline undefined", "blocked"]);
+    address(&mut b);
+    cookies();
+    mixed();
+}
+
+fn attack(b: &mut Browser) {
+    b.open("/attack");
+    let expected = [
+        "read: blocked", "allowed: allowed", "credentials with *: blocked", "put: put", "preflight: blocked", "redirect: blocked", "same-origin: blocked",
+        "no-cors: opaque []", "redirect error: blocked", "redirect manual: opaqueredirect 0", "xhr: blocked", "import text: blocked",
+        "file fetch: blocked", "file import: blocked", "file script: blocked undefined", "script: loaded 1", "nosniff: blocked undefined", "integrity: blocked undefined",
+    ];
+    assert_eq!(b.results(), expected);
+    assert_eq!(b.hits("PUT /private"), 0);
+    assert_eq!(b.header("GET /private", "cookie").as_deref(), Some("any=1"));
+
+    // 別のサイトへの POST
+    b.eval("document.forms[0].submit()");
+    b.until("form", |b| b.hits("POST /transfer") == 1);
+    assert_eq!(b.header("POST /transfer", "cookie").as_deref(), Some("any=1"));
+    assert_eq!(b.header("POST /transfer", "origin"), Some(b.own.clone()));
+    assert_eq!(b.header("POST /transfer", "sec-fetch-site").as_deref(), Some("cross-site"));
+}
+
+fn frames(b: &mut Browser) {
+    b.open("/frames");
+    b.until("message", |b| b.eval("String(window.results)") == "boxed null");
+    b.wait(500);
+    assert_eq!(b.eval("String(results)"), "boxed null");
+    assert_eq!((b.hits("GET /hijacked"), b.hits("POST /sent")), (0, 0));
+    // 利用者が押したリンクは、トップのページを移せる
+    let at = Point { x: 50, y: 50 };
+    b.page.frame.pointer_move(Some(at), 0);
+    b.step();
+    b.page.frame.pointer(kingy::PointerKind::Down(kingy::MouseButton::Left), at, (false, false));
+    b.step();
+    b.page.frame.pointer(kingy::PointerKind::Up(kingy::MouseButton::Left), at, (false, false));
+    b.until("click", |b| b.hits("GET /moved") == 1);
+}
+
+fn address(b: &mut Browser) {
+    let own = b.own.clone();
+    b.open("/frames");
+    // file: へは移らない
+    b.eval("location.href = 'file:///secret.txt'");
+    b.wait(200);
+    assert_eq!(b.page.state().url, format!("{own}/frames"));
+    // 応答が来るまでは、出ているページの URL のまま
+    let slow = format!("{}/slow", own.replace("127.0.0.1", "localhost"));
+    b.eval(&format!("location.href = '{slow}'"));
+    b.until("request", |b| b.hits("GET /slow") == 1);
+    assert!(b.page.state().loading);
+    assert_eq!(b.page.state().url, format!("{own}/frames"));
+    b.until("slow", |b| !b.page.loading_document());
+    assert_eq!(b.page.state().url, slow);
+}
+
+fn cookies() {
+    let url = |text: &str| Url::parse(text, None).unwrap();
+    let get = |text: &str| cookie::get(&url(text), true, Scope::ALL);
+    let set = |text: &str, header: &str| cookie::set(&url(text), header, true, Scope::ALL);
+    set("https://a.example.co.jp/", "wide=1; Domain=co.jp");
+    set("https://a.example.co.jp/", "wide=1; Domain=jp");
+    set("https://a.example.co.jp/", "__Host-a=1; Secure; Path=/; Domain=example.co.jp");
+    set("https://a.example.co.jp/", "__Secure-a=1");
+    set("http://a.example.co.jp/", "plain=1; Secure");
+    assert_eq!(get("https://a.example.co.jp/"), "");
+    set("https://a.example.co.jp/", "site=1; Domain=example.co.jp; Secure");
+    set("http://a.example.co.jp/", "site=2; Domain=example.co.jp");
+    set("https://a.example.co.jp/", "__Host-b=1; Secure; Path=/");
+    assert_eq!(get("https://a.example.co.jp/"), "site=1; __Host-b=1");
+    assert_eq!(get("https://b.example.co.jp/"), "site=1");
+    assert_eq!(get("http://a.example.co.jp/"), "");
+}
+
+fn mixed() {
+    let from = Initiator::new(Context::default().client("https://example.com/"), "");
+    let admit = |dest, url: &str| {
+        let mut request = fetch::http::Request::get(Url::parse(url, None).unwrap());
+        let mut guard = Guard::new(from.clone(), dest, "no-cors", Credentials::Include);
+        guard.admit(&mut request).map(|()| request.url.as_str().to_string())
+    };
+    assert!(admit("script", "http://example.com/a.js").is_err());
+    assert_eq!(admit("image", "http://example.com/a.png").unwrap(), "https://example.com/a.png");
+    assert_eq!(admit("script", "https://example.org/a.js").unwrap(), "https://example.org/a.js");
+}
