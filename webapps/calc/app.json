@@ -1,0 +1,10 @@
+{
+  "name": { "en": "Calculator", "ja": "電卓" },
+  "icon": "icon.png",
+  "small_icon": "small_icon.png",
+  "resizable": false,
+  "min_width": 520,
+  "min_height": 360,
+  "max_width": 520,
+  "max_height": 360
+}
