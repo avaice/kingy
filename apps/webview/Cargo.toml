@@ -19,5 +19,6 @@ ui = { path = "../../crates/ui" }
 font = { path = "../../i3engine/crates/font" }
 package = { path = "../../crates/package" }
 canvas = { path = "../../crates/canvas" }
+pdf = { path = "../../crates/pdf" }
 kpkg = { path = "../../crates/kpkg" }
 ai = { path = "../ai" }
