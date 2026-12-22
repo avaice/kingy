@@ -2,6 +2,7 @@
 // ページは子のタスク（page::run）で動かす。子を作れなければ（apprun など）、同じプロセスで動かす
 use crate::api::{self, WebviewOp};
 use crate::frame::{Frame, Viewport, inside, union};
+use crate::live::HEAP_LIMIT;
 use crate::net::{self, Url};
 use crate::page::{self, Page, State, message};
 use alloc::format;
@@ -13,8 +14,6 @@ use engine::{NodeId, NodeKind, names};
 use kingy::ui::{Key, Keyboard};
 use kingy::{PointerKind, Received, Surface};
 use ui::Point;
-
-const HEAP: usize = 128 << 20; // アプリの JS のヒープの上限。番地だけなので、使うまでメモリは要らない
 
 // 子のタスクで動いているページ
 struct Remote {
@@ -230,7 +229,7 @@ impl View {
         api::clear_overlays();
         (self.focus, self.hover, self.held) = (None, None, None);
         let view = self.viewport();
-        self.app.show(response.url, &response.body, HEAP, &view)
+        self.app.show(response.url, &response.body, HEAP_LIMIT, &view)
     }
 
     // ウィンドウの大きさが変わっていたら、新しい大きさで並べ直す
