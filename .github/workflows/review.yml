@@ -1,17 +1,19 @@
 # PR を開いたとき、ドラフトを解除したとき、review ラベルを付けたときに、Claude がレビューする
+# 「要修正」がある間は、push のたびに直ったかを確かめる
 # マージは止めない。基準は .claude/skills/kingy-review、指示と投稿は tools/review.py
 name: review
 
 on:
   pull_request:
-    types: [opened, ready_for_review, labeled]
+    types: [opened, ready_for_review, labeled, synchronize]
 
 permissions: {}
 
 concurrency:
   # ほかのラベルで、動いているレビューを止めない
   group: review-${{ github.event.pull_request.number }}-${{ github.event.action != 'labeled' || github.event.label.name == 'review' }}
-  cancel-in-progress: true
+  # 途中で止めると、前回の結果が分からなくなる
+  cancel-in-progress: false
 
 jobs:
   # 秘密の値があるので、PR には書けないようにする
@@ -19,6 +21,7 @@ jobs:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
       (github.event.action == 'labeled' && github.event.label.name == 'review' ||
+      github.event.action == 'synchronize' ||
       github.event.action != 'labeled' && !github.event.pull_request.draft)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -27,10 +30,12 @@ jobs:
       pull-requests: read
       issues: read
     env:
+      ACTION: ${{ github.event.action }}
       NUMBER: ${{ github.event.pull_request.number }}
       BASE: ${{ github.event.pull_request.base.sha }}
       HEAD: ${{ github.event.pull_request.head.sha }}
     outputs:
+      needed: ${{ steps.ask-find.outputs.prompt != '' }}
       verified: ${{ steps.verify.outputs.structured_output || steps.ask-verify.outputs.none }}
     steps:
       - name: Check token
@@ -65,6 +70,7 @@ jobs:
 
       # 懸念を上げる役と検証する役は、別の会話にする
       - id: find
+        if: steps.ask-find.outputs.prompt
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -73,7 +79,9 @@ jobs:
           claude_args: ${{ steps.ask-find.outputs.args }}
 
       - id: ask-verify
+        if: steps.ask-find.outputs.prompt
         env:
+          MODEL: ${{ steps.ask-find.outputs.model }}
           FOUND: ${{ steps.find.outputs.structured_output }}
         run: python3 tools/review.py verify
 
@@ -86,9 +94,10 @@ jobs:
           prompt: ${{ steps.ask-verify.outputs.prompt }}
           claude_args: ${{ steps.ask-verify.outputs.args }}
 
-  # 「直す」があれば赤くなる
+  # 「要修正」があれば赤くなる
   review:
     needs: read
+    if: needs.read.outputs.needed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -101,8 +110,7 @@ jobs:
       HEAD: ${{ github.event.pull_request.head.sha }}
     steps:
       # もう一度付けられるように外す
-      - if: github.event.action == 'labeled'
-        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$NUMBER/labels/review" || true
+      - run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$NUMBER/labels/review" || true
 
       - uses: actions/checkout@v5
         with:
