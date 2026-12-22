@@ -17,7 +17,7 @@ mod sentence {
 
 use ime_protocol::{HEADER, MAX_READING, MAX_TOKENS, PACKET, UNKNOWN};
 use sentence::lattice::{self, Edge};
-use sentence::{Dictionary, Scratch};
+use sentence::{Dictionary, Scratch, Search};
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -70,15 +70,52 @@ fn convert(dictionary: &Dictionary<'_>, scratch: &mut Scratch, context: &str, pi
     for piece in pieces {
         let mut packet = [0; PACKET];
         let used = sentence::convert(dictionary, b"", piece.as_bytes(), ime_protocol::sentence(previous), &mut packet, scratch)?;
-        let mut records = &packet[..used];
-        while records.len() >= HEADER {
-            let len = records[6] as usize;
-            text.extend_from_slice(&records[HEADER..HEADER + len]);
-            previous = if opens(piece) { 0 } else { u16::from_le_bytes([records[3], records[4]]) };
-            records = &records[HEADER + len..];
-        }
+        let (word, right) = read(&packet[..used]);
+        text.extend_from_slice(&word);
+        previous = if opens(piece) { 0 } else { right };
     }
     String::from_utf8(text).ok()
+}
+
+// 変換結果の表記と、末尾の語の右の品詞。
+fn read(mut records: &[u8]) -> (Vec<u8>, u16) {
+    let mut text = Vec::new();
+    let mut right = 0;
+    while records.len() >= HEADER {
+        let len = records[6] as usize;
+        text.extend_from_slice(&records[HEADER..HEADER + len]);
+        right = u16::from_le_bytes([records[3], records[4]]);
+        records = &records[HEADER + len..];
+    }
+    (text, right)
+}
+
+// 製品が返す上位の経路（コスト、表記、末尾の語の右の品詞）と、探した量。
+fn listing(dictionary: &Dictionary<'_>, scratch: &mut Scratch, piece: &str, previous: u16) -> Option<(Vec<(i32, Vec<u8>, u16)>, Search)> {
+    let mut paths = Vec::new();
+    let search = sentence::paths(dictionary, b"", piece.as_bytes(), ime_protocol::sentence(previous), scratch, |cost, records| {
+        let (text, right) = read(records);
+        paths.push((cost, text, right));
+        true
+    })?;
+    Some((paths, search))
+}
+
+// 切った読みごとに、製品の上位の経路から一つずつ選んで target を作るときの、いちばん下の順位。
+fn place(dictionary: &Dictionary<'_>, scratch: &mut Scratch, context: &str, pieces: &[&str], target: &[u8]) -> Option<usize> {
+    let mut previous = if opens(context) { 0 } else { UNKNOWN };
+    let mut written = 0;
+    let mut lowest = 0;
+    for (index, piece) in pieces.iter().enumerate() {
+        let (paths, _) = listing(dictionary, scratch, piece, previous)?;
+        let rest = &target[written..];
+        let (rank, (_, text, right)) = paths.iter().enumerate()
+            .find(|(_, (_, text, _))| if index + 1 == pieces.len() { rest == text } else { rest.starts_with(text) })?;
+        lowest = lowest.max(rank + 1);
+        written += text.len();
+        previous = if opens(piece) { 0 } else { *right };
+    }
+    Some(lowest)
 }
 
 struct Lattice {
@@ -189,9 +226,9 @@ impl<'a> Ahead<'a> {
     }
 }
 
-// コストの低い順に表記の違う経路を並べたときの、target の順位（1 が最良）。limit 位までになければ None。
-// wanted は target の経路のコスト。それより高い経路は調べない。
-fn rank(dictionary: &Dictionary<'_>, lattice: &Lattice, target: &[u8], wanted: i32, limit: usize) -> Option<usize> {
+// 表記の違う経路を、コストの低い順に limit 個まで visit（コストと表記）へ渡す。visit が false を返したら終える。
+// ceiling よりコストの高い経路は調べない。
+fn ranked(dictionary: &Dictionary<'_>, lattice: &Lattice, ceiling: i32, limit: usize, mut visit: impl FnMut(i32, &[u8]) -> bool) {
     let end = lattice.edges.len();
     let mut ahead = Ahead::new(dictionary, lattice);
     let first = if lattice.starts.first() == Some(&Some(false)) { lattice::unknown(dictionary) } else { 0 };
@@ -199,15 +236,15 @@ fn rank(dictionary: &Dictionary<'_>, lattice: &Lattice, target: &[u8], wanted: i
     let mut open = BinaryHeap::from([Reverse((ahead.cost(0, first), 0, 0, first, Vec::new()))]);
     let mut visited = HashSet::new();
     let mut finished = HashSet::new();
-    while let Some(Reverse((_, spent, pos, right, text))) = open.pop() {
+    while let Some(Reverse((total, spent, pos, right, text))) = open.pop() {
         if pos == end {
-            if text == target {
-                return Some(finished.len() + 1);
+            if finished.contains(&text) {
+                continue;
+            }
+            if !visit(total, &text) || finished.len() + 1 == limit {
+                return;
             }
             finished.insert(text);
-            if finished.len() == limit {
-                return None;
-            }
             continue;
         }
         // 同じ位置・品詞・表記には、コストの低い順に着く。二度目からは、同じ表記の高い経路にしかならない。
@@ -218,12 +255,24 @@ fn rank(dictionary: &Dictionary<'_>, lattice: &Lattice, target: &[u8], wanted: i
         for edge in &lattice.edges[pos] {
             let spent = spent + crossing + lattice::connection(dictionary, from, edge.left) + edge.cost;
             let total = spent + ahead.cost(edge.end, edge.right);
-            if total <= wanted {
+            if total <= ceiling {
                 open.push(Reverse((total, spent, edge.end, edge.right, [&text[..], &edge.text[..]].concat())));
             }
         }
     }
-    None
+}
+
+// コストの低い順に表記の違う経路を並べたときの、target の順位（1 が最良）。limit 位までになければ None。
+// wanted は target の経路のコスト。
+fn rank(dictionary: &Dictionary<'_>, lattice: &Lattice, target: &[u8], wanted: i32, limit: usize) -> Option<usize> {
+    let mut place = 0;
+    let mut found = false;
+    ranked(dictionary, lattice, wanted, limit, |_, text| {
+        place += 1;
+        found = text == target;
+        !found
+    });
+    found.then_some(place)
 }
 
 struct Vocabulary<'a> {
@@ -295,6 +344,7 @@ enum Cause {
 
 const CAUSES: [&str; 4] = ["探索", "モデル", "辞書に入れていない", "全語彙にない"];
 const RANKS: [usize; 5] = [1, 5, 20, 100, 1000]; // 正解が、表記の違う経路の上位何位までに入るかを数える区切り
+const LISTED: usize = 20; // 製品の上位の経路を、厳密な順位と比べる数
 
 #[derive(Default)]
 struct Tally {
@@ -304,6 +354,13 @@ struct Tally {
     error_rate: f64,
     causes: [usize; 4],
     within: [usize; 5], // RANKS の各順位までに正解が入る問題
+    listed: [usize; 2], // 製品の上位の経路の、5 位までと LISTED 位までに正解が入る問題
+    unfaithful: usize,  // 製品の上位の経路のコストが、厳密な順位と違う
+    full: usize,        // 製品が上位の経路を探しきれなかった
+    kept: usize,        // 製品が伸ばした語の、最大
+    steps: usize,       // 製品が作った途中の経路の、最大
+    list_time: Duration,
+    list_slowest: Duration,
     unconverted: usize,
     detoured: usize, // コストが最小の経路を返さなかった
     broken: usize,   // 返した表記を、評価側の辺で作れない
@@ -365,7 +422,39 @@ fn run() -> Result<bool, String> {
                 .map(|answer| distance(&output, answer) as f64 / answer.chars().count() as f64)
                 .fold(f64::INFINITY, f64::min);
 
+            // 製品の上位の経路。切った読みは、製品の出力につないで順に調べる。
+            let mut slow = Duration::ZERO;
+            let mut previous = if opens(case.context) { 0 } else { UNKNOWN };
+            let mut first = Vec::new();
+            for part in &parts {
+                let mut fastest = Duration::MAX;
+                let mut found = None;
+                for _ in 0..3 {
+                    let start = Instant::now();
+                    found = listing(&dictionary, &mut scratch, part, previous);
+                    fastest = fastest.min(start.elapsed());
+                }
+                slow += fastest;
+                let Some((paths, search)) = found else { break };
+                tally.full += usize::from(search.full);
+                tally.kept = tally.kept.max(search.words);
+                tally.steps = tally.steps.max(search.steps);
+                previous = if opens(part) { 0 } else { paths.first().map_or(0, |path| path.2) };
+                first = paths;
+            }
+            tally.list_time += slow;
+            tally.list_slowest = tally.list_slowest.max(slow);
+
             let lattice = lattice(&dictionary, case.context, &parts);
+            if parts.len() == 1 {
+                // 一度に変換する読みなら、厳密な順位とコストが同じはず。
+                let mut exact = Vec::new();
+                ranked(&dictionary, &lattice, i32::MAX, LISTED, |cost, _| {
+                    exact.push(cost);
+                    true
+                });
+                tally.unfaithful += usize::from(first.iter().map(|path| path.0).take(LISTED).ne(exact.iter().copied().take(first.len())));
+            }
             let optimum = best(&dictionary, &lattice, None);
             let shown = if converted { best(&dictionary, &lattice, Some(output.as_bytes())) } else { None };
             if converted && (shown.is_none() || shown < optimum) {
@@ -374,7 +463,12 @@ fn run() -> Result<bool, String> {
             tally.detoured += usize::from(converted && shown > optimum);
             if correct {
                 tally.within.iter_mut().for_each(|count| *count += 1);
+                tally.listed.iter_mut().for_each(|count| *count += 1);
                 continue;
+            }
+            let listed = case.answers.iter().filter_map(|answer| place(&dictionary, &mut scratch, case.context, &parts, answer.as_bytes())).min();
+            for (count, limit) in tally.listed.iter_mut().zip([5, LISTED]) {
+                *count += usize::from(listed.is_some_and(|place| place <= limit));
             }
             let reached: Vec<(&str, i32)> = case.answers.iter()
                 .filter_map(|answer| Some((*answer, best(&dictionary, &lattice, Some(answer.as_bytes()))?))).collect();
@@ -406,6 +500,10 @@ fn run() -> Result<bool, String> {
         println!("  誤り  {}", causes.join("  "));
         let within: Vec<String> = RANKS.iter().zip(tally.within).skip(1).map(|(limit, count)| format!("{limit}位まで {count}")).collect();
         println!("  正解が上位の経路にある  {}", within.join("  "));
+        println!("  製品の上位の経路  5位まで {}  {LISTED}位まで {}  厳密な順位とコストが違う {}  探しきれず {}",
+            tally.listed[0], tally.listed[1], tally.unfaithful, tally.full);
+        println!("  上位の経路の時間  平均 {:.0}µs  最大 {:.0}µs  語 最大 {}  途中の経路 最大 {}  作業領域 {}KB",
+            tally.list_time.as_secs_f64() * 1e6 / items as f64, tally.list_slowest.as_secs_f64() * 1e6, tally.kept, tally.steps, size_of::<Scratch>() / 1024);
         println!("  最小コストの経路を返さなかった {}  変換できず {}", tally.detoured, tally.unconverted);
         println!("  変換時間  平均 {:.0}µs  最大 {:.0}µs", tally.time.as_secs_f64() * 1e6 / items as f64, tally.slowest.as_secs_f64() * 1e6);
         if tally.broken > 0 {

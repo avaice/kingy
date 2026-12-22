@@ -1,12 +1,17 @@
 // 簡潔なトライから接頭辞を引き、Viterbi で読み全体を変換する。
 use crate::ime::protocol::{
-    ALTERNATIVE, HEADER, MAX_READING, MAX_TEXT, MAX_TOKENS, UNKNOWN,
+    ALTERNATIVE, HEADER, MAX_READING, MAX_TEXT, MAX_TOKENS, PACKET, UNKNOWN,
 };
 use core::mem::MaybeUninit;
 
 const AT_POSITION: usize = 64;
 const MAX_CLASSES: usize = 4096;
 const MAX_ALTERNATIVES: usize = 64;
+const KEEP: usize = 8192; // 上位の経路を探すために覚える語の数
+const STEPS: usize = 2048; // 文末から戻る途中の経路の数
+const SEEN: usize = 2 * STEPS;
+const RESULTS: usize = 32; // 上位の経路として返す数
+const MARGIN: i32 = 12000; // 最小のコストからこれより離れた経路は探さない
 const MAX_WORD: usize = 96; // 読みと表記のバイト数の上限（tools/bake_sentence_dict.py と同じ）
 const PUNCTUATION: &str = "ー、。！？・「」『』（）…〜"; // 読みの符号は、ひらがなが 1〜86、続けてこの並び
 
@@ -376,10 +381,34 @@ impl Row {
     }
 }
 
+// 上位の経路を探すために覚えておく語。
+#[derive(Clone, Copy)]
+struct Kept {
+    token: Token,
+    reach: i32, // 文頭からこの語までの最小のコスト
+    next: u16,  // 同じ位置で終わる次の語（番号 + 1。0 は終わり）
+    start: u8,
+}
+
+// 文末から戻る途中の経路。
+#[derive(Clone, Copy)]
+struct Step {
+    total: i32, // 文頭までつないだときの最小のコスト
+    spent: i32, // この語より後ろのコスト
+    hash: u32,  // この語から文末までの、語の並び
+    kept: u16,
+    next: u16, // 一つ後ろの語の Step（番号 + 1。0 は文末）
+}
+
 // Reused while interrupts are disabled. Valid with every byte zero.
 pub struct Scratch {
     rows: [Row; MAX_TOKENS + 1],
     predecessors: [Predecessor; MAX_CLASSES],
+    kept: [Kept; KEEP],
+    ends: [u16; MAX_TOKENS + 1], // その位置で終わる最初の語（番号 + 1）
+    steps: [Step; STEPS],
+    heap: [u16; STEPS], // total の小さい順に取り出す
+    seen: [u64; SEEN],
 }
 
 #[derive(Clone, Copy)]
@@ -401,14 +430,18 @@ fn write_token(out: &mut [u8], after: usize, token: Token, word: &[u8]) -> Optio
     Some(size)
 }
 
-pub fn convert(
-    dictionary: &Dictionary<'_>,
-    user: &[u8],
-    reading: &[u8],
-    request: u64,
-    out: &mut [u8],
-    scratch: &mut Scratch,
-) -> Option<usize> {
+// 読みの文字の位置と、文節の切れ目の指定。
+struct Layout {
+    offsets: [usize; MAX_TOKENS + 1],
+    end: usize,
+    boundary: usize, // 先頭の文節の終わり（文字の位置。指定がなければ 0）
+}
+
+// 読みの各位置から語を伸ばし、位置ごとに、右の品詞ごとの最小のコストを rows に残す。
+// keep なら、上位の経路を探すために、伸ばした語を kept に覚える。伸ばした語の数も返す（KEEP を超えた分は覚えていない）。
+fn forward(
+    dictionary: &Dictionary<'_>, user: &[u8], reading: &[u8], request: u64, scratch: &mut Scratch, keep: bool,
+) -> Option<(Layout, usize)> {
     let text = core::str::from_utf8(reading).ok()?;
     if reading.is_empty() || reading.len() > MAX_READING {
         return None;
@@ -445,9 +478,13 @@ pub fn convert(
     for entry in &mut scratch.predecessors[..dictionary.columns] {
         entry.at = 0;
     }
+    if keep {
+        scratch.ends[..=end].fill(0);
+    }
     let bos = Token::reading((0, previous), 0);
     scratch.rows[0].offer(State { token: bos, score: 0, previous: 0 });
 
+    let mut kept = 0;
     for pos in 0..end {
         let (done, future) = scratch.rows.split_at_mut(pos + 1);
         let previous = done[pos].states();
@@ -467,60 +504,290 @@ pub fn convert(
                 *cached = Predecessor { slot: slot as u8, score, at: pos as u8 + 1 };
             }
             let best = *cached;
-            future[stop - pos - 1].offer(State {
-                score: best.score + i32::from(token.cost),
-                token,
-                previous: (pos * AT_POSITION + best.slot as usize) as u16,
-            });
+            let score = best.score + i32::from(token.cost);
+            future[stop - pos - 1].offer(State { score, token, previous: (pos * AT_POSITION + best.slot as usize) as u16 });
+            if keep {
+                if let Some(slot) = scratch.kept.get_mut(kept) {
+                    *slot = Kept { token, reach: score, next: scratch.ends[stop], start: pos as u8 };
+                    scratch.ends[stop] = kept as u16 + 1;
+                }
+                kept += 1;
+            }
         };
         user_tokens(dictionary, user, tail, &mut emit);
         dictionary.prefixes(tail, &mut emit);
         let digit = reading[offset].is_ascii_digit();
         emit(offsets[pos + 1] - offset, Token::reading(if digit { dictionary.number } else { dictionary.unknown }, 16000));
     }
+    Some((Layout { offsets, end, boundary: boundary_pos }, kept))
+}
 
+// rows をたどって、コストが最小の経路を、後ろの語から順に返す。
+fn best(dictionary: &Dictionary<'_>, scratch: &Scratch, end: usize) -> Option<([(usize, Token); MAX_TOKENS], usize)> {
     let (mut slot, _) = scratch.rows[end].states().iter().enumerate()
         .min_by_key(|&(_, state)| state.score + dictionary.cost(state.token.right, 0))?;
-    let mut path = [(0, 0); MAX_TOKENS];
+    let mut path = [(0, Token::reading((0, 0), 0)); MAX_TOKENS];
     let mut start = path.len();
     let mut pos = end;
     while pos != 0 {
+        let state = scratch.rows[pos].states()[slot];
         start -= 1;
-        path[start] = (pos, slot);
-        let previous = scratch.rows[pos].states()[slot].previous as usize;
-        pos = previous / AT_POSITION;
-        slot = previous % AT_POSITION;
+        path[start] = (pos, state.token);
+        pos = state.previous as usize / AT_POSITION;
+        slot = state.previous as usize % AT_POSITION;
     }
+    Some((path, start))
+}
 
+// 経路（語の終わりの位置と語）を、文節の列にして out に書く。読みをそのまま出す語は、続く分をまとめる。
+fn write(
+    dictionary: &Dictionary<'_>, user: &[u8], reading: &[u8], layout: &Layout,
+    path: impl Iterator<Item = (usize, Token)>, out: &mut [u8],
+) -> Option<usize> {
     let mut used = 0;
     let mut text_len = 0;
-    let mut path = path[start..].iter().copied().peekable();
+    let mut path = path.peekable();
     let mut from = 0;
-    while let Some((mut pos, slot)) = path.next() {
-        let mut token = scratch.rows[pos].states()[slot].token;
+    while let Some((mut pos, mut token)) = path.next() {
         if matches!(token.source, Source::Reading) {
-            while let Some(&(next_pos, next_slot)) = path.peek() {
-                let next = scratch.rows[next_pos].states()[next_slot].token;
-                if pos == boundary_pos || !matches!(next.source, Source::Reading) {
+            while let Some(&(next_pos, next)) = path.peek() {
+                if pos == layout.boundary || !matches!(next.source, Source::Reading) {
                     break;
                 }
                 pos = next_pos;
                 path.next();
             }
         }
-        if boundary != 0 {
-            token.attach = from != 0 && (from < boundary_pos || from > boundary_pos && token.attach);
+        if layout.boundary != 0 {
+            token.attach = from != 0 && (from < layout.boundary || from > layout.boundary && token.attach);
         }
         let mut buffer = [0; MAX_WORD];
-        let word = token.text(dictionary, user, &reading[offsets[from]..offsets[pos]], &mut buffer);
+        let word = token.text(dictionary, user, &reading[layout.offsets[from]..layout.offsets[pos]], &mut buffer);
         from = pos;
         text_len += word.len();
         if text_len > MAX_TEXT {
             return None;
         }
-        used += write_token(&mut out[used..], offsets[pos], token, word)?;
+        used += write_token(&mut out[used..], layout.offsets[pos], token, word)?;
     }
     Some(used)
+}
+
+pub fn convert(
+    dictionary: &Dictionary<'_>,
+    user: &[u8],
+    reading: &[u8],
+    request: u64,
+    out: &mut [u8],
+    scratch: &mut Scratch,
+) -> Option<usize> {
+    let (layout, _) = forward(dictionary, user, reading, request, scratch, false)?;
+    let (path, start) = best(dictionary, scratch, layout.end)?;
+    write(dictionary, user, reading, &layout, path[start..].iter().copied(), out)
+}
+
+// 文末から戻る途中の経路を、total の小さい順に取り出す。取り出した経路も、後ろをたどるために残す。
+struct Queue<'a> {
+    steps: &'a mut [Step; STEPS],
+    heap: &'a mut [u16; STEPS],
+    seen: &'a mut [u64; SEEN], // 状態（上位 32 ビット）ごとの、入れた中で最小の order（取り出したら 0）
+    made: usize,
+    waiting: usize,
+    base: i32,  // 最小のコスト
+    limit: i32, // これより total の大きい経路は入れない
+    full: bool,
+}
+
+impl Queue<'_> {
+    fn order(&self, total: i32) -> u64 {
+        (total - self.base).max(0) as u64 + 1
+    }
+
+    // 状態（位置・左の品詞・後ろの語の並び）の置き場。同じ状態には、total の小さいものだけを通す。
+    // 状態は 31 ビットに縮めてあるので、まれに別の状態と重なり、高いほうの経路を落とす。
+    fn slot(&mut self, state: u32) -> &mut u64 {
+        let state = u64::from(state | 1) << 32;
+        let mut probe = (state.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40) as usize % SEEN;
+        // 状態の数は STEPS を超えないので、空きは必ずある。
+        while self.seen[probe] != 0 && self.seen[probe] >> 32 != state >> 32 {
+            probe = (probe + 1) % SEEN;
+        }
+        if self.seen[probe] == 0 {
+            self.seen[probe] = state | 0xffff_ffff;
+        }
+        &mut self.seen[probe]
+    }
+
+    fn push(&mut self, step: Step, state: u32) {
+        if step.total > self.limit {
+            return;
+        }
+        if self.made == STEPS {
+            self.full = true;
+            return;
+        }
+        let order = self.order(step.total);
+        let slot = self.slot(state);
+        if order >= *slot & 0xffff_ffff {
+            return;
+        }
+        *slot = *slot >> 32 << 32 | order;
+        self.steps[self.made] = step;
+        let mut at = self.waiting;
+        while at > 0 && self.steps[self.heap[(at - 1) / 2] as usize].total > step.total {
+            self.heap[at] = self.heap[(at - 1) / 2];
+            at = (at - 1) / 2;
+        }
+        self.heap[at] = self.made as u16;
+        self.made += 1;
+        self.waiting += 1;
+    }
+
+    fn pop(&mut self) -> Option<u16> {
+        let top = *self.heap[..self.waiting].first()?;
+        self.waiting -= 1;
+        let moved = self.heap[self.waiting];
+        let total = |index: u16| self.steps[index as usize].total;
+        let mut at = 0;
+        loop {
+            let mut child = 2 * at + 1;
+            if child >= self.waiting {
+                break;
+            }
+            if child + 1 < self.waiting && total(self.heap[child + 1]) < total(self.heap[child]) {
+                child += 1;
+            }
+            if total(self.heap[child]) >= total(moved) {
+                break;
+            }
+            self.heap[at] = self.heap[child];
+            at = child;
+        }
+        self.heap[at] = moved;
+        Some(top)
+    }
+}
+
+// 上位の経路を探した量。
+#[allow(dead_code)]
+pub struct Search {
+    pub words: usize, // 伸ばした語
+    pub steps: usize, // 作った途中の経路
+    pub full: bool,   // 置き場がいっぱいになって、探しきれなかった
+}
+
+fn hash(records: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut records = records;
+    while records.len() >= HEADER {
+        let len = records[6] as usize;
+        for &byte in &records[HEADER..HEADER + len] {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+        }
+        records = &records[HEADER + len..];
+    }
+    hash
+}
+
+// 表記の違う変換結果を、コストの低い順に visit（コストと、convert と同じ形式の結果）へ渡す。
+// visit が false を返すか、RESULTS 個を渡すか、最小のコストから MARGIN を超えたら終える。
+#[allow(dead_code)] // 言語モデルで採点し直す段が使う（まだない）
+pub fn paths(
+    dictionary: &Dictionary<'_>, user: &[u8], reading: &[u8], request: u64, scratch: &mut Scratch,
+    mut visit: impl FnMut(i32, &[u8]) -> bool,
+) -> Option<Search> {
+    if request >> 16 != 0 {
+        return None;
+    }
+    let (layout, words) = forward(dictionary, user, reading, request, scratch, true)?;
+    let end = layout.end;
+    let mut out = [0; PACKET];
+    let (path, start) = best(dictionary, scratch, end)?;
+    let base = scratch.rows[end].states().iter().map(|state| state.score + dictionary.cost(state.token.right, 0)).min()?;
+    let mut search = Search { words, steps: 0, full: words > KEEP };
+    // 最小の経路は、必ず最初に渡す。語を覚えきれなかったら、これだけを渡す。
+    let used = write(dictionary, user, reading, &layout, path[start..].iter().copied(), &mut out)?;
+    let mut results = [0; RESULTS];
+    results[0] = hash(&out[..used]);
+    let mut found = 1;
+    if !visit(base, &out[..used]) || search.full {
+        return Some(search);
+    }
+
+    let Scratch { kept, ends, steps, heap, seen, .. } = scratch;
+    let mix = |hash: u32, word: &Kept| {
+        let parts = [word.token.word, word.token.source as u32 | u32::from(word.token.len) << 8 | u32::from(word.start) << 16];
+        parts.iter().fold(hash, |hash, part| (hash ^ part).wrapping_mul(0x9e37_79b1).rotate_left(15))
+    };
+    // 語の並びが同じでも、左の品詞が違えば、手前とのつながりが違う。
+    let state = |hash: u32, word: &Kept| (hash ^ u32::from(word.token.left)).wrapping_mul(0x9e37_79b1);
+    // 探す幅を、狭い所から広げる。広げるたびに探し直すが、狭いうちに見つかれば、途中の経路が少なくて済む。
+    let mut margin = MARGIN / 8;
+    let mut floor = i32::MIN; // ここまでのコストの経路は、前の幅で渡してある
+    loop {
+        seen.fill(0);
+        let mut queue = Queue { steps: &mut *steps, heap: &mut *heap, seen: &mut *seen, made: 0, waiting: 0, base, limit: base + margin, full: false };
+        let mut index = ends[end];
+        while index != 0 {
+            let word = kept[index as usize - 1];
+            let spent = dictionary.cost(word.token.right, 0);
+            let hash = mix(0, &word);
+            queue.push(Step { total: word.reach + spent, spent, hash, kept: index - 1, next: 0 }, state(hash, &word));
+            index = word.next;
+        }
+        let mut stopped = false;
+        while let Some(top) = queue.pop() {
+            let step = queue.steps[top as usize];
+            let word = kept[step.kept as usize];
+            // 同じ状態には、コストの低い順に着く。最小でないものと、二度目からは調べない。
+            let order = queue.order(step.total);
+            let slot = queue.slot(state(step.hash, &word));
+            if *slot & 0xffff_ffff != order {
+                continue;
+            }
+            *slot = *slot >> 32 << 32;
+            if word.start != 0 {
+                let mut index = ends[word.start as usize];
+                while index != 0 {
+                    let before = kept[index as usize - 1];
+                    let spent = step.spent + i32::from(word.token.cost) + dictionary.cost(before.token.right, word.token.left);
+                    let hash = mix(step.hash, &before);
+                    queue.push(Step { total: before.reach + spent, spent, hash, kept: index - 1, next: top + 1 }, state(hash, &before));
+                    index = before.next;
+                }
+                continue;
+            }
+            // 文頭に着いた。同じ表記をまだ渡していなければ渡す。
+            if step.total <= floor {
+                continue;
+            }
+            let mut at = top + 1;
+            let chain = core::iter::from_fn(|| {
+                let step = *queue.steps.get((at as usize).checked_sub(1)?)?;
+                at = step.next;
+                let stop = if at == 0 { end } else { kept[queue.steps[at as usize - 1].kept as usize].start as usize };
+                Some((stop, kept[step.kept as usize].token))
+            });
+            let Some(used) = write(dictionary, user, reading, &layout, chain, &mut out) else { continue };
+            let hash = hash(&out[..used]);
+            if results[..found].contains(&hash) {
+                continue;
+            }
+            results[found] = hash;
+            found += 1;
+            if !visit(step.total, &out[..used]) || found == RESULTS {
+                stopped = true;
+                break;
+            }
+        }
+        search.steps = search.steps.max(queue.made);
+        search.full |= queue.full;
+        if stopped || queue.full || margin >= MARGIN {
+            return Some(search);
+        }
+        floor = base + margin;
+        margin *= 2;
+    }
 }
 
 pub fn candidate(
