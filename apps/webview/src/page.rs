@@ -112,6 +112,7 @@ pub struct Page {
     load: Option<Load>,
     before: Option<History>,
     pdf: Option<Rc<Viewer>>, // 出している PDF
+    failed: bool,            // 出しているのは、読み込めなかったことを伝えるページ
     saving: Rc<RefCell<Option<download::Saving>>>, // 受け取っているファイル（保存するか聞いたダイアログからも置く）
 }
 
@@ -272,6 +273,7 @@ impl Page {
             load: None,
             before: None,
             pdf: None,
+            failed: false,
             saving: Rc::new(RefCell::new(None)),
         }
     }
@@ -341,7 +343,9 @@ impl Page {
     // 今のページを履歴に入れる形にする
     fn leave(&mut self) -> Option<Entry> {
         let mut entry = self.current.take()?;
-        entry.scroll = self.pdf.as_ref().map_or(Some(self.frame.scroll), |pdf| pdf.place.get());
+        if !self.failed {
+            entry.scroll = self.pdf.as_ref().map_or(Some(self.frame.scroll), |pdf| pdf.place.get());
+        }
         Some(entry)
     }
 
@@ -478,7 +482,7 @@ impl Page {
                     let (shown, name) = (file.url().clone(), file.name.clone());
                     match file.finish(result) {
                         Ok(()) => self.open_pdf(view, shown, &name, body, Some(name.clone()), scroll),
-                        Err(message) => self.show(view, url.clone(), error_page(&url, &message).as_bytes(), scroll),
+                        Err(message) => self.show_error(view, url.clone(), &error_page(&url, &message), scroll),
                     }
                 }
                 None => self.load = Some(Load::Receiving(receiving, url, scroll)),
@@ -494,7 +498,7 @@ impl Page {
                 self.show(view, url, viewer.page(name).as_bytes(), None);
                 self.pdf = Some(viewer);
             }
-            Err(message) => self.show(view, url, file_error_page(name, &message).as_bytes(), None),
+            Err(message) => self.show_error(view, url, &file_error_page(name, &message), scroll),
         }
     }
 
@@ -540,14 +544,24 @@ impl Page {
                     self.frame.dialogs(vec![dialog]);
                     return;
                 }
-                Err(message) => (url.clone(), error_page(&url, &message).into_bytes()),
+                Err(message) => return self.show_error(view, url.clone(), &error_page(&url, &message), scroll),
             }
         };
         self.show(view, shown_url, &html, scroll);
     }
 
+    // 読み込めなかったことを伝えるページ。戻す位置は、読み込めたときのために残す
+    fn show_error(&mut self, view: &Viewport, url: Url, html: &str, scroll: Option<u32>) {
+        self.show(view, url, html.as_bytes(), None);
+        self.failed = true;
+        if let Some(entry) = &mut self.current {
+            entry.scroll = scroll;
+        }
+    }
+
     fn show(&mut self, view: &Viewport, shown_url: Url, html: &[u8], scroll: Option<u32>) {
         self.pdf = None;
+        self.failed = false;
         if let Err(message) = self.frame.show(shown_url.clone(), html, HEAP_LIMIT, view) {
             let _ = self.frame.show(shown_url.clone(), error_page(&shown_url, &message).as_bytes(), HEAP_LIMIT, view);
         }
