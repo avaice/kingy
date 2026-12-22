@@ -12,7 +12,6 @@ from pathlib import Path
 
 KINGY = Path(__file__).resolve().parents[3]
 APPRUN = KINGY / "crates/apprun/target/fast/apprun"
-FONTS = KINGY / "build/fonts"
 
 parser = argparse.ArgumentParser()
 parser.add_argument("app", type=Path)
@@ -27,12 +26,7 @@ shutil.rmtree(out, ignore_errors=True)
 
 if not APPRUN.exists():
     subprocess.run(["cargo", "build", "--profile", "fast"], cwd=KINGY / "crates/apprun", check=True)
-if not (FONTS / "sans.ttf").exists():
-    FONTS.mkdir(parents=True, exist_ok=True)
-    for font in (KINGY / "assets/fonts").glob("font*.bin"):
-        shutil.copy(font, KINGY / "build")
-    subprocess.run([sys.executable, "tools/balance_font.py", "tools/fonts/NotoSansJP.ttf", "build/fonts/sans.ttf"], cwd=KINGY, check=True)
-    shutil.copy(KINGY / "tools/fonts/NotoSansMono.ttf", FONTS / "mono.ttf")
+subprocess.run([KINGY / "tools/prepare_fonts.sh"], check=True)
 
 # 期待値がないと skip になるので、必ず成り立つものを1つ置く
 test = {"size": [int(n) for n in args.size.split("x")], "steps": args.steps, "expect": [{"text": "title", "is": ""}]}

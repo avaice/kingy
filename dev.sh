@@ -56,16 +56,6 @@ try:
 except BlockingIOError:
     raise SystemExit("このアーキテクチャは既にビルド中です")'
 
-# フォント（KINGY_FONT=TTFのパス、KINGY_LATIN_FONT=半角用のTTFのパス）
-FONT="${KINGY_FONT:-tools/fonts/NotoSansJP.ttf}"
-LATIN="${KINGY_LATIN_FONT:-tools/fonts/NotoSansMono.ttf}"
-for f in "$FONT" "$LATIN"; do
-    if [ ! -f "$f" ]; then
-        echo "error: $f がありません" >&2
-        exit 1
-    fi
-done
-
 # カーネルが読み込む公開鍵（ドライバの署名は、ドライバができてから prepare がする）
 python3 tools/remote_update.py key
 
@@ -104,28 +94,7 @@ pids="$pids $!"
 pids="$pids $!"
 
 # フォントを焼く
-(
-    # カーネルが描く字。18 は 150% に拡大したとき用（2倍にして 36 にする）
-    # 既定のフォントは焼いたもの（assets/fonts/）を使う。フォントを指定したときだけ焼く（macOS のみ）
-    if [ -z "${KINGY_FONT:-}${KINGY_LATIN_FONT:-}" ]; then
-        for n in 16 18 24; do
-            cmp -s assets/fonts/font$n.bin build/font$n.bin || cp assets/fonts/font$n.bin build/font$n.bin
-        done
-        rm -f build/font.src
-    elif [ "$(cat build/font.src 2>/dev/null)" != "$FONT $LATIN" ] || [ "$FONT" -nt build/font18.bin ] || [ "$LATIN" -nt build/font18.bin ] || [ tools/bake_font.swift -nt build/font18.bin ]; then
-        swiftc -O tools/bake_font.swift -o build/bake_font
-        build/bake_font build 16,18,24 "$FONT" "$LATIN"
-        echo "$FONT $LATIN" > build/font.src
-    fi
-    # ブラウザ用のフォント
-    mkdir -p build/fonts
-    if [ "$(cat build/sans.src 2>/dev/null)" != "$FONT" ] || [ "$FONT" -nt build/fonts/sans.ttf ] || [ tools/balance_font.py -nt build/fonts/sans.ttf ]; then
-        python3 tools/balance_font.py "$FONT" build/fonts/sans.ttf
-        touch build/fonts/sans.ttf
-        echo "$FONT" > build/sans.src
-    fi
-    cmp -s "$LATIN" build/fonts/mono.ttf || cp "$LATIN" build/fonts/mono.ttf
-) &
+tools/prepare_fonts.sh &
 pids="$pids $!"
 
 # かな漢字変換の辞書を焼く（SKK-JISYO.L は、なければダウンロードする）
@@ -269,18 +238,18 @@ if [ "$mode" = "check" ]; then
     argument=
     if [ -n "$app" ]; then
         check+=(--app "$app")
-        # HTML アプリに test.json があれば、tests/<名前>/ に置いて、--test で開く（webview の test.rs が流す）
+        # HTML アプリに test.json があれば、その中身を引数にして --test で開く（webview の test.rs が流す）。test/ は tests/<名前>/ に置く
         if [ -f "webapps/$app/test.json" ]; then
             fat="$disk@@$((BOOT_SECTORS * 512))"
             mmd -i "$fat" ::/tests "::/tests/$app"
-            mcopy -i "$fat" "webapps/$app/test.json" "::/tests/$app/"
             if [ -d "webapps/$app/test" ]; then
                 mcopy -s -i "$fat" "webapps/$app/test" "::/tests/$app/"
             fi
-            argument=" --test"
+            argument=1
             check+=(--test)
         fi
-        autorun=(-fw_cfg "name=opt/kingy/autorun,string=$app$argument")
+        { printf %s "$app"; [ -z "$argument" ] || { printf ' --test '; cat "webapps/$app/test.json"; }; } > "$out/autorun"
+        autorun=(-fw_cfg "name=opt/kingy/autorun,file=$out/autorun")
     fi
     result=0
     python3 tools/check.py "${check[@]}" "${expects[@]}" -- "${qemu[@]}" \
