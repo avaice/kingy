@@ -94,7 +94,7 @@ function addHistory(text: string, result: Num): void {
   history.prepend(entry);
   if (history.childElementCount > HISTORY_MAX) history.lastElementChild?.remove();
   history.scrollTop = 0;
-  $("side-clear").className = "";
+  ($("side-clear") as HTMLElement & { disabled: boolean }).disabled = false;
 }
 
 // ---- 操作 ----
@@ -207,7 +207,7 @@ function press(key: string): void {
 const KEYS: Record<string, string> = { Enter: "=", Escape: "clear", Delete: "clear", Backspace: "back", F9: "negate" };
 
 document.addEventListener("keydown", (e: KeyboardEvent) => {
-  if (e.ctrlKey || e.altKey || e.metaKey) return;
+  if (e.ctrlKey || e.altKey || e.metaKey || e.key === "Enter" && e.target === $("side-clear")) return;
   const key = KEYS[e.key] ?? e.key;
   if (!/^([0-9.%=+*/-]|clear|back|negate)$/.test(key)) return;
   e.preventDefault();
@@ -220,9 +220,9 @@ for (const key of Array.from(document.querySelectorAll<HTMLElement>(".key"))) {
 
 $("side-title").textContent = kingy.t("history");
 $("side-clear").textContent = kingy.t("clearHistory");
-$("side-clear").className = "off";
 $("side-clear").addEventListener("click", () => {
   $("history").replaceChildren();
-  $("side-clear").className = "off";
+  ($("side-clear") as HTMLElement & { disabled: boolean }).disabled = true;
+  $("side-clear").blur(); // 続けて Enter で計算できるようにする
 });
 render();

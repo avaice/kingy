@@ -1,6 +1,6 @@
 {
-  "controls":"標準コントロール", "accent":"選択色", "blue":"ブルー", "green":"グリーン", "violet":"バイオレット", "gray":"グレー", "surface":"ボタンの仕上げ", "raised":"立体", "flat":"フラット",
-  "appearance":"外観", "quality":"描画品質", "automatic":"自動", "window":"ウィンドウ", "tint":"ガラスの濃さ", "effects":"表示効果", "shadow":"影を落とす", "gloss":"光沢を付ける", "motion":"アニメーション", "animate":"ウィンドウの開閉・最小化・復元", "defaults":"標準に戻す", "basicNote":"Basic ではぼかしとアニメーションを省略します。",
+  "controls":"標準コントロール", "accent":"選択色:", "blue":"ブルー", "green":"グリーン", "violet":"バイオレット", "gray":"グレー", "surface":"ボタンの仕上げ:", "raised":"立体", "flat":"フラット",
+  "appearance":"外観", "quality":"描画品質:", "automatic":"自動", "window":"ウィンドウ", "tint":"ガラスの濃さ:", "effects":"表示効果:", "shadow":"影を落とす", "gloss":"光沢を付ける", "motion":"アニメーション", "animate":"ウィンドウの開閉・最小化・復元", "defaults":"標準に戻す", "basicNote":"Basic ではぼかしとアニメーションを省略します。",
   "title": "設定", "display": "ディスプレイ", "desktop": "デスクトップ", "language": "言語と日時", "sound": "サウンド", "wifi": "Wi-Fi", "ai": "AI",
   "resolution": "解像度:", "scale": "拡大率:", "languageLabel": "言語:", "timeZone": "タイムゾーン:", "volume": "音量:", "wallpaper": "背景:", "none": "（なし）", "browse": "参照...", "browseTitle": "背景の画像", "userSpace": "ユーザー領域",
   "state": "状態:", "network": "ネットワーク:", "password": "パスワード:", "unsupported": "{ssid}（非対応）",
