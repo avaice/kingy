@@ -39,6 +39,7 @@ pre { overflow-x: auto; }
 </table>
 <ul>
   <li>変換すると、選択中の候補を含めて最大5件を表示する。Space・↑↓で移動し、クリックまたは数字キー・テンキーの1〜5で表示中の候補を選べる。一覧にない番号を打つと変換を確定し、数字を入力する。Enterで文全体を確定する</li>
+  <li>一覧には変換結果を先に表示し、残りの候補はキー入力を待つ間に1件ずつ追加する（<code>Ime::idle</code>）。追加が終わる前に数字キーやSpaceを押したときは、選ぶ候補までを計算してから選ぶ</li>
   <li>Shift+←→で区切った文節は、内部で複数の語に分かれていても、文節全体の読みで候補を引く</li>
   <li>日本語入力中は <code>zh</code> で ←、<code>zj</code> で ↓、<code>zk</code> で ↑、<code>zl</code> で → を直接入力できる</li>
   <li>記号は入力した字を先頭にして、関連する記号を決まった順で出す。<code>「</code> と <code>」</code> の2番はそれぞれ <code>【</code> と <code>】</code>。「かっこ」「やじるし」「きごう」などの読みでも記号を選べる</li>
@@ -72,8 +73,8 @@ pre { overflow-x: auto; }
   </tbody>
 </table>
 <p>上の3つは <code>./dev.sh</code> でビルドします。カーネルが一度だけ読み込み、<a href="../syscalls.html">DICTIONARY</a> で各アプリに読み取り専用としてマップするため、メモリ上には各1つしか置かれません。</p>
-<p>アプリごとのメモリ消費量は、文の変換に390KB、言語モデルでの並べ直しに1.7MBです。日本語を変換したアプリだけが確保します。</p>
 <p>文変換用の辞書と言語モデルは、カーネルが起動後の空き時間に16KBずつ読み込みます（<code>kernel/src/shared_file.rs</code>）。最初の入力時にまとめて読むと、遅いUSBでは読み終わるまでアプリが止まるためです。読み込みが終わるまで先読みは動かず、その間に変換キーを押すと残りを読み終えてから変換します。この2つ（計24.7MB）は、日本語を入力しなくても起動後はメモリ上に置かれます。語の辞書は最初に使うときに読み込みます。</p>
+<p>アプリごとのメモリ消費量は、文の変換に390KB、言語モデルでの並べ直しに1.7MBです。日本語を変換したアプリだけが確保します。</p>
 
 <h2 id="code">コードの場所</h2>
 <table border="1">
@@ -86,8 +87,8 @@ pre { overflow-x: auto; }
     <tr><td><code>apps/kingy/src/rerank.rs</code></td><td>言語モデルによる候補の並べ直し</td></tr>
     <tr><td><code>apps/kingy/src/lm.rs</code></td><td>言語モデルの計算。整数演算だけを使い、どのマシンでも同じ値になる</td></tr>
     <tr><td><code>apps/webview/src/kit.rs</code></td><td>Webアプリの入力欄から手前の文字（127文字まで）を渡す処理</td></tr>
-    <tr><td><code>crates/imeeval</code>、<code>crates/lmbench</code></td><td><a href="check.html">正解数と速度の計測</a>。本体のコードをそのまま取り込んで計測する</td></tr>
     <tr><td><code>kernel/src/shared_file.rs</code></td><td>辞書とモデルの読み込みと、各アプリへのマップ</td></tr>
+    <tr><td><code>crates/imeeval</code>、<code>crates/lmbench</code></td><td><a href="check.html">正解数と速度の計測</a>。本体のコードをそのまま取り込んで計測する</td></tr>
     <tr><td><code>tools/ime_lm_*.py</code></td><td><a href="model.html">言語モデルの学習</a></td></tr>
   </tbody>
 </table>

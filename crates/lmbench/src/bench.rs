@@ -53,6 +53,7 @@ const SENTENCES: [&str; 6] = [
 const CONTEXT: &str = "会議は午後三時から始まる予定で、資料は前日までに全員へ配ることになっている。";
 const SLICE: u64 = 4_000_000; // キーを待つ間に進める時間（apps/kingy の dictionary.rs と同じ）
 const UNKNOWN: u64 = 0xffff; // 手前の語の品詞が分からない
+const LIST: usize = 5; // 候補の一覧に出す数（shared/ime.rs の ROWS）
 
 #[derive(Default)]
 struct Tally {
@@ -78,6 +79,7 @@ impl core::fmt::Display for Tally {
 
 // 文を一字ずつ打ち、打つたびに先読みを終えてから次を打ったときの、打鍵ごとの計算と、変換のときに残る計算。
 // direct は、先読みなしで変換したとき。
+// list は、変換のあとで、先頭の語の候補の一覧を作り終えるまで（変換の結果を出したあと、キーを待つ間に進める計算）。
 // next と resize は、変換のあとで、先頭の語の次の候補を出すときと、先頭の文節を一字伸ばすとき（ready は、先読みを終えていたとき）。
 pub fn typing(env: &Env, arena: &mut Arena, data: &[u8], model: &'static [u8]) -> bool {
     let Some(dictionary) = sentence::Dictionary::open(data) else {
@@ -92,6 +94,7 @@ pub fn typing(env: &Env, arena: &mut Arena, data: &[u8], model: &'static [u8]) -
         return false;
     };
     let (mut first, mut key, mut convert, mut whole) = (Tally::default(), Tally::default(), Tally::default(), Tally::default());
+    let mut list = Tally::default();
     let mut later = [(Tally::default(), Tally::default()), (Tally::default(), Tally::default())];
     let (mut gap, mut differ) = (0, 0);
     for reading in SENTENCES {
@@ -144,6 +147,10 @@ pub fn typing(env: &Env, arena: &mut Arena, data: &[u8], model: &'static [u8]) -
             rest = &rest[HEADER + len..];
         }
         let grow = reading[segment..].chars().next().map(|ch| RESIZE | UNKNOWN | ((segment + ch.len_utf8()) as u64) << 16);
+        let (start, steps) = ((env.now)(), direct.steps());
+        direct.aim(CONTEXT.as_bytes(), &reading.as_bytes()[..head], &after[..after_len], ALTERNATIVE | UNKNOWN | (next as u64) << 16);
+        direct.work(&dictionary, b"", scratch, LIST, false, &mut || true);
+        list.add((env.now)() - start, direct.steps() - steps);
         for (choice, resize) in &mut later {
             let (start, steps) = ((env.now)(), typed.steps());
             typed.aim(CONTEXT.as_bytes(), &reading.as_bytes()[..head], &after[..after_len], ALTERNATIVE | UNKNOWN | (next as u64) << 16);
@@ -160,6 +167,7 @@ pub fn typing(env: &Env, arena: &mut Arena, data: &[u8], model: &'static [u8]) -
     say!(env, "type: key {key}");
     say!(env, "type: convert {convert}");
     say!(env, "type: direct {whole}");
+    say!(env, "type: list {list}");
     let [(next, resize), (ready_next, ready_resize)] = later;
     say!(env, "type: next {next}");
     say!(env, "type: resize {resize}");

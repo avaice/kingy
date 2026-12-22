@@ -32,6 +32,9 @@ type Convert = fn(context: &[u8], reading: &[u8], after: &[u8], request: u64, ou
 // index は 0 から protocol::AHEAD - 1 まで。0 を伝えると、前に伝えた分は捨てられる。空の読みは、何も計算しない
 type Prepare = fn(index: usize, context: &[u8], reading: &[u8], after: &[u8], request: u64);
 
+// Prepare の index 0 で伝えた計算が終わっているか（終わっていれば、その変換はすぐに返る）
+type Ready = fn() -> bool;
+
 const READING: usize = protocol::MAX_READING;
 const WORD: usize = READING;
 const RAW: usize = READING;
@@ -101,9 +104,11 @@ pub struct Ime {
     first_token: Token,
     page: usize,
     next_rank: u16,
+    more: bool, // 今のページの候補を、まだ全部は作っていない（続きは、キーを待つ間に idle が作る）
     lookup: Lookup,
     convert_sentence: Convert,
     prepare: Prepare,
+    ready: Ready,
     sentence: [u8; MAX_TEXT],
     tokens: [Token; MAX_TOKENS],
     token_count: usize,
@@ -128,7 +133,7 @@ pub struct Ime {
 }
 
 impl Ime {
-    pub const fn new(lookup: Lookup, convert_sentence: Convert, prepare: Prepare) -> Self {
+    pub const fn new(lookup: Lookup, convert_sentence: Convert, prepare: Prepare, ready: Ready) -> Self {
         Self {
             candidates: Candidates::EMPTY,
             first: [0; MAX_TEXT],
@@ -136,9 +141,11 @@ impl Ime {
             first_token: Token::EMPTY,
             page: 0,
             next_rank: 0,
+            more: false,
             lookup,
             convert_sentence,
             prepare,
+            ready,
             sentence: [0; MAX_TEXT],
             tokens: [Token::EMPTY; MAX_TOKENS],
             token_count: 0,
@@ -190,8 +197,29 @@ impl Ime {
         &self.candidates
     }
 
+    // 候補の一覧を作っている途中（キーを待つ間に idle を呼ぶ）
+    pub fn pending(&self) -> bool {
+        self.more
+    }
+
+    // キーを待つ間に呼ぶ。候補の一覧の続きを、計算が済んだ分だけ足す。一覧が変わったら true（描き直す）。
+    // buffer・len・cursor は、handle_key に渡すものと同じ
+    pub fn idle(&mut self, buffer: &[u8], len: usize, cursor: usize) -> bool {
+        if !self.more || !(self.ready)() {
+            return false;
+        }
+        let (count, rank) = (self.candidates.count, self.next_rank);
+        let left = &buffer[..cursor];
+        self.step(left, buffer.len() - len + self.shown, &mut 0);
+        if self.next_rank != rank {
+            self.look_ahead(left);
+        }
+        self.candidates.count != count
+    }
+
     fn clear(&mut self) {
         self.candidates.count = 0;
+        self.more = false;
         self.reading_len = 0;
         self.latin = false;
         self.romaji.clear();
@@ -229,6 +257,13 @@ impl Ime {
         // 表示中の行番号は、その画面を作ったときの候補に対応する。
         if self.candidates.count > 0 {
             let row = self.candidates.current;
+            // 一覧を作っている途中なら、選ぶ行までを先に作る
+            let need = match key {
+                Key::Character(c @ b'1'..=b'9') if usize::from(c - b'0') <= ROWS => usize::from(c - b'0'),
+                Key::Character(b' ') | Key::Down => row + 2,
+                _ => 0,
+            };
+            self.fill(&buffer[..*cursor], capacity, need, 0);
             let target = match key {
                 Key::Character(c @ b'1'..=b'9') if usize::from(c - b'1') < self.candidates.count => Some((c - b'1') as usize),
                 Key::Character(b' ') | Key::Down if row + 1 < self.candidates.count => Some(row + 1),
@@ -304,10 +339,11 @@ impl Ime {
                 }
             }
             Key::Character(b' ') | Key::Down | Key::Up if self.token_count != 0 => {
-                let page = if key == Key::Up { self.page.saturating_sub(1) } else { self.page + 1 };
-                self.load_page(page, &buffer[..*cursor], capacity);
+                // 前のページは最後の行を選ぶので全部作る。次のページは、選ぶ先頭の行だけを先に作る
+                let (page, need) = if key == Key::Up { (self.page.saturating_sub(1), ROWS) } else { (self.page + 1, 1) };
+                self.load_page(page, &buffer[..*cursor], capacity, need);
                 if self.candidates.count == 0 {
-                    self.load_page(0, &buffer[..*cursor], capacity);
+                    self.load_page(0, &buffer[..*cursor], capacity, need);
                 }
                 let i = if key == Key::Up { self.candidates.count - 1 } else { 0 };
                 self.select_row(i, capacity);
@@ -615,6 +651,7 @@ impl Ime {
 
     fn update_candidates(&mut self, left: &[u8], capacity: usize) {
         self.candidates.count = 0;
+        self.more = false;
         if self.token_count == 0 {
             if self.converting && self.form.is_none() {
                 let start = self.index / ROWS * ROWS;
@@ -630,54 +667,73 @@ impl Ime {
         let end = self.first_token.text_end as usize;
         self.first_len = end - start;
         self.first[..self.first_len].copy_from_slice(&self.sentence[start..end]);
-        self.load_page(0, left, capacity);
+        // 変換の結果を先に出す。ほかの候補は言語モデルの計算が要るので、キーを待つ間に足す
+        self.load_page(0, left, capacity, 1);
     }
 
-    // 先頭の表記と重複する候補や入力欄に収まらない候補は、ページを数えるときにも飛ばす。
-    fn load_page(&mut self, page: usize, left: &[u8], capacity: usize) {
+    // page ページ目の候補を、上から need 行まで作る（続きは idle が作る）。
+    // 先頭のページでも次のページでもなければ、手前のページの分を数えて飛ばすので、全部作る
+    fn load_page(&mut self, page: usize, left: &[u8], capacity: usize, need: usize) {
         self.candidates.count = 0;
+        let (mut need, mut skip) = (need, 0);
+        if page == 0 {
+            self.next_rank = 0;
+            self.candidates.push(&self.first[..self.first_len], self.first_token, true);
+        } else if page != self.page + 1 {
+            self.next_rank = 0;
+            (need, skip) = (ROWS, page * ROWS - 1);
+        }
+        self.page = page;
+        self.more = true;
+        self.fill(left, capacity, need, skip);
+    }
+
+    // 今のページの候補を、need 行まで作る。計算の要らない候補（記号）は、続けて全部足す
+    fn fill(&mut self, left: &[u8], capacity: usize, need: usize, mut skip: usize) {
+        while self.more && (self.candidates.count < need.min(ROWS) || (self.next_rank as usize) < self.symbols().len()) {
+            self.step(left, capacity, &mut skip);
+        }
+    }
+
+    // 選んでいる語の読みが記号なら、その候補
+    fn symbols(&self) -> &'static [&'static str] {
+        let from = self.before(self.active).reading_end as usize;
+        symbol_choices(&self.reading[from..self.tokens[self.active].reading_end as usize])
+    }
+
+    // 今のページに、次の順位の候補を足す。候補が尽きるか、ページが埋まったら、more を false にする。
+    // 先頭の表記と重複する候補や入力欄に収まらない候補は、ページを数えるときにも飛ばす。
+    fn step(&mut self, left: &[u8], capacity: usize, skip: &mut usize) {
         let start = self.before(self.active).text_end as usize;
         let end = self.tokens[self.active].text_end as usize;
         let room = capacity.min(MAX_TEXT) - (self.shown - (end - start));
-        let first = &self.first[..self.first_len];
-        let from = self.before(self.active).reading_end as usize;
-        let reading = &self.reading[from..self.tokens[self.active].reading_end as usize];
-        let symbols = symbol_choices(reading);
-        let mut skip = 0;
-        let mut rank = 0;
-        if page == 0 {
-            self.candidates.push(first, self.first_token, true);
-        } else if page == self.page + 1 {
-            rank = self.next_rank;
-        } else {
-            skip = page * ROWS - 1;
-        }
+        let symbols = self.symbols();
+        let rank = self.next_rank as usize;
         let mut packet = [0; HEADER + READING];
-        while self.candidates.count < ROWS {
-            // 記号は固定順で出し、その後ろに辞書の候補を重複なしで続ける。
-            let (token, word) = if let Some(symbol) = symbols.get(rank as usize) {
-                rank += 1;
-                (self.first_token, symbol.as_bytes())
-            } else {
-                let dict_rank = rank - symbols.len() as u16;
-                let Some(found) = self.alternative(left, dict_rank, &mut packet) else { break };
-                rank += 1;
-                if symbols.iter().any(|s| s.as_bytes() == found.1) {
-                    continue;
-                }
-                found
+        // 記号は固定順で出し、その後ろに辞書の候補を重複なしで続ける。
+        let (token, word) = if let Some(symbol) = symbols.get(rank) {
+            (self.first_token, symbol.as_bytes())
+        } else {
+            let Some(found) = self.alternative(left, (rank - symbols.len()) as u16, &mut packet) else {
+                self.more = false;
+                return;
             };
-            if word == first || word.len() > room {
-                continue;
+            if symbols.iter().any(|s| s.as_bytes() == found.1) {
+                self.next_rank += 1;
+                return;
             }
-            if skip > 0 {
-                skip -= 1;
-            } else {
-                self.candidates.push(word, token, false);
-            }
+            found
+        };
+        self.next_rank += 1;
+        if word == &self.first[..self.first_len] || word.len() > room {
+            return;
         }
-        self.page = page;
-        self.next_rank = rank;
+        if *skip > 0 {
+            *skip -= 1;
+            return;
+        }
+        self.candidates.push(word, token, false);
+        self.more = self.candidates.count < ROWS;
     }
 
     fn select_row(&mut self, i: usize, capacity: usize) {

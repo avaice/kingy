@@ -853,7 +853,7 @@ pub fn dictionary(reading: &[u8], index: usize, word: &mut [u8]) -> Option<usize
 
 // 日本語入力
 pub fn new_ime() -> ime::Ime {
-    ime::Ime::new(dictionary, convert_sentence, dictionary::prepare)
+    ime::Ime::new(dictionary, convert_sentence, dictionary::prepare, dictionary::ready)
 }
 
 pub(crate) fn convert_sentence(context: &[u8], reading: &[u8], after: &[u8], request: u64, out: &mut [u8]) -> Option<usize> {

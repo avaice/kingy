@@ -344,6 +344,7 @@ impl Frame {
             self.dirty = true;
         }
         self.sync_field();
+        self.dirty |= self.kit.as_mut().is_some_and(Kit::ime_idle);
         if now - self.last_kit >= KIT_MS && self.kit.as_ref().is_some_and(|kit| !kit.is_empty()) {
             self.last_kit = now;
             self.kit_event(Event::Tick(now as u32));
@@ -1100,8 +1101,8 @@ impl Frame {
         if let Some(live) = self.live.as_mut() {
             live.mods = (shift, ctrl);
             live.alt = alt;
-        }
             live.numpad = numpad;
+        }
         self.dirty = true;
         // ダイアログが出ている間は、キーはダイアログだけに届く
         // 日本語入力が使うキーは、キャンセルされても日本語入力に渡す

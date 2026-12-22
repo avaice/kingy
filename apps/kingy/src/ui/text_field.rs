@@ -107,6 +107,11 @@ impl<'a> TextField<'a> {
         self.ime.shown() > 0
     }
 
+    /// キーを待つ間に呼びます。日本語入力の候補の一覧が変わったら true を返します。
+    pub fn idle(&mut self) -> bool {
+        self.ime.idle(self.buffer, self.len, self.cursor)
+    }
+
     /// 内容またはカーソル位置が変わったら true を返します。
     pub fn handle_key(&mut self, key: Key, focused: bool) -> bool {
         if !focused {
@@ -121,12 +126,12 @@ impl<'a> TextField<'a> {
             let (first, last) = self.visible.get();
             let (offset, _) = fit(&self.buffer[first..last], x.saturating_sub(inner.x), self.font_size);
             self.cursor = first + offset;
+            self.ime.reset(); // 続けて打つ文は、確定した語につながない
             return true;
         }
         if self.ime.handle_key(key, self.buffer, &mut self.len, &mut self.cursor) {
             return true;
         }
-            self.ime.reset(); // 続けて打つ文は、確定した語につながない
         let text = &self.buffer[..self.len];
         match key {
             Key::Left | Key::ShiftLeft if self.cursor > 0 => self.cursor = previous_char(text, self.cursor),

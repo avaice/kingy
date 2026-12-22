@@ -217,18 +217,23 @@ pub fn prepare(index: usize, context: &[u8], reading: &[u8], after: &[u8], reque
     }
 }
 
+// prepare の index 0 で伝えられた読みの計算が終わっているか
+pub fn ready() -> bool {
+    !unsafe { (*(&raw const NEXT))[0].waiting }
+}
+
 // キーを待つ間に呼ぶ。prepare で伝えられた読みの計算を、少しだけ進める
 pub fn idle() {
     let next = unsafe { &mut *(&raw mut NEXT) };
     let Some(index) = next.iter().position(|ahead| ahead.waiting) else { return };
+    if map(1, false).is_none() || map(2, false).is_none() {
+        return; // カーネルが読み終わってから計算する
+    }
     let ahead = &mut next[index];
     ahead.waiting = false;
     let Some(dictionary) = sentence::Dictionary::open(mapped(1)) else { return };
     let (Some(scratch), Some(rerank)) = (scratch(), rerank()) else { return };
     let slice = unsafe {
-    if map(1, false).is_none() || map(2, false).is_none() {
-        return; // カーネルが読み終わってから計算する
-    }
         if SLICE_TICKS == 0 {
             SLICE_TICKS = (ticks_per_second() / SLICE).max(1);
         }

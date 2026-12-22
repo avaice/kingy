@@ -869,18 +869,35 @@ impl Kit {
         (kingy::ime::on() && matches!(key, Key::Character(0x21..=0x7E))).then_some(false)
     }
 
+    // 入力欄の手前の文字（変換の文脈）と、未確定の文字列を並べたもの。手前の文字の長さも返す
+    fn composition(&self) -> ([u8; 4 * CONTEXT + COMPOSE], usize) {
+        let mut buffer = [0; 4 * CONTEXT + COMPOSE];
+        let before = self.field().map_or("", |(_, field)| field.before());
+        let before = &before[before.char_indices().rev().nth(CONTEXT - 1).map_or(0, |(at, _)| at)..];
+        let context = before.len();
+        buffer[..context].copy_from_slice(before.as_bytes());
+        let shown = self.ime.shown();
+        buffer[context..context + shown].copy_from_slice(&self.compose[..shown]);
+        (buffer, context)
+    }
+
+    // キーを待つ間に呼ぶ。日本語入力の候補の一覧の続きを作る。一覧が変わったら true（描き直す）
+    pub fn ime_idle(&mut self) -> bool {
+        if !self.ime.pending() || self.panel.composing().is_none() {
+            return false;
+        }
+        let (buffer, context) = self.composition();
+        let end = context + self.ime.shown();
+        self.ime.idle(&buffer[..context + COMPOSE], end, end)
+    }
+
     // キー。フォーカスのある入力欄では、日本語入力を先に通す
     pub fn key(&mut self, key: Key, shift: bool, ctrl: bool, doc: &Document) -> Vec<Effect> {
         let mut out = Vec::new();
         if self.panel.composing().is_some() && !ctrl {
-            // 入力欄の手前の文字（変換の文脈）と、未確定の文字列を並べて渡す。確定した字は、その間に入って返ってくる
-            let mut buffer = [0; 4 * CONTEXT + COMPOSE];
-            let before = self.field().map_or("", |(_, field)| field.before());
-            let before = &before[before.char_indices().rev().nth(CONTEXT - 1).map_or(0, |(at, _)| at)..];
-            let context = before.len();
-            buffer[..context].copy_from_slice(before.as_bytes());
+            // 確定した字は、手前の文字と未確定の文字列の間に入って返ってくる
+            let (mut buffer, context) = self.composition();
             let shown = self.ime.shown();
-            buffer[context..context + shown].copy_from_slice(&self.compose[..shown]);
             let (mut len, mut cursor) = (context + shown, context + shown);
             if self.ime.handle_key(key, &mut buffer[..context + COMPOSE], &mut len, &mut cursor) {
                 let shown = self.ime.shown().min(cursor - context);

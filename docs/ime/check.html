@@ -79,7 +79,7 @@ pre { overflow-x: auto; }
 <pre><code>./lmbench.sh x86 type
 ./lmbench.sh x86_64 type
 ./lmbench.sh mac type</code></pre>
-<p>20〜37文字の読み6文を1文字ずつ入力して変換し、次の候補を出して、先頭の文節を1文字長くします。候補一覧の作成・描画を除くエンジンの時間をミリ秒単位で示します（平均／最大）。<code>x86</code> は <code>-cpu pentium3</code> を指定したQEMUです。</p>
+<p>20〜37文字の読み6文を1文字ずつ入力して変換し、先頭の語の候補一覧を作り、次の候補を出して、先頭の文節を1文字長くします。描画を除くエンジンの時間をミリ秒単位で示します（平均／最大）。<code>x86</code> は <code>-cpu pentium3</code> を指定したQEMUです。</p>
 <table border="1">
   <thead><tr><th>行</th><th>測るもの</th><th>x86</th><th>x86_64</th><th>mac</th></tr></thead>
   <tbody>
@@ -87,17 +87,18 @@ pre { overflow-x: auto; }
     <tr><td><code>key</code></td><td>1文字打つごとの先読み</td><td>72／977</td><td>31.4／426.7</td><td>1.1／15.6</td></tr>
     <tr><td><code>convert</code></td><td>変換キーを押してから結果が出るまで</td><td>79／250</td><td>34.4／107.7</td><td>1.3／4.0</td></tr>
     <tr><td><code>direct</code></td><td>先読みなしで変換した場合</td><td>1424／2710</td><td>612.0／1187.5</td><td>21.9／41.0</td></tr>
+    <tr><td><code>list</code></td><td>変換直後に候補一覧の5件を作る計算。変換結果を表示したあと、キー入力を待つ間に進める</td><td>161／456</td><td>74.5／208.4</td><td>2.6／7.2</td></tr>
     <tr><td><code>next</code></td><td>変換直後に次の候補を出す処理</td><td>56／151</td><td>23.9／64.4</td><td>0.8／2.3</td></tr>
     <tr><td><code>resize</code></td><td>変換直後に文節を1文字長くする処理</td><td>1005／1578</td><td>438.3／707.2</td><td>15.8／25.3</td></tr>
     <tr><td><code>ready next</code></td><td>先読み完了後に次の候補を出す処理</td><td>13／76</td><td>5.5／32.9</td><td>0.2／1.2</td></tr>
     <tr><td><code>ready resize</code></td><td>先読み完了後に文節を1文字長くする処理</td><td>1.8／2.7</td><td>1.1／1.3</td><td>0.1／0.1</td></tr>
-    <tr><td><code>gap</code></td><td>先読み1回の最長時間</td><td>未計測</td><td>19.4</td><td>4.0</td></tr>
+    <tr><td><code>gap</code></td><td>先読み1回の最長時間</td><td>44.6</td><td>19.4</td><td>4.0</td></tr>
     <tr><td><code>differ</code></td><td>先読みの有無で結果が異なった数（0でなければ不具合）</td><td>0</td><td>0</td><td>0</td></tr>
     <tr><td><code>memory</code></td><td>並べ直しに使うメモリ</td><td colspan="3">1677KB</td></tr>
   </tbody>
 </table>
 <ul>
-  <li><code>gap</code> は先読みの <code>work</code> が戻るまでの時間です。計算の途中で4ミリ秒を過ぎたか確認するため、1回の処理は4ミリ秒を超えることがあります。x86の数値は以前の計測結果で、測り方を変更した gap は未計測です。</li>
+  <li><code>gap</code> は先読みの <code>work</code> が戻るまでの時間です。計算の途中で4ミリ秒を過ぎたか確認するため、1回の処理は4ミリ秒を超えることがあります。</li>
   <li>QEMUの実行時間はMacの状態によって1.7倍ほど変動する。変更の前後は続けて計測して比較する</li>
   <li>実機では計測していない</li>
 </ul>
