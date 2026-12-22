@@ -10,7 +10,15 @@ declare const kingy: {
   createDir(path: string): boolean;
   remove(path: string): boolean;
   copy(from: string, to: string): boolean;
+  readBytes(path: string, offset: number, length: number): Uint8Array | null;
+  writeFile(path: string, data: Uint8Array): boolean;
+  appendFile(path: string, data: Uint8Array): boolean;
 };
+
+const CHUNK = 1 << 18; // まとめて読み書きする大きさ
+
+// 進んだバイト数を受け取り、画面に処理を譲る。中止なら例外を投げる
+export type Tick = (bytes: number) => Promise<void>;
 
 export function join(dir: string, name: string): string {
   return dir === "" ? name : `${dir}/${name}`;
@@ -34,12 +42,31 @@ export function exists(path: string): boolean {
   return kingy.size(path) !== null || kingy.readDir(path) !== null;
 }
 
+// 大きいファイルは、メモリに載せきらずに少しずつ写す。apps/ には kingy.copy でしか置けない
+async function copyFile(source: string, target: string, tick: Tick): Promise<boolean> {
+  const size = kingy.size(source);
+  if (size === null) return false;
+  if (size <= CHUNK || split(target)[0].toLowerCase() === "apps") {
+    if (!kingy.copy(source, target)) return false;
+    await tick(size);
+    return true;
+  }
+  if (!kingy.writeFile(target, new Uint8Array(0))) return false;
+  for (let at = 0; at < size; at += CHUNK) {
+    const length = Math.min(CHUNK, size - at);
+    const data = kingy.readBytes(source, at, length);
+    if (data?.length !== length || !kingy.appendFile(target, data)) return false;
+    await tick(length);
+  }
+  return true;
+}
+
 // source を target に写す。フォルダなら中身ごと
-export function copyAll(source: string, target: string, dir: boolean): boolean {
-  if (!dir) return kingy.copy(source, target);
+export async function copyAll(source: string, target: string, dir: boolean, tick: Tick): Promise<boolean> {
+  if (!dir) return copyFile(source, target, tick);
   if (!kingy.createDir(target)) return false;
   for (const entry of kingy.readDir(source) ?? []) {
-    if (!copyAll(join(source, entry.name), join(target, entry.name), entry.dir)) return false;
+    if (!await copyAll(join(source, entry.name), join(target, entry.name), entry.dir, tick)) return false;
   }
   return true;
 }

@@ -147,7 +147,7 @@ kingy.connector("delete", (request: string) => {
 });
 
 // from を to に写す（move なら移す）
-function transfer(request: string, move: boolean): string {
+async function transfer(request: string, move: boolean): Promise<string> {
   const from = pathOf(request, "from");
   const to = pathOf(request, "to");
   if (!from || !to) return "error: not allowed";
@@ -156,7 +156,7 @@ function transfer(request: string, move: boolean): string {
   const dir = isDir(from);
   if (dir && `${to}/`.startsWith(`${from}/`)) return "error: cannot put a folder inside itself";
   if (badName(split(to)[1])) return "error: bad name";
-  if (!copyAll(from, to, dir)) {
+  if (!await copyAll(from, to, dir, async () => {})) {
     deleteAll(to, dir); // 途中まで写した分を片付ける
     return "error: could not copy";
   }

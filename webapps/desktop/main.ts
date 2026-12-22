@@ -1,4 +1,4 @@
-import { type Entry, copyAll, deleteAll, exists, join, list, split } from "./fs.ts";
+import { type Entry, type Tick, copyAll, deleteAll, exists, join, list, split } from "./fs.ts";
 import { type Choice, showDialog } from "./dialog.ts";
 import { setOverlay } from "./overlay.ts";
 import "./shell.ts";
@@ -42,6 +42,7 @@ let cursor = -1;
 let anchor = -1;
 let clip: { path: string; dir: boolean; cut: boolean }[] = [];
 let busy = false; // ダイアログが開いている
+let copying = false; // コピーか移動、名前の変更の途中
 
 // ---- 並び ----
 const rows = (): number => Math.max(1, Math.floor((desk.clientHeight - PAD * 2) / CELL_H));
@@ -271,7 +272,7 @@ document.addEventListener("mouseup", (e: MouseEvent) => {
   }
   if (folder >= 0) {
     const sources = selectedEntries().map(x => ({ path: join(DIR, x.name), dir: x.dir }));
-    finish(transfer(sources, join(DIR, items[folder].name), !e.ctrlKey));
+    if (!copying) void transfer(sources, join(DIR, items[folder].name), !e.ctrlKey).then(finish);
   } else {
     reorder(cell(e.clientX, e.clientY));
   }
@@ -302,18 +303,31 @@ function pick(cut: boolean): void {
 
 interface Source { path: string; dir: boolean }
 
+// c を target に写す。失敗したら、途中まで写した分を片付ける
+async function copyTo(c: Source, target: string): Promise<boolean> {
+  copying = true;
+  let last = performance.now();
+  const tick: Tick = async () => {
+    if (performance.now() - last < 30) return;
+    await new Promise(resolve => setTimeout(resolve, 0)); // 画面を止めない
+    last = performance.now();
+  };
+  const done = await copyAll(c.path, target, c.dir, tick);
+  if (!done) deleteAll(target, c.dir);
+  copying = false;
+  return done;
+}
+
 // sources を dest に写す（cut なら移す）。できなければ理由の文字列のキー
-function transfer(sources: Source[], dest: string, cut: boolean): string | null {
+async function transfer(sources: Source[], dest: string, cut: boolean): Promise<string | null> {
   for (const c of sources) {
     if (c.dir && `${dest}/`.startsWith(`${c.path}/`)) return "pasteSelf";
     if (exists(join(dest, split(c.path)[1]))) return "nameUsed";
   }
   for (const c of sources) {
     const target = join(dest, split(c.path)[1]);
-    if (!copyAll(c.path, target, c.dir)) {
-      deleteAll(target, c.dir); // 途中まで写した分を片付ける
-      return cut ? "moveFailed" : "copyFailed";
-    }
+    if (exists(target)) return "nameUsed"; // 前のものを写している間にできた
+    if (!await copyTo(c, target)) return cut ? "moveFailed" : "copyFailed";
     if (cut && !deleteAll(c.path, c.dir)) return "moveFailed";
   }
   return null;
@@ -326,12 +340,13 @@ function finish(error: string | null): void {
   if (error !== null) void alertBox(t(error));
 }
 
-function paste(): void {
-  if (!clip.length) return;
-  const names = clip.map(c => split(c.path)[1]);
-  const error = transfer(clip, DIR, clip[0].cut);
+async function paste(): Promise<void> {
+  if (!clip.length || copying) return;
+  const sources = clip;
+  const names = sources.map(c => split(c.path)[1]);
+  const error = await transfer(sources, DIR, sources[0].cut);
   if (error === null) {
-    if (clip[0].cut) clip = [];
+    if (sources[0].cut && clip === sources) clip = [];
     selected = names;
   }
   finish(error === null || error === "pasteSelf" || error === "nameUsed" ? error : "pasteFailed");
@@ -398,7 +413,7 @@ function launch(app: string, argument?: string): void {
 
 async function rename(): Promise<void> {
   const entry = selectedEntries()[0];
-  if (!entry || selected.length !== 1) return;
+  if (!entry || selected.length !== 1 || copying) return;
   // ショートカットは拡張子を出さない
   const suffix = isLink(entry) ? entry.name.slice(-LINK.length) : "";
   const base = await askName(t("renameTo"), shown(entry), NAME_MAX - suffix.length);
@@ -409,13 +424,13 @@ async function rename(): Promise<void> {
   const to = join(DIR, name);
   // 大文字と小文字だけの違いは、同じ名前として扱われる
   if (name.toLowerCase() === entry.name.toLowerCase() || exists(to)) return alertBox(t("nameUsed"));
-  if (!copyAll(from, to, entry.dir)) {
-    deleteAll(to, entry.dir);
-    return alertBox(t("renameFailed"));
-  }
+  if (!await copyTo({ path: from, dir: entry.dir }, to)) return finish("renameFailed");
   const done = deleteAll(from, entry.dir);
   clip = clip.filter(c => c.path !== from);
-  entry.name = name;
+  // 途中で読み直していると、新しい名前のものも並んでいる
+  items = items.filter(e => e.name !== name);
+  const old = items.find(e => e.name === entry.name);
+  if (old) old.name = name;
   selected = [name];
   saveOrder(); // 同じ場所に残す
   finish(done ? null : "renameFailed");
@@ -507,7 +522,7 @@ window.addEventListener("blur", closeMenu);
 document.addEventListener("contextmenu", (e: MouseEvent) => {
   e.preventDefault();
   if (busy) return;
-  const pasteItem: MenuItem = { label: t("paste"), key: "Ctrl+V", off: !clip.length, run: paste };
+  const pasteItem: MenuItem = { label: t("paste"), key: "Ctrl+V", off: !clip.length || copying, run: () => void paste() };
   if (itemAt(e.target) >= 0) {
     const many = selected.length !== 1;
     showMenu(e.clientX, e.clientY, [
@@ -517,7 +532,7 @@ document.addEventListener("contextmenu", (e: MouseEvent) => {
       { label: t("copy"), key: "Ctrl+C", run: () => pick(false) },
       pasteItem,
       "-",
-      { label: t("rename"), key: "F2", off: many, run: () => void rename() },
+      { label: t("rename"), key: "F2", off: many || copying, run: () => void rename() },
       { label: t("delete"), key: "Delete", run: () => void remove() },
     ]);
   } else {
@@ -578,7 +593,7 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
       mark();
     } else if (key === "c") pick(false);
     else if (key === "x") pick(true);
-    else if (key === "v") paste();
+    else if (key === "v") void paste();
     else if (key === "n" && e.shiftKey) void newFolder(items.length);
     else return;
     e.preventDefault();

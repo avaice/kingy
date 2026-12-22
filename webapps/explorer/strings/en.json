@@ -6,6 +6,7 @@
   "name": "Name", "size": "Size", "items": "{n} items", "selected": "{n} selected",
   "favorites": "Favorites", "addFavorite": "Add to Favorites", "removeFavorite": "Remove from Favorites",
   "createLink": "Create shortcut", "createDesktopLink": "Create shortcut on desktop",
+  "copying": "Copying… {n}%", "moving": "Moving… {n}%", "renaming": "Renaming… {n}%",
   "compress": "Compress to ZIP", "extract": "Extract", "compressing": "Compressing… {n}%", "extracting": "Extracting… {n}%",
   "compressFailed": "Could not compress", "extractFailed": "Could not extract", "zipBroken": "The ZIP file is damaged", "zipUnsupported": "This ZIP format is not supported", "zipLocked": "ZIP files with a password are not supported",
   "zipOutside": "Cannot extract: an item points outside the folder", "pathTooLong": "Cannot extract: a path is too long", "tooLarge": "Cannot create a ZIP file over 4 GB", "renamed": "{n} items were renamed because their names cannot be used",

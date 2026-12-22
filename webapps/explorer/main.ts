@@ -1,5 +1,5 @@
-import { type Entry, copyAll, deleteAll, exists, join, list, split } from "./fs.ts";
-import { Input, type Source as ZipSource, type Tick, ZipError, items as zipItems, pack, unpack } from "./zip.ts";
+import { type Entry, type Tick, copyAll, deleteAll, exists, join, list, split } from "./fs.ts";
+import { Input, type Source as ZipSource, ZipError, items as zipItems, pack, unpack } from "./zip.ts";
 
 type Vars = Record<string, string | number>;
 interface Clip { path: string; dir: boolean; cut: boolean }
@@ -69,7 +69,7 @@ let top = 0; // 一覧のスクロール（画素）
 let treeTop = 0;
 let lastClick = { name: "", time: 0 };
 let busy = false; // ダイアログが開いている
-let job: Job | null = null; // 進行中の圧縮か展開
+let job: Job | null = null; // 進行中のコピー・移動・圧縮・展開など
 
 const rowsBox = $("rows");
 const rowsIn = $("rows-in");
@@ -358,6 +358,7 @@ const ghost = $("ghost");
 
 // ポインタの下の、移し先にできるフォルダー
 function dropTarget(c: Carry): string | null {
+  if (job) return null;
   const to = document.elementFromPoint(c.px, c.py)?.closest("[data-dir]")?.getAttribute("data-dir") ?? null;
   if (to === null || c.sources.some(s => (s.dir && inside(to, s.path)) || split(s.path)[0] === to)) return null;
   return to;
@@ -427,12 +428,7 @@ function drop(e: MouseEvent): void {
     if (c.wasSelected && !c.shift) select(c.index, { shift: false, ctrl: c.ctrl });
     return;
   }
-  if (c.to === null) return;
-  const error = transfer(c.sources, c.to, !copy);
-  clip = clip.filter(x => exists(x.path));
-  reload(selected);
-  renderAll();
-  if (error !== null) void alertBox(t(error));
+  if (c.to !== null) void transfer(c.sources, c.to, !copy, copy ? "copyFailed" : "moveFailed");
 }
 
 document.addEventListener("mousemove", (e: MouseEvent) => {
@@ -800,34 +796,54 @@ function update(before: string, keep = selected): void {
   renderAll();
 }
 
-// sources を dest に写す（cut なら移す）。できなければ理由の文字列のキー
-function transfer(sources: Source[], dest: string, cut: boolean): string | null {
-  for (const c of sources) {
-    if (c.dir && inside(dest, c.path)) return "pasteSelf";
-    if (exists(join(dest, split(c.path)[1]))) return "nameUsed";
+// 中身を合わせたバイト数
+async function bytesOf(c: Source, tick: Tick): Promise<number> {
+  await tick(0);
+  if (!c.dir) return kingy.size(c.path) ?? 0;
+  let bytes = 0;
+  for (const e of kingy.readDir(c.path) ?? []) bytes += await bytesOf({ path: join(c.path, e.name), dir: e.dir }, tick);
+  return bytes;
+}
+
+// c を target に写す（cut なら移す）。できなければ例外。途中まで写した分は runJob が片付ける
+async function carryOver(c: Source, target: string, cut: boolean, tick: Tick): Promise<void> {
+  if (exists(target)) throw new ZipError("nameUsed");
+  unfinished = { path: target, dir: c.dir };
+  if (!await copyAll(c.path, target, c.dir, tick)) throw new Error("copy failed");
+  unfinished = null;
+  if (!cut) return;
+  if (!deleteAll(c.path, c.dir)) {
+    if (!c.dir) unfinished = { path: target, dir: false }; // フォルダは中身の一部がもう消えているかもしれないので、写したものを残す
+    throw new Error("delete failed");
   }
+  const before = path;
+  relocate(c.path, target);
+  if (path !== before) update(before);
+}
+
+// sources を dest に写す（cut なら移す）。failed は、できなかったときの文字列のキー
+async function transfer(sources: Source[], dest: string, cut: boolean, failed: string): Promise<void> {
+  if (job) return;
   for (const c of sources) {
-    const target = join(dest, split(c.path)[1]);
-    if (!copyAll(c.path, target, c.dir)) {
-      deleteAll(target, c.dir); // 途中まで写した分を片付ける
-      return cut ? "moveFailed" : "copyFailed";
+    if (c.dir && inside(dest, c.path)) return alertBox(t("pasteSelf"));
+    if (exists(join(dest, split(c.path)[1]))) return alertBox(t("nameUsed"));
+  }
+  await runJob(cut ? "moving" : "copying", failed, async (tick, total) => {
+    let bytes = 0;
+    for (const c of sources) bytes += await bytesOf(c, tick);
+    total(bytes);
+    const made: string[] = [];
+    for (const c of sources) {
+      const target = join(dest, split(c.path)[1]);
+      await carryOver(c, target, cut, tick);
+      made.push(target);
     }
-    if (!cut) continue;
-    if (!deleteAll(c.path, c.dir)) return "moveFailed";
-    relocate(c.path, target);
-  }
-  return null;
+    return made;
+  });
 }
 
 function paste(dest = path): void {
-  if (!clip.length) return;
-  const before = path;
-  const names = clip.map(c => split(c.path)[1]);
-  const cut = clip[0].cut;
-  const error = transfer(clip, dest, cut);
-  if (error === null && cut) clip = [];
-  update(before, error === null && dest === path ? names : selected);
-  if (error !== null) void alertBox(t(error === "pasteSelf" || error === "nameUsed" ? error : "pasteFailed"));
+  if (clip.length) void transfer(clip, dest, clip[0].cut, "pasteFailed");
 }
 
 async function remove(sources = selectedSources()): Promise<void> {
@@ -871,7 +887,7 @@ async function newFolder(): Promise<void> {
 }
 
 async function renameEntry(source = selectedSources()[0]): Promise<void> {
-  if (!source) return;
+  if (!source || job) return;
   const [parent, old] = split(source.path);
   // ショートカットは拡張子を出さない
   const suffix = isLink(old, source.dir) ? old.slice(-LINK.length) : "";
@@ -881,13 +897,11 @@ async function renameEntry(source = selectedSources()[0]): Promise<void> {
   if (name === old) return;
   const to = join(parent, name);
   if (exists(to)) return alertBox(t("nameUsed"));
-  if (!copyAll(source.path, to, source.dir) || !deleteAll(source.path, source.dir)) {
-    deleteAll(to, source.dir);
-    return alertBox(t("renameFailed"));
-  }
-  const before = path;
-  relocate(source.path, to);
-  update(before, parent === path ? [name] : selected);
+  await runJob("renaming", "renameFailed", async (tick, total) => {
+    total(await bytesOf(source, tick));
+    await carryOver(source, to, true, tick);
+    return [to];
+  });
 }
 
 // ---- 圧縮と展開 ----
@@ -970,17 +984,17 @@ function readFrom(p: string): (at: number, length: number) => Uint8Array {
   };
 }
 
-// work を、画面を止めずに進める。終わったら、できたもの（work が返す道すじ）を選ぶ
-async function runJob(label: string, work: (tick: Tick, total: (bytes: number) => void) => Promise<string>): Promise<void> {
+// work を、画面を止めずに進める。終わったら、できたもの（work が返す道すじ）を選ぶ。label と failed は strings/ のキー
+async function runJob(label: string, failed: string, work: (tick: Tick, total: (bytes: number) => void) => Promise<string[]>): Promise<void> {
   if (job) return;
-  const mine: Job = { label: `${label}ing`, percent: 0, cancelled: false };
+  const mine: Job = { label, percent: 0, cancelled: false };
   job = mine;
   renderCount();
   let total = 0;
   let done = 0;
-  let last = 0;
+  let last = performance.now();
   let error: string | null = null;
-  let made: string | null = null;
+  let made: string[] = [];
   try {
     made = await work(async bytes => {
       done += bytes;
@@ -995,18 +1009,19 @@ async function runJob(label: string, work: (tick: Tick, total: (bytes: number) =
       total = bytes;
     });
   } catch (e) {
-    error = e instanceof ZipError ? e.message : `${label}Failed`;
+    error = e instanceof ZipError ? e.message : failed;
   }
   const before = path;
   cleanUp();
   job = null;
-  update(before, made !== null && split(made)[0] === path ? [split(made)[1]] : selected);
+  const names = made.filter(p => split(p)[0] === path).map(p => split(p)[1]);
+  update(before, names.length ? names : selected);
   if (error !== null && !mine.cancelled) await alertBox(t(error));
 }
 
 // 選んだものを、同じフォルダーの 1 つの ZIP にする
 function compress(sources: Source[]): Promise<void> {
-  return runJob("compress", async (tick, total) => {
+  return runJob("compressing", "compressFailed", async (tick, total) => {
     const [dir, first] = split(sources[0].path);
     const base = sources[0].dir ? first : first.slice(0, first.length - extensionOf(first).length);
     const name = safeName(base, NAME_MAX - ZIP.length) + ZIP;
@@ -1036,14 +1051,14 @@ function compress(sources: Source[]): Promise<void> {
     await pack(found, data => out.write(data), tick);
     out.flush();
     unfinished = null;
-    return target;
+    return [target];
   });
 }
 
 // ZIP を、同じ場所の同じ名前のフォルダーに展開する
 async function extract(source: Source): Promise<void> {
   let changed = 0;
-  await runJob("extract", async (tick, total) => {
+  await runJob("extracting", "extractFailed", async (tick, total) => {
     const [dir, file] = split(source.path);
     const name = safeName(file.slice(0, -ZIP.length));
     const root = join(dir, name);
@@ -1110,7 +1125,7 @@ async function extract(source: Source): Promise<void> {
     }
     unfinished = null;
     changed = renamed;
-    return root;
+    return [root];
   });
   if (changed) await alertBox(t("renamed", { n: changed }));
 }
@@ -1178,11 +1193,11 @@ const one = (): boolean => selected.length === 1;
 
 function menuItems(name: string): MenuItem[] {
   const open = { label: t("open"), key: "Enter", off: !one(), run: openSelected };
-  const rename = { label: t("rename"), key: "F2", off: !one(), run: () => void renameEntry() };
+  const rename = { label: t("rename"), key: "F2", off: !one() || job !== null, run: () => void renameEntry() };
   const del = { label: t("delete"), key: "Del", off: !hasSel(), run: () => void remove() };
   const cut = { label: t("cut"), key: "Ctrl+X", off: !hasSel(), run: () => pick(true) };
   const copy = { label: t("copy"), key: "Ctrl+C", off: !hasSel(), run: () => pick(false) };
-  const pasteItem = { label: t("paste"), key: "Ctrl+V", off: !clip.length, run: () => paste() };
+  const pasteItem = { label: t("paste"), key: "Ctrl+V", off: !clip.length || job !== null, run: () => paste() };
   if (name === "file") {
     return [open, { label: t("newFolder"), key: "Ctrl+Shift+N", run: () => void newFolder() }, "-", rename, del, "-", ...zipMenu(selectedSources()), "-", { label: t("close"), run: close }];
   }
@@ -1240,13 +1255,13 @@ function nodeMenu(node: Node): MenuItem[] {
     "-",
     { label: t("cut"), off, run: () => pick(true, [source]) },
     { label: t("copy"), off, run: () => pick(false, [source]) },
-    { label: t("paste"), off: !clip.length, run: () => paste(node.path) },
+    { label: t("paste"), off: !clip.length || job !== null, run: () => paste(node.path) },
     "-",
     ...zipMenu([source], off),
     "-",
     ...linkMenu([source], off),
     "-",
-    { label: t("rename"), off, run: () => void renameEntry(source) },
+    { label: t("rename"), off: off || job !== null, run: () => void renameEntry(source) },
     { label: t("delete"), off, run: () => void remove([source]) },
   ];
 }

@@ -1,4 +1,5 @@
 // ZIP の読み書き。圧縮と CRC-32 は、標準の CompressionStream / DecompressionStream の gzip に任せる
+import { type Tick } from "./fs.ts";
 
 const CHUNK = 1 << 18; // まとめて読む大きさ
 const MAX_ITEMS = 0xfffe; // これより多いと ZIP64 が要る
@@ -15,9 +16,6 @@ const GZIP_TAIL = 8;
 
 // message は strings/ のキー
 export class ZipError extends Error {}
-
-// 進んだバイト数を受け取り、画面に処理を譲る。中止なら例外を投げる
-export type Tick = (bytes: number) => Promise<void>;
 
 // ファイルの at から length バイトまで。終わりに届けば短い
 export type Read = (at: number, length: number) => Uint8Array;
