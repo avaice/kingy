@@ -129,7 +129,7 @@ impl<'a> TextField<'a> {
             self.ime.reset(); // 続けて打つ文は、確定した語につながない
             return true;
         }
-        if self.ime.handle_key(key, self.buffer, &mut self.len, &mut self.cursor) {
+        if self.ime.handle_key(key, super::numpad(), self.buffer, &mut self.len, &mut self.cursor) {
             return true;
         }
         let text = &self.buffer[..self.len];

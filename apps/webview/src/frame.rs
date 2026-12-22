@@ -919,7 +919,7 @@ impl Frame {
                         let effects = {
                             let screen = self.screen.borrow();
                             let Some(doc) = screen.doc() else { return };
-                            self.kit.as_mut().unwrap().key(key, false, false, doc)
+                            self.kit.as_mut().unwrap().key(key, false, false, false, doc)
                         };
                         self.apply(effects);
                         self.dirty = true;
@@ -1142,7 +1142,7 @@ impl Frame {
             let Some(kit) = self.kit.as_mut() else { return false };
             let screen = self.screen.borrow();
             let Some(doc) = screen.doc() else { return false };
-            kit.key(key, shift, ctrl, doc)
+            kit.key(key, numpad, shift, ctrl, doc)
         };
         self.apply(effects);
         self.answer();

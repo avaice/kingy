@@ -142,10 +142,18 @@ impl Blink {
     }
 }
 
+// poll_key が最後に返したキーは、テンキーのもの（入力欄が日本語入力に伝える）
+static NUMPAD: AtomicBool = AtomicBool::new(false);
+
+fn numpad() -> bool {
+    NUMPAD.load(Relaxed)
+}
+
 /// キーまたは左クリックを受け取ります。キーが無ければアプリの実行順を譲ります。
 pub fn poll_key(keyboard: &mut Keyboard) -> Option<Key> {
     while let Some(code) = crate::get_key_code() {
         if let Some(key) = keyboard.process(code) {
+            NUMPAD.store(keyboard.numpad(), Relaxed);
             return Some(key);
         }
     }

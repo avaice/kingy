@@ -234,16 +234,17 @@ impl Ime {
         self.converting || self.reading_len > 0 || !self.romaji.pending().is_empty()
     }
 
-    // 入力欄より先にキーを受け取る。true を返したら、入力欄はそのキーを扱わない
-    pub fn handle_key(&mut self, key: Key, buffer: &mut [u8], len: &mut usize, cursor: &mut usize) -> bool {
-        let handled = self.take_key(key, buffer, len, cursor);
+    // 入力欄より先にキーを受け取る。true を返したら、入力欄はそのキーを扱わない。
+    // numpad は、テンキーのキー（記号を日本語の記号にせず、半角のまま入れる）
+    pub fn handle_key(&mut self, key: Key, numpad: bool, buffer: &mut [u8], len: &mut usize, cursor: &mut usize) -> bool {
+        let handled = self.take_key(key, numpad, buffer, len, cursor);
         if !handled {
             self.committed = 0;
         }
         handled
     }
 
-    fn take_key(&mut self, key: Key, buffer: &mut [u8], len: &mut usize, cursor: &mut usize) -> bool {
+    fn take_key(&mut self, key: Key, numpad: bool, buffer: &mut [u8], len: &mut usize, cursor: &mut usize) -> bool {
         if let Key::Kana(on) = key {
             ON.store(on.unwrap_or(!self::on()), Relaxed);
             self.commit(buffer, len, cursor);
@@ -302,7 +303,7 @@ impl Ime {
                     self.commit(buffer, len, cursor);
                 }
                 self.finish_romaji();
-                match symbol(c).filter(|_| !self.latin) {
+                match symbol(c).filter(|_| !self.latin && !numpad) {
                     Some(symbol) => self.push_kana(symbol),
                     None => self.push_kana(ascii(&c)),
                 }

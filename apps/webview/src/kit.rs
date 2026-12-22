@@ -891,15 +891,15 @@ impl Kit {
         self.ime.idle(&buffer[..context + COMPOSE], end, end)
     }
 
-    // キー。フォーカスのある入力欄では、日本語入力を先に通す
-    pub fn key(&mut self, key: Key, shift: bool, ctrl: bool, doc: &Document) -> Vec<Effect> {
+    // キー。フォーカスのある入力欄では、日本語入力を先に通す。numpad は、テンキーのキー
+    pub fn key(&mut self, key: Key, numpad: bool, shift: bool, ctrl: bool, doc: &Document) -> Vec<Effect> {
         let mut out = Vec::new();
         if self.panel.composing().is_some() && !ctrl {
             // 確定した字は、手前の文字と未確定の文字列の間に入って返ってくる
             let (mut buffer, context) = self.composition();
             let shown = self.ime.shown();
             let (mut len, mut cursor) = (context + shown, context + shown);
-            if self.ime.handle_key(key, &mut buffer[..context + COMPOSE], &mut len, &mut cursor) {
+            if self.ime.handle_key(key, numpad, &mut buffer[..context + COMPOSE], &mut len, &mut cursor) {
                 let shown = self.ime.shown().min(cursor - context);
                 let committed = cursor - shown - context;
                 if committed > 0 {
