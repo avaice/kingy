@@ -1,4 +1,5 @@
 // かな漢字変換の辞書を引く。辞書と言語モデルのファイルはカーネルが一度だけ読んで、読み取り専用で写す（DICTIONARY）。
+// 文の変換の辞書と言語モデルは大きいので、カーネルが起動のあと少しずつ読む。読み終わるまで、先読み（idle）は何もしない
 // system/dict.txt は 1行が「よみ<TAB>候補/候補/…」で、よみのバイト列の順に並んでいる。
 // ユーザー辞書（system/config/userdict.txt）は、1行が「よみ 語」。こちらの語を先に出す
 use crate::ime::protocol::{AHEAD, ALTERNATIVE, MAX_READING, RESIZE};
@@ -86,14 +87,23 @@ impl Ahead {
     }
 }
 
-// kind 0 は語の辞書、1 は文の変換の辞書、2 は言語モデル。なければ空
-fn mapped(kind: u64) -> &'static [u8] {
+// kind 0 は語の辞書、1 は文の変換の辞書、2 は言語モデル。なければ空。
+// wait でなければ、カーネルが読んでいる途中のときは、待たずに None を返す
+fn map(kind: u64, wait: bool) -> Option<&'static [u8]> {
     let slot = unsafe { &mut (*(&raw mut MAPPED))[kind as usize] };
-    *slot.get_or_insert_with(|| {
+    if slot.is_none() {
         let mut size = 0u64;
-        ok(syscall(DICTIONARY, [kind, (&raw mut size) as u64, 0, 0, 0, 0]))
-            .map_or(&[][..], |addr| unsafe { core::slice::from_raw_parts(addr as *const u8, size as usize) })
-    })
+        let addr = syscall(DICTIONARY, [kind, (&raw mut size) as u64, !wait as u64, 0, 0, 0]);
+        if addr == 0 {
+            return None;
+        }
+        *slot = Some(ok(addr).map_or(&[][..], |addr| unsafe { core::slice::from_raw_parts(addr as *const u8, size as usize) }));
+    }
+    *slot
+}
+
+fn mapped(kind: u64) -> &'static [u8] {
+    map(kind, true).unwrap_or_default()
 }
 
 // 設定が変わったら（ユーザー辞書を書き換えたかもしれない）、読み直す
@@ -216,6 +226,9 @@ pub fn idle() {
     let Some(dictionary) = sentence::Dictionary::open(mapped(1)) else { return };
     let (Some(scratch), Some(rerank)) = (scratch(), rerank()) else { return };
     let slice = unsafe {
+    if map(1, false).is_none() || map(2, false).is_none() {
+        return; // カーネルが読み終わってから計算する
+    }
         if SLICE_TICKS == 0 {
             SLICE_TICKS = (ticks_per_second() / SLICE).max(1);
         }

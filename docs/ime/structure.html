@@ -73,6 +73,7 @@ pre { overflow-x: auto; }
 </table>
 <p>上の3つは <code>./dev.sh</code> でビルドします。カーネルが一度だけ読み込み、<a href="../syscalls.html">DICTIONARY</a> で各アプリに読み取り専用としてマップするため、メモリ上には各1つしか置かれません。</p>
 <p>アプリごとのメモリ消費量は、文の変換に390KB、言語モデルでの並べ直しに1.7MBです。日本語を変換したアプリだけが確保します。</p>
+<p>文変換用の辞書と言語モデルは、カーネルが起動後の空き時間に16KBずつ読み込みます（<code>kernel/src/shared_file.rs</code>）。最初の入力時にまとめて読むと、遅いUSBでは読み終わるまでアプリが止まるためです。読み込みが終わるまで先読みは動かず、その間に変換キーを押すと残りを読み終えてから変換します。この2つ（計24.7MB）は、日本語を入力しなくても起動後はメモリ上に置かれます。語の辞書は最初に使うときに読み込みます。</p>
 
 <h2 id="code">コードの場所</h2>
 <table border="1">
@@ -86,6 +87,7 @@ pre { overflow-x: auto; }
     <tr><td><code>apps/kingy/src/lm.rs</code></td><td>言語モデルの計算。整数演算だけを使い、どのマシンでも同じ値になる</td></tr>
     <tr><td><code>apps/webview/src/kit.rs</code></td><td>Webアプリの入力欄から手前の文字（127文字まで）を渡す処理</td></tr>
     <tr><td><code>crates/imeeval</code>、<code>crates/lmbench</code></td><td><a href="check.html">正解数と速度の計測</a>。本体のコードをそのまま取り込んで計測する</td></tr>
+    <tr><td><code>kernel/src/shared_file.rs</code></td><td>辞書とモデルの読み込みと、各アプリへのマップ</td></tr>
     <tr><td><code>tools/ime_lm_*.py</code></td><td><a href="model.html">言語モデルの学習</a></td></tr>
   </tbody>
 </table>

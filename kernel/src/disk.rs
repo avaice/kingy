@@ -375,6 +375,11 @@ pub fn controller() -> Option<&'static [u8]> {
     }
 }
 
+// ほかのタスクがディスクを借りている（割り込みを止めた状態で呼ぶ）
+pub fn busy() -> bool {
+    unsafe { BUSY }
+}
+
 // ディスクを借りて f を動かす。USB の返事を待つ時間を測れるように、その間だけ割り込みを受け付ける
 // 他のタスクが使っていたら、終わるまで待つ（割り込みを止めた状態で呼ぶ）
 pub fn locked<T>(f: impl FnOnce() -> T) -> T {
