@@ -19,7 +19,7 @@ parser.add_argument("app", type=Path)
 parser.add_argument("steps", nargs="*", default=["wait 500", "shot start"])
 parser.add_argument("--size", default="640x440")
 parser.add_argument("--argument")
-args = parser.parse_args()
+args = parser.parse_intermixed_args()
 
 app = args.app.resolve()
 out = KINGY / "build/design-review" / app.name
