@@ -74,7 +74,7 @@ pub fn convert(reading: &[u8], request: u64, out: &mut [u8]) -> Option<usize> {
     match request & (u64::MAX << 48) {
         ALTERNATIVE => return sentence::candidate(&dictionary, user, reading, request, out),
         RESIZE => {}
-        0 if request == 0 => {}
+        0 if request >> 16 == 0 => {}
         _ => return None,
     }
     let scratch = unsafe {

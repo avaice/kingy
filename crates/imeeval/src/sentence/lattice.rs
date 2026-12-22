@@ -29,7 +29,8 @@ pub fn edges(dictionary: &Dictionary<'_>, user: &[u8], reading: &str) -> Vec<Vec
         };
         user_tokens(dictionary, user, &bytes[offset..], &mut emit);
         dictionary.prefixes(&bytes[offset..], &mut emit);
-        emit(offsets[pos + 1] - offset, Token::reading(16000));
+        let digit = bytes[offset].is_ascii_digit();
+        emit(offsets[pos + 1] - offset, Token::reading(if digit { dictionary.number } else { dictionary.unknown }, 16000));
         all.push(out);
     }
     all
@@ -44,6 +45,11 @@ pub fn words(dictionary: &Dictionary<'_>, reading: &str) -> Vec<Vec<u8>> {
         }
     });
     out
+}
+
+// 手前の語の品詞が分からないときに使う、右の品詞。
+pub fn unknown(dictionary: &Dictionary<'_>) -> u16 {
+    dictionary.noun.1
 }
 
 pub fn connection(dictionary: &Dictionary<'_>, right: u16, left: u16) -> i32 {

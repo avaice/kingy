@@ -1,10 +1,9 @@
 // 簡潔なトライから接頭辞を引き、Viterbi で読み全体を変換する。
 use crate::ime::protocol::{
-    ALTERNATIVE, HEADER, MAX_READING, MAX_TEXT, MAX_TOKENS,
+    ALTERNATIVE, HEADER, MAX_READING, MAX_TEXT, MAX_TOKENS, UNKNOWN,
 };
 use core::mem::MaybeUninit;
 
-const NEUTRAL: u16 = u16::MAX;
 const AT_POSITION: usize = 64;
 const MAX_CLASSES: usize = 4096;
 const MAX_ALTERNATIVES: usize = 64;
@@ -114,18 +113,21 @@ pub struct Dictionary<'a> {
     columns: usize,
     rows: usize,
     stride: usize,
-    noun_left: u16,
-    noun_right: u16,
+    // 左右の品詞
+    noun: (u16, u16),    // ユーザー辞書の語と、品詞が分からない前後の語
+    unknown: (u16, u16), // 辞書にない字
+    number: (u16, u16),  // 数字
 }
 
 impl<'a> Dictionary<'a> {
     pub fn open(data: &'a [u8]) -> Option<Self> {
-        let (header, mut rest) = data.split_at_checked(64)?;
-        if &header[..4] != b"KIM4" {
+        let (header, mut rest) = data.split_at_checked(72)?;
+        if &header[..4] != b"KIM5" {
             return None;
         }
+        let class = |at: usize| (u16_at(&header[at..]), u16_at(&header[at + 2..]));
         let mut section = |index: usize| {
-            let (part, after) = rest.split_at_checked(u32_at(&header[16 + 4 * index..]) as usize)?;
+            let (part, after) = rest.split_at_checked(u32_at(&header[24 + 4 * index..]) as usize)?;
             rest = after;
             Some(part)
         };
@@ -142,16 +144,18 @@ impl<'a> Dictionary<'a> {
             starts: section(9)?,
             blocks: section(10)?,
             costs: section(11)?,
-            widths: [header[12], header[13], header[14]].map(u32::from),
+            widths: [header[20], header[21], header[22]].map(u32::from),
             columns: u16_at(&header[4..]) as usize,
             rows: u16_at(&header[6..]) as usize,
             stride: (u16_at(&header[4..]) as usize).div_ceil(32),
-            noun_left: u16_at(&header[8..]),
-            noun_right: u16_at(&header[10..]),
+            noun: class(8),
+            unknown: class(12),
+            number: class(16),
         };
         let Self { columns, rows, stride, widths, .. } = dictionary;
         (columns != 0 && rows != 0 && columns <= MAX_CLASSES && rows <= MAX_CLASSES
-            && (dictionary.noun_left as usize) < columns && (dictionary.noun_right as usize) < rows
+            && [dictionary.noun, dictionary.unknown, dictionary.number].iter()
+                .all(|&(left, right)| (left as usize) < columns && (right as usize) < rows)
             && widths[1] <= 15 && widths.iter().sum::<u32>() <= 56
             && dictionary.defaults.len() >= 2 * rows && dictionary.starts.len() >= 4 * rows
             && dictionary.blocks.len() >= 6 * rows * stride)
@@ -159,9 +163,6 @@ impl<'a> Dictionary<'a> {
     }
 
     fn cost(&self, previous: u16, next: u16) -> i32 {
-        if previous == NEUTRAL || next == NEUTRAL {
-            return 0;
-        }
         let previous = previous as usize;
         let next = next as usize;
         // 既定値と違う升だけ、ビットが立っている。値は、行の先頭から数えた順に並ぶ。
@@ -289,8 +290,8 @@ struct Token {
 
 impl Token {
     // 読みをそのまま出す。
-    fn reading(cost: i16) -> Self {
-        Self { word: 0, len: 0, cost, attach: false, source: Source::Reading, left: NEUTRAL, right: NEUTRAL }
+    fn reading((left, right): (u16, u16), cost: i16) -> Self {
+        Self { word: 0, len: 0, cost, attach: false, source: Source::Reading, left, right }
     }
 
     // span は、この語が受け持つ読み。
@@ -323,8 +324,8 @@ fn user_tokens(dictionary: &Dictionary<'_>, user: &[u8], reading: &[u8], mut emi
             emit(space, Token {
                 word: (word.as_ptr() as usize - user.as_ptr() as usize) as u32,
                 len: word.len() as u8,
-                left: dictionary.noun_left,
-                right: dictionary.noun_right,
+                left: dictionary.noun.0,
+                right: dictionary.noun.1,
                 cost: -6000,
                 attach: false,
                 source: Source::User,
@@ -425,13 +426,16 @@ pub fn convert(
     }
     offsets[end] = reading.len();
     positions[reading.len()] = end as u8;
-    let previous = request as u16;
-    if previous != NEUTRAL && previous as usize >= dictionary.rows {
+    let previous = match request as u16 {
+        UNKNOWN => dictionary.noun.1,
+        previous => previous,
+    };
+    if previous as usize >= dictionary.rows {
         return None;
     }
     let boundary = ((request >> 16) as u32) as usize;
     let boundary_pos = *positions.get(boundary)? as usize;
-    if (request != 0 && boundary == 0) || boundary_pos > end {
+    if (request >> 48 != 0 && boundary == 0) || boundary_pos > end {
         return None;
     }
     for row in &mut scratch.rows[..=end] {
@@ -441,7 +445,7 @@ pub fn convert(
     for entry in &mut scratch.predecessors[..dictionary.columns] {
         entry.at = 0;
     }
-    let bos = Token { right: previous, ..Token::reading(0) };
+    let bos = Token::reading((0, previous), 0);
     scratch.rows[0].offer(State { token: bos, score: 0, previous: 0 });
 
     for pos in 0..end {
@@ -455,21 +459,14 @@ pub fn convert(
             if stop <= pos || stop > end || previous.is_empty() {
                 return;
             }
-            let best = |left| {
+            let cached = &mut scratch.predecessors[token.left as usize];
+            if cached.at != pos as u8 + 1 {
                 let (slot, score) = previous.iter().enumerate()
-                    .map(|(slot, state)| (slot, state.score + dictionary.cost(state.token.right, left)))
+                    .map(|(slot, state)| (slot, state.score + dictionary.cost(state.token.right, token.left)))
                     .min_by_key(|&(_, score)| score).unwrap();
-                Predecessor { slot: slot as u8, score, at: pos as u8 + 1 }
-            };
-            let best = if token.left == NEUTRAL {
-                best(NEUTRAL)
-            } else {
-                let cached = &mut scratch.predecessors[token.left as usize];
-                if cached.at != pos as u8 + 1 {
-                    *cached = best(token.left);
-                }
-                *cached
-            };
+                *cached = Predecessor { slot: slot as u8, score, at: pos as u8 + 1 };
+            }
+            let best = *cached;
             future[stop - pos - 1].offer(State {
                 score: best.score + i32::from(token.cost),
                 token,
@@ -478,7 +475,8 @@ pub fn convert(
         };
         user_tokens(dictionary, user, tail, &mut emit);
         dictionary.prefixes(tail, &mut emit);
-        emit(offsets[pos + 1] - offset, Token::reading(16000));
+        let digit = reading[offset].is_ascii_digit();
+        emit(offsets[pos + 1] - offset, Token::reading(if digit { dictionary.number } else { dictionary.unknown }, 16000));
     }
 
     let (mut slot, _) = scratch.rows[end].states().iter().enumerate()
@@ -532,12 +530,16 @@ pub fn candidate(
     if request >> 48 != ALTERNATIVE >> 48 || reading.is_empty() || reading.len() > MAX_READING {
         return None;
     }
-    let previous = request as u16;
-    let next = (request >> 16) as u16;
+    let previous = match request as u16 {
+        UNKNOWN => dictionary.noun.1,
+        previous => previous,
+    };
+    let next = match (request >> 16) as u16 {
+        UNKNOWN => dictionary.noun.0,
+        next => next,
+    };
     let rank = (request >> 32) as u16 as usize;
-    if (previous != NEUTRAL && previous as usize >= dictionary.rows)
-        || (next != NEUTRAL && next as usize >= dictionary.columns)
-    {
+    if previous as usize >= dictionary.rows || next as usize >= dictionary.columns {
         return None;
     }
 
@@ -582,7 +584,7 @@ pub fn candidate(
             continue;
         }
         if rank == index {
-            return write_token(out, reading.len(), Token::reading(0), word);
+            return write_token(out, reading.len(), Token::reading(dictionary.unknown, 0), word);
         }
         index += 1;
     }

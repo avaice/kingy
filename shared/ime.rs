@@ -83,6 +83,8 @@ pub struct Ime {
     raw_len: usize,
     raw_done: usize, // raw_at を付けた字の数
     form: Option<(Key, u8)>, // F6〜F10 で選んだ字の種類と、大文字・小文字の段
+    context: u16, // 変換している文の手前の語の、右の品詞（0 は文頭）
+    committed: u16, // 確定した直後に続けて打つ文の context（確定のあとに入力欄がキーを受け取ったら 0）
 }
 
 impl Ime {
@@ -109,6 +111,8 @@ impl Ime {
             raw_len: 0,
             raw_done: 0,
             form: None,
+            context: 0,
+            committed: 0,
         }
     }
 
@@ -128,6 +132,11 @@ impl Ime {
 
     // 未確定の文字列を、入力欄に残したまま手放す（入力欄の中身を入れ替えるときに呼ぶ）
     pub fn reset(&mut self) {
+        self.clear();
+        self.committed = 0;
+    }
+
+    fn clear(&mut self) {
         self.reading_len = 0;
         self.latin = false;
         self.romaji.clear();
@@ -145,6 +154,14 @@ impl Ime {
 
     // 入力欄より先にキーを受け取る。true を返したら、入力欄はそのキーを扱わない
     pub fn handle_key(&mut self, key: Key, buffer: &mut [u8], len: &mut usize, cursor: &mut usize) -> bool {
+        let handled = self.take_key(key, buffer, len, cursor);
+        if !handled {
+            self.committed = 0;
+        }
+        handled
+    }
+
+    fn take_key(&mut self, key: Key, buffer: &mut [u8], len: &mut usize, cursor: &mut usize) -> bool {
         if let Key::Kana(on) = key {
             ON.store(on.unwrap_or(!self::on()), Relaxed);
             self.commit(buffer, len, cursor);
@@ -346,7 +363,7 @@ impl Ime {
     }
 
     fn before(&self, index: usize) -> Token {
-        if index == 0 { Token::EMPTY } else { self.tokens[index - 1] }
+        if index == 0 { Token { right: self.context, ..Token::EMPTY } } else { self.tokens[index - 1] }
     }
 
     fn segment_end(&self) -> usize {
@@ -358,7 +375,8 @@ impl Ime {
     }
 
     fn start_sentence(&mut self, capacity: usize) -> bool {
-        if !self.replace_sentence(0, 0, capacity) {
+        self.context = self.committed;
+        if !self.replace_sentence(0, protocol::sentence(self.context), capacity) {
             return false;
         }
         self.active = 0;
@@ -535,14 +553,22 @@ impl Ime {
         }
         self.shown = *cursor - start;
         if self.shown == 0 {
-            self.reset(); // バッファがいっぱいで入らなかったら、打ったかなも捨てる
+            self.clear(); // バッファがいっぱいで入らなかったら、打ったかなも捨てる
         }
     }
 
     fn commit(&mut self, buffer: &mut [u8], len: &mut usize, cursor: &mut usize) {
         self.finish_romaji();
         self.show(buffer, len, cursor);
-        self.reset();
+        // 続けて打つ文は、確定した末尾の語につなぐ。文を終えたあとは、文頭から。
+        let text = core::str::from_utf8(&buffer[*cursor - self.shown..*cursor]).unwrap_or_default();
+        self.committed = match (text.chars().next_back(), self.token_count) {
+            (None, _) => self.committed,
+            (Some('。' | '！' | '？'), _) => 0,
+            (Some(_), 0) => protocol::UNKNOWN,
+            (Some(_), count) => self.tokens[count - 1].right,
+        };
+        self.clear();
     }
 }
 

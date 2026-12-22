@@ -840,10 +840,10 @@ impl Kit {
     // 未確定の文字列を、そのまま確定する
     fn finish_compose(&mut self) -> Option<(Id, Message)> {
         let shown = self.ime.shown();
+        self.ime.reset();
         if shown == 0 {
             return None;
         }
-        self.ime.reset();
         self.panel.edit(&self.fonts, Edit::Compose("", None));
         let text = core::str::from_utf8(&self.compose[..shown]).unwrap_or("");
         self.panel.edit(&self.fonts, Edit::Insert(text))

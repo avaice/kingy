@@ -15,7 +15,7 @@ mod sentence {
     pub mod lattice;
 }
 
-use ime_protocol::{HEADER, MAX_READING, MAX_TOKENS, PACKET};
+use ime_protocol::{HEADER, MAX_READING, MAX_TOKENS, PACKET, UNKNOWN};
 use sentence::lattice::{self, Edge};
 use sentence::{Dictionary, Scratch};
 use std::collections::{BTreeSet, HashMap};
@@ -57,36 +57,48 @@ fn pieces(reading: &str) -> Vec<&str> {
     }
 }
 
-fn convert(dictionary: &Dictionary<'_>, scratch: &mut Scratch, reading: &str) -> Option<String> {
-    let mut packet = [0; PACKET];
-    let used = sentence::convert(dictionary, b"", reading.as_bytes(), 0, &mut packet, scratch)?;
-    let mut records = &packet[..used];
+// 文の終わりの後か、何もない所から打ち始めるか。IME は、ここから打つ文を文頭として変換する。
+fn opens(before: &str) -> bool {
+    before.is_empty() || before.ends_with(['。', '！', '？', '\n'])
+}
+
+// IME と同じように、切った読みを順に変換する。文の途中から始まる読みは、手前の語の品詞につなぐ。
+fn convert(dictionary: &Dictionary<'_>, scratch: &mut Scratch, context: &str, pieces: &[&str]) -> Option<String> {
     let mut text = Vec::new();
-    while records.len() >= HEADER {
-        let len = records[6] as usize;
-        text.extend_from_slice(&records[HEADER..HEADER + len]);
-        records = &records[HEADER + len..];
+    let mut previous = if opens(context) { 0 } else { UNKNOWN };
+    for piece in pieces {
+        let mut packet = [0; PACKET];
+        let used = sentence::convert(dictionary, b"", piece.as_bytes(), ime_protocol::sentence(previous), &mut packet, scratch)?;
+        let mut records = &packet[..used];
+        while records.len() >= HEADER {
+            let len = records[6] as usize;
+            text.extend_from_slice(&records[HEADER..HEADER + len]);
+            previous = if opens(piece) { 0 } else { u16::from_le_bytes([records[3], records[4]]) };
+            records = &records[HEADER + len..];
+        }
     }
     String::from_utf8(text).ok()
 }
 
 struct Lattice {
     edges: Vec<Vec<Edge>>,
-    starts: Vec<bool>, // 切った読みの先頭（文頭として変換される位置）
+    starts: Vec<Option<bool>>, // 切った読みの先頭。Some(true) は、文頭として変換される位置
 }
 
-fn lattice(dictionary: &Dictionary<'_>, pieces: &[&str]) -> Lattice {
+fn lattice(dictionary: &Dictionary<'_>, context: &str, pieces: &[&str]) -> Lattice {
     let mut edges = Vec::new();
     let mut starts = Vec::new();
+    let mut before = context;
     for piece in pieces {
         let base = edges.len();
         for (pos, mut from) in lattice::edges(dictionary, b"", piece).into_iter().enumerate() {
             for edge in &mut from {
                 edge.end += base;
             }
-            starts.push(pos == 0);
+            starts.push((pos == 0).then_some(opens(before)));
             edges.push(from);
         }
+        before = piece;
     }
     Lattice { edges, starts }
 }
@@ -97,14 +109,16 @@ fn best(dictionary: &Dictionary<'_>, lattice: &Lattice, target: Option<&[u8]>) -
     type States = HashMap<usize, HashMap<u16, i32>>;
     let end = lattice.edges.len();
     let mut states = vec![States::new(); end + 1];
-    states[0].entry(0).or_default().insert(0, 0);
+    let first = if lattice.starts.first() == Some(&Some(false)) { lattice::unknown(dictionary) } else { 0 };
+    states[0].entry(0).or_default().insert(first, 0);
     for pos in 0..end {
         let mut here = std::mem::take(&mut states[pos]);
-        let start = lattice.starts[pos];
-        if start && pos > 0 {
+        if let (Some(sentence), true) = (lattice.starts[pos], pos > 0) {
+            // 切れ目では、手前を文末まで変換し終えてから、その末尾の語につなぐ。
             for rights in here.values_mut() {
-                let score = rights.iter().map(|(&right, &score)| score + lattice::connection(dictionary, right, 0)).min().unwrap();
-                *rights = HashMap::from([(0, score)]);
+                let (right, score) = rights.iter().map(|(&right, &score)| (right, score + lattice::connection(dictionary, right, 0)))
+                    .min_by_key(|&(right, score)| (score, right)).unwrap();
+                *rights = HashMap::from([(if sentence { 0 } else { right }, score)]);
             }
         }
         for (&at, rights) in &here {
@@ -246,7 +260,7 @@ fn run() -> Result<bool, String> {
             let mut fastest = Duration::MAX;
             for _ in 0..3 {
                 let start = Instant::now();
-                output = parts.iter().map(|part| convert(&dictionary, &mut scratch, part)).collect::<Option<String>>();
+                output = convert(&dictionary, &mut scratch, case.context, &parts);
                 fastest = fastest.min(start.elapsed());
             }
             tally.items += 1;
@@ -265,7 +279,7 @@ fn run() -> Result<bool, String> {
                 .map(|answer| distance(&output, answer) as f64 / answer.chars().count() as f64)
                 .fold(f64::INFINITY, f64::min);
 
-            let lattice = lattice(&dictionary, &parts);
+            let lattice = lattice(&dictionary, case.context, &parts);
             let optimum = best(&dictionary, &lattice, None);
             let shown = if converted { best(&dictionary, &lattice, Some(output.as_bytes())) } else { None };
             if converted && (shown.is_none() || shown < optimum) {

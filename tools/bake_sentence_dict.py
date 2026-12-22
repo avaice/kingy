@@ -24,7 +24,8 @@ SOURCES["boundary.def"] = "src/data/rules/boundary.def"
 MAX_WORD = 96
 PUNCTUATION = "ー、。！？・「」『』（）…〜"  # 読みの符号は、ひらがなが 1〜86、続けてこの並び
 TYPED = {"!": "！", "?": "？", "(": "（", ")": "）", "～": "〜"}  # 辞書の記号を、日本語入力で打つ字にする
-COMMON_NOUN = 1851  # 固定した版の id.def の 名詞,一般
+# 固定した版の id.def の番号。名詞,一般（ユーザー辞書の語）、名詞,サ変接続（辞書にない字）、名詞,数,アラビア数字
+SPECIAL = [1851, 1841, 2044]
 
 
 def fetch(cache):
@@ -143,8 +144,8 @@ def louds(keys):
 
 
 def matrix(source, entries, boundaries):
-    left_ids = sorted({0, COMMON_NOUN, *(row[2] for row in entries)})
-    right_ids = sorted({0, COMMON_NOUN, *(row[3] for row in entries)})
+    left_ids = sorted({0, *SPECIAL, *(row[2] for row in entries)})
+    right_ids = sorted({0, *SPECIAL, *(row[3] for row in entries)})
     with source.open() as file:
         size = int(next(file))
         costs = array("h", map(int, file))
@@ -260,7 +261,8 @@ def main(cache, output, notice):
     costs, left_ids, right_ids, columns, rows = matrix(cache / "connection_single_column.txt", entries, boundaries(cache))
     sections, widths = dictionary(entries, left_ids, right_ids)
     sections = [section(data) for data in (*sections, *costs)]
-    header = struct.pack("<4sHHHH4B12I", b"KIM4", columns, rows, left_ids[COMMON_NOUN], right_ids[COMMON_NOUN],
+    header = struct.pack("<4s8H4B12I", b"KIM5", columns, rows,
+                         *(ids[ident] for ident in SPECIAL for ids in (left_ids, right_ids)),
                          *widths, 0, *map(len, sections))
     part = output.with_suffix(".part")
     with part.open("wb") as file:
