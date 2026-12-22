@@ -3,6 +3,7 @@
   "icon": "icon.png",
   "small_icon": "small_icon.png",
   "permissions": ["Read", "Write"],
+  "file_types": ["png", "jpg", "jpeg", "gif", "webp"],
   "min_width": 660,
   "min_height": 340
 }

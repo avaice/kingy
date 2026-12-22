@@ -1,0 +1,10 @@
+{
+  "title": "Open With",
+  "always": "Always open .{extension} files with this app",
+  "open": "Open",
+  "cancel": "Cancel",
+  "ok": "OK",
+  "noApp": "No app can open this file",
+  "saveFailed": "Could not save the setting",
+  "openFailed": "Could not open"
+}

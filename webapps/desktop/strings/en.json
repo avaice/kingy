@@ -1,7 +1,7 @@
 {
   "shortcut_explorer": "Files", "shortcut_memo": "Notepad", "shortcut_settings": "Settings",
   "title": "Desktop",
-  "open": "Open", "newFolder": "New folder", "rename": "Rename", "delete": "Delete",
+  "open": "Open", "openWith": "Open with...", "newFolder": "New folder", "rename": "Rename", "delete": "Delete",
   "cut": "Cut", "copy": "Copy", "paste": "Paste", "refresh": "Refresh",
   "sortName": "Arrange by name", "sortType": "Arrange by type", "sortSize": "Arrange by size",
   "ok": "OK", "cancel": "Cancel", "newFolderName": "Name of the new folder", "renameTo": "New name",

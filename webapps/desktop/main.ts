@@ -10,6 +10,7 @@ type MenuItem = { label: string; key?: string; off?: boolean; run?: () => void; 
 declare const kingy: {
   t(key: string, vars?: Vars): string;
   open(path: string): number; // 0 開いた、1 アプリがない、2 開けなかった、3 開くアプリの権限がない
+  openers(path: string): unknown[];
   launch(app: string, argument?: string): boolean;
   readDir(path: string): Entry[] | null;
   readFile(path: string): string | null;
@@ -526,8 +527,11 @@ document.addEventListener("contextmenu", (e: MouseEvent) => {
   const pasteItem: MenuItem = { label: t("paste"), key: "Ctrl+V", off: !clip.length || copying, run: () => void paste() };
   if (itemAt(e.target) >= 0) {
     const many = selected.length !== 1;
+    const entry = selectedEntries()[0];
+    const file = many || !entry || entry.dir ? null : join(DIR, entry.name);
     showMenu(e.clientX, e.clientY, [
       { label: t("open"), key: "Enter", off: many, run: open },
+      { label: t("openWith"), off: file === null || !kingy.openers(file).length, run: () => launch("openwith", file ?? "") },
       "-",
       { label: t("cut"), key: "Ctrl+X", run: () => pick(true) },
       { label: t("copy"), key: "Ctrl+C", run: () => pick(false) },

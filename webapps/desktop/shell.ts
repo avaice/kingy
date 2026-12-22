@@ -16,6 +16,7 @@ declare const kingy: {
   launch(app: string, argument?: string): boolean;
   open(path: string): number; // 0 開いた、1 アプリがない、2 開けなかった、3 開くアプリの権限がない
   readFile(path: string): string | null;
+  appTitle(path: string): string | null;
   writeFile(path: string, text: string): boolean;
   memory(): { used: number; total: number };
   revision(): string;
@@ -81,7 +82,14 @@ function icon(name: string, size: number): string | null {
   return icons.get(key) ?? null;
 }
 
-const title = (name: string): string => apps.find(a => a.name === name)?.title ?? name;
+// 一覧に出ないアプリ（インストーラーなど）の名前は、アプリのファイルから読む
+const hiddenTitles = new Map<string, string>();
+function title(name: string): string {
+  const listed = apps.find(a => a.name === name)?.title;
+  if (listed !== undefined) return listed;
+  if (!hiddenTitles.has(name)) hiddenTitles.set(name, kingy.appTitle(`apps/${name}`) ?? name);
+  return hiddenTitles.get(name) as string;
+}
 const exists = (name: string): boolean => apps.some(a => a.name === name);
 
 function img(src: string | null, size: number): HTMLImageElement {
@@ -305,6 +313,7 @@ function openStart(): void {
   closeAppMenu(false);
   hold();
   apps = kingy.shell.apps();
+  hiddenTitles.clear();
   loadStart();
   showAll = false;
   search.value = "";

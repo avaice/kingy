@@ -1,6 +1,7 @@
 {
   "name": { "en": "Installer", "ja": "インストーラー" },
   "permissions": ["Read", "Write"],
+  "file_types": ["kpkg"],
   "visible": false,
   "resizable": false
 }
