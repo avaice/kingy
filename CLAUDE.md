@@ -21,6 +21,7 @@
 | 変更 | 必須確認 |
 |---|---|
 | Webアプリ | 対象の `apprun --test` が `status: test ok` |
+| Webアプリの見た目 | 上に加え、[kingy-design-review](.claude/skills/kingy-design-review/SKILL.md) の「直す」が0件 |
 | UIライブラリ・描画 | 全Webアプリの `apprun --test` が合格 |
 | `apps/webview` | 全Webアプリの `apprun --test` と、代表1アプリの `./dev.sh check <名前>` が合格 |
 | ネイティブアプリ／カーネル・ブート | `./dev.sh check <名前>` ／ `./dev.sh check` が `check: ok` |
