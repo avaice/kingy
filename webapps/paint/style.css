@@ -1,0 +1,68 @@
+/* 色は crates/ui/src/skin.rs。並びはメモ帳とエクスプローラー（メニュー・ツールバー・中身・ステータスバー） */
+html, body { margin: 0; height: 100%; overflow: hidden; }
+body { font: 12px/16px sans-serif; color: #222222; background: #f2f2f2; cursor: default; user-select: none; }
+* { box-sizing: border-box; }
+
+#app { position: absolute; left: 0; top: 0; right: 0; bottom: 0; }
+
+#menubar { position: absolute; left: 0; top: 0; right: 0; display: flex; height: 22px; padding: 1px 2px; }
+.menu { display: flex; align-items: center; padding: 0 8px; border-radius: 3px; transition: background-color 150ms; }
+.menu:hover { background-color: #d6ecff; transition-duration: 100ms; }
+.menu.open, .menu.open:hover { background-color: #cfe9ff; color: #092740; }
+
+#popup { display: none; position: absolute; z-index: 5; min-width: 200px; padding: 3px; background: #f5f6f8; border: 1px solid #14161a; border-radius: 4px; }
+#popup.open { display: block; }
+.item { display: flex; align-items: center; height: 22px; padding: 0 12px 0 28px; white-space: nowrap; border-radius: 3px; background-repeat: no-repeat; background-position: 6px center; }
+.item.on { background-image: url(icons/check.png); }
+.item kbd { margin-left: auto; padding-left: 24px; font: inherit; color: #666c78; }
+.item:hover { background-color: #cfe9ff; color: #092740; }
+.item.off, .item.off:hover { color: #9aa0aa; background-color: transparent; }
+.item.off kbd { color: #9aa0aa; }
+.line { height: 0; margin: 3px 2px; border-top: 1px solid #d4d4d4; border-bottom: 1px solid #fff; }
+
+#toolbar { position: absolute; left: 0; top: 22px; right: 0; display: flex; align-items: center; gap: 2px; height: 36px; padding: 0 4px; background: linear-gradient(#fafafa,#ececec); border-top: 1px solid #d4d4d4; border-bottom: 1px solid #d4d4d4; }
+.tool { display: flex; align-items: center; justify-content: center; flex: none; width: 24px; height: 22px; border: 1px solid transparent; border-radius: 3px; outline: none; transition: background-color 150ms, border-color 150ms; }
+.tool:hover { background-color: #d6ecff; border-color: #9c9c9c; transition-duration: 100ms; }
+.tool:active { background-color: #b8dcf7; }
+.tool:focus-visible { border-color: #1375bf; }
+.tool.on, .tool.on:hover { background-color: #cfe9ff; border-color: #1375bf; }
+.tool.off, .tool.off:hover { background-color: transparent; border-color: transparent; }
+.tool.off img { opacity: 0.35; }
+.sep { flex: none; width: 0; height: 24px; margin: 0 4px; border-left: 1px solid #d4d4d4; border-right: 1px solid #fff; }
+#width-label { flex: none; margin-right: 4px; }
+#width { flex: none; width: 70px; }
+#width-value { flex: none; width: 36px; text-align: right; }
+#color { flex: none; width: 28px; height: 28px; margin-right: 4px; border: 1px solid #9c9c9c; border-radius: 3px; }
+#palette { display: grid; flex: none; grid-template-columns: repeat(10, 14px); gap: 2px; }
+.swatch { width: 14px; height: 13px; border: 1px solid #9c9c9c; border-radius: 3px; outline: none; transition: border-color 150ms; }
+.swatch:hover, .swatch:focus-visible { border-color: #1375bf; transition-duration: 100ms; }
+
+#body { position: absolute; z-index: 0; left: 0; top: 58px; right: 0; bottom: 22px; padding: 8px; overflow: auto; background: #d4d4d4; }
+#paper { background: #ffffff; cursor: crosshair; }
+/* 描くと canvas が入れ替わり、押した canvas が消えると mouseup が届かないことがあるので、#paper で受ける */
+#paper canvas { display: block; pointer-events: none; }
+#selection { display: none; position: absolute; margin: 8px; border: 1px dashed #222222; outline: 1px dashed #ffffff; pointer-events: none; }
+#selection.open { display: block; }
+
+#status { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; height: 22px; padding: 0 2px; border-top: 1px solid #d4d4d4; }
+#status span { display: flex; align-items: center; height: 18px; padding: 0 8px; white-space: nowrap; overflow: hidden; }
+#s-name { flex: 1; min-width: 0; }
+#s-pos { flex: none; width: 100px; border-left: 1px solid #d4d4d4; }
+#s-size { flex: none; width: 110px; border-left: 1px solid #d4d4d4; }
+
+.veil { display: none; position: absolute; left: 0; top: 0; right: 0; bottom: 0; z-index: 10; align-items: center; justify-content: center; }
+.veil.open { display: flex; }
+.dialog { padding: 1px; background: #8292a2; border: 1px solid #14161a; border-radius: 4px; }
+#file-dlg { width: 360px; }
+.dlg-in { background: #f2f2f2; border-radius: 3px; overflow: hidden; }
+.dlg-title { display: flex; align-items: center; height: 24px; padding: 0 3px 0 8px; font-weight: 600; color: #fff; background: #172639; }
+.dlg-title span:first-child { flex: 1; }
+.dlg-x { width: 20px; height: 18px; line-height: 18px; text-align: center; color: #fff; background: #cf3a2b; border: 1px solid #7d1a10; border-radius: 3px; }
+.dlg-x:hover { background: #e04a3a; }
+.dlg-x:active { background: #a82a1e; }
+.dlg-buttons { display: flex; justify-content: flex-end; gap: 8px; padding: 0 12px 12px; }
+#file-where { display: flex; align-items: center; gap: 8px; padding: 12px 12px 8px; }
+#file-path { flex: 1; min-width: 0; height: 22px; line-height: 20px; padding: 0 6px; white-space: nowrap; overflow: hidden; background: #fff; border: 1px solid #9c9c9c; border-radius: 3px; }
+#file-list { display: block; height: 180px; margin: 0 12px; }
+#file-name { display: flex; align-items: center; gap: 8px; padding: 8px 12px; }
+#file-field { flex: 1; }

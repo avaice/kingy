@@ -1,0 +1,14 @@
+{
+  "size": [820, 560],
+  "steps": [
+    "click #pen", "down 60 100", "move 200 160", "up 300 120",
+    "click #rect", "down 100 200", "up 300 330", "click #fill", "click .swatch:nth-child(4)", "click 200 260",
+    "click #ellipse", "down 400 200", "up 600 330", "key Ctrl+z", "key Ctrl+y", "shot drawn",
+    "click #select", "down 58 116", "up 357 315", "click #crop",
+    "key Ctrl+s", "text art", "click #file-ok", "wait 1000", "shot saved",
+    "key Ctrl+n", "text 64 x 48", "key Enter",
+    "key Ctrl+o", "text art.png", "click #file-ok", "wait 1000", "shot opened",
+    "key Ctrl+c", "wait 1000", "key Ctrl+n", "text 64 x 48", "key Enter", "key Ctrl+v", "wait 1000", "shot pasted"
+  ],
+  "expect": [{"text": "#s-name", "is": "Untitled *"}, {"text": "#s-size", "is": "300 x 200"}]
+}
