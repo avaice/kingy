@@ -21,7 +21,7 @@ jobs:
       !github.event.pull_request.draft &&
       (github.event.action != 'labeled' || github.event.label.name == 'review')
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     permissions:
       contents: read
       pull-requests: read
@@ -31,7 +31,7 @@ jobs:
       BASE: ${{ github.event.pull_request.base.sha }}
       HEAD: ${{ github.event.pull_request.head.sha }}
     outputs:
-      result: ${{ steps.claude.outputs.structured_output }}
+      verified: ${{ steps.verify.outputs.structured_output || steps.ask-verify.outputs.none }}
     steps:
       - name: Check token
         env:
@@ -49,25 +49,40 @@ jobs:
           fetch-depth: 0
           submodules: true
 
-      - id: prepare
+      - id: ask-find
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 tools/review.py prepare
+        run: python3 tools/review.py find
 
       - name: Build apprun
-        if: steps.prepare.outputs.screen == 'true'
+        if: steps.ask-find.outputs.screen == 'true'
         run: |
           rustup set profile minimal
           rustup toolchain install
           ./apprun.sh check memo
 
-      - id: claude
+      # 懸念を上げる役と検証する役は、別の会話にする
+      - id: find
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
-          prompt: ${{ steps.prepare.outputs.prompt }}
-          claude_args: ${{ steps.prepare.outputs.args }}
+          prompt: ${{ steps.ask-find.outputs.prompt }}
+          claude_args: ${{ steps.ask-find.outputs.args }}
+
+      - id: ask-verify
+        env:
+          FOUND: ${{ steps.find.outputs.structured_output }}
+        run: python3 tools/review.py verify
+
+      - id: verify
+        if: steps.ask-verify.outputs.prompt
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          prompt: ${{ steps.ask-verify.outputs.prompt }}
+          claude_args: ${{ steps.ask-verify.outputs.args }}
 
   # 「直す」があれば赤くなる
   review:
@@ -93,5 +108,5 @@ jobs:
           fetch-depth: 0
 
       - env:
-          RESULT: ${{ needs.read.outputs.result }}
+          VERIFIED: ${{ needs.read.outputs.verified }}
         run: python3 tools/review.py post
