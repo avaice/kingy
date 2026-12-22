@@ -69,6 +69,8 @@ fn named(name: &str) -> Option<(bool, u8)> {
         "PageUp" => (true, 0x49),
         "PageDown" => (true, 0x51),
         "Meta" => (true, 0x5B), // カーネルが、スタートメニューのためにシェルに渡す Super
+        "Convert" => (false, 0x79),    // 変換（日本語入力をオンにする）
+        "NonConvert" => (false, 0x7B), // 無変換（日本語入力をオフにする）
         _ => {
             let n: u8 = name.strip_prefix('F')?.parse().ok()?;
             return match n {
