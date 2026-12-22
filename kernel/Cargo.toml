@@ -11,7 +11,7 @@ pixel = { path = "../crates/pixel" }
 
 [profile.release]
 panic = "abort" # パニックしたらその場で止まる
-opt-level = 3
+opt-level = 2
 lto = true         # 使わない部分をリンク時に除く
 codegen-units = 1
 
