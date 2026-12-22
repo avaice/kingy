@@ -245,8 +245,15 @@ impl Cells {
             let total = (width.div_ceil(by.0), height.div_ceil(by.1));
             let (x, y) = (range(total.0, part[0], part[2]), range(total.1, part[1], part[3]));
             if x.len() * y.len() <= MAX_PIXELS {
-                let y = if wide { widen(y, total.1, WIDE / x.len()) } else { y };
-                let x = if wide { widen(x, total.0, WIDE / y.len()) } else { x };
+                if !wide {
+                    return Cells { by, total, x, y };
+                }
+                // 縦と横を同じ割合で広げ、片方が端まで届いたら、残りをもう片方に使う
+                let more = libm::sqrtf(WIDE as f32 / (x.len() * y.len()) as f32).max(1.0);
+                let most = (x.len() as f32 * more) as usize;
+                let x = widen(x, total.0, most);
+                let y = widen(y, total.1, WIDE / x.len());
+                let x = widen(x, total.0, WIDE / y.len());
                 return Cells { by, total, x, y };
             }
             if x.len() >= y.len() { by.0 += 1 } else { by.1 += 1 }
@@ -487,4 +494,20 @@ pub fn load(
         }
     }
     loaded(out, total, x, y, rough)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_around_the_visible_part() {
+        // 300dpi の A4 の一部。縦にも横にも余裕がある
+        let cells = Cells::new(2480, 3508, (4000.0, 5600.0), [0.3, 0.4, 0.7, 0.6], true);
+        assert!(cells.x.len() > 1600 && cells.y.len() > 1100 && cells.len() <= WIDE);
+        assert!(cells.x.start < 500 && cells.x.end > 1980);
+        // 横が端まで届けば、残りを縦に使う
+        let cells = Cells::new(1000, 9000, (4000.0, 36000.0), [0.0, 0.4, 1.0, 0.5], true);
+        assert!(cells.x == (0..1000) && cells.y.len() > 4000);
+    }
 }
