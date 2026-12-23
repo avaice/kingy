@@ -68,10 +68,13 @@ pub fn load(fs: &Fat32) {
     for index in 0.. {
         let mut file = None;
         let mut at = 0;
-        fs.read_dir(&dir, |entry| {
+        let (mut name, mut name_len) = ([0; 32], 0); // ログに出す、名前の始まり
+        fs.read_dir(&dir, |found, entry| {
             if !entry.dir {
                 if at == index {
                     file = Some(*entry);
+                    name_len = found.len().min(name.len());
+                    name[..name_len].copy_from_slice(&found[..name_len]);
                 }
                 at += 1;
             }
@@ -81,7 +84,7 @@ pub fn load(fs: &Fat32) {
             break;
         };
         if start(fs, &file).is_none() {
-            log::line(&[log::Part::Text(b"driver: "), log::Part::Text(file.name()), log::Part::Text(b" rejected")]);
+            log::line(&[log::Part::Text(b"driver: "), log::Part::Text(&name[..name_len]), log::Part::Text(b" rejected")]);
         }
     }
 }

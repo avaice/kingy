@@ -133,6 +133,7 @@ const FRAME: u64 = 100;
 const FRAME_STYLE: u64 = 101;
 const APPEARANCE: u64 = 105;
 const APPEND_FILE: u64 = 106;
+const RENAME_FILE: u64 = 113;
 const RUN_FOLDER: u64 = 107;
 const DROP_PERMISSIONS: u64 = 108;
 const LOG: u64 = 109;
@@ -524,7 +525,7 @@ pub fn resident() -> usize {
     syscall(RESIDENT, [0; 6]) as usize * 4096
 }
 
-// ファイル。道すじは USB メモリのルートから（"memo/a.txt"）。名前は ASCII で 32 文字まで
+// ファイル。道すじは USB メモリのルートから（"memo/a.txt"）。名前は 255 文字（UTF-16）、道すじは 1024 バイトまで
 
 fn with_path(number: u64, path: &str, addr: u64, len: usize) -> Option<u64> {
     ok(syscall(number, [path.as_ptr() as u64, path.len() as u64, addr, len as u64, 0, 0]))
@@ -554,6 +555,11 @@ pub fn append_file(path: &str, data: &[u8]) -> Option<()> {
 // ファイルか、空のディレクトリを消す
 pub fn delete(path: &str) -> Option<()> {
     with_path(DELETE_FILE, path, 0, 0).map(|_| ())
+}
+
+// ファイルを to に移す。to にファイルがあれば置き換える。同じ USB メモリの中だけ
+pub fn rename(from: &str, to: &str) -> Option<()> {
+    with_path(RENAME_FILE, from, to.as_ptr() as u64, to.len()).map(|_| ())
 }
 
 pub fn create_dir(path: &str) -> Option<()> {

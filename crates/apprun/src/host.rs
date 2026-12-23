@@ -521,7 +521,7 @@ static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
     let h = host();
     let (width, height) = h.setup.size;
-    if matches!(number, 22 | 23 | 25 | 69 | 106) {
+    if matches!(number, 22 | 23 | 25 | 69 | 106 | 113) {
         REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     unsafe {
@@ -728,6 +728,18 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             }
             // ファイルか、空のディレクトリを消す
             23 => path(a[0], a[1]).and_then(|p| h.writable(p)).and_then(|p| std::fs::remove_file(&p).or_else(|_| std::fs::remove_dir(&p)).ok()).map_or(ERROR, |()| 0),
+            // ファイルを移す。同じ USB メモリの中だけ
+            113 => {
+                let (Some(from), Some(to)) = (path(a[0], a[1]), path(a[2], a[3])) else { return ERROR };
+                if from.split_once(':').map(|p| p.0) != to.split_once(':').map(|p| p.0) || from == to {
+                    return ERROR;
+                }
+                let (Some(from), Some(to)) = (h.writable(from), h.writable(to)) else { return ERROR };
+                if !from.is_file() || to.is_dir() {
+                    return ERROR;
+                }
+                std::fs::rename(from, to).map_or(ERROR, |()| 0)
+            }
             24 => match path(a[0], a[1]).and_then(|p| h.list(p)) {
                 Some(names) => {
                     let buf = bytes_mut(a[2], a[3]);

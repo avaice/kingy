@@ -1,6 +1,6 @@
 //! JS から Kingy を使うための `kingy` オブジェクト
 //!
-//! readFile(path) → 文字列か null / readBytes(path, offset, length) → offset から length バイトまでの Uint8Array か null（省くと先頭から終わりまで） / writeFile(path, data) → data が ArrayBuffer・型付き配列・DataView ならそのバイト列、ほかは文字列にして書く。真偽 / appendFile(path, data) → あるファイルの後ろに書き足す。真偽 / remove(path) / createDir(path) → 真偽
+//! readFile(path) → 文字列か null / readBytes(path, offset, length) → offset から length バイトまでの Uint8Array か null（省くと先頭から終わりまで） / writeFile(path, data) → data が ArrayBuffer・型付き配列・DataView ならそのバイト列、ほかは文字列にして書く。真偽 / appendFile(path, data) → あるファイルの後ろに書き足す。真偽 / remove(path) / rename(from, to) → ファイルを to に移す（to にファイルがあれば置き換える） / createDir(path) → 真偽
 //! drives() → 外部の USB メモリ [{ path: "usb1:", label }]。ファイルの関数に "usb1:/a.txt" のように渡すと、その USB メモリを読み書きする
 //! copy(from, to) → 真偽（ファイル 1 つをそのまま写す） / size(path) → ファイルの大きさ（バイト）か null / readDir(path) → [{ name, dir }] か null / open(path) → 0 開いた / 1 関連付けられたアプリがない / 2 開けなかった / 3 開くアプリの権限がない / memory() → { used, total }（KB）
 //! openers(path) → path の種類を開けるアプリ [{ name, title, chosen }]。title の順。chosen はユーザーが選んだもの（Read が要る）
@@ -65,7 +65,7 @@ use i3engine_js::{R, Value, Vm};
 use web::binding::str_arg;
 
 const DIR_BUF: usize = 64 << 10;
-const DIR_ENTRY: usize = 32 * 3 + 2; // 一覧の 1 件の最大の長さ（名前と / と改行）
+const DIR_ENTRY: usize = 255 * 3 + 2; // 一覧の 1 件の最大の長さ（名前と / と改行）
 
 // ネイティブ関数は __kingy に置き、使いやすい形には JS で包む
 const PRELUDE: &str = r#"(() => {
@@ -132,6 +132,7 @@ const PRELUDE: &str = r#"(() => {
         writeFile: n.writeFile,
         appendFile: n.appendFile,
         remove: n.remove,
+        rename: n.rename,
         size: n.size,
         copy: n.copy,
         pack: n.pack,
@@ -561,6 +562,13 @@ fn remove(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
         None => kingy::delete(&path),
     };
     Ok(Value::bool(done.is_some()))
+}
+
+fn rename(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Write)?;
+    let from = str_arg(vm, args, 0)?;
+    let to = str_arg(vm, args, 1)?;
+    Ok(Value::bool(kingy::rename(&from, &to).is_some()))
 }
 
 fn drives(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
@@ -1347,6 +1355,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
     builtins::method(vm, natives, "writeFile", 2, write_file);
     builtins::method(vm, natives, "appendFile", 2, append_file);
     builtins::method(vm, natives, "remove", 1, remove);
+    builtins::method(vm, natives, "rename", 2, rename);
     builtins::method(vm, natives, "size", 1, size);
     builtins::method(vm, natives, "copy", 2, copy);
     builtins::method(vm, natives, "pack", 2, pack);

@@ -138,7 +138,7 @@ impl Host {
 }
 
 fn storage_path(origin: &str) -> String {
-    // 名前は 32 文字までなので、ハッシュにする
+    // 名前に使えない文字があるので、ハッシュにする
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in origin.bytes() {
         h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);

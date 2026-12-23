@@ -145,6 +145,7 @@ const DROP_PERMISSIONS: u64 = 108;
 const LOG: u64 = 109;
 const SCREENSHOT: u64 = 110;
 const OPENERS: u64 = 111;
+const RENAME_FILE: u64 = 113;
 const LOG_TEXT: u64 = 200; // LOG の1行の長さの上限（バイト）
 const INSTALL_APP: u64 = 102;
 const REMOVE_APP: u64 = 103;
@@ -174,14 +175,14 @@ const APP_DISPLAY_AREA_START_Y: usize = graphics::TOP_ROWS;
 
 pub const TEXT_TOP: usize = 10;
 const MAX_TEXT: u64 = 256; // 1回で描ける文字数（2560 幅の画面の1行が入る）
-const MAX_PATH: u64 = 256;
+const MAX_PATH: u64 = 1024;
 const IMAGE_MAX: u64 = 8 << 20; // シェルが渡す枠の絵の大きさの上限（バイト）
 
 // システムコールを呼ぶのに要る権限（user::READ など）。要らないものは 0
 fn needs(number: u64) -> u8 {
     match number {
         READ_FILE | READ_FILE_AT | READ_DIR | DISK_USAGE | READ_SYSTEM_LOG | READ_SYSCALL_LOG | DRIVES | WIFI_STATUS | WIFI_SCAN => user::READ,
-        WRITE_FILE | APPEND_FILE | DELETE_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | SET_DISPLAY | SET_LANGUAGE | SET_IME | SET_VOLUME | APPLY_WALLPAPER | SET_TIMEZONE | SET_WIFI | RESTART_SHELL => user::WRITE,
+        WRITE_FILE | APPEND_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | SET_DISPLAY | SET_LANGUAGE | SET_IME | SET_VOLUME | APPLY_WALLPAPER | SET_TIMEZONE | SET_WIFI | RESTART_SHELL => user::WRITE,
         DNS_RESOLVE | TCP_CONNECT | TCP_SEND | TCP_RECV | TCP_CLOSE => user::EXTERNAL,
         APPLY_UPDATE => user::UPDATE,
         PROFILE_STOP => user::WRITE,
@@ -219,7 +220,7 @@ pub fn name(number: u64) -> &'static [u8] {
         SPAWN_CHILD => b"SPAWN_CHILD", PLACE_CHILD => b"PLACE_CHILD", SEND => b"SEND", RECEIVE => b"RECEIVE",
         CHILD_FOCUS => b"CHILD_FOCUS", PARENT => b"PARENT", TIMEZONE => b"TIMEZONE", SET_TIMEZONE => b"SET_TIMEZONE",
         WIFI_STATUS => b"WIFI_STATUS", WIFI_SCAN => b"WIFI_SCAN", SET_WIFI => b"SET_WIFI",
-        INSTALL_APP => b"INSTALL_APP", REMOVE_APP => b"REMOVE_APP", RESTART_SHELL => b"RESTART_SHELL", RUN_FOLDER => b"RUN_FOLDER", DROP_PERMISSIONS => b"DROP_PERMISSIONS", LOG => b"LOG", OPENERS => b"OPENERS",
+        INSTALL_APP => b"INSTALL_APP", REMOVE_APP => b"REMOVE_APP", RESTART_SHELL => b"RESTART_SHELL", RUN_FOLDER => b"RUN_FOLDER", DROP_PERMISSIONS => b"DROP_PERMISSIONS", LOG => b"LOG", OPENERS => b"OPENERS", RENAME_FILE => b"RENAME_FILE",
         EXIT => b"EXIT",
         _ => b"?",
     }
@@ -274,7 +275,7 @@ pub fn changed() {
 }
 
 fn handle(number: u64, args: [u64; 6]) -> u64 {
-    if matches!(number, WRITE_FILE | APPEND_FILE | DELETE_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | APPLY_WALLPAPER) {
+    if matches!(number, WRITE_FILE | APPEND_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | APPLY_WALLPAPER) {
         unsafe { CHANGES += 1 };
     }
     let needed = needs(number);
@@ -329,6 +330,7 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
             launcher::written(fs, path);
             fs.delete(path).map(|()| 0)
         }),
+        RENAME_FILE => rename_file(args[0], args[1], args[2], args[3]),
         READ_DIR => read_dir(args[0], args[1], args[2], args[3]),
         CREATE_DIR => with_path(args[0], args[1], |fs, path| {
             writable(fs, path)?;
@@ -992,6 +994,22 @@ fn append_file(path: u64, path_len: u64, addr: u64, len: u64) -> u64 {
     })
 }
 
+// from のファイルを to に移す。to にファイルがあれば置き換える。同じ USB メモリの中だけ
+fn rename_file(from: u64, from_len: u64, to: u64, to_len: u64) -> u64 {
+    let Some(to) = user_slice(to, to_len).filter(|_| to_len <= MAX_PATH) else {
+        return ERROR;
+    };
+    with_path(from, from_len, |fs, from| {
+        let (other, to) = drives::resolve(to)?;
+        if other.dev() != fs.dev() {
+            return None;
+        }
+        writable(fs, from)?;
+        writable(fs, to)?;
+        fs.rename(from, to).map(|()| 0)
+    })
+}
+
 // アプリが書いてよい場所か。apps/ は INSTALL_APP と REMOVE_APP だけが書く
 fn writable(fs: &Fat32, path: &[u8]) -> Option<()> {
     fs.allow_user_write(path)?;
@@ -1083,8 +1101,7 @@ fn read_dir(path: u64, path_len: u64, addr: u64, len: u64) -> u64 {
     with_path(path, path_len, |fs, path| {
         let dir = fs.open(path).filter(|entry| entry.dir)?;
         let mut used = 0;
-        fs.read_dir(&dir, |entry| {
-            let name = entry.name();
+        fs.read_dir(&dir, |name, entry| {
             if name == b"." || name == b".." {
                 return true;
             }

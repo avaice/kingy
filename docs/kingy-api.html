@@ -45,6 +45,7 @@
 <tr><td><code>size(path)</code></td><td>バイト数。取得できなければ <code>null</code>。</td><td>Read</td></tr>
 <tr><td><code>copy(from, to)</code></td><td>ファイル 1 件をバイト列として複製。成功なら <code>true</code>。ディレクトリの再帰コピーではない。</td><td>Read + Write</td></tr>
 <tr><td><code>remove(path)</code></td><td>ファイルシステムから削除。成功なら <code>true</code>。</td><td>Write</td></tr>
+<tr><td><code>rename(from, to)</code></td><td>ファイル 1 件を <code>to</code> に移す。<code>to</code> にファイルがあれば置き換える。同じ USB メモリの中だけ。成功なら <code>true</code>。</td><td>Write</td></tr>
 <tr><td><code>createDir(path)</code></td><td>ディレクトリを作成。成功なら <code>true</code>。</td><td>Write</td></tr>
 <tr><td><code>readDir(path)</code></td><td><code>[{name, dir}]</code>。ディレクトリの項目は <code>dir: true</code>。読めなければ <code>null</code>。</td><td>Read</td></tr>
 <tr><td><code>drives()</code></td><td>外付け USB ドライブの <code>[{path, label}]</code>。例: <code>{path: &quot;usb1:&quot;, label: &quot;USB&quot;}</code>。</td><td>Read</td></tr>

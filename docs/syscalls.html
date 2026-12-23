@@ -62,7 +62,7 @@ int 0x80
   <li>呼べる権限は、アプリが ALL、コネクタ経由のサービスが宣言した分だけ。UPDATE は検証済みの更新アプリだけ（<a href="permissions.html#tasks">タスクが持つ権限</a>）。</li>
   <li>ポインタは、ユーザー領域（アプリの先頭より後ろ、<code>0x0000_8000_0000_0000</code> より前）の、ページがある（RESERVE で予約した所を含む）場所を指していなければならない。外れていれば <code>ERROR</code>。</li>
   <li>「addr, len」の組は、バッファの先頭の番地と長さ（バイト）。</li>
-  <li>パス（path）は USB メモリのルートからの道すじ（<code>memo/a.txt</code>）。256 バイトまで。</li>
+  <li>パス（path）は USB メモリのルートからの道すじ（<code>memo/a.txt</code>）。1024 バイトまで。1 つの名前は UTF-16 で 255 文字まで。</li>
   <li>描画系は、ウィンドウの中の座標（左上が 0, 0）で指定する。範囲外は <code>ERROR</code>。</li>
   <li>画面を持たないタスク（コネクタ経由のサービス）は、描画系が <code>ERROR</code> になる。</li>
 </ul>
@@ -266,6 +266,12 @@ int 0x80
       <td>path, path_len</td>
       <td>0</td>
       <td>消す。更新で管理されるファイルと <code>apps/</code> は <code>ERROR</code></td>
+    </tr>
+    <tr>
+      <td>113</td><td>RENAME_FILE</td><td>WRITE</td>
+      <td>from, from_len, to, to_len</td>
+      <td>0</td>
+      <td>ファイルを to に移す。to にファイルがあれば置き換える。フォルダ、別の USB メモリ、大文字と小文字だけの変更、更新で管理されるファイルと <code>apps/</code> は <code>ERROR</code></td>
     </tr>
     <tr>
       <td>24</td><td>READ_DIR</td><td>READ</td>
