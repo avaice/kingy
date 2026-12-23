@@ -6,7 +6,7 @@
 //   アプリが閉じた後も、残りを送り終えるまで接続を残す（left）
 //   フレームはタイマー割り込みの中で届くので、接続（Conn）は割り込みを止めている間だけ触る
 use super::{Ip, Mac, ipv4, timer_seed};
-use crate::memory;
+use crate::{entropy, memory};
 
 const FIN: u8 = 0x01; // もう送るものはない
 const SYN: u8 = 0x02; // つなぎたい
@@ -22,6 +22,7 @@ const RTO: u64 = 1000;  // ack を待つ時間（ms）。過ぎたら送り直�
 const RETRIES: u8 = 5;  // 返事がないまま送り直す回数の上限。超えたら切れたとみなす
 const LINGER: u64 = 60_000; // アプリが閉じた後、残りを受け取ってもらえないまま待つ時間（ms）
 const FIRST_CWND: usize = 10 * MSS; // つないですぐに、ack を待たずに送る量
+const BURST: usize = 8; // 続けて送るセグメントの数。割り込みを止めたまま、長く送り続けないため
 const DUPLICATES: u8 = 3; // 同じ ack がこの回数続いたら、その番号のデータがなくなったとみなす
 const LIT_MS: u64 = 150; // 最後にセグメントが動いてからこの間は「通信中」とみなす
 const WINDOW_SHIFT: u8 = 5; // 窓の欄は 16bit しかないので、2^5 で割った数を伝える（ウィンドウスケール）
@@ -298,23 +299,40 @@ impl Conn {
         true
     }
 
-    // 相手の窓と cwnd が許すだけ送る。送れなかった分は、次の ack か flush で送る
+    // 相手の窓と cwnd が許すだけ送る。送れなかった分は、次の ack か flush で送る。
+    // 送り終わるまで戻らない無線のドライバもあるので、BURST 個ごとに、かかった時間の半分だけ休む
     fn push(&mut self) {
-        while self.state == State::Established && after(self.last(), self.snd_nxt) {
-            let flight = self.flight();
-            let left = if after(self.snd_end, self.snd_nxt) { self.snd_end.wrapping_sub(self.snd_nxt) as usize } else { 0 };
-            let room = self.snd_wnd.min(self.cwnd).saturating_sub(flight);
-            // 小さく切って送らないように、窓が十分に開くのを待つ
-            if room < left.min(self.mss) && (flight > 0 || room == 0) {
-                break;
-            }
-            if flight == 0 {
-                self.sent_at = crate::timer::ticks();
-            }
-            if !self.transmit(self.snd_nxt, room) {
-                break;
+        static mut REST: (u64, u64) = (0, 0); // 休み始めた時刻と長さ（TSC）
+        let start = entropy::rdtsc();
+        let (since, length) = unsafe { REST };
+        if start.wrapping_sub(since) < length {
+            return;
+        }
+        for _ in 0..BURST {
+            if !self.push_segment() {
+                return;
             }
         }
+        let now = entropy::rdtsc();
+        unsafe { REST = (now, now.wrapping_sub(start) / 2) };
+    }
+
+    // 続きを1つ送る。今は送るものがないか、送れなければ false
+    fn push_segment(&mut self) -> bool {
+        if self.state != State::Established || !after(self.last(), self.snd_nxt) {
+            return false;
+        }
+        let flight = self.flight();
+        let left = if after(self.snd_end, self.snd_nxt) { self.snd_end.wrapping_sub(self.snd_nxt) as usize } else { 0 };
+        let room = self.snd_wnd.min(self.cwnd).saturating_sub(flight);
+        // 小さく切って送らないように、窓が十分に開くのを待つ
+        if room < left.min(self.mss) && (flight > 0 || room == 0) {
+            return false;
+        }
+        if flight == 0 {
+            self.sent_at = crate::timer::ticks();
+        }
+        self.transmit(self.snd_nxt, room)
     }
 
     // ack を待ちすぎたら、受け取ってもらえた所から送り直す。相手の窓が閉じているときは、開いたかを確かめることになる。
