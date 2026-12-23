@@ -1,0 +1,10 @@
+[package]
+name = "music"
+version = "0.1.0"
+edition = "2024"
+
+# MP3・AAC のファイルを 48kHz のステレオにする。画面にも OS にもよらない
+[dependencies]
+aac = { path = "../../i3engine/crates/aac" }
+libm = "0.2"
+mp4 = { path = "../../i3engine/crates/mp4" }

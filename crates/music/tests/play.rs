@@ -1,0 +1,138 @@
+//! tests/data は、左 440Hz（大きさ 0.4）・右 660Hz（0.3）の音 2 秒を ffmpeg で圧縮したもの。lame.mp3 は LAME が 0.95 倍にしている
+use music::{Music, RATE};
+use std::f64::consts::PI;
+
+const FILES: [&str; 5] = ["lame.mp3", "vbr.mp3", "tone.aac", "tone.m4a", "fragments.m4a"];
+
+fn data(name: &str) -> Vec<u8> {
+    std::fs::read(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+fn open(name: &str) -> Music {
+    Music::open(Box::new(data(name))).unwrap()
+}
+
+fn play(music: &mut Music) -> Vec<[i16; 2]> {
+    let mut pcm = Vec::new();
+    while pcm.len() < music.length() {
+        let mut chunk = vec![[0; 2]; 2048.min(music.length() - pcm.len())];
+        music.render(pcm.len(), &mut chunk);
+        pcm.extend(chunk);
+    }
+    pcm
+}
+
+/// 音を hz の正弦波とみなしたときの（大きさ, 位相, 残りの割合）
+fn tone(pcm: &[[i16; 2]], channel: usize, hz: f64) -> (f64, f64, f64) {
+    let (mut re, mut im, mut power) = (0.0, 0.0, 0.0);
+    for (i, sample) in pcm.iter().enumerate() {
+        let value = sample[channel] as f64 / 32768.0;
+        let phase = 2.0 * PI * hz * i as f64 / RATE as f64;
+        re += value * phase.sin();
+        im += value * phase.cos();
+        power += value * value;
+    }
+    let half = pcm.len() as f64 / 2.0;
+    let size = (re * re + im * im).sqrt() / half;
+    (size, im.atan2(re), 1.0 - size * size * half / power)
+}
+
+#[test]
+fn tones_come_back() {
+    for name in FILES {
+        let pcm = play(&mut open(name));
+        for (channel, hz, size) in [(0, 440.0, 0.4), (1, 660.0, 0.3)] {
+            let (found, _, rest) = tone(&pcm[RATE / 4..RATE / 4 * 7], channel, hz);
+            let size = if name == "lame.mp3" { size * 0.95 } else { size };
+            assert!((found - size).abs() < 0.01, "{name} {channel}: {found}");
+            assert!(rest < 0.005, "{name} {channel}: {rest}");
+        }
+    }
+}
+
+/// 前後の余分な音が書いてあるファイルは、元の音と同じ位置・同じ長さになる
+#[test]
+fn trims_encoder_delay() {
+    for name in ["lame.mp3", "tone.m4a"] {
+        let pcm = play(&mut open(name));
+        assert!(pcm.len().abs_diff(2 * RATE) <= 2, "{name}: {}", pcm.len());
+        let (_, phase, _) = tone(&pcm[..RATE], 0, 440.0);
+        assert!(phase.abs() < 0.02, "{name}: {phase}");
+    }
+}
+
+#[test]
+fn seek_gives_the_same_sound() {
+    for name in FILES {
+        let pcm = play(&mut open(name));
+        for at in [pcm.len() - 1000, 30_000, 0, 1, 77_777, 31_000] {
+            let mut music = open(name);
+            while !music.seek(at) {}
+            let mut chunk = [[0; 2]; 1000];
+            music.render(at, &mut chunk);
+            for (a, b) in chunk.as_flattened().iter().zip(pcm[at..].as_flattened()) {
+                assert!(a.abs_diff(*b) <= 1, "{name} {at}");
+            }
+        }
+    }
+}
+
+#[test]
+fn length_settles_after_scan() {
+    // 大きいファイルは少しずつ調べる。途中の見積もりも、だいたい合っている
+    let one = data("vbr.mp3");
+    let mut music = Music::open(Box::new(one.repeat(40))).unwrap();
+    let exact = open("vbr.mp3").length() * 40;
+    assert!(music.length().abs_diff(exact) < exact / 20);
+    assert!(!music.scan());
+    while !music.scan() {}
+    assert!(music.length().abs_diff(exact) < 40);
+}
+
+#[test]
+fn skips_tags_and_garbage() {
+    let plain = play(&mut open("vbr.mp3"));
+    let mut file = b"ID3\x04\0\0\0\0\x01\x00".to_vec();
+    file.extend([0xFF; 128]); // タグの中身はフレームと見なさない
+    file.extend(b"garbage");
+    file.extend(data("vbr.mp3"));
+    file.extend(b"TAG");
+    file.extend([0; 125]);
+    assert!(play(&mut Music::open(Box::new(file)).unwrap()) == plain);
+}
+
+#[test]
+fn rejects_other_files() {
+    for file in [vec![], vec![0; 100_000], vec![0xFF; 100_000], b"RIFF....WAVEfmt ".to_vec(), b"....ftypM4A ".to_vec()]
+    {
+        assert!(Music::open(Box::new(file)).is_none());
+    }
+}
+
+/// 壊れたファイルでも止まらない
+#[test]
+fn survives_damage() {
+    let mut random = 1u32;
+    let mut next = |limit: usize| {
+        random ^= random << 13;
+        random ^= random >> 17;
+        random ^= random << 5;
+        random as usize % limit
+    };
+    for name in FILES {
+        for round in 0..if cfg!(debug_assertions) { 6 } else { 300 } {
+            let mut file = data(name);
+            for _ in 0..1 << (round % 10) {
+                let at = next(file.len());
+                file[at] = next(256) as u8;
+            }
+            file.truncate(file.len() - next(file.len() / 2));
+            if let Some(mut music) = Music::open(Box::new(file)) {
+                if music.length() < 10 * RATE {
+                    play(&mut music);
+                }
+                music.render(next(4 * RATE), &mut [[0; 2]; 100]);
+            }
+        }
+    }
+}
