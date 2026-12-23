@@ -111,18 +111,20 @@ fn rejects_other_files() {
     }
 }
 
+/// 読めなくできるファイル
+struct Unplugged(Vec<u8>, Rc<Cell<bool>>);
+impl Source for Unplugged {
+    fn len(&self) -> u64 {
+        self.0.len() as u64
+    }
+    fn read_at(&self, at: u64, buf: &mut [u8]) -> usize {
+        if self.1.get() { 0 } else { self.0.read_at(at, buf) }
+    }
+}
+
 /// 読めない間は止まり、読めるようになれば続きが鳴る
 #[test]
 fn resumes_after_read_failure() {
-    struct Unplugged(Vec<u8>, Rc<Cell<bool>>);
-    impl Source for Unplugged {
-        fn len(&self) -> u64 {
-            self.0.len() as u64
-        }
-        fn read_at(&self, at: u64, buf: &mut [u8]) -> usize {
-            if self.1.get() { 0 } else { self.0.read_at(at, buf) }
-        }
-    }
     for name in ["vbr.mp3", "tone.aac"] {
         let file = data(name).repeat(40);
         let pcm = play(&mut Music::open(Box::new(file.clone())).unwrap());
@@ -142,6 +144,42 @@ fn resumes_after_read_failure() {
         assert!(music.render(at, &mut chunk));
         assert!(chunk == pcm[at..at + 2048], "{name}");
     }
+}
+
+/// 最後まで調べ終わった後でも、同じように続きから鳴る
+#[test]
+fn resumes_after_scan() {
+    for name in ["tone.m4a", "fragments.m4a", "vbr.mp3", "tone.aac"] {
+        let pcm = play(&mut open(name));
+        let off = Rc::new(Cell::new(false));
+        let mut music = Music::open(Box::new(Unplugged(data(name), off.clone()))).unwrap();
+        while !music.scan() {}
+        off.set(true);
+        let mut chunk = vec![[0; 2]; 2048];
+        assert!(!music.render(4096, &mut chunk) && music.failed(), "{name}");
+        off.set(false);
+        assert!(music.seek(4096) && music.scan() && !music.failed(), "{name}");
+        assert!(music.render(4096, &mut chunk) && chunk == pcm[4096..4096 + 2048], "{name}");
+    }
+}
+
+/// 1 byte のフレームが大量にあると書かれた断片化 MP4 でも、一覧は大きくなりすぎない
+#[test]
+fn limits_fragment_samples() {
+    let mut file = data("fragments.m4a");
+    let find = |file: &[u8], kind: &[u8]| file.windows(4).position(|x| x == kind).unwrap();
+    file.truncate(find(&file, b"moof") - 4);
+    let id_at = find(&file, b"trex") + 8;
+    let id: [u8; 4] = file[id_at..id_at + 4].try_into().unwrap();
+    let boxed = |kind: &[u8], body: Vec<u8>| [&(body.len() as u32 + 8).to_be_bytes(), kind, &body].concat();
+    let words = |words: &[u32]| words.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<_>>();
+    let tfhd = boxed(b"tfhd", [&words(&[0x2_0010])[..], &id, &words(&[1])].concat());
+    let trun = boxed(b"trun", words(&[1, u32::MAX, 0]));
+    let traf = boxed(b"traf", [tfhd, trun.repeat(100)].concat());
+    file.extend(boxed(b"moof", traf));
+    file.extend(boxed(b"mdat", vec![0; 5 << 20]));
+    let music = Music::open(Box::new(file)).unwrap();
+    assert!(music.length() <= (mp4::MAX_SAMPLES as usize) * 1024 * 48 / 44);
 }
 
 /// 壊れたファイルでも止まらない

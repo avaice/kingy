@@ -1,7 +1,7 @@
 //! ファイルのどこに何番目のフレームがあるか。先頭から少しずつ調べる
 use crate::mp3::{self, Header};
 use alloc::vec::Vec;
-use mp4::{Codec, Mp4File, Source, Track, TrackKind};
+use mp4::{Codec, MAX_SAMPLES, Mp4File, Source, Track, TrackKind};
 
 const CHUNK: usize = 64 << 10; // 一度に読む大きさ
 const SEARCH: u64 = 1 << 20; // 最初のフレームをここまで探す
@@ -227,6 +227,7 @@ impl Frames {
 
     /// 続きを少し調べる。最後まで調べ終わっているか、読めなければ true
     pub fn scan(&mut self, source: &dyn Source) -> bool {
+        self.failed = false;
         if self.done {
             return true;
         }
@@ -417,6 +418,9 @@ fn fragment(moof: &[u8], at: u64, end: u64, track: &Track, places: &mut Vec<(u64
                         }
                         let after = next.checked_add(size as u64).filter(|&after| size > 0 && after <= end)?;
                         if ours {
+                            if places.len() >= MAX_SAMPLES as usize {
+                                return None;
+                            }
                             places.push((next, u16::try_from(size).ok()?));
                         }
                         next = after;
