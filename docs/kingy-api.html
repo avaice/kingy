@@ -15,6 +15,7 @@
 <li><a href="#section-2">パッケージと OS 更新</a></li>
 <li><a href="#section-3">システム・表示・翻訳</a></li>
 <li><a href="#section-4">Wi-Fi</a></li>
+<li><a href="#section-10">サーバーとの直接の接続</a></li>
 <li><a href="#section-5">画面・編集・クリップボード</a></li>
 <li><a href="#section-6">音声</a></li>
 <li><a href="#section-7">コネクタと AI</a></li>
@@ -110,6 +111,21 @@
 </table>
 
 <p><code>state</code> は <code>none</code>・<code>off</code>・<code>connecting</code>・<code>connected</code>・<code>failed</code>。<code>error</code> / <code>scanError</code> は空文字または <code>firmware</code>・<code>notFound</code>・<code>password</code>・<code>device</code>。<code>security</code> は <code>open</code>・<code>password</code>・<code>unsupported</code>。接続・スキャンの完了は各メソッドの戻り値ではなく <code>status()</code> で確認します。</p>
+
+<h2 id="section-10">サーバーとの直接の接続</h2>
+
+<table border="1">
+<thead><tr><th scope="col">API</th><th scope="col">結果と動作</th><th scope="col">条件</th></tr></thead>
+<tbody>
+<tr><td><code>connect(host, port, {tls = false, certificate = &quot;&quot;} = {})</code></td><td>TCP でつなぎ、<code>tls: true</code> なら続けて TLS を始める。<code>Promise</code> で接続が返る。HTTP は <code>fetch</code> を使う。</td><td>画面、External</td></tr>
+<tr><td><code>接続.read()</code></td><td>届いた分の <code>Uint8Array</code>（256 KiB まで）の Promise。相手が送り終わったか、待つ間に <code>close()</code> したら <code>null</code>。前の <code>read()</code> が終わるまで、次は呼べない。</td><td>画面</td></tr>
+<tr><td><code>接続.write(data)</code></td><td><code>ArrayBuffer</code>・型付き配列・<code>DataView</code> を送る。カーネルに渡し終えると解決する Promise。大きなデータは分けて、解決を待ちながら渡す。</td><td>画面</td></tr>
+<tr><td><code>接続.startTls({host, certificate = &quot;&quot;} = {})</code></td><td>つないだ後で TLS を始める（STARTTLS）。<code>host</code> は証明書と比べる名前で、省くと <code>connect</code> の <code>host</code>。</td><td>画面</td></tr>
+<tr><td><code>接続.close()</code></td><td>渡したデータを送り終えてから閉じる。待たずに戻る。</td><td>画面</td></tr>
+</tbody>
+</table>
+
+<p>失敗した Promise の <code>Error</code> は、<code>message</code> が <code>address</code>（名前を引けない）・<code>connection</code>（つながらない、切れた）・<code>certificate</code>（証明書を確かめられない）・<code>tls</code>（TLS で通信できない）のどれか。<code>certificate</code> のときは、証明書の SHA-256（16 進）が <code>error.certificate</code> に入ります。ユーザーが確かめたうえで、それを <code>certificate</code> に指定してつなぎ直すと、同じ証明書だけを受け入れます。</p>
 
 <h2 id="section-5">画面・編集・クリップボード</h2>
 

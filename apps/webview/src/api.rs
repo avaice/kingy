@@ -51,6 +51,8 @@
 //!   dir のフォルダー（app.json のあるところ）のアプリを、画面に出さずに動かし、steps（apprun と同じ手順）をしてから絵を撮る。
 //!   image は PNG の data URL。アプリの権限は、app.json の権限のうち、このタスクが持ち AI に禁止していないものにする（このタスクの権限もそれだけになる）
 //! readPage(url) → { url, title, text }。http・https のページを取ってきて、読める文字にする（コネクタだけ。reader.rs。External がなければ例外）
+//! connect(host, port, { tls, certificate }) → Promise<接続>。サーバーと TCP か TLS でつなぐ（画面のあるときだけ。socket.rs。External がなければ例外）
+//!   接続は { read() → Promise<Uint8Array か null（相手が送り終わった）>, write(data), startTls({ host, certificate }), close() }
 //! ai.send({ system, messages, tools, image }) → 返事を少しずつ返す async iterator（ai.rs。Read・External がなければ例外）
 //!   messages は API の messages と同じ形。tools は [{ name, description, parameters }]。image はツールの結果に付ける画像（PNG・JPEG・GIF・WebP）のパス
 //!   届くもの: { type: "text", text } / { type: "thinking", on } / { type: "tool", id, name, arguments }。失敗すると例外
@@ -310,6 +312,21 @@ const PRELUDE: &str = r#"(() => {
         }),
         unpack: n.unpack && ((path, onProgress = () => {}) => new Promise(resolve => n.unpack(String(path), resolve, onProgress))),
         updateServer: n.updateServer,
+        connect: n.socketOpen && ((host, port, { tls = false, certificate = "" } = {}) => {
+            // start に渡した関数が (理由, 値) で呼ばれるのを待つ
+            const wait = start => new Promise((resolve, reject) => start((reason, value) => {
+                if (reason === null) resolve(value);
+                else reject(Object.assign(new Error(reason), value === null ? {} : { certificate: value }));
+            }));
+            let id;
+            const connection = Object.freeze({
+                read: () => wait(done => n.socketRead(id, done)),
+                write: data => wait(done => n.socketWrite(id, data, done)).then(() => {}),
+                startTls: ({ host: name = host, certificate = "" } = {}) => wait(done => n.socketSecure(id, String(name), String(certificate), done)).then(() => {}),
+                close: () => n.socketClose(id),
+            });
+            return wait(done => { id = n.socketOpen(String(host), Number(port), Boolean(tls), String(certificate), done); }).then(() => connection);
+        }),
         audio: n.audioOpen && Object.freeze({
             open: n.audioOpen,
             play: n.audioPlay,
@@ -1149,7 +1166,7 @@ fn bytes_arg(vm: &Vm, args: &[Value], i: usize) -> &'static [u8] {
     builtins::typed::bytes_ptr(vm, builtins::arg(args, i)).map_or(&[], |(p, n)| builtins::typed::mem(p, n))
 }
 
-fn usize_arg(vm: &mut Vm, args: &[Value], i: usize) -> R<usize> {
+pub(crate) fn usize_arg(vm: &mut Vm, args: &[Value], i: usize) -> R<usize> {
     let v = vm.to_number(builtins::arg(args, i))?;
     Ok(if v.is_finite() && v >= 0.0 { v as usize } else { 0 })
 }
@@ -1383,6 +1400,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
         crate::audio::install(vm, natives);
         crate::update::install(vm, natives);
         crate::unpack::install(vm, natives);
+        crate::socket::install(vm, natives);
     } else {
         crate::reader::install(vm, natives);
         crate::preview::install(vm, natives);
