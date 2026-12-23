@@ -15,6 +15,8 @@ async function all(connection) {
 }
 const fail = promise => promise.then(() => "connected", error => error);
 async function main() {
+  // iframe のページがあっても、結果はつないだページに届く
+  document.body.append(Object.assign(document.createElement("iframe"), { srcdoc: "<p>x</p><script>setInterval(() => {}, 1)</script>" }));
   const results = [];
   const plain = await kingy.connect("127.0.0.1", PLAIN);
   const big = new Uint8Array(3000000).map((_, i) => i % 251);
@@ -30,6 +32,12 @@ async function main() {
   await secure.startTls({ host: "localhost", certificate: refused.certificate });
   await secure.write(bytes("abc\n"));
   results.push(text(await secure.read()).trim());
+  // カーネルの送信バッファ（128 KB）より大きいものを送り切ってから、返事を待つ
+  await secure.write(new Uint8Array(400000).fill(97));
+  await secure.write(bytes("b\n"));
+  let end = await secure.read();
+  while (!end.includes(98)) end = await secure.read();
+  results.push("all");
   secure.close();
   results.push(await secure.write(bytes("x")).then(() => "sent", () => "closed"));
   document.getElementById("results").textContent = results.join(" ");
@@ -103,7 +111,7 @@ fn an_app_talks_to_servers() {
     std::fs::write(app.join("app.json"), r#"{"name": {"en": "connect"}, "permissions": ["External"]}"#).unwrap();
     std::fs::write(
         app.join("test.json"),
-        r##"{"steps": ["wait 15000"], "expect": [{"text": "#results", "is": "good connection certificate true certificate cba closed"}]}"##,
+        r##"{"steps": ["wait 15000"], "expect": [{"text": "#results", "is": "good connection certificate true certificate cba all closed"}]}"##,
     )
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_apprun"))

@@ -1121,6 +1121,7 @@ impl Drop for Live {
         if !self.pcm.is_empty() || web::media::active(&self.vm) {
             kingy::audio_stop();
         }
+        crate::socket::leave(&self.vm);
         web::Page::flush_storage(&mut self.vm);
         self.flush_console();
     }

@@ -40,6 +40,7 @@ struct Trouble {
 
 struct Socket {
     id: usize,
+    page: usize, // つないだページ（page_of）
     conn: Conn,
     opening: Option<Opening>,
     shaking: Option<(usize, f64)>, // done と、始めた時刻
@@ -71,6 +72,18 @@ struct Sockets {
 }
 
 static SOCKETS: Static<Option<Sockets>> = Static(UnsafeCell::new(None));
+
+// ページの見分け。iframe のページも同じプロセスで動くので、結果はつないだページにだけ渡す
+fn page_of(vm: &Vm) -> usize {
+    vm as *const Vm as usize
+}
+
+// ページがなくなる。そのページの接続を閉じる
+pub fn leave(vm: &Vm) {
+    if let Some(sockets) = SOCKETS.get() {
+        sockets.list.retain(|socket| socket.page != page_of(vm));
+    }
+}
 
 fn sockets() -> &'static mut Sockets {
     SOCKETS.get().get_or_insert_default()
@@ -194,11 +207,13 @@ impl Socket {
 
     fn write(&mut self, start: f64, reports: &mut Vec<Report>) {
         while let Some((data, at, done)) = self.writing.front_mut() {
-            let result = if *at < data.len() { self.conn.write(&data[*at..]) } else { Ok(0) };
+            let result = if *at < data.len() { self.conn.write(&data[*at..]) } else { Ok(0) }.and_then(|n| {
+                *at += n;
+                Ok((n, *at == data.len() && self.conn.flush()?)) // 暗号化したものの残りがあれば、まだ終わりではない
+            });
             match result {
-                Ok(n) => {
-                    *at += n;
-                    if *at == data.len() {
+                Ok((n, finished)) => {
+                    if finished {
                         reports.push(Report::Plain(*done));
                         self.writing.pop_front();
                     } else if n == 0 {
@@ -275,6 +290,10 @@ impl Socket {
             return Ok(true);
         }
         while stream.absorb()? {
+            // 相手が送り続けていても、画面を止めず、待つ時間も延ばさない
+            if now_ms() - now >= STEP_MS || now - since >= LINGER_MS {
+                return Ok(now - since < LINGER_MS);
+            }
             let mut rest = [0; 4096];
             if stream.try_read(&mut rest)?.is_none() {
                 return Ok(now - since < LINGER_MS);
@@ -295,13 +314,18 @@ impl Socket {
 // 結果を受け取った JS が続けて頼んだことも、画面を止めない間は、そのまま進める
 pub fn pump(vm: &mut Vm) {
     let start = now_ms();
-    while SOCKETS.get().as_ref().is_some_and(|sockets| !sockets.list.is_empty()) && step(vm) && now_ms() - start < STEP_MS {}
+    let page = page_of(vm);
+    while SOCKETS.get().as_ref().is_some_and(|sockets| sockets.list.iter().any(|socket| socket.page == page)) && step(vm) && now_ms() - start < STEP_MS {}
 }
 
-// 全部の接続を進めて、結果を JS に渡す。渡すものがなければ false
+// ページの接続を進めて、結果を JS に渡す。渡すものがなければ false
 fn step(vm: &mut Vm) -> bool {
     let mut reports = Vec::new();
+    let page = page_of(vm);
     sockets().list.retain_mut(|socket| {
+        if socket.page != page {
+            return true;
+        }
         let keep = socket.advance(&mut reports);
         if !keep {
             socket.give_up(&mut reports);
@@ -361,7 +385,8 @@ fn certificate(vm: &mut Vm, args: &[Value], at: usize) -> R<Option<[u8; 32]>> {
 
 fn find(vm: &mut Vm, args: &[Value]) -> R<&'static mut Socket> {
     let id = usize_arg(vm, args, 0)?;
-    match sockets().list.iter_mut().find(|socket| socket.id == id && socket.closing.is_none()) {
+    let page = page_of(vm);
+    match sockets().list.iter_mut().find(|socket| socket.id == id && socket.page == page && socket.closing.is_none()) {
         Some(socket) => Ok(socket),
         None => {
             let proto = vm.intr.error_proto;
@@ -385,7 +410,7 @@ fn open(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     sockets.last += 1;
     let id = sockets.last;
     let opening = Some(Opening { host, port, tls, certificate, done });
-    sockets.list.push(Socket { id, conn: Conn::None, opening, shaking: None, reading: None, writing: VecDeque::new(), closing: None, finished: false });
+    sockets.list.push(Socket { id, page: page_of(vm), conn: Conn::None, opening, shaking: None, reading: None, writing: VecDeque::new(), closing: None, finished: false });
     Ok(vm.number(id as f64))
 }
 
@@ -431,7 +456,7 @@ fn write(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
 
 fn close(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let id = usize_arg(vm, args, 0)?;
-    if let Some(socket) = sockets().list.iter_mut().find(|socket| socket.id == id) {
+    if let Some(socket) = sockets().list.iter_mut().find(|socket| socket.id == id && socket.page == page_of(vm)) {
         socket.closing.get_or_insert_with(now_ms);
     }
     Ok(Value::UNDEFINED)
