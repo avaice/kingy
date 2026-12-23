@@ -12,5 +12,7 @@
   "badName": "Use up to 11 letters, digits, spaces, _ or -",
   "drive": "The USB drive was not found",
   "size": "The drive is too small to format",
+  "same": "Another drive has the same name and size",
+  "large": "Drives of 2 TB or more are not supported",
   "write": "Could not format the drive"
 }

@@ -644,6 +644,10 @@ impl Kit {
         self.show_dialog();
     }
 
+    pub fn menu_open(&self) -> bool {
+        self.panel.menu_open()
+    }
+
     pub fn dialog_open(&self) -> bool {
         self.panel.dialog_open()
     }

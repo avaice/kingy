@@ -849,7 +849,7 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 let line = match (&h.setup.usb, a[2]) {
                     (None, _) => String::new(),
                     (Some(_), 0) => format!("usb1:\t{}\n", h.usb_label),
-                    (Some(_), _) => format!("usb1:\t{}\t{USB_SIZE}\n", h.usb_label),
+                    (Some(_), _) => format!("usb1:\t{}\tapprun USB\t{USB_SIZE}\n", h.usb_label),
                 };
                 copy_out(line.as_bytes(), bytes_mut(a[0], a[1]))
             }

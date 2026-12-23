@@ -283,7 +283,7 @@ int 0x80
       <td>68</td><td>DRIVES</td><td>READ</td>
       <td>buf, buf_len, all</td>
       <td>全体の長さ</td>
-      <td>外部の USB メモリを探し直して、1 行に <code>usb1:&lt;タブ&gt;ラベル</code> の形で、buf に入るだけ書く。all が 0 以外なら、FAT32 でないものも含めて <code>usb1:&lt;タブ&gt;ラベル&lt;タブ&gt;大きさ（バイト）</code></td>
+      <td>外部の USB メモリを探し直して、1 行に <code>usb1:&lt;タブ&gt;ラベル</code> の形で、buf に入るだけ書く。all が 0 以外なら、FAT32 でないものも含めて <code>usb1:&lt;タブ&gt;ラベル&lt;タブ&gt;製品名&lt;タブ&gt;大きさ（バイト）</code></td>
     </tr>
     <tr>
       <td>46</td><td>DISK_USAGE</td><td>READ</td>
@@ -683,8 +683,8 @@ int 0x80
     <tr>
       <td>112</td><td>FORMAT_DRIVE</td><td>WRITE</td>
       <td>path, path_len, label, label_len</td>
-      <td>0、1 = 小さすぎて FAT32 にできない、2 = ユーザーが取り消し、3 = 書き込み失敗</td>
-      <td>ユーザーに確認してから、path（<code>usb1:</code> の形）の外部の USB メモリの中身をすべて消して、MBR のパーティション 1 つと空の FAT32 を作る。2 TB を超える分は使わない。label は英数字・空白・<code>_</code>・<code>-</code> で 11 バイトまで（大文字になる。空ならラベルなし）。ほかの path や label、起動した USB メモリは <code>ERROR</code></td>
+      <td>0、1 = 小さすぎて FAT32 にできない、2 = ユーザーが取り消し、3 = 書き込み失敗、4 = 名前（ラベル。なければ製品名）と大きさが同じに見えるものがほかにある、5 = 2 TB 以上</td>
+      <td>ユーザーに確認してから、path（<code>usb1:</code> の形）の外部の USB メモリの中身をすべて消して、MBR のパーティション 1 つと空の FAT32 を作る。label は英数字・空白・<code>_</code>・<code>-</code> で 11 バイトまで（大文字になる。空ならラベルなし）。ほかの path や label、起動した USB メモリは <code>ERROR</code></td>
     </tr>
   </tbody>
 </table>

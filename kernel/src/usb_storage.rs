@@ -29,6 +29,7 @@ pub struct Storage<H: Host> {
     bulk_out: u8,
     data: usize, // 読んだデータを受け取る1ページ
     tag: u32,
+    model: [u8; 16], // 製品名（後ろは空白）
     sectors: u64,
     cache: bool, // SYNCHRONIZE CACHE を受け付ける
 }
@@ -45,7 +46,7 @@ impl<H: Host> Storage<H> {
             host.close(device);
             return None;
         };
-        let mut storage = Storage { device, bulk_in, bulk_out, data, tag: 0, sectors: 0, cache: true };
+        let mut storage = Storage { device, bulk_in, bulk_out, data, tag: 0, model: [b' '; 16], sectors: 0, cache: true };
         if storage.wait_ready(host).is_none() {
             storage.close(host);
             return None;
@@ -60,6 +61,7 @@ impl<H: Host> Storage<H> {
 
     fn wait_ready(&mut self, host: &mut H) -> Option<()> {
         self.command(host, &[INQUIRY, 0, 0, 0, 36, 0], self.data, 36, false)?;
+        self.model = self.data_bytes(16..32).try_into().unwrap();
         let mut ready = false;
         for _ in 0..20 {
             if self.command(host, &[TEST_UNIT_READY, 0, 0, 0, 0, 0], self.data, 0, false).is_some() {
@@ -75,11 +77,16 @@ impl<H: Host> Storage<H> {
         if self.command(host, &[READ_CAPACITY, 0, 0, 0, 0, 0, 0, 0, 0, 0], self.data, 8, false)? != 8 {
             return None;
         }
-        self.sectors = u32::from_be_bytes(self.data_bytes(0..4).try_into().unwrap()) as u64 + 1; // 2TB を超えるものは 2^32 になる
+        self.sectors = u32::from_be_bytes(self.data_bytes(0..4).try_into().unwrap()) as u64 + 1;
         let sector_size = u32::from_be_bytes(self.data_bytes(4..8).try_into().unwrap());
         (sector_size as usize == SECTOR).then_some(())
     }
 
+    pub fn model(&self) -> [u8; 16] {
+        self.model
+    }
+
+    // 2^32 なら、2TB 以上
     pub fn sectors(&self) -> u64 {
         self.sectors
     }

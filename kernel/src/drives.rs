@@ -28,31 +28,46 @@ pub fn scan() -> impl Iterator<Item = (usize, &'static Fat32)> {
     (1..=disk::EXTERNALS).filter_map(|dev| Some((dev, mounted(dev)?)))
 }
 
-// 外部の USB メモリを探し直して、FAT32 でないものも含めて (番号, セクタ数) を返す。起動した USB メモリは出さない（ディスクを借りた状態で呼ぶ）
-pub fn all() -> impl Iterator<Item = (usize, u64)> {
+// 外部の USB メモリを探し直して、FAT32 でないものも含めて (番号, 情報) を返す。起動した USB メモリは出さない（ディスクを借りた状態で呼ぶ）
+pub fn all() -> impl Iterator<Item = (usize, Info)> {
     disk::scan();
-    (1..=disk::EXTERNALS).filter_map(|dev| Some((dev, disk::sectors(dev)?))).filter(|&(dev, _)| disk::is_boot(dev) == Some(false))
+    (1..=disk::EXTERNALS).filter(|&dev| disk::is_boot(dev) == Some(false)).filter_map(|dev| Some((dev, info(dev)?)))
 }
 
-// ボリュームラベル。FAT32 でないか、画面に出せない文字があれば空
-pub fn label(dev: usize) -> Label {
-    let mut bytes = [0u8; 11];
-    let len = mounted(dev).map_or(0, |fs| fs.label(&mut bytes));
-    let shown = bytes[..len].iter().all(|c| matches!(c, b' '..=b'~'));
-    Label { bytes, len: if shown { len } else { 0 } }
+pub struct Info {
+    pub sectors: u64, // 2^32 なら、2TB 以上
+    label: [u8; 11],
+    model: [u8; 16],
 }
 
-pub struct Label {
-    bytes: [u8; 11],
-    len: usize,
-}
-
-impl core::ops::Deref for Label {
-    type Target = [u8];
-
-    fn deref(&self) -> &[u8] {
-        &self.bytes[..self.len]
+impl Info {
+    // ボリュームラベル。FAT32 でないか、画面に出せない文字があれば空
+    pub fn label(&self) -> &[u8] {
+        shown(&self.label)
     }
+
+    // 製品名。なければ空
+    pub fn model(&self) -> &[u8] {
+        shown(&self.model)
+    }
+
+    // 画面に出す名前
+    pub fn name(&self) -> &[u8] {
+        if self.label().is_empty() { self.model() } else { self.label() }
+    }
+}
+
+fn shown(text: &[u8]) -> &[u8] {
+    if text.iter().all(|c| matches!(c, b' '..=b'~')) { text.trim_ascii() } else { b"" }
+}
+
+pub fn info(dev: usize) -> Option<Info> {
+    let (sectors, model) = disk::info(dev)?;
+    let mut label = [b' '; 11];
+    if let Some(fs) = mounted(dev) {
+        fs.label(&mut label);
+    }
+    Some(Info { sectors, label, model })
 }
 
 // 覚えているファイルシステムを忘れる（中身を作り直す前に呼ぶ）

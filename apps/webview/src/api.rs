@@ -2,8 +2,8 @@
 //!
 //! readFile(path) → 文字列か null / readBytes(path, offset, length) → offset から length バイトまでの Uint8Array か null（省くと先頭から終わりまで） / writeFile(path, data) → data が ArrayBuffer・型付き配列・DataView ならそのバイト列、ほかは文字列にして書く。真偽 / appendFile(path, data) → あるファイルの後ろに書き足す。真偽 / remove(path) / createDir(path) → 真偽
 //! drives() → 外部の USB メモリ [{ path: "usb1:", label }]。ファイルの関数に "usb1:/a.txt" のように渡すと、その USB メモリを読み書きする
-//! disks() → 外部の USB メモリ [{ path: "usb1:", label, size }]。FAT32 でないものも含む。size はバイト（Read が要る）
-//! format(path, label) → path（"usb1:"）の USB メモリの中身をすべて消して、空の FAT32 にする。カーネルがユーザーに確かめる。うまくいけば null、だめならその理由 drive・size・cancelled・write（Write が要る）
+//! disks() → 外部の USB メモリ [{ path: "usb1:", label, model, size }]。FAT32 でないものも含む。size はバイト（Read が要る）
+//! format(path, label) → path（"usb1:"）の USB メモリの中身をすべて消して、空の FAT32 にする。カーネルがユーザーに確かめる。うまくいけば null、だめならその理由 drive・size・cancelled・write・same・large（Write が要る）
 //! copy(from, to) → 真偽（ファイル 1 つをそのまま写す） / size(path) → ファイルの大きさ（バイト）か null / readDir(path) → [{ name, dir }] か null / open(path) → 0 開いた / 1 関連付けられたアプリがない / 2 開けなかった / 3 開くアプリの権限がない / memory() → { used, total }（KB）
 //! openers(path) → path の種類を開けるアプリ [{ name, title, chosen }]。title の順。chosen はユーザーが選んだもの（Read が要る）
 //! appIcon(path, size) → アプリのファイルのアイコン（size は 16 か 32。省くと 16。PNG の data URL）か null（Read が要る）
@@ -144,8 +144,8 @@ const PRELUDE: &str = r#"(() => {
         },
         disks() {
             return n.disks().split("\n").filter(Boolean).map(line => {
-                const [path, label, size] = line.split("\t");
-                return { path, label, size: Number(size) };
+                const [path, label, model, size] = line.split("\t");
+                return { path, label, model, size: Number(size) };
             });
         },
         format: n.format,
@@ -577,6 +577,8 @@ fn format(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
         Some(0) => Value::NULL,
         Some(1) => vm.new_str("size"),
         Some(2) => vm.new_str("cancelled"),
+        Some(4) => vm.new_str("same"),
+        Some(5) => vm.new_str("large"),
         Some(_) => vm.new_str("write"),
         None => vm.new_str("drive"),
     })

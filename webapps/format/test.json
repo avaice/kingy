@@ -2,7 +2,8 @@
   "size": [360, 130],
   "usb": true,
   "steps": [
-    "wait 500", "shot start",
+    "wait 500", "shot start", "click #disk", "key Esc",
+    {"step": "click #name", "only": "apprun"},
     {"step": "key Ctrl+a", "only": "apprun"}, {"step": "text kingy", "only": "apprun"}, {"step": "key Enter", "only": "apprun"},
     {"step": "wait 500", "only": "apprun"}, {"step": "shot done", "only": "apprun"}
   ],

@@ -102,9 +102,9 @@ impl<H: Host> Drive<H> {
             })
     }
 
-    // 外部の USB メモリのセクタ数
-    fn sectors(&self, dev: usize) -> Option<u64> {
-        self.externals.get(dev.wrapping_sub(1))?.as_ref().map(|(_, storage)| storage.sectors())
+    // 外部の USB メモリの (セクタ数, 製品名)
+    fn info(&self, dev: usize) -> Option<(u64, [u8; 16])> {
+        self.externals.get(dev.wrapping_sub(1))?.as_ref().map(|(_, storage)| (storage.sectors(), storage.model()))
     }
 
     fn present(&self, dev: usize) -> bool {
@@ -381,11 +381,12 @@ pub fn present(dev: usize) -> Option<u32> {
     present.then(|| if dev == 0 { 0 } else { generations[dev - 1] })
 }
 
-pub fn sectors(dev: usize) -> Option<u64> {
+// 外部の USB メモリの (セクタ数, 製品名)
+pub fn info(dev: usize) -> Option<(u64, [u8; 16])> {
     match unsafe { (*(&raw const DISK)).as_ref()? } {
-        Disk::Xhci(drive) => drive.sectors(dev),
-        Disk::Ehci(drive) => drive.sectors(dev),
-        Disk::Uhci(drive) => drive.sectors(dev),
+        Disk::Xhci(drive) => drive.info(dev),
+        Disk::Ehci(drive) => drive.info(dev),
+        Disk::Uhci(drive) => drive.info(dev),
     }
 }
 

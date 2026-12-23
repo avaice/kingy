@@ -1,12 +1,12 @@
 // USB メモリの中身をすべて消して、空の FAT32 にする（kingy.format。消してよいかはカーネルが聞く）
-interface Disk { path: string; label: string; size: number }
+interface Disk { path: string; label: string; model: string; size: number }
 interface Control extends HTMLElement { value: string; disabled: boolean }
 interface Button { label: string; value: number }
 
 declare const kingy: {
   t(key: string): string;
   disks(): Disk[];
-  format(path: string, label: string): "drive" | "size" | "cancelled" | "write" | null;
+  format(path: string, label: string): "drive" | "size" | "cancelled" | "write" | "same" | "large" | null;
   dialog(options: { text: string; icon?: string; buttons: Button[] }): Promise<unknown>;
   exit(): void;
 };
@@ -27,6 +27,7 @@ let done = false;
 
 // カーネルの確認と同じ書き方
 function size(bytes: number): string {
+  if (bytes >= 2 ** 41) return "2 TB+";
   const mb = Math.ceil(bytes / MB);
   return mb < 1024 ? `${mb} MB` : `${Math.round(mb / 1024)} GB`;
 }
@@ -57,7 +58,7 @@ function refresh(): void {
 }
 
 function render(path: string): void {
-  const items = disks.length === 0 ? [["", t("none")]] : disks.map(d => [d.path, `${d.label || t("usbDrive")} (${size(d.size)})`]);
+  const items = disks.length === 0 ? [["", t("none")]] : disks.map(d => [d.path, `${d.label || d.model || t("usbDrive")} (${size(d.size)})`]);
   $("disk").replaceChildren(...items.map(([value, label]) => {
     const option = document.createElement("option");
     option.setAttribute("value", value);

@@ -925,7 +925,7 @@ fn with_path(addr: u64, len: u64, f: impl FnOnce(&Fat32, &[u8]) -> Option<u64>) 
 }
 
 // 外部の USB メモリを探し直して、つながっているものを「usb1:<タブ>ラベル」の行で buf に入るだけ書く。全体の長さを返す
-// all なら、FAT32 でないものも含めて「usb1:<タブ>ラベル<タブ>大きさ（バイト）」
+// all なら、FAT32 でないものも含めて「usb1:<タブ>ラベル<タブ>製品名<タブ>大きさ（バイト）」
 fn drives(addr: u64, len: u64, all: bool) -> u64 {
     let Some(buf) = user_slice_mut(addr, len) else {
         return ERROR;
@@ -941,11 +941,13 @@ fn drives(addr: u64, len: u64, all: bool) -> u64 {
     };
     disk::locked(|| {
         if all {
-            for (dev, sectors) in drives::all() {
+            for (dev, info) in drives::all() {
                 push(&[b'u', b's', b'b', b'0' + dev as u8, b':', b'\t']);
-                push(&drives::label(dev));
+                push(info.label());
                 push(b"\t");
-                push(decimal(sectors * crate::usb_storage::SECTOR as u64, &mut [0; 20]));
+                push(info.model());
+                push(b"\t");
+                push(decimal(info.sectors * crate::usb_storage::SECTOR as u64, &mut [0; 20]));
                 push(b"\n");
             }
         } else {

@@ -25,9 +25,9 @@ TIMEOUT = 60
 
 
 class Machine:
-    """boot で起動した QEMU。xHCI の 1 番のポートに boot、2 番に external、AHCI に internal をつなぐ"""
+    """boot で起動した QEMU。xHCI の 1 番のポートに boot、2 番から external、AHCI に internal をつなぐ"""
 
-    def __init__(self, work, arch, boot, app, external=None, internal=None):
+    def __init__(self, work, arch, boot, app, external=(), internal=None):
         self.log, qmp, autorun = work / "serial.txt", work / "qmp", work / "autorun"
         self.log.touch()
         autorun.write_text(app)
@@ -40,9 +40,9 @@ class Machine:
             "-serial", f"file:{self.log}", "-qmp", f"unix:{qmp},server=on,wait=off",
         ]
         # 空にした所はファイルの穴にする（大きな USB メモリでも場所を取らない）
-        if external:
-            command += ["-blockdev", f"driver=raw,node-name=external,discard=unmap,detect-zeroes=unmap,file.driver=file,file.discard=unmap,file.filename={external}",
-                        "-device", "usb-storage,bus=usb.0,port=2,drive=external"]
+        for i, path in enumerate(external):
+            command += ["-blockdev", f"driver=raw,node-name=external{i},discard=unmap,detect-zeroes=unmap,file.driver=file,file.discard=unmap,file.filename={path}",
+                        "-device", f"usb-storage,bus=usb.0,port={i + 2},drive=external{i}"]
         if internal:
             command += ["-blockdev", f"driver=raw,node-name=internal,file.driver=file,file.filename={internal}",
                         "-device", "ahci,id=ahci", "-device", "ide-hd,bus=ahci.0,drive=internal"]
@@ -136,8 +136,8 @@ def verify(work, stick, sectors, label):
         mbr, boot = sector(0), sector(START)
         status, kind, start, total = struct.unpack("<B3xB3xII", mbr[446:462])
         assert mbr[510:] == b"\x55\xaa" and mbr[440:444] != b"KNGY" and not any(mbr[462:510]), "MBR"
-        assert (status, kind, start) == (0, 0x0C, START) and START + total <= min(sectors, 1 << 32) < START + total + 2 * START, "パーティション"
-        assert not any(sector(1)) and (sectors > 1 << 32 or not any(sector(sectors - 1))), "前の GPT が残っている"
+        assert (status, kind, start) == (0, 0x0C, START) and START + total <= sectors < START + total + 2 * START, "パーティション"
+        assert not any(sector(1)) and not any(sector(sectors - 1)), "前の GPT が残っている"
         cluster, reserved = boot[13], struct.unpack("<H", boot[14:16])[0]
         hidden, size, fat = struct.unpack("<III", boot[28:40])
         assert (hidden, size) == (START, total) and (reserved + 2 * fat) % START == 0, "BPB"
@@ -177,7 +177,7 @@ def formats(work, arch, boot, size, text, label, shots):
             file.seek(lba * 512)
             file.write(b"EFI PART" + b"old data" * 63)
     before = digest(stick)
-    with Machine(work, arch, boot, "format", external=stick) as machine:
+    with Machine(work, arch, boot, "format", external=[stick]) as machine:
         machine.expect("glass open")  # ウィンドウが出た
         time.sleep(1)
         machine.type(text)
@@ -200,19 +200,23 @@ def formats(work, arch, boot, size, text, label, shots):
     verify(work, stick, sectors, label)
 
 
-def too_small(work, arch, boot):
-    stick = work / "stick.img"
-    stick.write_bytes(b"old data" * (16 * MB // 8))
-    before = digest(stick)
-    with Machine(work, arch, boot, "format", external=stick) as machine:
-        machine.expect("glass open")  # ウィンドウが出た
+def refused(work, arch, boot, size, count=1):
+    """size の USB メモリを count 本つなぐ。確認を出さずに断る"""
+    sticks = [work / f"stick{i}.img" for i in range(count)]
+    for stick in sticks:
+        with open(stick, "wb") as file:
+            file.write(b"old data" * 1024)
+            file.truncate(size)
+    before = [digest(stick) for stick in sticks]
+    with Machine(work, arch, boot, "format", external=sticks) as machine:
+        machine.expect("glass open")
         time.sleep(1)
         machine.key("ret")
         time.sleep(1)
         machine.key("y")
         time.sleep(1)
-        assert not machine.logged("format: usb1"), "小さすぎるのに確認が出た"
-    assert digest(stick) == before, "小さすぎるのに書いた"
+        assert not machine.logged("format: usb1"), "断らずに確認が出た"
+    assert [digest(stick) for stick in sticks] == before, "断ったのに書いた"
 
 
 def protected(work, arch, boot):
@@ -228,7 +232,7 @@ def protected(work, arch, boot):
     subprocess.run(["cp", "--sparse=always", boot, same], check=True)
     system, inside = digest(same), digest(internal)
     result = work / "guard.txt"
-    with Machine(work, arch, boot, "guard", external=same, internal=internal) as machine:
+    with Machine(work, arch, boot, "guard", external=[same], internal=internal) as machine:
         machine.expect("open guard")
         machine.until(lambda: subprocess.run(["mcopy", "-n", "-o", "-i", fat, "::/guard.txt", result], capture_output=True).returncode == 0
                       and result.read_text().endswith("}"), "guard.txt")
@@ -254,8 +258,10 @@ def main():
         "40 MB": lambda *a: formats(*a, 40 * MB, "kingy 2", "KINGY 2", args.shots),
         "300 MB": lambda *a: formats(*a, 300 * MB, "", "", args.shots),
         "64 GB": lambda *a: formats(*a, 64 * 10**9 // 512 * 512, "photo", "PHOTO", args.shots),
-        "3 TB": lambda *a: formats(*a, 3 * 1024 * GB, "big", "BIG", args.shots),
-        "too small": too_small,
+        "2 TB": lambda *a: formats(*a, 2 * 10**12 // 512 * 512, "big", "BIG", args.shots),
+        "too small": lambda *a: refused(*a, 16 * MB),
+        "too large": lambda *a: refused(*a, 3 * 1024 * GB),
+        "same": lambda *a: refused(*a, 100 * MB, 2),
         "protected": protected,
     }
 

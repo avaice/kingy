@@ -16,6 +16,8 @@ const NOT_BOOTABLE: [u8; 5] = [0xCD, 0x18, 0xF4, 0xEB, 0xFD]; // 起動された
 pub const TOO_SMALL: u64 = 1;
 pub const DENIED: u64 = 2;
 pub const FAILED: u64 = 3;
+pub const AMBIGUOUS: u64 = 4;
+pub const TOO_LARGE: u64 = 5;
 
 struct Layout {
     total: u64, // パーティションのセクタ数
@@ -27,8 +29,7 @@ struct Layout {
 
 impl Layout {
     fn new(sectors: u64) -> Option<Layout> {
-        // MBR で表せるのは 2TB まで
-        let total = sectors.min(u32::MAX as u64).checked_sub(START)? / START * START;
+        let total = sectors.checked_sub(START)? / START * START;
         let cluster = match total * SECTOR as u64 >> 20 {
             0..=260 => 1,
             261..=8192 => 8,
@@ -51,15 +52,25 @@ impl Layout {
 // dev 番の USB メモリを、ユーザーが許したら初期化する。label は英数字・空白・_・- で 11 文字まで（割り込みを止めた状態で呼ぶ）
 pub fn format(dev: usize, label: &[u8]) -> Option<u64> {
     let label = volume_label(label)?;
-    let found = disk::locked(|| Some((disk::is_boot(dev)?, disk::present(dev)?, disk::sectors(dev)?, drives::label(dev))));
-    let (boot, generation, sectors, old) = found?;
+    let found = disk::locked(|| Some((disk::is_boot(dev)?, disk::present(dev)?, drives::info(dev)?)));
+    let (boot, generation, info) = found?;
+    let sectors = info.sectors;
     if boot {
         report(dev, b" refused: boot drive");
         return None;
     }
+    // MBR で表せるのは 2TB まで
+    if sectors > u32::MAX as u64 {
+        return Some(TOO_LARGE);
+    }
+    // 名前と大きさが同じに見えるものがあると、どちらを消すのか確認できない
+    let question = question(&info);
+    if disk::locked(|| drives::all().any(|(other, info)| other != dev && self::question(&info).as_bytes() == question.as_bytes())) {
+        return Some(AMBIGUOUS);
+    }
     let Some(layout) = Layout::new(sectors) else { return Some(TOO_SMALL) };
     progress::start((layout.head() as usize + GPT_BACKUP as usize) * SECTOR);
-    if !ask(&old, sectors) {
+    if !process::confirm_and_hold(question.as_bytes()) {
         report(dev, b" cancelled");
         return Some(DENIED);
     }
@@ -101,38 +112,47 @@ fn volume_label(label: &[u8]) -> Option<[u8; LABEL]> {
     Some(out)
 }
 
-// 名前と大きさを見せて、消してよいか聞く。許されたら、release_screen まで進み具合の画面になる
-fn ask(label: &[u8], sectors: u64) -> bool {
-    let mut question = [0u8; 160];
-    let mut len = 0;
-    let mut push = |bytes: &[u8]| {
-        question[len..len + bytes.len()].copy_from_slice(bytes);
-        len += bytes.len();
-    };
-    push(language::text(b"Erase all data on ", b""));
-    if label.is_empty() {
-        push(language::text(b"the USB drive", "USB メモリ".as_bytes()));
-    } else {
-        push(language::text(b"\"", "「".as_bytes()));
-        push(label);
-        push(language::text(b"\"", "」".as_bytes()));
+struct Question {
+    text: [u8; 160],
+    len: usize,
+}
+
+impl Question {
+    fn push(&mut self, bytes: &[u8]) {
+        self.text[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+        self.len += bytes.len();
     }
-    push(b" (");
-    let mb = sectors.div_ceil(1 << 20 >> 9);
+
+    fn as_bytes(&self) -> &[u8] {
+        &self.text[..self.len]
+    }
+}
+
+// 名前と大きさを見せて、消してよいか聞く文
+fn question(info: &drives::Info) -> Question {
+    let mut text = Question { text: [0; 160], len: 0 };
+    text.push(language::text(b"Erase data on ", b""));
+    if info.name().is_empty() {
+        text.push(language::text(b"the USB drive", "USB メモリ".as_bytes()));
+    } else {
+        text.push(language::text(b"\"", "「".as_bytes()));
+        text.push(info.name());
+        text.push(language::text(b"\"", "」".as_bytes()));
+    }
+    let mb = info.sectors.div_ceil((1 << 20) / SECTOR as u64);
     let (size, unit) = if mb < 1024 { (mb, b" MB") } else { ((mb + 512) / 1024, b" GB") };
-    push(syscall::decimal(size, &mut [0; 20]));
-    push(unit);
-    push(language::text(b")?", ") の中身を消しますか？".as_bytes()));
-    process::confirm_and_hold(&question[..len])
+    text.push(b" (");
+    text.push(syscall::decimal(size, &mut [0; 20]));
+    text.push(unit);
+    text.push(language::text(b")?", ") を消去しますか？".as_bytes()));
+    text
 }
 
 fn write(dev: usize, sectors: u64, layout: &Layout, label: &[u8; LABEL], buffer: &mut [u8]) -> Option<()> {
     // 前のパーティションの表から消し、新しい表は最後に書く（途中で抜かれたら、未初期化に見える）
     buffer.fill(0);
     clear(dev, 0, layout.head(), buffer)?;
-    if sectors <= u32::MAX as u64 {
-        clear(dev, sectors - GPT_BACKUP, GPT_BACKUP, buffer)?;
-    }
+    clear(dev, sectors - GPT_BACKUP, GPT_BACKUP, buffer)?;
 
     let mut id = [0u8; 8];
     entropy::read(&mut id);
