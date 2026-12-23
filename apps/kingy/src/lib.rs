@@ -397,6 +397,11 @@ pub fn tcp_send(handle: u64, data: &[u8]) -> Option<usize> {
     ok(syscall(TCP_SEND, [handle, data.as_ptr() as u64, data.len() as u64, 0, 0, 0])).map(|n| n as usize)
 }
 
+// 待たずに、送れる分だけ渡す。渡した量を返す（今は渡せなければ 0）。切れていたら None
+pub fn tcp_try_send(handle: u64, data: &[u8]) -> Option<usize> {
+    ok(syscall(TCP_SEND, [handle, data.as_ptr() as u64, data.len() as u64, 1, 0, 0])).map(|n| n as usize)
+}
+
 // 届いた分を buf に受け取る。Some(0) は相手が送り終わった
 pub fn tcp_recv(handle: u64, buf: &mut [u8]) -> Option<usize> {
     ok(syscall(TCP_RECV, [handle, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0])).map(|n| n as usize)
@@ -421,6 +426,7 @@ pub fn tcp_try_recv(handle: u64, buf: &mut [u8]) -> TcpRecv {
     }
 }
 
+// 待たずに戻る。渡したデータの残りは、閉じた後もカーネルが送る
 pub fn tcp_close(handle: u64) {
     syscall(TCP_CLOSE, [handle, 0, 0, 0, 0, 0]);
 }

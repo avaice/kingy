@@ -664,6 +664,11 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 }
             }
             10 => match h.sockets.get_mut(&a[0]) {
+                Some(stream) if a[3] != 0 => match stream.set_nonblocking(true).and_then(|()| stream.write(bytes(a[1], a[2]))) {
+                    Ok(n) => n as u64,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => 0,
+                    Err(_) => ERROR,
+                },
                 Some(stream) => stream.set_nonblocking(false).and_then(|()| stream.write_all(bytes(a[1], a[2]))).map_or(ERROR, |()| a[2]),
                 None => ERROR,
             },

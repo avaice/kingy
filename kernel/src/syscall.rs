@@ -303,7 +303,7 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         PRINT_SMALL => on_canvas(|| print_small(args[0], args[1], args[2], args[3], args[4])),
         DNS_RESOLVE => dns_resolve(args[0], args[1], args[2], args[3] == 1),
         TCP_CONNECT => tcp_connect(args[0], args[1]),
-        TCP_SEND => tcp_send(args[0], args[1], args[2]),
+        TCP_SEND => tcp_send(args[0], args[1], args[2], args[3] != 0),
         TCP_RECV => tcp_recv(args[0], args[1], args[2], args[3] != 0),
         TCP_CLOSE => tcp_close(args[0]),
         SCREEN_SIZE => {
@@ -697,11 +697,12 @@ fn tcp_connect(ip: u64, port: u64) -> u64 {
     }
 }
 
-fn tcp_send(handle: u64, addr: u64, len: u64) -> u64 {
+// no_wait なら、送信バッファに入る分だけ受け付けてすぐ戻る
+fn tcp_send(handle: u64, addr: u64, len: u64, no_wait: bool) -> u64 {
     let Some(data) = user_slice(addr, len) else {
         return ERROR;
     };
-    net::socket::send(process::current(), handle as usize, data).map_or(ERROR, |n| n as u64)
+    net::socket::send(process::current(), handle as usize, data, !no_wait).map_or(ERROR, |n| n as u64)
 }
 
 // 0 が返ったら、相手が送り終わった。no_wait なら、届いている分だけ受け取ってすぐ戻る
