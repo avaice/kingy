@@ -161,6 +161,9 @@ pub extern "C" fn _start() -> ! {
             keyboard = Keyboard::new();
         }
         let Some(code) = process::pop_key() else {
+            if !system_ui::booting() {
+                shared_file::step(); // かな漢字変換の辞書を、使われる前に少しずつ読んでおく
+            }
             process::idle();
             continue;
         };

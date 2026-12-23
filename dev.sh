@@ -110,9 +110,7 @@ pids="$pids $!"
     if [ ! -f build/dict.txt ] || [ tools/bake_dict.py -nt build/dict.txt ]; then
         python3 tools/bake_dict.py build/SKK-JISYO.L build/dict.txt
     fi
-    if [ ! -f build/sentdict.bin ] || [ ! -f build/ime-licenses.txt ] || [ tools/bake_sentence_dict.py -nt build/sentdict.bin ] || [ tools/bake_dict.py -nt build/sentdict.bin ]; then
-        python3 -B tools/bake_sentence_dict.py build/mozc-2b9916 build/sentdict.bin build/ime-licenses.txt
-    fi
+    bash tools/prepare_ime.sh
 ) &
 pids="$pids $!"
 

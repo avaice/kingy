@@ -18,7 +18,7 @@ START = ["wait 1000", "shot start"]
 
 
 def prepare(kingy, build=True):
-    """apprun とフォントを用意する"""
+    """apprun とフォント、かな漢字変換の辞書を用意する"""
     apprun, fonts = kingy / "crates/apprun/target/fast/apprun", kingy / "build/fonts"
     if build or not apprun.exists():
         subprocess.run(["cargo", "build", "--quiet", "--profile", "fast"], cwd=kingy / "crates/apprun", check=True)
@@ -28,6 +28,9 @@ def prepare(kingy, build=True):
             shutil.copy(font, kingy / "build")
         subprocess.run([sys.executable, "tools/balance_font.py", "tools/fonts/NotoSansJP.ttf", "build/fonts/sans.ttf"], cwd=kingy, check=True)
         shutil.copy(kingy / "tools/fonts/NotoSansMono.ttf", fonts / "mono.ttf")
+    # 比べる元のコミットには、ないことがある
+    if (kingy / "tools/prepare_ime.sh").exists():
+        subprocess.run(["bash", "tools/prepare_ime.sh"], cwd=kingy, check=True)
     return apprun
 
 

@@ -430,7 +430,7 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
             0
         }
         DISK_USAGE => launcher::fs().and_then(|fs| disk::locked(|| fs.usage())).map_or(ERROR, |(used, total)| (used << 32) | total),
-        DICTIONARY => dictionary(args[0], args[1]),
+        DICTIONARY => dictionary(args[0], args[1], args[2]),
         USER_DICTIONARY => user_dictionary(args[0], args[1]),
         SET_IME => {
             keyboard::set_toggle(args[0]);
@@ -1329,12 +1329,16 @@ fn font(name: u64, name_len: u64, size: u64) -> u64 {
     let mut path = [0; DIR.len() + 32];
     path[..DIR.len()].copy_from_slice(DIR);
     path[DIR.len()..DIR.len() + name.len()].copy_from_slice(name);
-    share(&path[..DIR.len() + name.len()], out)
+    share(&path[..DIR.len() + name.len()], out, true)
 }
 
-// path を読み取り専用でアプリに写す。番地を返し、大きさを size に書く
-fn share(path: &[u8], size: &mut [u8]) -> u64 {
+// path を読み取り専用でアプリに写す。番地を返し、大きさを size に書く。
+// wait でなければ、カーネルが読んでいる途中のファイル（shared_file::AHEAD）は、待たずに 0 を返す
+fn share(path: &[u8], size: &mut [u8], wait: bool) -> u64 {
     let Some(fs) = launcher::fs() else { return ERROR };
+    if !wait && crate::shared_file::pending(path) {
+        return 0;
+    }
     let space = process::space();
     let Some((addr, len)) = disk::locked(|| crate::shared_file::map(fs, space, path)) else {
         return ERROR;
@@ -1343,12 +1347,15 @@ fn share(path: &[u8], size: &mut [u8]) -> u64 {
     addr as u64
 }
 
-// かな漢字変換の辞書を、読み取り専用でアプリに写す。kind は 0 が語の辞書、1 が文の変換の辞書
-fn dictionary(kind: u64, size: u64) -> u64 {
+// かな漢字変換の辞書を、読み取り専用でアプリに写す。kind は 0 が語の辞書、1 が文の変換の辞書、2 が言語モデル。
+// nowait が 1 なら、カーネルが読んでいる途中のときは、待たずに 0 を返す
+fn dictionary(kind: u64, size: u64, nowait: u64) -> u64 {
     let Some(size) = user_slice_mut(size, 8) else { return ERROR };
+    let wait = nowait != 1;
     match kind {
-        0 => share(b"system/dict.txt", size),
-        1 => share(b"system/sentdict.bin", size),
+        0 => share(b"system/dict.txt", size, wait),
+        1 => share(crate::shared_file::AHEAD[0], size, wait),
+        2 => share(crate::shared_file::AHEAD[1], size, wait),
         _ => ERROR,
     }
 }

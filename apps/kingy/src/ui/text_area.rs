@@ -127,6 +127,11 @@ impl<'a> TextArea<'a> {
 
         if focused {
             ime::draw_mark(area);
+            if let Some(range) = &selection {
+                let at = composing.start + range.start;
+                let (row, start) = self.locate(at);
+                ime::queue(&self.ime, Area { x: inner.x + width(start, at), ..row_area(row.max(first_row)) });
+            }
         }
         if focused && selection.is_none() && cursor_on() {
             Area {
@@ -143,6 +148,11 @@ impl<'a> TextArea<'a> {
         self.ime.shown() > 0
     }
 
+    /// キーを待つ間に呼びます。日本語入力の候補の一覧が変わったら true を返します。
+    pub fn idle(&mut self) -> bool {
+        self.ime.idle(self.buffer, self.len, self.cursor)
+    }
+
     /// 内容またはカーソル位置が変わったら true を返します。
     pub fn handle_key(&mut self, key: Key, focused: bool) -> bool {
         if !focused {
@@ -156,9 +166,10 @@ impl<'a> TextArea<'a> {
             let inner = area.shrink(BORDER + PAD_X, BORDER + PAD_Y);
             let row = (y.saturating_sub(inner.y) / self.font_size.line_height()) as usize;
             self.cursor = self.index_at(self.first_row.get() + row.min(self.rows - 1), x.saturating_sub(inner.x));
+            self.ime.reset(); // 続けて打つ文は、確定した語につながない
             return true;
         }
-        if self.ime.handle_key(key, self.buffer, &mut self.len, &mut self.cursor) {
+        if self.ime.handle_key(key, super::numpad(), self.buffer, &mut self.len, &mut self.cursor) {
             return true;
         }
         let text = &self.buffer[..self.len];

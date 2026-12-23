@@ -680,8 +680,8 @@ pub mod message {
     pub const PRESSED: u8 = b'P';  // ページの中でボタンを押した（フォーカスを移す）
 }
 
-// キーと Shift・Ctrl・Alt を 3 byte にする（Click は送らない）
-pub fn encode_key(key: Key, mods: (bool, bool, bool)) -> Option<[u8; 3]> {
+// キーと Shift・Ctrl・Alt、テンキーのキーかどうかを 3 byte にする（Click は送らない）
+pub fn encode_key(key: Key, mods: (bool, bool, bool), numpad: bool) -> Option<[u8; 3]> {
     let (code, value) = match key {
         Key::Character(c) => (0, c),
         Key::Enter => (1, 0),
@@ -716,10 +716,10 @@ pub fn encode_key(key: Key, mods: (bool, bool, bool)) -> Option<[u8; 3]> {
         Key::Kana(Some(on)) => (30, on as u8),
         Key::Click { .. } | Key::Meta => return None, // Meta はシェルにだけ届く
     };
-    Some([code, value, mods.0 as u8 | (mods.1 as u8) << 1 | (mods.2 as u8) << 2])
+    Some([code, value, mods.0 as u8 | (mods.1 as u8) << 1 | (mods.2 as u8) << 2 | (numpad as u8) << 3])
 }
 
-pub fn decode_key(bytes: &[u8]) -> Option<(Key, (bool, bool, bool))> {
+pub fn decode_key(bytes: &[u8]) -> Option<(Key, (bool, bool, bool), bool)> {
     let [code, value, mods] = *bytes else { return None };
     const KEYS: [Key; 29] = [
         Key::Character(0), Key::Enter, Key::Backspace, Key::Delete, Key::Tab, Key::BackTab, Key::Escape, Key::Up, Key::Down,
@@ -732,7 +732,7 @@ pub fn decode_key(bytes: &[u8]) -> Option<(Key, (bool, bool, bool))> {
         30 => Key::Kana(Some(value != 0)),
         code => *KEYS.get(code as usize)?,
     };
-    Some((key, (mods & 1 != 0, mods & 2 != 0, mods & 4 != 0)))
+    Some((key, (mods & 1 != 0, mods & 2 != 0, mods & 4 != 0), mods & 8 != 0))
 }
 
 // アドレス欄・閉じる・新しいウィンドウ・戻る・進むは、アプリが先に受け取る
@@ -798,8 +798,9 @@ pub fn run() -> ! {
         while let Some(code) = kingy::get_key_code() {
             let Some(key) = keyboard.process(code) else { continue };
             let mods = (keyboard.shift_pressed(), keyboard.ctrl_pressed(), keyboard.alt_pressed());
-            if reserved(key, mods) || !page.frame.key(key, mods) {
-                if let Some(bytes) = encode_key(key, mods) {
+            let numpad = keyboard.numpad();
+            if reserved(key, mods) || !page.frame.key(key, mods, numpad) {
+                if let Some(bytes) = encode_key(key, mods, numpad) {
                     send(message::KEY, &bytes);
                 }
             }

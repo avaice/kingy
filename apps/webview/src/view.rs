@@ -378,8 +378,8 @@ impl View {
                         }
                         message::HISTORY => remote.history = String::from_utf8_lossy(body).into_owned(),
                         message::KEY => {
-                            if let Some((key, mods)) = page::decode_key(body) {
-                                self.app.key(key, mods);
+                            if let Some((key, mods, numpad)) = page::decode_key(body) {
+                                self.app.key(key, mods, numpad);
                             }
                         }
                         message::PRESSED => self.set_focus(Some(index)),
@@ -683,12 +683,13 @@ impl View {
 
     fn key(&mut self, key: Key) {
         let mods = (self.keyboard.shift_pressed(), self.keyboard.ctrl_pressed(), self.keyboard.alt_pressed());
+        let numpad = self.keyboard.numpad();
         if let Some(page) = self.focus.and_then(|i| self.pages[i].local()) {
-            if !page::reserved(key, mods) && page.frame.key(key, mods) {
+            if !page::reserved(key, mods) && page.frame.key(key, mods, numpad) {
                 return;
             }
         }
-        self.app.key(key, mods);
+        self.app.key(key, mods, numpad);
         // キーで頼まれた編集は、次のキーより先にする
         self.app.edits(api::take_edits());
     }

@@ -6,7 +6,7 @@ use core::ops::Range;
 use core::cell::Cell;
 use kingy::ui::{
     Area, Color, ControlEvent, FocusGroup, Focusable, FontSize, Key, KeyHints, ListRows, SelectableList, Style, TextField,
-    TextView, UiEvent, run,
+    TextView, UiEvent, run_idle,
 };
 use kingy::{apply_ime, config_value, create_dir, exit, read_file, tr, write_file};
 
@@ -316,5 +316,5 @@ fn save(path: &str, data: &[u8]) -> Result<(), &'static str> {
 fn main() {
     let (mut reading, mut word, mut words) = ([0; FIELD_LEN], [0; FIELD_LEN], [0; MAX_BYTES]);
     let mut app = App::new(&mut reading, &mut word, &mut words);
-    run(&mut app, App::handle_key, App::draw);
+    run_idle(&mut app, App::handle_key, |app| app.reading.idle() | app.word.idle(), App::draw);
 }

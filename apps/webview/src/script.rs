@@ -55,6 +55,16 @@ const ALT: (u8, u8) = (0x38, 0xB8);
 fn named(name: &str) -> Option<(bool, u8)> {
     let code = match name {
         "Enter" => (false, 0x1C),
+        "NumpadEnter" => (true, 0x1C),
+        "NumpadDivide" => (true, 0x35),
+        "NumpadMultiply" => (false, 0x37),
+        "NumpadSubtract" => (false, 0x4A),
+        "NumpadAdd" => (false, 0x4E),
+        "NumpadDecimal" => (false, 0x53),
+        key if key.starts_with("Numpad") => {
+            let digit = key[6..].parse::<usize>().ok()?;
+            (false, *[0x52, 0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47, 0x48, 0x49].get(digit)?)
+        }
         "Tab" => (false, 0x0F),
         "Escape" | "Esc" => (false, 0x01),
         "Backspace" => (false, 0x0E),
@@ -69,6 +79,8 @@ fn named(name: &str) -> Option<(bool, u8)> {
         "PageUp" => (true, 0x49),
         "PageDown" => (true, 0x51),
         "Meta" => (true, 0x5B), // カーネルが、スタートメニューのためにシェルに渡す Super
+        "Convert" => (false, 0x79),    // 変換（日本語入力をオンにする）
+        "NonConvert" => (false, 0x7B), // 無変換（日本語入力をオフにする）
         _ => {
             let n: u8 = name.strip_prefix('F')?.parse().ok()?;
             return match n {

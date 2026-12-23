@@ -51,6 +51,7 @@ pub struct Frame {
     drawn_scroll: u32,      // 最後に描いたときの scroll
     full: bool,             // 次の draw で、全部描き直す
     scrolled: bool,         // draw_doc で全部描き直した（部品も描き直す）
+    candidate_down: [bool; 2],
     kit_down: [bool; 2],    // 左・右ボタンを、部品の上で押した
     active: Option<NodeId>, // ボタンを押している要素（:active）
     media_press: Option<(NodeId, Part)>,
@@ -109,6 +110,7 @@ impl Frame {
             drawn_scroll: 0,
             full: true,
             scrolled: false,
+            candidate_down: [false; 2],
             kit_down: [false; 2],
             active: None,
             media_press: None,
@@ -363,6 +365,7 @@ impl Frame {
             self.dirty = true;
         }
         self.sync_field();
+        self.dirty |= self.kit.as_mut().is_some_and(Kit::ime_idle);
         if now - self.last_kit >= KIT_MS && self.kit.as_ref().is_some_and(|kit| !kit.is_empty()) {
             self.last_kit = now;
             self.kit_event(Event::Tick(now as u32));
@@ -931,6 +934,19 @@ impl Frame {
         match kind {
             PointerKind::Down(button) => {
                 let (mouse, number) = which(button);
+                if let Some(hit) = self.kit.as_ref().and_then(|kit| kit.candidate_at(at)) {
+                    self.candidate_down[number / 2] = true;
+                    if number == 0 && let Some(key) = hit {
+                        let effects = {
+                            let screen = self.screen.borrow();
+                            let Some(doc) = screen.doc() else { return };
+                            self.kit.as_mut().unwrap().key(key, false, false, false, doc)
+                        };
+                        self.apply(effects);
+                        self.dirty = true;
+                    }
+                    return;
+                }
                 let kit = self.kit.as_ref().is_some_and(|kit| kit.wants(at));
                 self.kit_down[number / 2] = kit;
                 // ページの入力欄は、ふつうの要素としてイベントも受け取る
@@ -991,6 +1007,9 @@ impl Frame {
             }
             PointerKind::Up(button) => {
                 let (mouse, number) = which(button);
+                if core::mem::take(&mut self.candidate_down[number / 2]) {
+                    return;
+                }
                 if self.frames_up(kind, at, mods) {
                     self.dirty = true;
                     return;
@@ -1059,7 +1078,7 @@ impl Frame {
 
     // 押しているボタンを、ここで押したものとして離す必要があるか
     pub fn holding(&self) -> bool {
-        self.kit_down.iter().any(|&down| down) || self.thumb.is_some() || self.active.is_some() || self.media_press.is_some() || self.frames.grabbed()
+        self.candidate_down.iter().any(|&down| down) || self.kit_down.iter().any(|&down| down) || self.thumb.is_some() || self.active.is_some() || self.media_press.is_some() || self.frames.grabbed()
     }
 
     // ホストが受け取ったホイール量（CSS px）を DOM に伝えてからスクロールする。
@@ -1092,17 +1111,18 @@ impl Frame {
     }
 
     // キーをページに渡す。ページか部品かスクロールが使ったら true
-    // mods = (Shift, Ctrl, Alt)
-    pub fn key(&mut self, key: Key, mods: (bool, bool, bool)) -> bool {
+    // mods = (Shift, Ctrl, Alt)。numpad は、テンキーのキー
+    pub fn key(&mut self, key: Key, mods: (bool, bool, bool), numpad: bool) -> bool {
         self.touched = live::now_ms();
         let (shift, ctrl, alt) = mods;
         let modal = self.kit.as_ref().is_some_and(Kit::dialog_open);
         if !modal && let Some(frame) = self.frames_key() {
-            return frame.key(key, mods);
+            return frame.key(key, mods, numpad);
         }
         if let Some(live) = self.live.as_mut() {
             live.mods = (shift, ctrl);
             live.alt = alt;
+            live.numpad = numpad;
         }
         self.dirty = true;
         // ダイアログが出ている間は、キーはダイアログだけに届く
@@ -1143,7 +1163,7 @@ impl Frame {
             let Some(kit) = self.kit.as_mut() else { return false };
             let screen = self.screen.borrow();
             let Some(doc) = screen.doc() else { return false };
-            kit.key(key, shift, ctrl, doc)
+            kit.key(key, numpad, shift, ctrl, doc)
         };
         self.apply(effects);
         self.answer();

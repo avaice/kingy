@@ -243,6 +243,11 @@ impl PageField {
         self.version += 1;
     }
 
+    // 未確定の文字列（なければ、選んでいる範囲）の手前の文字
+    pub fn before(&self) -> &str {
+        &self.text[..if self.compose.is_empty() { self.anchor.min(self.cursor) } else { self.compose.start }]
+    }
+
     // (選択の起点, カーソル)。byte の位置
     pub fn caret_range(&self) -> (usize, usize) {
         (self.anchor, self.cursor)

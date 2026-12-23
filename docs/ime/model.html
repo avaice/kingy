@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kingy: 言語モデルの作り方</title>
+<style>
+body { max-width: 900px; margin: 0 auto; padding: 24px 20px 48px; line-height: 1.7; }
+h2 { margin: 32px 0 8px; }
+table { margin: 8px 0 24px; border-collapse: collapse; }
+th, td { padding: 2px 8px; vertical-align: top; }
+pre { overflow-x: auto; }
+</style>
+</head>
+<body>
+
+<p><a href="index.html">日本語入力の開発</a></p>
+
+<h1>言語モデルの作り方</h1>
+
+<p><code>assets/ime/lm.bin</code> を作り直す手順です。学習はGPUのあるマシンで行い、できたファイルをリポジトリに入れます。</p>
+
+<h2 id="model">現在のモデル</h2>
+<table border="1">
+  <tbody>
+    <tr><th>種類</th><td>文字単位の言語モデル（Transformer）。手前の文字から次の文字の確率を出す</td></tr>
+    <tr><th>大きさ</th><td>4層・320次元。重みは555万個で、うち262万個は文字ごとの表</td></tr>
+    <tr><th>文字</th><td>8,192種類。辞書の表記に出る文字すべてと、学習データで頻出する文字。一度に読めるのは128文字</td></tr>
+    <tr><th>学習データ</th><td>日本語版ウィキペディアの2026-12-01のダンプ（CC BY-SA 4.0）。本文15億字</td></tr>
+    <tr><th>学習</th><td>1周（45,776ステップ）。Radeon RX 9070 XTで32分</td></tr>
+    <tr><th>ファイル</th><td><code>lm.bin</code>（5.7MB。重みは8ビット）と、計算を確認するための <code>lm.check</code></td></tr>
+  </tbody>
+</table>
+
+<h2 id="environment">環境</h2>
+<ul>
+  <li>PyTorchと、16ビット小数で学習できるGPU（メモリ6GB以上）</li>
+  <li>空き容量12GB（ダンプ4.5GB、抽出した文章4.2GB、学習データ3.0GB）</li>
+</ul>
+<p>現在のモデルは、Windows 11とRadeon RX 9070 XT（16GB）で、AMDが配布しているPyTorchを使って学習しました。ほかのGPUでは試していません。</p>
+<pre><code>uv venv --python 3.12 --seed .venv
+.venv\Scripts\python.exe -m pip install https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm_sdk_core-7.2.1-py3-none-win_amd64.whl https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm_sdk_devel-7.2.1-py3-none-win_amd64.whl https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm_sdk_libraries_custom-7.2.1-py3-none-win_amd64.whl https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm-7.2.1.tar.gz
+.venv\Scripts\python.exe -m pip install https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/torch-2.9.1%2Brocm7.2.1-cp312-cp312-win_amd64.whl
+set PYTHONUTF8=1</code></pre>
+<ul>
+  <li>AMDのドキュメントでは、このバージョンのWindows版は学習に非対応とされている。実際には、16ビット小数（autocast）とGradScalerの組み合わせで学習できた。<code>tools/ime_lm_train.py</code> はこの組み合わせで実装している</li>
+  <li>32ビット小数で学習すると速度は8分の1になる</li>
+</ul>
+
+<h2 id="steps">手順</h2>
+<p>手順2〜5の <code>python</code> は、上記の環境のPythonです（Windowsでは <code>.venv\Scripts\python.exe</code>）。</p>
+
+<h3>1. 学習するマシンに渡すファイルを用意する（Mac）</h3>
+<pre><code>./imeeval.sh --paths build/ime-eval/paths.tsv</code></pre>
+<p>次のファイルを、学習用マシンの作業フォルダにコピーします。</p>
+<ul>
+  <li><code>tools/ime_lm_corpus.py</code>、<code>ime_lm_data.py</code>、<code>ime_lm_train.py</code>、<code>ime_lm_score.py</code>、<code>ime_lm_export.py</code></li>
+  <li><code>build/ime-eval/vocab.tsv</code>（辞書の語の一覧。文字の一覧を作るのに使用）</li>
+  <li><code>build/ime-eval/paths.tsv</code>（評価データの変換候補。できたモデルの正解数を数えるのに使用）</li>
+</ul>
+
+<h3>2. ウィキペディアから文章を取り出す</h3>
+<pre><code>python -B ime_lm_corpus.py data data/corpus.txt</code></pre>
+<p>ダンプ（4.48GB）を <code>data</code> に取得し、句点のある段落だけを抽出します。所要時間は約9分です。</p>
+<p>結果: 記事1,459,510件、段落11,404,705件、14.97億字、4.2GB</p>
+
+<h3>3. 文字の一覧と学習データを作る</h3>
+<pre><code>python -B ime_lm_data.py vocab.tsv data/corpus.txt data</code></pre>
+<p>結果: <code>data/chars.txt</code>（8,190文字）と <code>data/corpus.bin</code>（3.0GB）</p>
+
+<h3>4. 学習する</h3>
+<pre><code>python -B -W ignore ime_lm_train.py data runs/4x320 4x320 1500</code></pre>
+<p>引数は順に、データフォルダ、出力フォルダ、<code>層の数x次元</code>、学習する文字数（百万単位）です。1500で1周します。2,000ステップごとに保存するため、途中で止めても同じコマンドで続きから再開できます。</p>
+<p>結果: <code>runs/4x320/model.pt</code>。<code>log.txt</code> の最後の確認用の損失は3.488ビット/字</p>
+
+<h3>5. 整数演算用の形式に変換する</h3>
+<pre><code>python -B -W ignore ime_lm_export.py data runs/4x320/model.pt runs/4x320/lm.bin paths.tsv</code></pre>
+<p>重みを8ビットに変換して <code>lm.bin</code> と <code>lm.check</code> を書き出し、変換前後の損失と正解数を出力します。</p>
+<p>結果: <code>lm.bin</code> 5,689,168バイト。損失3.462 → 3.471、AJIMEE-Benchの正解数141</p>
+
+<h3>6. リポジトリに入れて確認する（Mac）</h3>
+<p><code>lm.bin</code> と <code>lm.check</code> を <code>assets/ime/</code> に置き、<a href="check.html">確認と計測</a>を実行します。</p>
+<pre><code>./lmbench.sh mac check
+./imeeval.sh --model build/lm.bin
+./lmbench.sh x86 type</code></pre>
+<p>ダンプの日付を変えた場合は、<code>tools/ime_lm_corpus.py</code> の <code>DATE</code> と <code>SHA1</code>、<code>assets/ime/LICENSE.txt</code> も更新します。</p>
+<p>同じ手順でも、GPUの計算では重みが一致するとは限りません。できたモデルは損失と正解数で確認します。</p>
+
+<h2 id="size">大きさを変える</h2>
+<p>手順4の <code>4x320</code> を変更します。本体は構成を <code>lm.bin</code> から読み込むため、8層までならコードの変更は不要です。</p>
+<p>1周ずつ学習して比較した結果です。正解数はAJIMEE-Benchの200問での値で、重みを1倍と1.5倍にした場合を示しています。</p>
+<table border="1">
+  <thead><tr><th>構成</th><th><code>lm.bin</code></th><th>損失（変換前 → 後）</th><th>正解数</th><th>QEMUの32ビット版で1文字読む時間</th></tr></thead>
+  <tbody>
+    <tr><td>4x192</td><td>2.7MB</td><td>3.758 → 3.775</td><td>130・132</td><td>1.7〜2.8ミリ秒</td></tr>
+    <tr><td>4x256</td><td>4.1MB</td><td>3.589 → 3.597</td><td>134・134</td><td>2.8〜4.8ミリ秒</td></tr>
+    <tr><td>4x320</td><td>5.7MB</td><td>3.462 → 3.471</td><td>141・141</td><td>4.1〜7.2ミリ秒</td></tr>
+    <tr><td>6x512</td><td>15.5MB</td><td>3.131 → 3.148</td><td>151・156</td><td>15.3〜28.4ミリ秒</td></tr>
+  </tbody>
+</table>
+<p>変換時に読む文字数は、どの大きさでも9割の問題で15文字以内です。100ミリ秒の目安に収まる中で最大の4x320を採用しました。</p>
+
+<h2 id="tools">ほかのスクリプト</h2>
+<table border="1">
+  <tbody>
+    <tr><td><code>tools/ime_lm_score.py</code></td><td>変換前のモデル（<code>model.pt</code>）で、重みを変えながら正解数を数える</td></tr>
+    <tr><td><code>tools/ime_lm_typing.py</code></td><td>1文字ずつ入力したときに、変換時点で読む文字がどれだけ残るかを数える（<code>./imeeval.sh --typing</code> の出力を使用）</td></tr>
+    <tr><td><code>tools/bake_lm.py</code></td><td><code>./dev.sh</code> のビルド時に呼ばれる。行列の重みを16ビットにして <code>build/lm.bin</code> を作る</td></tr>
+  </tbody>
+</table>
+
+</body>
+</html>

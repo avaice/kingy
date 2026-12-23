@@ -106,7 +106,7 @@ impl Site {
             }
             "text" => {
                 for c in rest.bytes() {
-                    self.page.frame.key(kingy::ui::Key::Character(c), (c.is_ascii_uppercase(), false, false));
+                    self.page.frame.key(kingy::ui::Key::Character(c), (c.is_ascii_uppercase(), false, false), false);
                     self.step();
                 }
             }
@@ -134,7 +134,7 @@ impl Site {
                     _ => return Err("unknown key".into()),
                 };
                 for _ in 0..count {
-                    self.page.frame.key(key, (shift, ctrl, false));
+                    self.page.frame.key(key, (shift, ctrl, false), false);
                     self.run(10);
                 }
             }

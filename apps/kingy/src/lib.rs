@@ -15,6 +15,8 @@ mod romaji;
 pub mod ime;
 
 mod dictionary;
+mod lm;
+mod rerank;
 mod sentence;
 
 #[cfg(all(feature = "heap", not(feature = "host")))]
@@ -232,6 +234,7 @@ pub fn get_key_code() -> Option<u8> {
             if let Some((ns, _, _)) = unsafe { (*(&raw mut CLOCK)).as_mut() } {
                 *ns += CLOCK_STEP;
             }
+            dictionary::idle(); // キーを待つ間に、かな漢字変換の先読みを進める
             None
         }
         code => Some(code as u8),
@@ -850,15 +853,15 @@ pub fn dictionary(reading: &[u8], index: usize, word: &mut [u8]) -> Option<usize
 
 // 日本語入力
 pub fn new_ime() -> ime::Ime {
-    ime::Ime::new(dictionary, convert_sentence)
+    ime::Ime::new(dictionary, convert_sentence, dictionary::prepare, dictionary::ready)
 }
 
-pub(crate) fn convert_sentence(reading: &[u8], request: u64, out: &mut [u8]) -> Option<usize> {
+pub(crate) fn convert_sentence(context: &[u8], reading: &[u8], after: &[u8], request: u64, out: &mut [u8]) -> Option<usize> {
     use ime::protocol::MAX_READING;
     if reading.is_empty() || reading.len() > MAX_READING {
         return None;
     }
-    dictionary::convert(reading, request, out)
+    dictionary::convert(context, reading, after, request, out)
 }
 
 // 日本語入力の設定（system/config/ime.ini の toggle）を読み直し、ユーザー辞書（system/config/userdict.txt）を読み直させる

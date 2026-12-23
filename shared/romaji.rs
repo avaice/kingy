@@ -70,8 +70,22 @@ impl Romaji {
         some
     }
 
-    // 英小文字を1つ受け取って、できたかなを返す（まだできなければ ""）
+    // 英小文字を1つ受け取って、できたかなや矢印を返す（まだできなければ ""）
     pub fn push(&mut self, c: u8) -> &'static str {
+        // zl と zx を区別するため、小書きの l を x に置き換える前に判定する。
+        if self.pending() == b"z" {
+            let arrow = match c {
+                b'h' => Some("←"),
+                b'j' => Some("↓"),
+                b'k' => Some("↑"),
+                b'l' => Some("→"),
+                _ => None,
+            };
+            if let Some(arrow) = arrow {
+                self.clear();
+                return arrow;
+            }
+        }
         self.pending[self.len] = if c == b'l' { b'x' } else { c }; // la も xa も ぁ
         self.len += 1;
         loop {

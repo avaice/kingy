@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kingy: 日本語入力の開発</title>
+<style>
+body { max-width: 900px; margin: 0 auto; padding: 24px 20px 48px; line-height: 1.7; }
+h2 { margin: 32px 0 8px; }
+table { margin: 8px 0 24px; border-collapse: collapse; }
+th, td { padding: 2px 8px; vertical-align: top; }
+pre { overflow-x: auto; }
+</style>
+</head>
+<body>
+
+<p><a href="../specs.html">目次</a></p>
+
+<h1>日本語入力の開発</h1>
+
+<ul>
+  <li><a href="structure.html">仕組みとコードの場所</a></li>
+  <li><a href="check.html">変更したときの確認と計測</a></li>
+  <li><a href="model.html">言語モデルの作り方</a></li>
+  <li><a href="next.html">今後の改善</a></li>
+  <li><a href="story.html">読み物: 日本語入力を作り直した話</a></li>
+</ul>
+
+<h2>方針</h2>
+<ul>
+  <li>どのマシンでも同じ変換結果にする。言語モデルは1つにし、遅いマシンだけ処理を省くことはしない</li>
+  <li>軽さは数値で確かめる。目安は、QEMUの32ビット版で変換キーを押してから100ミリ秒</li>
+  <li>入力履歴は学習しない。覚えさせたい語はユーザー辞書に登録する</li>
+  <li>公開されている評価データはリポジトリに含めず、バージョンを固定して取得する</li>
+</ul>
+
+</body>
+</html>

@@ -43,6 +43,9 @@ fn scancode(key: Key) -> Option<(bool, u8)> {
         Insert => (true, 0x52), Delete => (true, 0x53), Home => (true, 0x47), End => (true, 0x4F),
         PageUp => (true, 0x49), PageDown => (true, 0x51),
         Up => (true, 0x48), Down => (true, 0x50), Left => (true, 0x4B), Right => (true, 0x4D),
+        NumPad1 => (false, 0x4F), NumPad2 => (false, 0x50), NumPad3 => (false, 0x51),
+        NumPad4 => (false, 0x4B), NumPad5 => (false, 0x4C), NumPad6 => (false, 0x4D),
+        NumPad7 => (false, 0x47), NumPad8 => (false, 0x48), NumPad9 => (false, 0x49), NumPad0 => (false, 0x52),
         NumPadEnter => (true, 0x1C),
         _ => return None,
     })

@@ -57,6 +57,12 @@ pub fn resident() -> usize {
     statm.split_whitespace().nth(1).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0) * PAGE
 }
 
+/// 0 で埋まった領域を予約して、先頭を返す
+pub fn reserve(len: usize) -> Option<usize> {
+    let p = map(std::ptr::null_mut(), len, 0);
+    (!p.is_null()).then_some(p as usize)
+}
+
 /// ページの中身を捨てる。次にさわると 0。OS のページ（Mac は 16KB）に満たない端は 0 で埋める
 pub fn discard(addr: usize, len: usize) -> bool {
     #[cfg(target_os = "macos")]

@@ -1,0 +1,27 @@
+[package]
+name = "lmbench"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[features]
+default = ["app"]
+app = ["dep:kingy"] # Kingy のアプリ（QEMU の中で測る）
+host = []           # Mac の上でそのまま測る
+
+[dependencies]
+kingy = { path = "../../apps/kingy", optional = true }
+
+[[bin]]
+name = "lmbench"
+path = "src/main.rs"
+required-features = ["app"]
+
+[[bin]]
+name = "host"
+path = "src/host.rs"
+required-features = ["host"]
+
+[profile.release]
+panic = "abort"
