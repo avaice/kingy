@@ -29,6 +29,7 @@ pub struct Storage<H: Host> {
     bulk_out: u8,
     data: usize, // 読んだデータを受け取る1ページ
     tag: u32,
+    sectors: u64,
     cache: bool, // SYNCHRONIZE CACHE を受け付ける
 }
 
@@ -44,7 +45,7 @@ impl<H: Host> Storage<H> {
             host.close(device);
             return None;
         };
-        let mut storage = Storage { device, bulk_in, bulk_out, data, tag: 0, cache: true };
+        let mut storage = Storage { device, bulk_in, bulk_out, data, tag: 0, sectors: 0, cache: true };
         if storage.wait_ready(host).is_none() {
             storage.close(host);
             return None;
@@ -74,8 +75,13 @@ impl<H: Host> Storage<H> {
         if self.command(host, &[READ_CAPACITY, 0, 0, 0, 0, 0, 0, 0, 0, 0], self.data, 8, false)? != 8 {
             return None;
         }
+        self.sectors = u32::from_be_bytes(self.data_bytes(0..4).try_into().unwrap()) as u64 + 1; // 2TB を超えるものは 2^32 になる
         let sector_size = u32::from_be_bytes(self.data_bytes(4..8).try_into().unwrap());
         (sector_size as usize == SECTOR).then_some(())
+    }
+
+    pub fn sectors(&self) -> u64 {
+        self.sectors
     }
 
     // lba から buf の長さ分（512 の倍数）読む

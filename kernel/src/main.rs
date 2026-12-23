@@ -59,6 +59,7 @@ mod usb_storage;
 mod disk;
 mod drives;
 mod fat32;
+mod format;
 mod driver_api;
 mod drivers;
 mod net;

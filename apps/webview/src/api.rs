@@ -2,6 +2,8 @@
 //!
 //! readFile(path) → 文字列か null / readBytes(path, offset, length) → offset から length バイトまでの Uint8Array か null（省くと先頭から終わりまで） / writeFile(path, data) → data が ArrayBuffer・型付き配列・DataView ならそのバイト列、ほかは文字列にして書く。真偽 / appendFile(path, data) → あるファイルの後ろに書き足す。真偽 / remove(path) / createDir(path) → 真偽
 //! drives() → 外部の USB メモリ [{ path: "usb1:", label }]。ファイルの関数に "usb1:/a.txt" のように渡すと、その USB メモリを読み書きする
+//! disks() → 外部の USB メモリ [{ path: "usb1:", label, size }]。FAT32 でないものも含む。size はバイト（Read が要る）
+//! format(path, label) → path（"usb1:"）の USB メモリの中身をすべて消して、空の FAT32 にする。カーネルがユーザーに確かめる。うまくいけば null、だめならその理由 drive・size・cancelled・write（Write が要る）
 //! copy(from, to) → 真偽（ファイル 1 つをそのまま写す） / size(path) → ファイルの大きさ（バイト）か null / readDir(path) → [{ name, dir }] か null / open(path) → 0 開いた / 1 関連付けられたアプリがない / 2 開けなかった / 3 開くアプリの権限がない / memory() → { used, total }（KB）
 //! openers(path) → path の種類を開けるアプリ [{ name, title, chosen }]。title の順。chosen はユーザーが選んだもの（Read が要る）
 //! appIcon(path, size) → アプリのファイルのアイコン（size は 16 か 32。省くと 16。PNG の data URL）か null（Read が要る）
@@ -140,6 +142,13 @@ const PRELUDE: &str = r#"(() => {
                 return { path, label };
             });
         },
+        disks() {
+            return n.disks().split("\n").filter(Boolean).map(line => {
+                const [path, label, size] = line.split("\t");
+                return { path, label, size: Number(size) };
+            });
+        },
+        format: n.format,
         readDir(path) {
             const list = n.readDir(path);
             if (list === null) return null;
@@ -551,6 +560,26 @@ fn drives(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     let mut buf = [0u8; 512];
     let size = kingy::drives(&mut buf).unwrap_or(0).min(buf.len());
     Ok(vm.new_str(&String::from_utf8_lossy(&buf[..size])))
+}
+
+fn disks(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Read)?;
+    let mut buf = [0u8; 512];
+    let size = kingy::disks(&mut buf).unwrap_or(0).min(buf.len());
+    Ok(vm.new_str(&String::from_utf8_lossy(&buf[..size])))
+}
+
+fn format(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Write)?;
+    let path = str_arg(vm, args, 0)?;
+    let label = str_arg(vm, args, 1)?;
+    Ok(match kingy::format_drive(&path, &label) {
+        Some(0) => Value::NULL,
+        Some(1) => vm.new_str("size"),
+        Some(2) => vm.new_str("cancelled"),
+        Some(_) => vm.new_str("write"),
+        None => vm.new_str("drive"),
+    })
 }
 
 fn create_dir(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
@@ -1336,6 +1365,8 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
     builtins::method(vm, natives, "createDir", 1, create_dir);
     builtins::method(vm, natives, "readDir", 1, read_dir);
     builtins::method(vm, natives, "drives", 0, drives);
+    builtins::method(vm, natives, "disks", 0, disks);
+    builtins::method(vm, natives, "format", 2, format);
     builtins::method(vm, natives, "open", 1, open);
     builtins::method(vm, natives, "openers", 1, openers);
     builtins::method(vm, natives, "appIcon", 1, app_icon);

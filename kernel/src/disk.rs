@@ -102,6 +102,11 @@ impl<H: Host> Drive<H> {
             })
     }
 
+    // 外部の USB メモリのセクタ数
+    fn sectors(&self, dev: usize) -> Option<u64> {
+        self.externals.get(dev.wrapping_sub(1))?.as_ref().map(|(_, storage)| storage.sectors())
+    }
+
     fn present(&self, dev: usize) -> bool {
         dev == 0 && self.storage.is_some() || self.externals.get(dev.wrapping_sub(1)).is_some_and(Option::is_some)
     }
@@ -251,6 +256,23 @@ pub fn init() -> Result<(), &'static [u8]> {
     Ok(())
 }
 
+// read で読む USB メモリが、起動したものか。読めなければ None
+fn has_boot_id(mut read: impl FnMut(u64, &mut [u8]) -> Option<()>) -> Option<bool> {
+    let mut sector = [0u8; SECTOR];
+    read(0, &mut sector)?;
+    let boot_id = unsafe { &*(BOOT_ID_ADDR as *const [u8; 24]) };
+    if sector[0x1B8..0x1BC] != DISK_ID || !boot_id.starts_with(BOOT_MAGIC) {
+        return Some(false);
+    }
+    read(BOOT_ID_LBA, &mut sector)?;
+    Some(&sector[..boot_id.len()] == boot_id)
+}
+
+// dev 番が、起動した USB メモリか。別のポートに挿し直されると、外部の USB メモリとして見つかることがある
+pub fn is_boot(dev: usize) -> Option<bool> {
+    if dev == 0 { Some(true) } else { has_boot_id(|lba, buf| read_on(dev, lba, buf)) }
+}
+
 // つながっている USB メモリのうち、起動したものを、ポートと一緒に返す
 fn find_boot_disk<H: Host>(host: &mut H) -> Option<(usize, Storage<H>)> {
     for port in 1..=host.ports() {
@@ -260,18 +282,11 @@ fn find_boot_disk<H: Host>(host: &mut H) -> Option<(usize, Storage<H>)> {
         let Some(device) = host.open_port(port) else { continue };
         usb::progress(3);
         let Some(mut storage) = Storage::open(host, device) else { continue };
-        let mut mbr = [0u8; SECTOR];
         usb::progress(5);
-        if storage.read(host, 0, &mut mbr).is_some() {
-            let boot_id = unsafe { &*(BOOT_ID_ADDR as *const [u8; 24]) };
-            if mbr[0x1B8..0x1BC] == DISK_ID
-                && boot_id.starts_with(BOOT_MAGIC)
-                && storage.read(host, BOOT_ID_LBA, &mut mbr).is_some()
-                && &mbr[..boot_id.len()] == boot_id
-            {
-                return Some((port, storage));
-            }
-            usb::progress(6);
+        match has_boot_id(|lba, buf| storage.read(host, lba, buf)) {
+            Some(true) => return Some((port, storage)),
+            Some(false) => usb::progress(6),
+            None => {}
         }
         storage.close(host);
     }
@@ -364,6 +379,14 @@ pub fn present(dev: usize) -> Option<u32> {
         Disk::Uhci(drive) => (drive.present(dev), drive.generations),
     };
     present.then(|| if dev == 0 { 0 } else { generations[dev - 1] })
+}
+
+pub fn sectors(dev: usize) -> Option<u64> {
+    match unsafe { (*(&raw const DISK)).as_ref()? } {
+        Disk::Xhci(drive) => drive.sectors(dev),
+        Disk::Ehci(drive) => drive.sectors(dev),
+        Disk::Uhci(drive) => drive.sectors(dev),
+    }
 }
 
 // 起動した USB メモリがつながっているコントローラの種類
