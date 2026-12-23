@@ -31,6 +31,7 @@ declare const kingy: {
 const t = (key: string, vars?: Vars): string => kingy.t(key, vars);
 const ROW = 20;
 const NAME_MAX = 255;
+const EXTENSION_MAX = 16; // これより長ければ、拡張子とみなさない（. を含む）
 const PATH_MAX = 1024; // UTF-8 のバイト数（syscall.rs の MAX_PATH）
 
 function $(id: string): HTMLElement {
@@ -952,7 +953,7 @@ function safeName(name: string, max = NAME_MAX, end = ""): string {
 
 function extensionOf(name: string): string {
   const dot = name.lastIndexOf(".");
-  return dot > 0 && name.length - dot <= NAME_MAX / 2 ? name.slice(dot) : "";
+  return dot > 0 && name.length - dot <= EXTENSION_MAX ? name.slice(dot) : "";
 }
 
 // 途中まで作ったファイルかフォルダー

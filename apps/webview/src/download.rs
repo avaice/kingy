@@ -30,6 +30,15 @@ fn shorten(name: &str, suffix: &str) -> String {
     format!("{}{suffix}{ext}", &stem[..stem.len().min(room)])
 }
 
+// ダイアログに出す名前。文は折り返さないので、長ければ途中を省く
+pub fn short(name: &str) -> String {
+    let count = name.chars().count();
+    if count <= 40 {
+        return name.into();
+    }
+    name.chars().take(24).chain(['…']).chain(name.chars().skip(count - 12)).collect()
+}
+
 fn exists(path: &str) -> bool {
     kingy::read_file(path, &mut []).is_some() || kingy::read_dir(path, &mut []).is_some()
 }

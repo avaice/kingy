@@ -1176,7 +1176,7 @@ pub enum OpenError {
 // ショートカット（○○.link）は、1 行目に書いた指し先を開く。
 // 開いたアプリが前に出て、終わるとこのアプリが前に戻る
 pub fn open(path: &str) -> Result<(), OpenError> {
-    let mut link = [0; 512];
+    let mut link = [0; 1024 + 2]; // 道すじの上限と改行
     let path = if is_link(path) {
         let len = read_file(path, &mut link).ok_or(OpenError::Failed)?.min(link.len());
         let target = core::str::from_utf8(&link[..len]).ok().and_then(|text| text.lines().next()).map(str::trim);

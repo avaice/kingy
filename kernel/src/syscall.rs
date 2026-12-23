@@ -1458,7 +1458,7 @@ fn run_folder(addr: u64, len: u64, permissions: u64) -> u64 {
     let allowed = unsafe { &mut *(&raw mut ALLOWED) };
     if !allowed.contains(&(key, permissions)) {
         let folder = path[..path.iter().rposition(|&b| b == b'/').unwrap_or(0)].rsplit(|&b| b == b'/').next().unwrap_or(b"");
-        let mut question = [0u8; 160];
+        let mut question = [0u8; 256];
         let mut used = 0;
         let mut put = |part: &[u8]| {
             let n = part.len().min(question.len() - used);
@@ -1467,7 +1467,17 @@ fn run_folder(addr: u64, len: u64, permissions: u64) -> u64 {
         };
         // 確認は 1 行に出るので短く: 「demo」を実行しますか？ 権限: 読み取り・書き込み・通信
         put(language::text(b"Run \"", "「".as_bytes()));
-        put(folder);
+        // 後ろの権限が必ず見えるように、長い名前は途中を省く
+        let name = core::str::from_utf8(folder).unwrap_or("");
+        let mut chars = name.char_indices();
+        match (chars.nth(20), chars.nth_back(9)) {
+            (Some((head, _)), Some((tail, _))) if name.chars().count() > 32 => {
+                put(&folder[..head]);
+                put(b"...");
+                put(&folder[tail..]);
+            }
+            _ => put(folder),
+        }
         put(language::text(b"\"? Permissions: ", "」を実行しますか？ 権限: ".as_bytes()));
         let names: [(u8, &[u8]); 3] = [
             (user::READ, language::text(b"read", "読み取り".as_bytes())),
