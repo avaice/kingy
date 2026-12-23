@@ -1,6 +1,8 @@
 //! tests/data は、左 440Hz（大きさ 0.4）・右 660Hz（0.3）の音 2 秒を ffmpeg で圧縮したもの。lame.mp3 は LAME が 0.95 倍にしている
-use music::{Music, RATE};
+use music::{Music, RATE, Source};
+use std::cell::Cell;
 use std::f64::consts::PI;
+use std::rc::Rc;
 
 const FILES: [&str; 5] = ["lame.mp3", "vbr.mp3", "tone.aac", "tone.m4a", "fragments.m4a"];
 
@@ -106,6 +108,39 @@ fn rejects_other_files() {
     for file in [vec![], vec![0; 100_000], vec![0xFF; 100_000], b"RIFF....WAVEfmt ".to_vec(), b"....ftypM4A ".to_vec()]
     {
         assert!(Music::open(Box::new(file)).is_none());
+    }
+}
+
+/// 読めない間は止まり、読めるようになれば続きが鳴る
+#[test]
+fn resumes_after_read_failure() {
+    struct Unplugged(Vec<u8>, Rc<Cell<bool>>);
+    impl Source for Unplugged {
+        fn len(&self) -> u64 {
+            self.0.len() as u64
+        }
+        fn read_at(&self, at: u64, buf: &mut [u8]) -> usize {
+            if self.1.get() { 0 } else { self.0.read_at(at, buf) }
+        }
+    }
+    for name in ["vbr.mp3", "tone.aac"] {
+        let file = data(name).repeat(40);
+        let pcm = play(&mut Music::open(Box::new(file.clone())).unwrap());
+        let off = Rc::new(Cell::new(false));
+        let mut music = Music::open(Box::new(Unplugged(file, off.clone()))).unwrap();
+        let mut chunk = vec![[0; 2]; 2048];
+        assert!(music.render(0, &mut chunk));
+        off.set(true);
+        assert!(music.scan() && music.failed());
+        let mut at = 0;
+        while music.render(at, &mut chunk) {
+            at += chunk.len();
+        }
+        assert!(at > 0 && at < pcm.len() / 2);
+        assert!(!music.render(at, &mut chunk) && music.length() > pcm.len() / 2);
+        off.set(false);
+        assert!(music.render(at, &mut chunk));
+        assert!(chunk == pcm[at..at + 2048], "{name}");
     }
 }
 

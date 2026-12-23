@@ -113,8 +113,8 @@ impl Decoder {
 
         for granule in 0..header.samples() / 576 {
             let mut infos = [Granule::default(); 2];
-            for info in &mut infos[..header.channels] {
-                *info = Granule::parse(header, &mut side);
+            for (channel, info) in infos[..header.channels].iter_mut().enumerate() {
+                *info = Granule::parse(header, channel, &mut side);
             }
             for (channel, info) in infos[..header.channels].iter().enumerate() {
                 let end = bits.pos + info.bits;
@@ -169,7 +169,7 @@ fn to_i16(value: f32) -> i16 {
 }
 
 impl Granule {
-    fn parse(header: &Header, side: &mut Bits) -> Self {
+    fn parse(header: &Header, channel: usize, side: &mut Bits) -> Self {
         let mut info = Self {
             bits: side.read(12) as usize,
             big_values: side.read(9) as usize,
@@ -193,7 +193,8 @@ impl Granule {
             let second = first + side.read(3) as usize + 1;
             info.regions = [first, second].map(|band| long[band.min(22)] as usize);
         }
-        info.preflag = if header.lsf { info.compress >= 500 } else { side.flag() };
+        info.preflag =
+            if header.lsf { info.compress >= 500 && !(header.intensity && channel == 1) } else { side.flag() };
         info.scale = if side.flag() { 4 } else { 2 };
         info.quads = side.read(1) as usize;
         info
@@ -270,7 +271,7 @@ impl Part {
         for (&count, size) in SCALE_COUNTS[kind][block].iter().zip(sizes) {
             for i in at..at + count as usize {
                 self.scales[i] = bits.read(size) as u8;
-                self.limits[i] = (1 << size) - 1;
+                self.limits[i] = if size == 0 { u8::MAX } else { (1 << size) - 1 };
             }
             at += count as usize;
         }

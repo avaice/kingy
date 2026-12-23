@@ -1,10 +1,11 @@
 //! ファイルのどこに何番目のフレームがあるか。先頭から少しずつ調べる
 use crate::mp3::{self, Header};
 use alloc::vec::Vec;
-use mp4::{Codec, Demuxer, Event, Mp4File, Source, Track, TrackKind};
+use mp4::{Codec, Mp4File, Source, Track, TrackKind};
 
 const CHUNK: usize = 64 << 10; // 一度に読む大きさ
 const SEARCH: u64 = 1 << 20; // 最初のフレームをここまで探す
+const MAX_MOOF: u64 = 16 << 20; // これより大きい moof は壊れている
 const HEADER: usize = 7; // 先頭を見分けるのに要る大きさ（ADTS）
 
 pub enum Format {
@@ -16,6 +17,7 @@ pub struct Frames {
     pub format: Format,
     pub samples: usize, // 1 フレームのサンプル数
     pub skip: usize,    // 曲が始まるまでの、余分なサンプル数
+    pub failed: bool,   // ファイルを読めなかった（USB を抜いたなど）
     place: Place,
     count: usize,         // 見つけたフレームの数
     done: bool,           // 最後まで調べた
@@ -33,12 +35,8 @@ enum Place {
     /// フレームが並んでいるファイル（MP3・ADTS）。start からの位置
     Stream(Key, Vec<u32>),
     Table(Track),
-    /// 断片化 MP4。中身を取り出しておく
-    Fragments {
-        demuxer: Demuxer,
-        track: u32,
-        data: Vec<Vec<u8>>,
-    },
+    /// 断片化 MP4。フレームの位置と大きさ
+    Fragments(Track, Vec<(u64, u16)>),
 }
 
 /// 並んでいるフレームで変わらないもの
@@ -125,6 +123,7 @@ impl Frames {
             format,
             samples,
             skip: 0,
+            failed: false,
             place,
             count: 0,
             done: false,
@@ -184,14 +183,13 @@ impl Frames {
             _ => usize::MAX,
         };
         let mut frames = if track.table.is_empty() {
-            let place = Place::Fragments { demuxer: Demuxer::new(), track: track.id, data: Vec::new() };
-            Self::new(format, aac::FRAME_LEN, place)
+            Self::new(format, aac::FRAME_LEN, Place::Fragments(track, Vec::new()))
         } else {
             let count = track.table.len();
             Self { count, done: true, ..Self::new(format, aac::FRAME_LEN, Place::Table(track)) }
         };
         (frames.skip, frames.limit) = (skip, limit);
-        while frames.count == 0 && !frames.done {
+        while frames.count == 0 && !frames.done && !frames.failed {
             frames.scan(source);
         }
         (frames.count > 0).then_some(frames)
@@ -227,29 +225,24 @@ impl Frames {
         first
     }
 
-    /// 続きを CHUNK だけ調べる。最後まで調べ終わっていれば true
+    /// 続きを少し調べる。最後まで調べ終わっているか、読めなければ true
     pub fn scan(&mut self, source: &dyn Source) -> bool {
         if self.done {
             return true;
         }
         self.end = source.len();
+        if let Place::Fragments(..) = self.place {
+            self.failed = self.scan_fragment(source).is_none();
+            return self.done || self.failed;
+        }
         let data = read(source, self.at, CHUNK);
-        let last = data.is_empty() || self.at + data.len() as u64 >= source.len();
+        let last = self.at + data.len() as u64 >= self.end;
+        self.failed = !last && data.len() < CHUNK;
+        if self.failed {
+            return true;
+        }
         match &mut self.place {
-            Place::Table(_) => self.done = true,
-            Place::Fragments { demuxer, track, data: samples } => {
-                let failed = demuxer.push(&data).is_err();
-                while let Some(event) = demuxer.next_event() {
-                    if let Event::Sample(sample) = event
-                        && sample.track_id == *track
-                    {
-                        samples.push(sample.data);
-                    }
-                }
-                self.count = samples.len();
-                self.at += data.len() as u64;
-                self.done = last || failed;
-            }
+            Place::Table(_) | Place::Fragments(..) => self.done = true,
             Place::Stream(key, offsets) => {
                 let (mut i, mut ended) = (0, last);
                 while i + HEADER <= data.len() {
@@ -280,17 +273,54 @@ impl Frames {
         self.done
     }
 
-    /// index 番目のフレームを out に読む。もうなければ false
+    /// 断片化 MP4 の箱を、フレームの入った mdat を 1 つ過ぎるまで調べる。読めなければ None
+    fn scan_fragment(&mut self, source: &dyn Source) -> Option<()> {
+        let Place::Fragments(track, places) = &mut self.place else { return Some(()) };
+        for _ in 0..64 {
+            let head = read(source, self.at, 16);
+            if self.at + 8 > self.end {
+                self.done = true;
+                break;
+            }
+            let number = |at: usize| Some(u32::from_be_bytes(*head.get(at..)?.first_chunk()?) as u64);
+            let kind = head.get(4..8)?;
+            let (header, size) = match number(0)? {
+                0 => (8, self.end - self.at), // ファイルの最後まで
+                1 => (16, number(8)? << 32 | number(12)?),
+                size => (8, size),
+            };
+            if size < header || size > self.end - self.at || (kind == b"moof" && size > MAX_MOOF) {
+                self.done = true; // 途中で切れているか、壊れている
+                break;
+            }
+            if kind == b"moof" {
+                let data = read(source, self.at, size as usize);
+                if (data.len() as u64) < size {
+                    return None;
+                }
+                if places.is_empty() {
+                    self.start = self.at;
+                }
+                // 壊れた moof は飛ばす
+                let _ = fragment(&data[header as usize..], self.at, self.end, track, places);
+                self.count = places.len();
+            }
+            self.at += size;
+            if kind == b"mdat" && self.count > 0 {
+                break;
+            }
+        }
+        Some(())
+    }
+
+    /// index 番目のフレームを out に読む。もうないか、読めなければ false
     pub fn read(&mut self, source: &dyn Source, index: usize, out: &mut Vec<u8>) -> bool {
         out.clear();
         if index >= self.count {
             return false;
         }
         let (at, len) = match &self.place {
-            Place::Fragments { data, .. } => {
-                out.extend_from_slice(&data[index]);
-                return true;
-            }
+            Place::Fragments(_, places) => (places[index].0, places[index].1 as usize),
             Place::Table(track) => match track.table.info(index) {
                 Some(info) => (info.offset, (info.size as usize).min(CHUNK)), // AAC のフレームは 6 KB まで
                 None => return false,
@@ -303,9 +333,12 @@ impl Frames {
             len = size;
         }
         let Some(data) = self.load(source, at, len) else {
-            // 読めなくなった（USB を抜いたなど）。ここで終わりにする
-            self.count = index;
-            self.done = true;
+            if at + len as u64 > source.len() {
+                self.count = index; // ファイルが途中で切れている
+                self.done = true;
+            } else {
+                self.failed = true;
+            }
             return false;
         };
         let from = if stream && Header::parse(data).is_none() { adts_header(data) } else { 0 };
@@ -322,6 +355,78 @@ impl Frames {
         let from = (at - self.window_at) as usize;
         self.window.get(from..from + len)
     }
+}
+
+/// 箱を (種類, 中身) に分ける。壊れていたら、そこで終わる
+fn boxes(mut data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    core::iter::from_fn(move || {
+        let size = u32::from_be_bytes(*data.first_chunk()?) as usize;
+        let (this, rest) = data.split_at_checked(size).filter(|_| size >= 8)?;
+        data = rest;
+        Some((&this[4..8], &this[8..]))
+    })
+}
+
+/// moof（ISO/IEC 14496-12 8.8）の中身から、track のフレームの位置を places に足す
+fn fragment(moof: &[u8], at: u64, end: u64, track: &Track, places: &mut Vec<(u64, u16)>) -> Option<()> {
+    let mut next = at; // 位置が書いていないデータは、前のデータの続きにある
+    for (_, traf) in boxes(moof).filter(|(kind, _)| *kind == b"traf") {
+        let mut base = next;
+        let mut default = track.trex.size;
+        let mut ours = false;
+        for (kind, data) in boxes(traf) {
+            let mut fields = data.chunks_exact(4).map(|x| u32::from_be_bytes([x[0], x[1], x[2], x[3]]));
+            let mut field = || fields.next();
+            match kind {
+                b"tfhd" => {
+                    let flags = field()?;
+                    ours = field()? == track.id;
+                    if flags & 0x1 != 0 {
+                        base = (field()? as u64) << 32 | field()? as u64;
+                    } else if flags & 0x2_0000 != 0 {
+                        base = at;
+                    }
+                    next = base;
+                    for flag in [0x2, 0x8] {
+                        if flags & flag != 0 {
+                            field()?;
+                        }
+                    }
+                    if flags & 0x10 != 0 {
+                        default = field()?;
+                    }
+                }
+                b"trun" => {
+                    let flags = field()?;
+                    let count = field()?;
+                    if flags & 0x1 != 0 {
+                        next = base.checked_add_signed(field()? as i32 as i64)?;
+                    }
+                    if flags & 0x4 != 0 {
+                        field()?;
+                    }
+                    for _ in 0..count {
+                        let mut size = default;
+                        for flag in [0x100, 0x200, 0x400, 0x800] {
+                            if flags & flag != 0 {
+                                let value = field()?;
+                                if flag == 0x200 {
+                                    size = value;
+                                }
+                            }
+                        }
+                        let after = next.checked_add(size as u64).filter(|&after| size > 0 && after <= end)?;
+                        if ours {
+                            places.push((next, u16::try_from(size).ok()?));
+                        }
+                        next = after;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Some(())
 }
 
 /// data の先頭から 3 つ続けてフレームがあるか、ファイルの終わりまでフレームが続けば、その形式

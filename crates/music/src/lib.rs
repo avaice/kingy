@@ -65,7 +65,12 @@ impl Music {
         self.resampler.output_len(self.frames.length())
     }
 
-    /// ファイルの続きを少し調べる。最後まで調べ終わっていれば true
+    /// 最後の操作で、ファイルを読めなかった
+    pub fn failed(&self) -> bool {
+        self.frames.failed
+    }
+
+    /// ファイルの続きを少し調べる。最後まで調べ終わっているか、読めなければ true
     pub fn scan(&mut self) -> bool {
         self.frames.scan(&*self.source)
     }
@@ -76,8 +81,9 @@ impl Music {
         (0..16).any(|_| self.frames.ready(sample) || self.scan())
     }
 
-    /// at からの音を out に書く
-    pub fn render(&mut self, at: usize, out: &mut [[i16; 2]]) {
+    /// at からの音を out に書く。ファイルを読めなければ false（読めるようになれば、同じ at から続けられる）
+    pub fn render(&mut self, at: usize, out: &mut [[i16; 2]]) -> bool {
+        self.frames.failed = false;
         let samples = self.frames.samples;
         let range = self.resampler.input_range(at, out.len());
         let (first, end) = (range.start + self.frames.skip, range.end + self.frames.skip);
@@ -97,6 +103,9 @@ impl Music {
             self.start = self.next * samples - self.pcm.len();
             while !self.frames.ready(self.next * samples) && !self.frames.scan(&*self.source) {}
             if !self.frames.read(&*self.source, self.next, &mut self.frame) {
+                if self.frames.failed {
+                    return false;
+                }
                 break;
             }
             self.decode();
@@ -108,6 +117,7 @@ impl Music {
             let index = usize::try_from(index).ok().filter(|&index| index < limit)? + self.frames.skip;
             self.pcm.get(index.checked_sub(self.start)?).copied()
         });
+        true
     }
 
     fn decode(&mut self) {

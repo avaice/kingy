@@ -1,7 +1,7 @@
 //! WAV・MP3・AAC・MIDI を鳴らす（kingy.audio）。音源へは View の tick ごとに続きを渡す
 //!
 //! open(path) → null か、開けなかった理由（"read"・"memory"・"format"・"bank"・"device"）
-//! play() / pause() / seek(秒) / state() → { position, length（秒）, playing, seeking, frame, kind（"wav"・"mp3"・"aac"・"midi"） }
+//! play() / pause() / seek(秒) / state() → { position, length（秒）, playing, seeking, failed（ファイルを読めずに止まった）, frame, kind（"wav"・"mp3"・"aac"・"midi"） }
 //! volume() → { value, max, muted } / setVolume(value)（system/config/audio.ini にも書く） / save() → 今の音量を system/config/audio.ini に書く
 //! channels() → MIDI のチャンネルごとの様子 16 個 { used, program, level（0〜255）, volume, expression, pan（-63〜63）, reverb, chorus,
 //!   modulation, bend（-8192〜8191）, sustain, notes（鳴っている鍵。鍵 32k〜32k+31 が notes[k] のビット） }。
@@ -112,7 +112,9 @@ impl Sound {
             Self::Music(music) => {
                 let mut mix = [[0; 2]; CHUNK];
                 let mix = &mut mix[..frames.len()];
-                music.render(start, mix);
+                if !music.render(start, mix) {
+                    return 0;
+                }
                 for (frame, &samples) in frames.zip(&*mix) {
                     write_frame(frame, samples);
                 }
@@ -283,6 +285,7 @@ struct Player {
     next: usize, // 次に音源へ渡すサンプル（48kHz で数える）
     playing: bool,
     seeking: bool,
+    failed: bool, // ファイルを読めずに止まった。もう一度鳴らすと、続きから読み直す
     shown: usize,
     chunk: Vec<u8>,
     pending: Range<usize>,          // 一部しかキューに入らなかった PCM は次に渡す
@@ -301,6 +304,7 @@ impl Player {
     fn jump(&mut self, at: usize) {
         audio_stop();
         self.next = at;
+        self.failed = false;
         self.pending = 0..0;
         self.views.clear();
         self.display.silence();
@@ -316,20 +320,31 @@ impl Player {
         !self.playing && self.next >= self.sound.length()
     }
 
+    // ファイルを読めなければ、その位置で止める
+    fn check(&mut self) {
+        if matches!(&self.sound, Sound::Music(music) if music.failed()) {
+            (self.failed, self.playing, self.seeking) = (true, false, false);
+        }
+    }
+
     // 音源に続きを渡す。tick の間隔が空いても途切れないよう、AHEAD まで続けて渡す
     fn pump(&mut self) {
         if self.seeking && self.sound.seek(self.next) {
             self.seeking = false;
         }
-        if let Sound::Music(music) = &mut self.sound {
+        if let Sound::Music(music) = &mut self.sound
+            && !self.failed
+        {
             music.scan(); // 長さを確かめる
         }
+        self.check();
         self.next = self.next.min(self.sound.length());
         let mut queued = audio_queued().unwrap_or(0);
         while self.playing && !self.seeking && self.next < self.sound.length() && queued < AHEAD {
             if self.pending.is_empty() {
                 let frames = CHUNK.min(self.sound.length() - self.next);
                 self.pending = 0..self.sound.render(self.next, &mut self.chunk[..frames * FRAME]);
+                self.check();
                 if let Sound::Midi(midi) = &mut self.sound {
                     if self.views.len() == VIEWS {
                         self.views.pop_front();
@@ -401,7 +416,7 @@ fn open(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     }
     chunk.resize(CHUNK * FRAME, 0);
     *PLAYER.get() = Some(Player {
-        sound, next: 0, playing: false, seeking: false, shown: 0, chunk, pending: 0..0,
+        sound, next: 0, playing: false, seeking: false, failed: false, shown: 0, chunk, pending: 0..0,
         views: VecDeque::with_capacity(VIEWS), display: Display::new(used), frame: 0,
     });
     Ok(Value::NULL)
@@ -451,8 +466,8 @@ fn state(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
         Sound::Midi(_) => "midi",
     };
     let json = format!(
-        r#"{{"position":{},"length":{},"playing":{},"seeking":{},"frame":{},"kind":"{}"}}"#,
-        seconds(position), seconds(length), player.playing, player.seeking, player.frame, kind
+        r#"{{"position":{},"length":{},"playing":{},"seeking":{},"failed":{},"frame":{},"kind":"{}"}}"#,
+        seconds(position), seconds(length), player.playing, player.seeking, player.failed, player.frame, kind
     );
     Ok(vm.new_str(&json))
 }
