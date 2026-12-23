@@ -567,6 +567,15 @@ name = "mp4"
 version = "0.1.0"
 
 [[package]]
+name = "music"
+version = "0.1.0"
+dependencies = [
+ "aac",
+ "libm",
+ "mp4",
+]
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1171,6 +1180,7 @@ dependencies = [
  "kingygm",
  "kpkg",
  "layout",
+ "music",
  "package",
  "paint",
  "pdf",

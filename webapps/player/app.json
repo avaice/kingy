@@ -3,7 +3,7 @@
   "icon": "icon.png",
   "small_icon": "small_icon.png",
   "permissions": ["Read", "Write"],
-  "file_types": ["wav", "mid", "midi"],
+  "file_types": ["wav", "mp3", "m4a", "aac", "mid", "midi"],
   "resizable": false,
   "min_height": 80
 }
