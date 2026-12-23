@@ -300,12 +300,21 @@ impl Conn {
     }
 
     // 相手の窓と cwnd が許すだけ送る。送れなかった分は、次の ack か flush で送る。
-    // 送り終わるまで戻らない無線のドライバもあるので、BURST 個ごとに、かかった時間の半分だけ休む
+    // 送り終わるまで戻らない無線のドライバもあるので、BURST 個ごとに、かかった時間の半分だけ休む。
+    // 休みの後は、待っているほかの接続が先に送る
     fn push(&mut self) {
         static mut REST: (u64, u64) = (0, 0); // 休み始めた時刻と長さ（TSC）
+        static mut LAST: usize = 0; // 最後に BURST 個を送った接続の番号
         let start = entropy::rdtsc();
         let (since, length) = unsafe { REST };
         if start.wrapping_sub(since) < length {
+            return;
+        }
+        let first = (&raw const CONNS).cast::<Conn>();
+        let me = (self as *const Conn as usize - first as usize) / size_of::<Conn>();
+        let last = unsafe { LAST };
+        // LAST の次から順に見て、自分より前に送れる接続があれば譲る（flush が 1ms ごとに呼ぶ）
+        if (1..=MAX).map(|i| (last + i) % MAX).take_while(|&i| i != me).any(|i| unsafe { &*first.add(i) }.sendable().is_some()) {
             return;
         }
         for _ in 0..BURST {
@@ -314,22 +323,27 @@ impl Conn {
             }
         }
         let now = entropy::rdtsc();
-        unsafe { REST = (now, now.wrapping_sub(start) / 2) };
+        unsafe { (REST, LAST) = ((now, now.wrapping_sub(start) / 2), me) };
     }
 
-    // 続きを1つ送る。今は送るものがないか、送れなければ false
-    fn push_segment(&mut self) -> bool {
+    // 続きを今送れるなら、送ってよい量（FIN だけなら 0 のこともある）
+    fn sendable(&self) -> Option<usize> {
         if self.state != State::Established || !after(self.last(), self.snd_nxt) {
-            return false;
+            return None;
         }
         let flight = self.flight();
         let left = if after(self.snd_end, self.snd_nxt) { self.snd_end.wrapping_sub(self.snd_nxt) as usize } else { 0 };
         let room = self.snd_wnd.min(self.cwnd).saturating_sub(flight);
         // 小さく切って送らないように、窓が十分に開くのを待つ
-        if room < left.min(self.mss) && (flight > 0 || room == 0) {
+        (room >= left.min(self.mss) || (flight == 0 && room > 0)).then_some(room)
+    }
+
+    // 続きを1つ送る。今は送るものがないか、送れなければ false
+    fn push_segment(&mut self) -> bool {
+        let Some(room) = self.sendable() else {
             return false;
-        }
-        if flight == 0 {
+        };
+        if self.flight() == 0 {
             self.sent_at = crate::timer::ticks();
         }
         self.transmit(self.snd_nxt, room)
