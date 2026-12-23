@@ -1465,20 +1465,31 @@ fn run_folder(addr: u64, len: u64, permissions: u64) -> u64 {
             question[used..used + n].copy_from_slice(&part[..n]);
             used += n;
         };
-        // 確認は 1 行に出るので短く: 「demo」を実行しますか？ 権限: 読み取り・書き込み・通信
-        put(language::text(b"Run \"", "「".as_bytes()));
-        // 後ろの権限が必ず見えるように、長い名前は途中を省く
-        let name = core::str::from_utf8(folder).unwrap_or("");
-        let mut chars = name.char_indices();
-        match (chars.nth(20), chars.nth_back(9)) {
-            (Some((head, _)), Some((tail, _))) if name.chars().count() > 32 => {
-                put(&folder[..head]);
-                put(b"...");
-                put(&folder[tail..]);
+        // 1 行目に「demo」を実行しますか？、2 行目に権限: 読み取り・書き込み・通信
+        let before = language::text(b"Run \"", "「".as_bytes());
+        let after = language::text(b"\"?", "」を実行しますか？".as_bytes());
+        let width = system_ui::question_width().saturating_sub(font::text_width(before) + font::text_width(after));
+        put(before);
+        if font::text_width(folder) <= width {
+            put(folder);
+        } else {
+            // 長い名前は途中を省く
+            const DOTS: &[u8] = b"...";
+            let width = width.saturating_sub(font::text_width(DOTS));
+            let (head, used) = font::fit(folder, folder.len(), width * 2 / 3, false);
+            let mut tail = head;
+            while font::text_width(&folder[tail..]) > width - used {
+                tail += 1;
+                while folder.get(tail).is_some_and(|&b| b & 0xC0 == 0x80) {
+                    tail += 1;
+                }
             }
-            _ => put(folder),
+            put(&folder[..head]);
+            put(DOTS);
+            put(&folder[tail..]);
         }
-        put(language::text(b"\"? Permissions: ", "」を実行しますか？ 権限: ".as_bytes()));
+        put(after);
+        put(language::text(b"\nPermissions: ", "\n権限: ".as_bytes()));
         let names: [(u8, &[u8]); 3] = [
             (user::READ, language::text(b"read", "読み取り".as_bytes())),
             (user::WRITE, language::text(b"write", "書き込み".as_bytes())),
