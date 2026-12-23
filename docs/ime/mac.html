@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kingy: 日本語入力のmacOS版</title>
+<style>
+body { max-width: 900px; margin: 0 auto; padding: 24px 20px 48px; line-height: 1.7; }
+h2 { margin: 32px 0 8px; }
+table { margin: 8px 0 24px; border-collapse: collapse; }
+th, td { padding: 2px 8px; vertical-align: top; }
+pre { overflow-x: auto; }
+</style>
+</head>
+<body>
+
+<p><a href="index.html">日本語入力の開発</a></p>
+
+<h1>macOS版</h1>
+<p>Kingyの日本語入力を、macOS 13以降の入力メソッドとして動かす試作版です。変換とキー操作は、Kingyのコードをそのまま取り込みます。</p>
+
+<pre>
+./macime.sh install   # ~/Library/Input Methods に入れる
+./macime.sh check     # 変換とキー操作を確かめる
+</pre>
+
+<h2>コードの場所</h2>
+<table border="1">
+  <tr><th>ファイル</th><th>内容</th></tr>
+  <tr><td>crates/macime/src/system.rs</td><td>辞書とモデルの読み込み、時刻、メモリの確保（Kingyのカーネルの代わり）</td></tr>
+  <tr><td>crates/macime/src/session.rs</td><td>入力先ごとの状態。手前の文字、確定した文字、未確定の文字列を持つ</td></tr>
+  <tr><td>crates/macime/src/lib.rs、mac/engine.h</td><td>Swiftから呼ぶ関数</td></tr>
+  <tr><td>crates/macime/mac/InputController.swift</td><td>InputMethodKitとの接続</td></tr>
+  <tr><td>crates/macime/mac/CandidateWindow.swift</td><td>候補の一覧</td></tr>
+</table>
+
+<h2>Kingyとの違い</h2>
+<ul>
+  <li>日本語と英字は、入力メニューか「かな」「英数」キーで切り替える</li>
+  <li>ユーザー辞書は <code>~/Library/Application Support/KingyIME/userdict.txt</code>。形式は同じ「よみ 語」</li>
+  <li>手前の文字を読めない入力先では、直前に確定した文字を代わりに使う</li>
+  <li>語の辞書（system/dict.txt）は入れていない</li>
+</ul>
+
+</body>
+</html>

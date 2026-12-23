@@ -1,0 +1,16 @@
+[package]
+name = "macime"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+# macOS の日本語入力（macime.sh）。mac/ の Swift から、C の関数として呼ぶ
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+panic = "abort"
