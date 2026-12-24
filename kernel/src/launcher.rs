@@ -1,10 +1,27 @@
 use crate::{disk, fat32::{self, Entry, Fat32}, font, graphics::{self, color}, keyboard::Key, language, memory, process, system_ui, user};
 
 const MAX_APPS: usize = 48; // apps/ から読む数
+const APP_NAME_MAX: usize = 96; // apps/ のファイルの名前の長さ。これより長いものはアプリとして扱わない
+
+// apps/ のファイル。名前が空なら、消えたアプリの場所
+#[derive(Clone, Copy)]
+struct App {
+    name: [u8; APP_NAME_MAX],
+    name_len: usize,
+    entry: Entry,
+}
+
+impl App {
+    const EMPTY: App = App { name: [0; APP_NAME_MAX], name_len: 0, entry: Entry::EMPTY };
+
+    fn name(&self) -> &[u8] {
+        &self.name[..self.name_len]
+    }
+}
 
 static mut FS: Option<Fat32> = None;
 static mut APPS_DIR: Entry = Entry::EMPTY;
-static mut APPS: [Entry; MAX_APPS] = [Entry::EMPTY; MAX_APPS];
+static mut APPS: [App; MAX_APPS] = [App::EMPTY; MAX_APPS];
 type Headers = [[u8; user::HEADER_SIZE]; MAX_APPS];
 static mut HEADERS: usize = 0; // 名前とアイコンを出すために控えた、アプリの先頭（Headers の大きさ。カーネルに置くと大きすぎるので借りる）
 type FileTypes = [[u8; user::FILE_TYPES_SIZE]; MAX_APPS];
@@ -75,11 +92,14 @@ fn load_list(fs: Fat32) -> Result<(), &'static [u8]> {
 // （消えたアプリの場所は空け、新しいアプリは後ろに足す）
 fn scan(fs: &Fat32) -> Result<(), &'static [u8]> {
     let dir = fs.find(&fs.root(), b"apps").filter(|e| e.dir).ok_or(b"apps/ not found".as_slice())?;
-    let mut found = [Entry::EMPTY; MAX_APPS];
+    let mut found = [App::EMPTY; MAX_APPS];
     let mut found_count = 0;
-    fs.read_dir(&dir, |entry| {
-        if !entry.dir {
-            found[found_count] = *entry;
+    fs.read_dir(&dir, |name, entry| {
+        if !entry.dir && name.len() <= APP_NAME_MAX {
+            let app = &mut found[found_count];
+            app.name[..name.len()].copy_from_slice(name);
+            app.name_len = name.len();
+            app.entry = *entry;
             found_count += 1;
         }
         found_count < MAX_APPS
@@ -94,27 +114,27 @@ fn scan(fs: &Fat32) -> Result<(), &'static [u8]> {
                 *app = found[at];
                 used[at] = true;
             }
-            None => *app = Entry::EMPTY,
+            None => *app = App::EMPTY,
         }
     }
-    for (entry, _) in found[..found_count].iter().zip(&used).filter(|(_, used)| !**used) {
+    for (new, _) in found[..found_count].iter().zip(&used).filter(|(_, used)| !**used) {
         if count < MAX_APPS {
-            apps[count] = *entry;
+            apps[count] = *new;
             count += 1;
         } else if let Some(free) = apps.iter_mut().find(|app| app.name().is_empty()) {
-            *free = *entry;
+            *free = *new;
         }
     }
-    for (entry, header) in apps[..count].iter().zip(headers()) {
-        if entry.name().is_empty() || fs.read_into(entry, header).is_none() || !user::has_header(header) {
+    for (app, header) in apps[..count].iter().zip(headers()) {
+        if app.name().is_empty() || fs.read_into(&app.entry, header).is_none() || !user::has_header(header) {
             header.fill(0); // 名前もアイコンもないものとして扱う
         }
     }
     let types = unsafe { &mut *(FILE_TYPES as *mut FileTypes) };
-    for ((entry, header), types) in apps[..count].iter().zip(headers()).zip(types) {
+    for ((app, header), types) in apps[..count].iter().zip(headers()).zip(types) {
         types.fill(0);
         if let Some((at, len)) = user::file_types(header) {
-            if fs.read_at(entry, at, &mut types[..len]) != Some(len) {
+            if fs.read_at(&app.entry, at, &mut types[..len]) != Some(len) {
                 types.fill(0);
             }
         }
@@ -122,11 +142,11 @@ fn scan(fs: &Fat32) -> Result<(), &'static [u8]> {
     // 説明のあるコネクタを控える（AI のツールの一覧になる）
     let (tools, table) = unsafe { (&mut *(TOOLS as *mut Tools), &mut *(TABLE as *mut Table)) };
     let mut tool_count = 0;
-    for (entry, header) in apps[..count].iter().zip(headers()) {
-        if header[6] == 0 || fs.read_into(entry, table).is_none() {
+    for (app, header) in apps[..count].iter().zip(headers()) {
+        if header[6] == 0 || fs.read_into(&app.entry, table).is_none() {
             continue;
         }
-        user::tools(table, entry.name(), |tool| {
+        user::tools(table, app.name(), |tool| {
             if tool_count < MAX_TOOLS {
                 tools[tool_count] = *tool;
                 tool_count += 1;

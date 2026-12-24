@@ -100,6 +100,11 @@ fn confirmation_layout() -> (graphics::Rect, [graphics::Rect; 2]) {
     (panel, [deny, allow])
 }
 
+// 確認文の 1 行に使える幅
+pub fn question_width() -> usize {
+    confirmation_layout().0.w.saturating_sub(40)
+}
+
 pub fn confirmation_at(x: usize, y: usize) -> Option<bool> {
     let (_, actions) = confirmation_layout();
     actions.into_iter().position(|area| area.contains(x, y)).map(|index| index == 1)
@@ -164,7 +169,14 @@ fn paint_panel(app: &[u8], text: &[u8]) {
 
     let (len, _) = font::fit(app, app.len(), panel.w.saturating_sub(40), false);
     font::draw_text(panel.x + 20, panel.y + 8, &app[..len], WHITE);
-    font::draw_text(panel.x + 20, panel.y + 60, text, BLACK);
+    // 2 行目があれば、小さい文字で下に並べる
+    match text.iter().position(|&b| b == b'\n') {
+        Some(end) => {
+            font::draw_text(panel.x + 20, panel.y + 52, &text[..end], BLACK);
+            font::draw_small_text(panel.x + 20, panel.y + 80, &text[end + 1..], BLACK);
+        }
+        None => font::draw_text(panel.x + 20, panel.y + 60, text, BLACK),
+    }
 }
 
 pub fn draw_home() {

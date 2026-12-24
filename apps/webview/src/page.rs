@@ -214,12 +214,13 @@ fn error_page(url: &Url, message: &str) -> String {
 fn save_dialog(file: Download, head: Vec<u8>, slot: Rc<RefCell<Option<download::Saving>>>) -> DialogRequest {
     let size = file.size.map_or(String::new(), |size| format!(" ({})", download::size_text(size)));
     let japanese = kingy::language() == kingy::Language::Japanese;
+    let name = download::short(&file.name);
     let text = match (file.is_pdf(), japanese) {
         // 開けるのに聞くのは、大きすぎるときだけ
-        (true, true) => format!("{}{size} は大きいため、保存しないと開けません。保存しますか？", file.name),
-        (true, false) => format!("{}{size} is too large to open without saving. Save it?", file.name),
-        (false, true) => format!("{}{size} を保存しますか？", file.name),
-        (false, false) => format!("Save {}{size}?", file.name),
+        (true, true) => format!("{name}{size} は大きいため、保存しないと開けません。保存しますか？"),
+        (true, false) => format!("{name}{size} is too large to open without saving. Save it?"),
+        (false, true) => format!("{name}{size} を保存しますか？"),
+        (false, false) => format!("Save {name}{size}?"),
     };
     DialogRequest {
         title: "WebTraveler".into(),

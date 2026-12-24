@@ -12,7 +12,7 @@ const SEED: u8 = 1;
 const DIRECTORY: u8 = 2;
 const UPDATER: &[u8] = b"apps/sysinfo"; // remote_update::UPDATER
 const RUNTIME: &[u8] = b"apps/webapp"; // user::WEB_RUNTIME
-const PATH_LIMIT: usize = 256;
+const PATH_LIMIT: usize = 1024;
 
 struct File<'a> {
     mode: u8,
@@ -182,28 +182,28 @@ pub(super) fn install(fs: &Fat32, bundle: &[u8]) -> Option<()> {
     replace(fs, UPDATER, updater?)?;
 
     let apps = fs.open(b"apps").filter(|entry| entry.dir)?;
-    sweep(fs, b"apps/", &apps, |entry| {
+    sweep(fs, b"apps/", &apps, |found, entry| {
         entry.dir
-            || !installed(fs, entry.name()) && !files(bundle).flatten().any(|file| {
+            || !installed(fs, found) && !files(bundle).flatten().any(|file| {
                 file.mode == REPLACE
                     && app_name(file.path)
-                        .is_some_and(|name| name.eq_ignore_ascii_case(entry.name()))
+                        .is_some_and(|name| name.eq_ignore_ascii_case(found))
             })
     })?;
     // 載せなくなったドライバを消す
     for prefix in OWNED {
         if let Some(dir) = fs.open(&prefix[..prefix.len() - 1]).filter(|entry| entry.dir) {
-            sweep(fs, prefix, &dir, |entry| {
+            sweep(fs, prefix, &dir, |found, entry| {
                 !entry.dir
                     && !files(bundle).flatten().any(|file| {
-                        owned(file.path) == Some(prefix) && file.path[prefix.len()..].eq_ignore_ascii_case(entry.name())
+                        owned(file.path) == Some(prefix) && file.path[prefix.len()..].eq_ignore_ascii_case(found)
                     })
             })?;
         }
     }
     // 新しいフォントの場所を空けるために、使わなくなったフォントを先に消す
     if let Some(fonts) = fs.open(&FONTS[..FONTS.len() - 1]).filter(|entry| entry.dir) {
-        sweep(fs, FONTS, &fonts, |entry| !entry.dir && old_font(entry.name()))?;
+        sweep(fs, FONTS, &fonts, |found, entry| !entry.dir && old_font(found))?;
     }
     for item in files(bundle) {
         let file = item?;
@@ -285,25 +285,28 @@ fn same(fs: &Fat32, entry: &Entry, data: &[u8]) -> Option<bool> {
 }
 
 // dir の中の、unwanted に当たるものを消す。prefix は dir のパスと /
-fn sweep(fs: &Fat32, prefix: &[u8], dir: &Entry, unwanted: impl Fn(&Entry) -> bool) -> Option<()> {
+fn sweep(fs: &Fat32, prefix: &[u8], dir: &Entry, unwanted: impl Fn(&[u8], &Entry) -> bool) -> Option<()> {
     let mut path = [0; PATH_LIMIT];
     path[..prefix.len()].copy_from_slice(prefix);
-    while let Some(entry) = find(fs, dir, &unwanted)? {
-        let end = append(&mut path, prefix.len(), entry.name())?;
+    while let Some(end) = find(fs, dir, &mut path, prefix.len(), &unwanted)? {
         remove_tree(fs, &mut path, end)?;
     }
     Some(())
 }
 
-fn find(fs: &Fat32, dir: &Entry, matches: impl Fn(&Entry) -> bool) -> Option<Option<Entry>> {
+// dir の中の matches に当たるものを 1 つ探して、名前を path の start から書く。書いた後の path の長さを返す
+fn find(fs: &Fat32, dir: &Entry, path: &mut [u8], start: usize, matches: impl Fn(&[u8], &Entry) -> bool) -> Option<Option<usize>> {
     let mut found = None;
-    fs.read_dir(dir, |entry| {
-        if !matches!(entry.name(), b"." | b"..") && matches(entry) {
-            found = Some(*entry);
+    fs.read_dir(dir, |name, entry| {
+        if !matches!(name, b"." | b"..") && matches(name, entry) {
+            found = Some(append(path, start, name));
         }
         found.is_none()
     })?;
-    Some(found)
+    match found {
+        Some(end) => end.map(Some), // path に入りきらなければ None
+        None => Some(None),
+    }
 }
 
 fn append(path: &mut [u8], start: usize, name: &[u8]) -> Option<usize> {
@@ -317,9 +320,9 @@ fn remove_tree(fs: &Fat32, path: &mut [u8], root_end: usize) -> Option<()> {
     loop {
         let entry = fs.open(&path[..end])?;
         if entry.dir {
-            if let Some(child) = find(fs, &entry, |_| true)? {
-                *path.get_mut(end)? = b'/';
-                end = append(path, end + 1, child.name())?;
+            *path.get_mut(end)? = b'/';
+            if let Some(child) = find(fs, &entry, path, end + 1, |_, _| true)? {
+                end = child;
                 continue;
             }
         }
