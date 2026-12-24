@@ -1467,6 +1467,7 @@ fn start_app(app: &[u8], argument: &[u8]) -> u64 {
     let Some(entry) = user::entry(binary) else {
         return ERROR;
     };
+    launcher::refresh(); // 入れたばかりのアプリも一覧に入れる
     let app = launcher::index(app).unwrap_or(usize::MAX);
     if process::spawn(app, binary, entry, permissions, argument) { 0 } else { ERROR }
 }

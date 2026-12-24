@@ -290,8 +290,7 @@ class Failure extends Error {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-const RETRIES = 3;
-const RETRY_MS = 1000;
+const RETRY_MS = [1000, 2000, 4000, 8000, 16000]; // 受け取れなかったときに、次に頼むまで待つ時間
 
 const pause = (ms = 20): Promise<void> => new Promise(done => setTimeout(done, ms));
 
@@ -310,15 +309,16 @@ function needSpace(need: number, free: number | null | undefined): void {
 // job.done から受け取った量。通信の失敗なら、もう一度頼む
 async function download(job: Job): Promise<number> {
   const request = { id: job.app.id, run: job.run, url: job.app.package.url, size: job.total, from: job.done };
-  for (let rest = RETRIES; ; rest--) {
+  for (const wait of [...RETRY_MS, null]) {
     try {
       return Number(call("download", request, "download"));
     } catch (e) {
-      if (!(e instanceof Failure) || e.reason !== "download" || rest === 0) throw e;
-      await pause(RETRY_MS);
+      if (!(e instanceof Failure) || e.reason !== "download" || wait === null) throw e;
+      for (let left = wait; left > 0 && !job.cancelled; left -= 200) await pause(200);
       if (job.cancelled) return 0;
     }
   }
+  return 0;
 }
 
 // 終わったら null、やめたら "cancelled"
