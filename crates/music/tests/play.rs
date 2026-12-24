@@ -1,10 +1,12 @@
-//! tests/data は、左 440Hz（大きさ 0.4）・右 660Hz（0.3）の音 2 秒を ffmpeg で圧縮したもの。lame.mp3 は LAME が 0.95 倍にしている
+//! tests/data は、左 440Hz（大きさ 0.4）・右 660Hz（0.3）の音 2 秒を圧縮したもの。lame.mp3 と free.mp3 は LAME が 0.95 倍にしている
+//! he.m4a は HE-AAC で、そのことがファイルに書いていない。free.mp3 はビットレートが書いていない
 use music::{Music, RATE, Source};
 use std::cell::Cell;
 use std::f64::consts::PI;
 use std::rc::Rc;
 
-const FILES: [&str; 5] = ["lame.mp3", "vbr.mp3", "tone.aac", "tone.m4a", "fragments.m4a"];
+const FILES: [&str; 8] =
+    ["lame.mp3", "vbr.mp3", "free.mp3", "tone.aac", "tone.m4a", "fragments.m4a", "he.m4a", "alac.m4a"];
 
 fn data(name: &str) -> Vec<u8> {
     std::fs::read(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
@@ -45,7 +47,7 @@ fn tones_come_back() {
         let pcm = play(&mut open(name));
         for (channel, hz, size) in [(0, 440.0, 0.4), (1, 660.0, 0.3)] {
             let (found, _, rest) = tone(&pcm[RATE / 4..RATE / 4 * 7], channel, hz);
-            let size = if name == "lame.mp3" { size * 0.95 } else { size };
+            let size = if ["lame.mp3", "free.mp3"].contains(&name) { size * 0.95 } else { size };
             assert!((found - size).abs() < 0.01, "{name} {channel}: {found}");
             assert!(rest < 0.005, "{name} {channel}: {rest}");
         }
@@ -55,7 +57,7 @@ fn tones_come_back() {
 /// 前後の余分な音が書いてあるファイルは、元の音と同じ位置・同じ長さになる
 #[test]
 fn trims_encoder_delay() {
-    for name in ["lame.mp3", "tone.m4a"] {
+    for name in ["lame.mp3", "free.mp3", "tone.m4a", "alac.m4a"] {
         let pcm = play(&mut open(name));
         assert!(pcm.len().abs_diff(2 * RATE) <= 2, "{name}: {}", pcm.len());
         let (_, phase, _) = tone(&pcm[..RATE], 0, 440.0);
@@ -89,6 +91,48 @@ fn length_settles_after_scan() {
     assert!(!music.scan());
     while !music.scan() {}
     assert!(music.length().abs_diff(exact) < 40);
+}
+
+/// 大きいファイルの遠くへは、間を調べずに移動する。位置のずれは、調べ終わるまでに直る
+#[test]
+fn jumps_far_at_once() {
+    for (name, count) in [("vbr.mp3", 130), ("tone.aac", 22)] {
+        // 途中に別のものを挟んで、見積もりをずらす
+        let file = [data(name).repeat(count), vec![0; 500_000], data(name).repeat(count)].concat();
+        let pcm = play(&mut Music::open(Box::new(file.clone())).unwrap());
+        let read = Rc::new(Cell::new(0));
+        let mut music = Music::open(Box::new(Counted(file, read.clone()))).unwrap();
+        let mut at = music.length() / 10 * 7;
+        read.set(0);
+        assert!(music.seek(at) && read.get() <= 128 << 10, "{name}: {}", read.get());
+        let mut chunk = [[0; 2]; 512];
+        loop {
+            assert!(music.render(at, &mut chunk));
+            at += chunk.len();
+            let done = music.scan();
+            at = at.saturating_add_signed(music.take_shift());
+            if done {
+                break;
+            }
+        }
+        assert!(music.length().abs_diff(pcm.len()) <= 1);
+        music.render(at, &mut chunk);
+        for (a, b) in chunk.as_flattened().iter().zip(pcm[at..].as_flattened()) {
+            assert!(a.abs_diff(*b) < 1000, "{name} {at}: {a} {b}");
+        }
+    }
+}
+
+/// 読んだ大きさを数えるファイル
+struct Counted(Vec<u8>, Rc<Cell<usize>>);
+impl Source for Counted {
+    fn len(&self) -> u64 {
+        self.0.len() as u64
+    }
+    fn read_at(&self, at: u64, buf: &mut [u8]) -> usize {
+        self.1.set(self.1.get() + buf.len());
+        self.0.read_at(at, buf)
+    }
 }
 
 #[test]
@@ -149,17 +193,19 @@ fn resumes_after_read_failure() {
 /// 最後まで調べ終わった後でも、同じように続きから鳴る
 #[test]
 fn resumes_after_scan() {
-    for name in ["tone.m4a", "fragments.m4a", "vbr.mp3", "tone.aac"] {
-        let pcm = play(&mut open(name));
+    for (name, count) in [("alac.m4a", 1), ("vbr.mp3", 40), ("tone.aac", 10)] {
+        let file = data(name).repeat(count);
+        let pcm = play(&mut Music::open(Box::new(file.clone())).unwrap());
         let off = Rc::new(Cell::new(false));
-        let mut music = Music::open(Box::new(Unplugged(data(name), off.clone()))).unwrap();
+        let mut music = Music::open(Box::new(Unplugged(file, off.clone()))).unwrap();
         while !music.scan() {}
         off.set(true);
+        let at = pcm.len() - 4096;
         let mut chunk = vec![[0; 2]; 2048];
-        assert!(!music.render(4096, &mut chunk) && music.failed(), "{name}");
+        assert!(!music.render(at, &mut chunk) && music.failed(), "{name}");
         off.set(false);
-        assert!(music.seek(4096) && music.scan() && !music.failed(), "{name}");
-        assert!(music.render(4096, &mut chunk) && chunk == pcm[4096..4096 + 2048], "{name}");
+        assert!(music.seek(at) && music.scan() && !music.failed(), "{name}");
+        assert!(music.render(at, &mut chunk) && chunk == pcm[at..at + 2048], "{name}");
     }
 }
 

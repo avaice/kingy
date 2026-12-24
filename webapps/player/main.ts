@@ -4,7 +4,7 @@ type Vars = Record<string, string | number>;
 interface Slider extends HTMLElement { value: number; max: number; disabled: boolean }
 interface State {
   position: number; length: number; playing: boolean; seeking: boolean; failed: boolean;
-  frame: number; kind: "wav" | "mp3" | "aac" | "midi";
+  frame: number; kind: "wav" | "mp3" | "aac" | "alac" | "midi";
 }
 
 declare const kingy: {

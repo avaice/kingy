@@ -12,8 +12,8 @@ pub struct Header {
 }
 
 impl Header {
-    /// Layer III のフレームでなければ None（ビットレートが書かれていないものにも対応しない）
-    pub fn parse(data: &[u8]) -> Option<Self> {
+    /// Layer III のフレームでなければ None。free は、ビットレートの書かれていないフレームの大きさ（分からなければ 0）
+    pub fn parse(data: &[u8], free: usize) -> Option<Self> {
         const RATES: [u32; 3] = [44_100, 48_000, 32_000];
         const KBPS: [[usize; 14]; 2] = [
             [32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320],
@@ -22,7 +22,10 @@ impl Header {
         let &[sync, b, c, d, ..] = data else { return None };
         let version = b >> 3 & 3; // 0 = 2.5、2 = 2、3 = 1
         let (bitrate, rate, emphasis) = (c as usize >> 4, c as usize >> 2 & 3, d & 3);
-        if sync != 0xFF || b & 0xE6 != 0xE2 || version == 1 || matches!(bitrate, 0 | 15) || rate == 3 || emphasis == 2 {
+        if sync != 0xFF || b & 0xE6 != 0xE2 || version == 1 || bitrate == 15 || rate == 3 || emphasis == 2 {
+            return None;
+        }
+        if bitrate == 0 && free == 0 {
             return None;
         }
         let shift = [2, 0, 1, 0][version as usize];
@@ -30,6 +33,10 @@ impl Header {
         let hz = RATES[rate] >> shift;
         let padding = c as usize >> 1 & 1;
         let joint = d >> 6 == 1;
+        let size = match bitrate {
+            0 => free,
+            _ => (if lsf { 72_000 } else { 144_000 }) * KBPS[lsf as usize][bitrate - 1] / hz as usize,
+        };
         Some(Self {
             lsf,
             rate_index: rate + 3 * shift,
@@ -38,7 +45,7 @@ impl Header {
             mid_side: joint && d & 0x20 != 0,
             intensity: joint && d & 0x10 != 0,
             crc: b & 1 == 0,
-            size: if lsf { 72_000 } else { 144_000 } * KBPS[lsf as usize][bitrate - 1] / hz as usize + padding,
+            size: size + padding,
         })
     }
 

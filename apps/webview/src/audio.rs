@@ -1,7 +1,7 @@
-//! WAV・MP3・AAC・MIDI を鳴らす（kingy.audio）。音源へは View の tick ごとに続きを渡す
+//! WAV・MP3・AAC・ALAC・MIDI を鳴らす（kingy.audio）。音源へは View の tick ごとに続きを渡す
 //!
 //! open(path) → null か、開けなかった理由（"read"・"memory"・"format"・"bank"・"device"）
-//! play() / pause() / seek(秒) / state() → { position, length（秒）, playing, seeking, failed（ファイルを読めずに止まった）, frame, kind（"wav"・"mp3"・"aac"・"midi"） }
+//! play() / pause() / seek(秒) / state() → { position, length（秒）, playing, seeking, failed（ファイルを読めずに止まった）, frame, kind（"wav"・"mp3"・"aac"・"alac"・"midi"） }
 //! volume() → { value, max, muted } / setVolume(value)（system/config/audio.ini にも書く） / save() → 今の音量を system/config/audio.ini に書く
 //! channels() → MIDI のチャンネルごとの様子 16 個 { used, program, level（0〜255）, volume, expression, pan（-63〜63）, reverb, chorus,
 //!   modulation, bend（-8192〜8191）, sustain, notes（鳴っている鍵。鍵 32k〜32k+31 が notes[k] のビット） }。
@@ -335,7 +335,8 @@ impl Player {
         if let Sound::Music(music) = &mut self.sound
             && !self.failed
         {
-            music.scan(); // 長さを確かめる
+            music.scan(); // 長さと、鳴らしている位置を確かめる
+            self.next = self.next.saturating_add_signed(music.take_shift());
         }
         self.check();
         self.next = self.next.min(self.sound.length());

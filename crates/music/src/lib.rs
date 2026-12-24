@@ -1,11 +1,14 @@
-//! MP3・AAC（ADTS・MP4）のファイルを、少しずつ読みながら 48kHz のステレオにする
+//! MP3・AAC（ADTS・MP4）・ALAC（MP4）のファイルを、少しずつ読みながら 48kHz のステレオにする
 #![cfg_attr(not(test), no_std)]
 
 extern crate alloc;
 
+mod alac;
+mod bits;
 mod frames;
 pub mod mp3;
 mod resample;
+mod stream;
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -15,10 +18,23 @@ pub use mp4::Source;
 use resample::Resampler;
 
 pub const RATE: usize = 48_000;
+const PROBE: usize = 8; // 開くときに復号してみるフレームの数
 
 enum Decoder {
     Mp3(mp3::Decoder),
     Aac(aac::Decoder),
+    Alac(alac::Decoder),
+}
+
+impl Decoder {
+    /// 前のフレームから続く状態を消す
+    fn reset(&mut self) {
+        match self {
+            Self::Mp3(decoder) => decoder.reset(),
+            Self::Aac(decoder) => decoder.reset(),
+            Self::Alac(_) => {}
+        }
+    }
 }
 
 /// 開いたファイル。位置と長さは、48kHz のサンプル数で表す
@@ -31,25 +47,52 @@ pub struct Music {
     start: usize,       // pcm の先頭の、ファイルの中での位置（元のサンプル数）
     next: usize,        // 次に復号するフレーム
     frame: Vec<u8>,
+    shift: isize,
 }
 
 impl Music {
     /// 対応していないか、壊れているときは None
     pub fn open(source: Box<dyn Source>) -> Option<Self> {
-        let frames = Frames::open(&*source)?;
+        let mut frames = Frames::open(&*source)?;
         let (decoder, rate) = match &frames.format {
             Format::Mp3(header) => (Decoder::Mp3(mp3::Decoder::new()), header.rate),
             Format::Aac(config) => {
-                let decoder = aac::Decoder::new(config).ok()?;
-                let rate = decoder.sample_rate();
-                if !(1_000..=192_000).contains(&rate) {
-                    return None;
+                let mut decoder = aac::Decoder::new(config).ok()?;
+                // HE-AAC かどうかは、復号して初めて分かることがある
+                let (mut frame, mut samples) = (Vec::new(), Vec::new());
+                for index in 0..PROBE {
+                    if decoder.frame_len() > 1024 || !frames.read(&*source, index, &mut frame) {
+                        break;
+                    }
+                    let _ = decoder.decode(&frame, &mut samples);
                 }
+                decoder.reset();
+                let (rate, samples) = (decoder.sample_rate(), decoder.frame_len());
+                frames.set_rate(rate, samples);
                 (Decoder::Aac(decoder), rate)
             }
+            Format::Alac(config) => {
+                let decoder = alac::Decoder::new(config)?;
+                let (rate, samples) = (decoder.rate, decoder.frame_len);
+                frames.set_rate(rate, samples);
+                (Decoder::Alac(decoder), rate)
+            }
         };
+        if !(1_000..=192_000).contains(&rate) {
+            return None;
+        }
         let resampler = Resampler::new(rate as usize);
-        let music = Self { source, frames, decoder, resampler, pcm: Vec::new(), start: 0, next: 0, frame: Vec::new() };
+        let music = Self {
+            source,
+            frames,
+            decoder,
+            resampler,
+            pcm: Vec::new(),
+            start: 0,
+            next: 0,
+            frame: Vec::new(),
+            shift: 0,
+        };
         (music.length() > 0).then_some(music)
     }
 
@@ -57,6 +100,7 @@ impl Music {
         match self.decoder {
             Decoder::Mp3(_) => "mp3",
             Decoder::Aac(_) => "aac",
+            Decoder::Alac(_) => "alac",
         }
     }
 
@@ -72,13 +116,32 @@ impl Music {
 
     /// ファイルの続きを少し調べる。最後まで調べ終わっているか、読めなければ true
     pub fn scan(&mut self) -> bool {
-        self.frames.scan(&*self.source)
+        let done = self.frames.scan(&*self.source);
+        if let Some(frames) = self.frames.merge() {
+            self.next = self.next.saturating_add_signed(frames);
+            let samples = frames * self.frames.samples as isize;
+            self.start = self.start.saturating_add_signed(samples);
+            self.shift += self.resampler.output_len(samples.unsigned_abs()) as isize * samples.signum();
+        }
+        done
+    }
+
+    /// まだ調べていない所へ移動した後、scan で本当の位置が分かったときに、鳴らしている位置に足す数
+    pub fn take_shift(&mut self) -> isize {
+        core::mem::take(&mut self.shift)
     }
 
     /// at から鳴らせるように、ファイルを少し調べる。鳴らせるなら true
     pub fn seek(&mut self, at: usize) -> bool {
         let sample = self.resampler.input_range(at, 1).end + self.frames.skip;
-        (0..16).any(|_| self.frames.ready(sample) || self.scan())
+        let jumped = self.frames.jumped();
+        let ready = self.frames.seek(&*self.source, sample);
+        if self.frames.jumped() != jumped {
+            // フレームの番号の付け方が変わったので、続きからは鳴らせない
+            self.pcm.clear();
+            self.start = usize::MAX;
+        }
+        ready
     }
 
     /// at からの音を out に書く。ファイルを読めなければ false（読めるようになれば、同じ at から続けられる）
@@ -91,17 +154,14 @@ impl Music {
         if first < self.start || first > self.start + self.pcm.len() {
             // 続きではないので、前のフレームの影響がなくなる所まで戻って始める
             self.pcm.clear();
-            match &mut self.decoder {
-                Decoder::Mp3(decoder) => decoder.reset(),
-                Decoder::Aac(decoder) => decoder.reset(),
-            }
+            self.decoder.reset();
             self.next = self.frames.lead(first / samples);
             self.start = self.next * samples;
         }
         while self.start + self.pcm.len() < end + resample::TAPS / 2 {
             self.pcm.drain(..first.saturating_sub(self.start).min(self.pcm.len()));
             self.start = self.next * samples - self.pcm.len();
-            while !self.frames.ready(self.next * samples) && !self.frames.scan(&*self.source) {}
+            while !self.frames.ready(self.next * samples) && !self.frames.advance(&*self.source, self.next) {}
             if !self.frames.read(&*self.source, self.next, &mut self.frame) {
                 if self.frames.failed {
                     return false;
@@ -124,7 +184,7 @@ impl Music {
         let end = self.pcm.len() + self.frames.samples;
         match &mut self.decoder {
             Decoder::Mp3(decoder) => {
-                if let Some(header) = Header::parse(&self.frame) {
+                if let Some(header) = Header::parse(&self.frame, self.frame.len()) {
                     decoder.decode(&header, &self.frame, &mut self.pcm);
                 }
             }
@@ -134,12 +194,18 @@ impl Music {
                     self.pcm.extend(samples.chunks_exact(decoder.channels()).map(to_stereo));
                 }
             }
+            Decoder::Alac(decoder) => {
+                let mut samples = Vec::new();
+                if decoder.decode(&self.frame, &mut samples).is_some() {
+                    self.pcm.extend(samples.chunks_exact(decoder.channels).map(to_stereo));
+                }
+            }
         }
         self.pcm.resize(end, [0; 2]); // 壊れたフレームは無音にする
     }
 }
 
-/// AAC のチャンネル（中央・左・右・後ろ…・低音）を左右に混ぜる。低音は混ぜない
+/// AAC・ALAC のチャンネル（中央・左・右・後ろ…・低音）を左右に混ぜる。低音は混ぜない
 fn to_stereo(sample: &[i16]) -> [i16; 2] {
     const SIDE: f32 = core::f32::consts::FRAC_1_SQRT_2;
     let (center, left, right, back) = match *sample {

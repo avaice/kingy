@@ -11,7 +11,7 @@ fn main() {
     if std::env::args().any(|arg| arg == "--native") {
         let mut decoder = mp3::Decoder::new();
         let mut at = 0;
-        while let Some(header) = file.get(at..).and_then(mp3::Header::parse) {
+        while let Some(header) = file.get(at..).and_then(|data| mp3::Header::parse(data, 0)) {
             let end = (at + header.size).min(file.len());
             decoder.decode(&header, &file[at..end], &mut pcm);
             at = end;

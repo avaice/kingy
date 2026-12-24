@@ -20,7 +20,7 @@ impl<'a> Bits<'a> {
         (u64::from_be_bytes(bytes) << (self.pos % 8) >> 32) as u32
     }
 
-    /// count（0〜24）ビット読む
+    /// count（0〜32）ビット読む
     pub fn read(&mut self, count: usize) -> u32 {
         let value = (self.peek() as u64 >> (32 - count)) as u32;
         self.pos += count;

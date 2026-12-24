@@ -1,13 +1,12 @@
 //! MP3（MPEG-1・2・2.5 Audio Layer III）の復号（ISO/IEC 11172-3・13818-3）
-mod bits;
 mod header;
 mod huffman;
 mod synth;
 mod tables;
 
+use crate::bits::Bits;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use bits::Bits;
 pub use header::Header;
 use huffman::Table;
 use tables::{BIG_VALUES, LONG_BANDS, PRETAB, QUADS, SCALE_BITS, SCALE_COUNTS, SHORT_BANDS};

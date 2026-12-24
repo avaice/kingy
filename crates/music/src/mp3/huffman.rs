@@ -1,6 +1,6 @@
 //! ハフマン符号を、先頭のビットで引く表にする
-use super::bits::Bits;
 use super::tables::{CODES, Codes};
+use crate::bits::Bits;
 use alloc::vec::Vec;
 
 const ROOT: usize = 8; // 最初に引くビット数
