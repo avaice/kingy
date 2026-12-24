@@ -3,8 +3,8 @@ import { type Channel, createView, SIZE } from "./midi.ts";
 type Vars = Record<string, string | number>;
 interface Slider extends HTMLElement { value: number; max: number; disabled: boolean }
 interface State {
-  position: number; length: number; playing: boolean; seeking: boolean;
-  frame: number; kind: "wav" | "midi";
+  position: number; length: number; playing: boolean; seeking: boolean; failed: boolean;
+  frame: number; kind: "wav" | "mp3" | "aac" | "alac" | "midi";
 }
 
 declare const kingy: {
@@ -66,7 +66,8 @@ function render(): void {
   if (seek.value !== value) seek.value = value;
   seek.disabled = false;
   const ended = !s.playing && s.position >= s.length;
-  text("s-state", s.seeking ? t("seeking") : s.playing ? t("playing") : s.position > 0 && !ended ? t("paused") : t("stopped"));
+  $("status").classList.toggle("error", s.failed);
+  text("s-state", s.failed ? t("read") : s.seeking ? t("seeking") : s.playing ? t("playing") : s.position > 0 && !ended ? t("paused") : t("stopped"));
   text("s-time", `${time(s.position)} / ${time(s.length)}`);
   enable("play", !s.playing);
   enable("pause", s.playing);

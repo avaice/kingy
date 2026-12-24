@@ -161,10 +161,10 @@ if (result.button === &quot;save&quot;) console.log(result.text);</code></pre>
 <table border="1">
 <thead><tr><th scope="col">API</th><th scope="col">結果と動作</th><th scope="col">条件</th></tr></thead>
 <tbody>
-<tr><td><code>audio.open(path)</code></td><td>WAV / MIDI を開いて一時停止状態にする。成功は <code>null</code>、失敗は <code>read</code>・<code>memory</code>・<code>format</code>・<code>bank</code>・<code>device</code>。</td><td>Read</td></tr>
+<tr><td><code>audio.open(path)</code></td><td>WAV / MP3 / AAC（ADTS・MP4）/ ALAC（MP4）/ MIDI を開いて一時停止状態にする。成功は <code>null</code>、失敗は <code>read</code>・<code>memory</code>・<code>format</code>・<code>bank</code>・<code>device</code>。</td><td>Read</td></tr>
 <tr><td><code>audio.play()</code> / <code>audio.pause()</code></td><td>再開・一時停止。末尾で再生すると先頭から。</td><td>—</td></tr>
 <tr><td><code>audio.seek(seconds)</code></td><td>秒単位の再生位置へ移動。範囲外の値は端に収める。</td><td>—</td></tr>
-<tr><td><code>audio.state()</code></td><td><code>{position, length, playing, seeking, frame, kind}</code> または <code>null</code>。位置・長さは秒、<code>kind</code> は <code>wav</code> / <code>midi</code>。</td><td>—</td></tr>
+<tr><td><code>audio.state()</code></td><td><code>{position, length, playing, seeking, failed, frame, kind}</code> または <code>null</code>。<code>failed</code> は、ファイルを読めずに一時停止したときに <code>true</code>（<code>play()</code> で続きから読み直す）。位置・長さは秒（MP3 / AAC は、開いた直後は見積もり）、<code>kind</code> は <code>wav</code> / <code>mp3</code> / <code>aac</code> / <code>alac</code> / <code>midi</code>。</td><td>—</td></tr>
 <tr><td><code>audio.channels()</code></td><td>16 MIDI チャンネル分の状態配列。開いていなければ <code>null</code>。</td><td>—</td></tr>
 <tr><td><code>audio.volume()</code></td><td><code>{value, max, muted}</code>。</td><td>—</td></tr>
 <tr><td><code>audio.setVolume(value)</code></td><td>音量を <code>0…max</code> に収めて設定し、保存も試みる。戻り値なし。</td><td>Write</td></tr>

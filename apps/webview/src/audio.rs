@@ -1,12 +1,13 @@
-//! WAV・MIDI を鳴らす（kingy.audio）。音源へは View の tick ごとに続きを渡す
+//! WAV・MP3・AAC・ALAC・MIDI を鳴らす（kingy.audio）。音源へは View の tick ごとに続きを渡す
 //!
 //! open(path) → null か、開けなかった理由（"read"・"memory"・"format"・"bank"・"device"）
-//! play() / pause() / seek(秒) / state() → { position, length（秒）, playing, seeking, frame, kind（"wav"・"midi"） }
+//! play() / pause() / seek(秒) / state() → { position, length（秒）, playing, seeking, failed（ファイルを読めずに止まった）, frame, kind（"wav"・"mp3"・"aac"・"alac"・"midi"） }
 //! volume() → { value, max, muted } / setVolume(value)（system/config/audio.ini にも書く） / save() → 今の音量を system/config/audio.ini に書く
 //! channels() → MIDI のチャンネルごとの様子 16 個 { used, program, level（0〜255）, volume, expression, pan（-63〜63）, reverb, chorus,
 //!   modulation, bend（-8192〜8191）, sustain, notes（鳴っている鍵。鍵 32k〜32k+31 が notes[k] のビット） }。
 //!   state().frame が変わったときだけ中身が変わる
 use crate::api::Static;
+use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
@@ -15,8 +16,9 @@ use core::cell::UnsafeCell;
 use core::ops::Range;
 use i3engine_js::builtins;
 use i3engine_js::{R, Value, Vm};
-use kingy::{AUDIO_RATE, audio_queued, audio_stop, audio_write, read_file};
+use kingy::{AUDIO_RATE, audio_queued, audio_stop, audio_write, read_file, read_file_at};
 use kingygm::{BANK_LIMIT, BANK_PATH, Bank, ChannelView, Playback, Song, View};
+use music::{Music, Source};
 use web::binding::str_arg;
 
 const FRAME: usize = 4;                      // 音源に渡す1サンプル（16bit × 左右）
@@ -27,7 +29,24 @@ const FRAMES_PER_SECOND: usize = 20;         // チャンネルの様子を切�
 
 enum Sound {
     Wav(Wav),
+    Music(Box<Music>),
     Midi(Playback),
+}
+
+// 開いたまま少しずつ読むファイル
+struct File {
+    path: String,
+    size: usize,
+}
+
+impl Source for File {
+    fn len(&self) -> u64 {
+        self.size as u64
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> usize {
+        read_file_at(&self.path, offset as usize, buf).unwrap_or(0)
+    }
 }
 
 fn read(path: &str, limit: usize) -> Result<Vec<u8>, &'static str> {
@@ -43,8 +62,20 @@ fn read(path: &str, limit: usize) -> Result<Vec<u8>, &'static str> {
 
 impl Sound {
     fn load(path: &str) -> Result<Self, &'static str> {
+        let source = File { path: path.into(), size: read_file(path, &mut []).ok_or("read")? };
+        let mut head = [0; 4];
+        if source.read_at(0, &mut head) < source.size.min(head.len()) {
+            return Err("read");
+        }
+        if !matches!(&head, b"RIFF" | b"MThd") {
+            return match Music::open(Box::new(source)) {
+                Ok(music) => Ok(Self::Music(Box::new(music))),
+                Err(music::Error::Read) => Err("read"),
+                Err(music::Error::Format) => Err("format"),
+            };
+        }
         let file = read(path, usize::MAX)?;
-        if !file.starts_with(b"MThd") {
+        if &head == b"RIFF" {
             return Wav::parse(file).map(Self::Wav).ok_or("format");
         }
         let song = Song::parse(&file).ok_or("format")?;
@@ -56,6 +87,7 @@ impl Sound {
     fn length(&self) -> usize {
         match self {
             Self::Wav(wav) => wav.length(),
+            Self::Music(music) => music.length(),
             Self::Midi(midi) => midi.length(),
         }
     }
@@ -63,6 +95,7 @@ impl Sound {
     fn seek(&mut self, frame: usize) -> bool {
         match self {
             Self::Wav(_) => true,
+            Self::Music(music) => music.seek(frame),
             Self::Midi(midi) => midi.seek(frame, CHUNK * 2),
         }
     }
@@ -77,6 +110,17 @@ impl Sound {
             Self::Wav(wav) => {
                 for (offset, frame) in frames.enumerate() {
                     write_frame(frame, wav.output(start + offset));
+                }
+                chunk.len()
+            }
+            Self::Music(music) => {
+                let mut mix = [[0; 2]; CHUNK];
+                let mix = &mut mix[..frames.len()];
+                if !music.render(start, mix) {
+                    return 0;
+                }
+                for (frame, &samples) in frames.zip(&*mix) {
+                    write_frame(frame, samples);
                 }
                 chunk.len()
             }
@@ -245,6 +289,8 @@ struct Player {
     next: usize, // 次に音源へ渡すサンプル（48kHz で数える）
     playing: bool,
     seeking: bool,
+    ended: bool,  // 最後まで鳴らした
+    failed: bool, // ファイルを読めずに止まった。もう一度鳴らすと、続きから読み直す
     shown: usize,
     chunk: Vec<u8>,
     pending: Range<usize>,          // 一部しかキューに入らなかった PCM は次に渡す
@@ -263,28 +309,50 @@ impl Player {
     fn jump(&mut self, at: usize) {
         audio_stop();
         self.next = at;
+        self.ended = false;
+        self.failed = false;
         self.pending = 0..0;
         self.views.clear();
         self.display.silence();
         self.frame += 1;
-        self.seeking = matches!(&self.sound, Sound::Midi(midi) if at < midi.length() && at != midi.position());
+        self.seeking = match &mut self.sound {
+            Sound::Wav(_) => false,
+            Sound::Music(music) => !music.seek(at),
+            Sound::Midi(midi) => at < midi.length() && at != midi.position(),
+        };
     }
 
     fn finished(&self) -> bool {
         !self.playing && self.next >= self.sound.length()
     }
 
+    // ファイルを読めなければ、その位置で止める
+    fn check(&mut self) {
+        if matches!(&self.sound, Sound::Music(music) if music.failed()) {
+            (self.failed, self.playing, self.seeking) = (true, false, false);
+        }
+    }
+
     // 音源に続きを渡す。tick の間隔が空いても途切れないよう、AHEAD まで続けて渡す
     fn pump(&mut self) {
-        let length = self.sound.length();
         if self.seeking && self.sound.seek(self.next) {
             self.seeking = false;
         }
+        if let Sound::Music(music) = &mut self.sound
+            && !self.failed
+        {
+            music.scan(); // 長さと、鳴らしている位置を確かめる
+            self.next = self.next.saturating_add_signed(music.take_shift());
+        }
+        self.check();
+        // 最後まで鳴らした後に本当の長さが分かっても、最後のままにする
+        self.next = if self.ended { self.sound.length() } else { self.next.min(self.sound.length()) };
         let mut queued = audio_queued().unwrap_or(0);
-        while self.playing && !self.seeking && self.next < length && queued < AHEAD {
+        while self.playing && !self.seeking && self.next < self.sound.length() && queued < AHEAD {
             if self.pending.is_empty() {
-                let frames = CHUNK.min(length - self.next);
+                let frames = CHUNK.min(self.sound.length() - self.next);
                 self.pending = 0..self.sound.render(self.next, &mut self.chunk[..frames * FRAME]);
+                self.check();
                 if let Sound::Midi(midi) = &mut self.sound {
                     if self.views.len() == VIEWS {
                         self.views.pop_front();
@@ -300,8 +368,8 @@ impl Player {
             }
             queued = audio_queued().unwrap_or(0);
         }
-        if self.playing && self.next >= length && queued == 0 {
-            self.playing = false; // 最後まで鳴らした
+        if self.playing && self.next >= self.sound.length() && queued == 0 {
+            (self.playing, self.ended) = (false, true);
         }
         if !matches!(self.sound, Sound::Midi(_)) {
             return;
@@ -356,7 +424,7 @@ fn open(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     }
     chunk.resize(CHUNK * FRAME, 0);
     *PLAYER.get() = Some(Player {
-        sound, next: 0, playing: false, seeking: false, shown: 0, chunk, pending: 0..0,
+        sound, next: 0, playing: false, seeking: false, ended: false, failed: false, shown: 0, chunk, pending: 0..0,
         views: VecDeque::with_capacity(VIEWS), display: Display::new(used), frame: 0,
     });
     Ok(Value::NULL)
@@ -402,11 +470,12 @@ fn state(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     let seconds = |frames: usize| frames as f64 / AUDIO_RATE as f64;
     let kind = match &player.sound {
         Sound::Wav(_) => "wav",
+        Sound::Music(music) => music.kind(),
         Sound::Midi(_) => "midi",
     };
     let json = format!(
-        r#"{{"position":{},"length":{},"playing":{},"seeking":{},"frame":{},"kind":"{}"}}"#,
-        seconds(position), seconds(length), player.playing, player.seeking, player.frame, kind
+        r#"{{"position":{},"length":{},"playing":{},"seeking":{},"failed":{},"frame":{},"kind":"{}"}}"#,
+        seconds(position), seconds(length), player.playing, player.seeking, player.failed, player.frame, kind
     );
     Ok(vm.new_str(&json))
 }
