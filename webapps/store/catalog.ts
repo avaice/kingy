@@ -17,8 +17,10 @@ export interface App {
   icon: string;
   screenshots: string[];
   minKingy: string;
-  package: { url: string; size: number; sha256: string; format: number };
+  package: Package;
 }
+// chunks: 先頭から chunk バイトずつの SHA-256
+interface Package { url: string; size: number; format: number; chunk: number; chunks: string[] }
 
 type Json = Record<string, unknown>;
 const object = (v: unknown): Json => (typeof v === "object" && v !== null ? v as Json : {});
@@ -42,26 +44,35 @@ function local(path: string): string | null {
   }
 }
 
-// カタログの 1 件。使えないものは null
-function app(v: unknown): App | null {
+// 分けたハッシュがなければ、全体を 1 つとして扱う。使えないものは null
+function parsePackage(v: unknown): Package | null {
   const o = object(v);
-  const p = object(o.package);
+  const size = count(o.size);
+  const [chunk, chunks] = o.chunks === undefined ? [size, [string(o.sha256)]] : [count(o.chunk), strings(o.chunks)];
+  const p: Package = { url: string(o.url), size, format: count(o.format), chunk, chunks: chunks.map(hash => hash.toLowerCase()) };
+  const ok = size > 0 && p.format > 0 && chunk > 0 && chunks.length === Math.ceil(size / chunk)
+    && p.url.startsWith(RELEASES) && p.chunks.every(hash => /^[0-9a-f]{64}$/.test(hash));
+  return ok ? p : null;
+}
+
+// カタログの 1 件。使えないものは null
+function app(v: unknown, file: unknown): App | null {
+  const o = object(v);
+  const p = parsePackage(file);
   const icon = local(string(o.icon));
   const screenshots = strings(o.screenshots).map(local);
-  if (icon === null || !screenshots.every(s => s !== null)) return null;
+  if (p === null || icon === null || !screenshots.every(s => s !== null)) return null;
   const a: App = {
     id: string(o.id), build: count(o.build), version: string(o.version), name: texts(o.name), description: texts(o.description),
     category: string(o.category), permissions: strings(o.permissions), icon, screenshots,
     minKingy: string(o.min_kingy),
-    package: { url: string(p.url), size: count(p.size), sha256: string(p.sha256).toLowerCase(), format: count(p.format) },
+    package: p,
   };
-  const ok = validId(a.id) && a.build > 0 && a.name.en !== "" && a.package.size > 0 && a.package.format > 0
-    && a.package.url.startsWith(RELEASES) && /^[0-9a-f]{64}$/.test(a.package.sha256);
-  return ok ? a : null;
+  return validId(a.id) && a.build > 0 && a.name.en !== "" ? a : null;
 }
 
-// 読めなければ理由（strings のキー）
-export function parseCatalog(text: string): App[] | "broken" | "format" {
+// arch（x86 か x86_64）で使えるアプリ。読めなければ理由（strings のキー）
+export function parseCatalog(text: string, arch: string): App[] | "broken" | "format" {
   let root: Json;
   try {
     root = object(JSON.parse(text));
@@ -70,10 +81,15 @@ export function parseCatalog(text: string): App[] | "broken" | "format" {
   }
   if (typeof root.format !== "number") return "broken";
   if (root.format !== FORMAT) return "format";
-  if (!Array.isArray(root.apps)) return "broken";
+  const native = root.native ?? []; // CPU の種類ごとにパッケージが違うアプリ
+  if (!Array.isArray(root.apps) || !Array.isArray(native)) return "broken";
   const apps: App[] = [];
-  for (const item of root.apps) {
-    const a = app(item);
+  const items = [
+    ...root.apps.map(item => [item, object(item).package]),
+    ...native.map(item => [item, object(object(item).packages)[arch]]).filter(([, file]) => file !== undefined),
+  ];
+  for (const [item, file] of items) {
+    const a = app(item, file);
     if (a === null || apps.some(other => other.id === a.id)) return "broken";
     apps.push(a);
   }

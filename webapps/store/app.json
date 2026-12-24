@@ -7,6 +7,6 @@
   "min_height": 320,
   "connectors": {
     "download": { "permissions": ["Write", "External"] },
-    "join": { "permissions": ["Read", "Write"] }
+    "verify": { "permissions": ["Read"] }
   }
 }
