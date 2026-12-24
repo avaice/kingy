@@ -66,6 +66,9 @@ impl Music {
                     }
                     let _ = decoder.decode(&frame, &mut samples);
                 }
+                if frames.failed {
+                    return None;
+                }
                 decoder.reset();
                 let (rate, samples) = (decoder.sample_rate(), decoder.frame_len());
                 frames.set_rate(rate, samples);
