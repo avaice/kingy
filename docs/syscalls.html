@@ -58,7 +58,7 @@ int 0x80
 <ul>
   <li>失敗は <code>ERROR</code>（<code>u64::MAX</code>）。知らない番号も <code>ERROR</code>。</li>
   <li>権限が足りないときは <code>ERROR</code> を返さず、タスクが止まる（<a href="permissions.html#deny">権限がないとき</a>）。</li>
-  <li>権限があっても、ユーザーの確認が要るものがある（READ_SYSTEM_LOG、READ_SYSCALL_LOG、APPLY_UPDATE、INSTALL_APP、REMOVE_APP）。拒否されたときの戻り値は各表の説明に書いた（<a href="permissions.html#confirm">ユーザーの確認</a>）。</li>
+  <li>権限があっても、ユーザーの確認が要るものがある（READ_SYSTEM_LOG、READ_SYSCALL_LOG、APPLY_UPDATE、INSTALL_APP、REMOVE_APP、FORMAT_DRIVE）。拒否されたときの戻り値は各表の説明に書いた（<a href="permissions.html#confirm">ユーザーの確認</a>）。</li>
   <li>呼べる権限は、アプリが ALL、コネクタ経由のサービスが宣言した分だけ。UPDATE は検証済みの更新アプリだけ（<a href="permissions.html#tasks">タスクが持つ権限</a>）。</li>
   <li>ポインタは、ユーザー領域（アプリの先頭より後ろ、<code>0x0000_8000_0000_0000</code> より前）の、ページがある（RESERVE で予約した所を含む）場所を指していなければならない。外れていれば <code>ERROR</code>。</li>
   <li>「addr, len」の組は、バッファの先頭の番地と長さ（バイト）。</li>
@@ -284,6 +284,12 @@ int 0x80
       <td>path, path_len</td>
       <td>0</td>
       <td>ディレクトリを作る。更新で管理されるファイルと <code>apps/</code> の中は <code>ERROR</code></td>
+    </tr>
+    <tr>
+      <td>68</td><td>DRIVES</td><td>READ</td>
+      <td>buf, buf_len, all</td>
+      <td>全体の長さ</td>
+      <td>外部の USB メモリを探し直して、1 行に <code>usb1:&lt;タブ&gt;ラベル</code> の形で、buf に入るだけ書く。all が 0 以外なら、FAT32 でないものも含めて <code>usb1:&lt;タブ&gt;ラベル&lt;タブ&gt;製品名&lt;タブ&gt;大きさ（バイト）</code></td>
     </tr>
     <tr>
       <td>46</td><td>DISK_USAGE</td><td>READ</td>
@@ -680,12 +686,18 @@ int 0x80
       <td>0</td>
       <td>ユーザーに確認してから、<code>apps/&lt;name&gt;</code> を消す。name の決まりと拒否は INSTALL_APP と同じ</td>
     </tr>
+    <tr>
+      <td>112</td><td>FORMAT_DRIVE</td><td>WRITE</td>
+      <td>path, path_len, label, label_len</td>
+      <td>0、1 = 小さすぎて FAT32 にできない、2 = ユーザーが取り消し、3 = 書き込み失敗、4 = 名前（ラベル。なければ製品名）と大きさが同じに見えるものがほかにある、5 = 2 TB 以上</td>
+      <td>ユーザーに確認してから、path（<code>usb1:</code> の形）の外部の USB メモリの中身をすべて消して、MBR のパーティション 1 つと空の FAT32 を作る。label は英数字・空白・<code>_</code>・<code>-</code> で 11 バイトまで（大文字になる。空ならラベルなし）。ほかの path や label、起動した USB メモリは <code>ERROR</code></td>
+    </tr>
   </tbody>
 </table>
 
 <p>
-  3 つとも、実行の前に画面で確認が出る。許可されなかったとき、
-  前面のアプリでないとき、ホーム画面のときは、ログは <code>ERROR</code>、更新は 2。
+  どれも、実行の前に画面で確認が出る。許可されなかったとき、
+  前面のアプリでないとき、ホーム画面のときは、更新と初期化は 2、ほかは <code>ERROR</code>。
 </p>
 
 <p>システムコールの記録は、番号・引数の先頭 3 つ・戻り値・回数・時刻をタスクごとに残す。描画・入力・時刻のように繰り返し呼ばれるものは、続けて届いた分を 1 件にまとめる。失敗と権限不足は、システムログにも 1 行出す。</p>

@@ -184,8 +184,15 @@ def paint(g):
     for x, y, color, dark in ((9, 13, '#f0503c', '#6b1008'), (15.5, 9.2, '#ffd83a', '#6b5210'), (22.5, 12.5, '#4ac45a', '#0a4a18'), (9.5, 20.5, '#3a8cf0', '#0a2a6a')):
         g.shape(circle((x, y, 2.6)), color, dark)
 
+def format_(g):
+    g.shadow(16, 29.5, 8)
+    g.shape(rrect(11, 2.5, 10, 9, 1), '#e4eaf2', '#2a3340', sheen_to=7, deep='#a4b0c0')
+    g.raw(''.join(f'<rect x="{x}" y="5.5" width="2.2" height="2.6" fill="#24344d"/>' for x in (13, 16.8)))
+    g.shape(rrect(8, 10.5, 16, 18.5, 3), '#4aa0f5', '#0a2a6a', sheen_to=18, deep='#1450c0')
+    g.raw('<path d="M12 15.5 L20 23.5 M20 15.5 L12 23.5" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/>')
+
 APPS = dict(webtraveler=web_, explorer=explorer_, chat=chat, memo=memo, player=player, settings=settings,
-            sysinfo=sysinfo, taskmgr=taskmgr, i3js=i3js, webapp=webapp, desktop=folder, code=code, calc=calc, clock=clock, store=store, paint=paint)
+            sysinfo=sysinfo, taskmgr=taskmgr, i3js=i3js, webapp=webapp, desktop=folder, code=code, calc=calc, clock=clock, store=store, paint=paint, format=format_)
 OUT = D
 for name, draw in APPS.items():
     open(os.path.join(OUT, f'{name}-32.svg'), 'w').write(make('aero', False, draw))

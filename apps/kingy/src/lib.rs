@@ -125,6 +125,7 @@ const WINDOWS: u64 = 93;
 const WINDOW: u64 = 94;
 const APPS: u64 = 95;
 const OPENERS: u64 = 111;
+const FORMAT_DRIVE: u64 = 112;
 const RESERVE_AREA: u64 = 96;
 const NET_LIGHTS: u64 = 97;
 const BATTERY: u64 = 98;
@@ -1366,6 +1367,17 @@ pub fn read_clipboard_as(format: ClipFormat, buf: &mut [u8]) -> Option<usize> {
 // ファイルの関数に "usb1:/a.txt" のような道すじを渡すと、その USB メモリを読み書きする
 pub fn drives(buf: &mut [u8]) -> Option<usize> {
     ok(syscall(DRIVES, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0])).map(|n| n as usize)
+}
+
+// drives と同じ。FAT32 でない USB メモリも含めて、「usb1:<タブ>ラベル<タブ>製品名<タブ>大きさ（バイト）」の行を書く
+pub fn disks(buf: &mut [u8]) -> Option<usize> {
+    ok(syscall(DRIVES, [buf.as_mut_ptr() as u64, buf.len() as u64, 1, 0, 0, 0])).map(|n| n as usize)
+}
+
+// path（"usb1:"）の USB メモリの中身をすべて消して、空の FAT32 にする。カーネルがユーザーに確かめる（画面のあるときだけ）
+// 0: できた、1: 小さすぎる、2: 許されなかった、3: 書き込めなかった、4: 名前と大きさが同じものがほかにある、5: 2 TB 以上。None: その USB メモリがないか、label が使えない
+pub fn format_drive(path: &str, label: &str) -> Option<u64> {
+    with_path(FORMAT_DRIVE, path, label.as_ptr() as u64, label.len())
 }
 
 // 計測

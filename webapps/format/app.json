@@ -1,0 +1,7 @@
+{
+  "name": { "en": "Format USB Drive", "ja": "USB メモリの初期化" },
+  "icon": "icon.png",
+  "small_icon": "small_icon.png",
+  "permissions": ["Read", "Write"],
+  "resizable": false
+}

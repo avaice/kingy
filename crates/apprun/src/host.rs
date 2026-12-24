@@ -18,6 +18,7 @@ const FIRST_MS: u64 = 500; // 開いてから最初の手順までの時間
 const LAST_MS: u64 = 1100; // 最後に待つ時間（console.txt は 1 秒ごとに書かれる）
 const TOTAL_MEMORY: u64 = 512 << 20;
 const TEST_MEMORY: u64 = 64 << 20; // test.json を流すときの使用量
+const USB_SIZE: u64 = 64 << 20; // 外部の USB メモリの大きさ
 const NOT_YET: u64 = ERROR - 1; // TCP_RECV: まだ届いていない
 
 #[derive(Clone, Copy, PartialEq)]
@@ -72,6 +73,7 @@ struct Host {
     wifi: (String, String), // SET_WIFI で渡された名前とパスワード
     windows: Vec<Window>,   // 起動したことにしたアプリの窓（奥から手前）。シェルの確認用
     next_task: u64,
+    usb_label: String,
     kept: u8, // DROP_PERMISSIONS で残した権限
 }
 
@@ -162,6 +164,7 @@ pub fn start(mut setup: Setup) {
             wifi: (String::new(), String::new()),
             windows: Vec::new(),
             next_task: 2,
+            usb_label: "APPRUN".into(),
             kept: u8::MAX,
         });
         host().load_timezone();
@@ -858,7 +861,31 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 0
             }
             67 => copy_out(&h.clipboard[a[2] as usize], bytes_mut(a[0], a[1])),
-            68 => copy_out(if h.setup.usb.is_some() { b"usb1:\tAPPRUN\n" } else { b"" }, bytes_mut(a[0], a[1])), // DRIVES
+            68 => {
+                // DRIVES
+                let line = match (&h.setup.usb, a[2]) {
+                    (None, _) => String::new(),
+                    (Some(_), 0) => format!("usb1:\t{}\n", h.usb_label),
+                    (Some(_), _) => format!("usb1:\t{}\tapprun USB\t{USB_SIZE}\n", h.usb_label),
+                };
+                copy_out(line.as_bytes(), bytes_mut(a[0], a[1]))
+            }
+            112 => {
+                // FORMAT_DRIVE。ユーザーが許したものとして、test.json の USB メモリだけを空にする（--usb のフォルダは消さない）
+                let label = String::from_utf8_lossy(bytes(a[2], a[3]));
+                let Some(usb) = h.setup.usb.as_ref().filter(|_| bytes(a[0], a[1]) == b"usb1:") else { return ERROR };
+                if label.len() > 11 || label.starts_with(' ') || !label.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'-')) {
+                    return ERROR;
+                }
+                if !h.setup.test {
+                    return 2;
+                }
+                if std::fs::remove_dir_all(usb).and_then(|()| std::fs::create_dir(usb)).is_err() {
+                    return 3;
+                }
+                h.usb_label = label.to_ascii_uppercase();
+                0
+            }
             60 if h.bare() => (kingy::Permission::External as u8 & h.kept) as u64,
             60 if h.setup.browser => (0x87 & h.kept) as u64,
             60 => {

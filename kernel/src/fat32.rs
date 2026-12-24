@@ -1077,6 +1077,11 @@ fn fill_entry(slot: &mut [u8], attributes: u8, cluster: u32, size: u32, created:
     slot[24..26].copy_from_slice(&date.to_le_bytes());
 }
 
+// 名前を書いてあるエントリを、ボリュームラベルにする
+pub fn fill_label(slot: &mut [u8]) {
+    fill_entry(slot, ATTR_VOLUME, 0, 0, true);
+}
+
 // UNIX 時間を FAT の (日付, 時刻) にする
 fn fat_time(unix: u64) -> (u16, u16) {
     let (year, month, day) = civil_from_days(unix / 86400);

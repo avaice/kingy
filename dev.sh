@@ -239,7 +239,7 @@ fi
 # QEMU を画面なしで起動し、COM1 に出るログで合否を決める（tools/check.py）。app が空なら起動だけを確かめる
 check_app() {
     local app="$1" disk="$2" result=0 fat="$2@@$((BOOT_SECTORS * 512))" test=
-    local check=(--timeout "$CHECK_TIMEOUT" --hold "$CHECK_HOLD") autorun=()
+    local check=(--timeout "$CHECK_TIMEOUT" --hold "$CHECK_HOLD") autorun=() usb=()
     if [ -n "$app" ]; then
         check+=(--app "$app")
         # HTML アプリに test.json があれば、その中身を引数にして --test で開く（webview の test.rs が流す）。test/ は tests/<名前>/ に置く
@@ -249,6 +249,13 @@ check_app() {
                 mcopy -s -i "$fat" "webapps/$app/test" "::/tests/$app/" || return 1
             fi
             test=1
+            # "usb": true なら、2 本目の USB メモリをつなぐ
+            if python3 -c 'import json, sys; sys.exit(not json.load(open(sys.argv[1])).get("usb"))' "webapps/$app/test.json"; then
+                rm -f "$disk.usb"
+                truncate -s 64M "$disk.usb"
+                mformat -i "$disk.usb" -F -v KINGY :: || return 1
+                usb=(-drive "if=none,id=external,file=$disk.usb,format=raw" -device usb-storage,bus=usb.0,drive=external)
+            fi
             check+=(--test)
         fi
         { printf %s "$app"; [ -z "$test" ] || { printf ' --test '; cat "webapps/$app/test.json"; }; } > "$disk.autorun"
@@ -258,7 +265,7 @@ check_app() {
         -m 512M \
         -device qemu-xhci,id=usb \
         -drive if=none,id=usbstick,file="$disk",format=raw \
-        -device usb-storage,bus=usb.0,drive=usbstick,bootindex=0 \
+        -device usb-storage,bus=usb.0,drive=usbstick,bootindex=0 "${usb[@]}" \
         -netdev user,id=net0 -device e1000,netdev=net0 \
         -audiodev none,id=snd -device intel-hda -device hda-output,audiodev=snd \
         -vga none -device VGA,vgamem_mb=128 \
@@ -300,7 +307,7 @@ if [ "$mode" = "check" ]; then
         (
             result=0
             { clone "$disk" "$work/$app.img" && check_app "$app" "$work/$app.img"; } > "$work/$app.log" 2>&1 || result=$?
-            rm -f "$work/$app.img"
+            rm -f "$work/$app.img" "$work/$app.img.usb"
             [ "$result" -eq 0 ] || touch "$work/$app.failed"
             sed "s/^/$app: /" "$work/$app.log"
         ) &

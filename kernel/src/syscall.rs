@@ -145,6 +145,7 @@ const DROP_PERMISSIONS: u64 = 108;
 const LOG: u64 = 109;
 const SCREENSHOT: u64 = 110;
 const OPENERS: u64 = 111;
+const FORMAT_DRIVE: u64 = 112;
 const RENAME_FILE: u64 = 113;
 const LOG_TEXT: u64 = 200; // LOG の1行の長さの上限（バイト）
 const INSTALL_APP: u64 = 102;
@@ -182,7 +183,7 @@ const IMAGE_MAX: u64 = 8 << 20; // シェルが渡す枠の絵の大きさの上
 fn needs(number: u64) -> u8 {
     match number {
         READ_FILE | READ_FILE_AT | READ_DIR | DISK_USAGE | READ_SYSTEM_LOG | READ_SYSCALL_LOG | DRIVES | WIFI_STATUS | WIFI_SCAN => user::READ,
-        WRITE_FILE | APPEND_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | SET_DISPLAY | SET_LANGUAGE | SET_IME | SET_VOLUME | APPLY_WALLPAPER | SET_TIMEZONE | SET_WIFI | RESTART_SHELL => user::WRITE,
+        WRITE_FILE | APPEND_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE | SET_DISPLAY | SET_LANGUAGE | SET_IME | SET_VOLUME | APPLY_WALLPAPER | SET_TIMEZONE | SET_WIFI | RESTART_SHELL => user::WRITE,
         DNS_RESOLVE | TCP_CONNECT | TCP_SEND | TCP_RECV | TCP_CLOSE => user::EXTERNAL,
         APPLY_UPDATE => user::UPDATE,
         PROFILE_STOP => user::WRITE,
@@ -220,7 +221,7 @@ pub fn name(number: u64) -> &'static [u8] {
         SPAWN_CHILD => b"SPAWN_CHILD", PLACE_CHILD => b"PLACE_CHILD", SEND => b"SEND", RECEIVE => b"RECEIVE",
         CHILD_FOCUS => b"CHILD_FOCUS", PARENT => b"PARENT", TIMEZONE => b"TIMEZONE", SET_TIMEZONE => b"SET_TIMEZONE",
         WIFI_STATUS => b"WIFI_STATUS", WIFI_SCAN => b"WIFI_SCAN", SET_WIFI => b"SET_WIFI",
-        INSTALL_APP => b"INSTALL_APP", REMOVE_APP => b"REMOVE_APP", RESTART_SHELL => b"RESTART_SHELL", RUN_FOLDER => b"RUN_FOLDER", DROP_PERMISSIONS => b"DROP_PERMISSIONS", LOG => b"LOG", OPENERS => b"OPENERS", RENAME_FILE => b"RENAME_FILE",
+        INSTALL_APP => b"INSTALL_APP", REMOVE_APP => b"REMOVE_APP", RESTART_SHELL => b"RESTART_SHELL", RUN_FOLDER => b"RUN_FOLDER", DROP_PERMISSIONS => b"DROP_PERMISSIONS", LOG => b"LOG", OPENERS => b"OPENERS", FORMAT_DRIVE => b"FORMAT_DRIVE", RENAME_FILE => b"RENAME_FILE",
         EXIT => b"EXIT",
         _ => b"?",
     }
@@ -275,7 +276,7 @@ pub fn changed() {
 }
 
 fn handle(number: u64, args: [u64; 6]) -> u64 {
-    if matches!(number, WRITE_FILE | APPEND_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | APPLY_WALLPAPER) {
+    if matches!(number, WRITE_FILE | APPEND_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE | APPLY_WALLPAPER) {
         unsafe { CHANGES += 1 };
     }
     let needed = needs(number);
@@ -346,7 +347,8 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         SYSTEM_INFO => system_info(args[0], args[1]),
         CLIPBOARD_WRITE => clipboard_write(args[0], args[1], args[2], args[3] != 0),
         CLIPBOARD_READ => clipboard_read(args[0], args[1], args[2]),
-        DRIVES => drives(args[0], args[1]),
+        DRIVES => drives(args[0], args[1], args[2] != 0),
+        FORMAT_DRIVE => format_drive(args[0], args[1], args[2], args[3]),
         APPLY_WALLPAPER => 0, // 背景はデスクトップのアプリが描く。REVISION で知る
         REVISION => unsafe { CHANGES },
         LAUNCH => launch_app(args[0], args[1], args[2], args[3]),
@@ -926,27 +928,53 @@ fn with_path(addr: u64, len: u64, f: impl FnOnce(&Fat32, &[u8]) -> Option<u64>) 
 }
 
 // 外部の USB メモリを探し直して、つながっているものを「usb1:<タブ>ラベル」の行で buf に入るだけ書く。全体の長さを返す
-fn drives(addr: u64, len: u64) -> u64 {
+// all なら、FAT32 でないものも含めて「usb1:<タブ>ラベル<タブ>製品名<タブ>大きさ（バイト）」
+fn drives(addr: u64, len: u64, all: bool) -> u64 {
     let Some(buf) = user_slice_mut(addr, len) else {
         return ERROR;
     };
+    let mut total = 0;
+    let mut push = |bytes: &[u8]| {
+        for &byte in bytes {
+            if let Some(slot) = buf.get_mut(total) {
+                *slot = byte;
+            }
+            total += 1;
+        }
+    };
     disk::locked(|| {
-        let mut total = 0;
-        for (dev, fs) in drives::scan() {
-            let mut label = [0u8; 11];
-            let label_len = fs.label(&mut label);
-            let digit = [b'0' + dev as u8];
-            for part in [&b"usb"[..], &digit, b":\t", &label[..label_len], b"\n"] {
-                for &byte in part {
-                    if let Some(slot) = buf.get_mut(total) {
-                        *slot = byte;
-                    }
-                    total += 1;
-                }
+        if all {
+            for (dev, info) in drives::all() {
+                push(&[b'u', b's', b'b', b'0' + dev as u8, b':', b'\t']);
+                push(info.label());
+                push(b"\t");
+                push(info.model());
+                push(b"\t");
+                push(decimal(info.sectors * crate::usb_storage::SECTOR as u64, &mut [0; 20]));
+                push(b"\n");
+            }
+        } else {
+            for (dev, fs) in drives::scan() {
+                let mut label = [0u8; 11];
+                let label_len = fs.label(&mut label);
+                push(&[b'u', b's', b'b', b'0' + dev as u8, b':', b'\t']);
+                push(&label[..label_len]);
+                push(b"\n");
             }
         }
-        total as u64
-    })
+    });
+    total as u64
+}
+
+// path（"usb1:"）の USB メモリを、ユーザーが許したら初期化する
+fn format_drive(path: u64, path_len: u64, label: u64, label_len: u64) -> u64 {
+    let (Some(path), Some(label)) = (user_slice(path, path_len), user_slice(label, label_len)) else {
+        return ERROR;
+    };
+    match drives::split(path) {
+        Some((dev, b"")) if (1..=disk::EXTERNALS).contains(&dev) => crate::format::format(dev, label).unwrap_or(ERROR),
+        _ => ERROR,
+    }
 }
 
 // buf に入るだけ読んで、ファイルの大きさを返す
@@ -1596,7 +1624,7 @@ fn processes(addr: u64, len: u64) -> u64 {
 // 窓を開いているアプリ（シェルを除く）を、1 行に「タスクの番号 TAB apps/ の名前 TAB 印」で書く。
 // 印は f（前面）・m（最小化）・t（いちばん手前に見えている）を並べたもの。書いた長さを返す
 // n を 10 進の字にする
-fn decimal(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
+pub fn decimal(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
     let mut at = buf.len();
     loop {
         at -= 1;

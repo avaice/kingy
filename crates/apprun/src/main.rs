@@ -174,6 +174,12 @@ fn main() {
         }
     }
     std::fs::create_dir_all(disk.join("apps")).unwrap();
+    if test.as_ref().is_some_and(|test| test.usb) {
+        let dir = out.join("usb");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        usb = Some(dir);
+    }
 
     host::start(host::Setup { root, out, disk, usb, name: name.clone(), package: bytes.clone(), size, scale, lang, steps, timeout, window, test: test.is_some(), browser: false, wifi, block, disk_size: disk_size << 20 });
     if name == "desktop" {
