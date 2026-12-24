@@ -28,7 +28,7 @@ const ORDER = "system/config/desktop.txt";
 const CELL_W = 76;
 const CELL_H = 72;
 const PAD = 4;
-const NAME_MAX = 32;
+const NAME_MAX = 255;
 
 const desk = document.getElementById("desk") as HTMLElement;
 const bandEl = document.getElementById("band") as HTMLElement;
@@ -84,6 +84,8 @@ const LINK = ".link";
 const isLink = (e: Entry): boolean => !e.dir && e.name.length > LINK.length && e.name.toLowerCase().endsWith(LINK);
 // 画面に出す名前
 const shown = (e: Entry): string => (isLink(e) ? e.name.slice(0, -LINK.length) : e.name);
+// ダイアログの文は折り返さないので、長い名前は途中を省く
+const short = (name: string): string => (name.length > 40 ? `${name.slice(0, 24)}…${name.slice(-12)}` : name);
 
 // ショートカットは、指し先の絵に矢印を重ねる
 function picture(e: Entry): HTMLElement {
@@ -358,7 +360,7 @@ async function paste(): Promise<void> {
 async function remove(): Promise<void> {
   const entries = selectedEntries();
   if (!entries.length) return;
-  const text = entries.length > 1 ? t("deleteMany", { n: entries.length }) : t(isLink(entries[0]) ? "deleteLink" : "deleteOne", { name: shown(entries[0]) });
+  const text = entries.length > 1 ? t("deleteMany", { n: entries.length }) : t(isLink(entries[0]) ? "deleteLink" : "deleteOne", { name: short(shown(entries[0])) });
   const answer = await dialog({ text, warn: true, buttons: [{ label: t("delete"), value: "ok" }, { label: t("cancel"), value: "" }], focus: 1 });
   if (answer.button !== "ok") return;
   let failed = false;

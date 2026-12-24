@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 pub const DIR: &str = "downloads";
 pub const MAX_SIZE: usize = 16 << 20;
-const NAME_LEN: usize = 32; // ファイル名は 32 文字まで（ASCII）
+const NAME_LEN: usize = 255; // kernel/src/fat32.rs の NAME_LEN
 
 // 受け取った名前を、置けるファイル名に直す
 pub fn safe_name(raw: &str) -> String {
@@ -28,6 +28,15 @@ fn shorten(name: &str, suffix: &str) -> String {
     };
     let room = NAME_LEN.saturating_sub(ext.len() + suffix.len());
     format!("{}{suffix}{ext}", &stem[..stem.len().min(room)])
+}
+
+// ダイアログに出す名前。文は折り返さないので、長ければ途中を省く
+pub fn short(name: &str) -> String {
+    let count = name.chars().count();
+    if count <= 40 {
+        return name.into();
+    }
+    name.chars().take(24).chain(['…']).chain(name.chars().skip(count - 12)).collect()
 }
 
 fn exists(path: &str) -> bool {

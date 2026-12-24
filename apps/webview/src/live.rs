@@ -138,7 +138,7 @@ impl Host {
 }
 
 fn storage_path(origin: &str) -> String {
-    // 名前は 32 文字までなので、ハッシュにする
+    // 名前に使えない文字があるので、ハッシュにする
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in origin.bytes() {
         h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
@@ -701,6 +701,7 @@ impl Live {
         crate::ai::pump(vm);
         crate::update::pump(vm);
         crate::unpack::pump(vm);
+        crate::socket::pump(vm);
         let ops = core::mem::take(&mut self.shared.borrow_mut().worker_ops);
         for op in ops {
             self.workers.apply(op);
@@ -1120,6 +1121,7 @@ impl Drop for Live {
         if !self.pcm.is_empty() || web::media::active(&self.vm) {
             kingy::audio_stop();
         }
+        crate::socket::leave(&self.vm);
         web::Page::flush_storage(&mut self.vm);
         self.flush_console();
     }
