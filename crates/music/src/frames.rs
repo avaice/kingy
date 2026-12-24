@@ -171,9 +171,11 @@ impl Frames {
     /// 復号して分かった、周波数と 1 フレームのサンプル数を使う
     pub fn set_rate(&mut self, rate: u32, samples: usize) {
         self.samples = samples;
-        let convert =
-            |(time, scale): (u64, u32)| (time as u128 * rate as u128 / scale.max(1) as u128).min(u32::MAX as u128 / 4);
-        let [skip, limit] = self.times.map(|time| time.map(|time| convert(time) as usize));
+        let convert = |(time, scale): (u64, u32), most: usize| {
+            (time as u128 * rate as u128 / scale.max(1) as u128).min(most as u128) as usize
+        };
+        let skip = self.times[0].map(|time| convert(time, u32::MAX as usize / 4));
+        let limit = self.times[1].map(|time| convert(time, usize::MAX));
         (self.skip, self.limit) = (skip.unwrap_or(self.skip), limit.unwrap_or(self.limit));
     }
 
@@ -189,7 +191,8 @@ impl Frames {
             Place::Stream(_, _, Some(run)) if !run.done => count.max(run.end() + 1),
             _ => count,
         };
-        (count * self.samples).saturating_sub(self.skip + self.tail).min(self.limit)
+        (count as u64 * self.samples as u64).saturating_sub((self.skip + self.tail) as u64).min(self.limit as u64)
+            as usize
     }
 
     /// 移動した先から調べた分の、最初のフレーム

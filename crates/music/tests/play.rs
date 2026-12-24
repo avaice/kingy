@@ -1,6 +1,6 @@
 //! tests/data は、左 440Hz（大きさ 0.4）・右 660Hz（0.3）の音 2 秒を圧縮したもの。lame.mp3 と free.mp3 は LAME が 0.95 倍にしている
 //! he.m4a は HE-AAC で、そのことがファイルに書いていない。free.mp3 はビットレートが書いていない
-use music::{Music, RATE, Source};
+use music::{Error, Music, RATE, Source};
 use std::cell::Cell;
 use std::f64::consts::PI;
 use std::rc::Rc;
@@ -151,8 +151,52 @@ fn skips_tags_and_garbage() {
 fn rejects_other_files() {
     for file in [vec![], vec![0; 100_000], vec![0xFF; 100_000], b"RIFF....WAVEfmt ".to_vec(), b"....ftypM4A ".to_vec()]
     {
-        assert!(Music::open(Box::new(file)).is_none());
+        assert_eq!(Music::open(Box::new(file)).err(), Some(Error::Format));
     }
+}
+
+/// 途中から先を読めないファイル
+struct Broken(Vec<u8>, usize);
+impl Source for Broken {
+    fn len(&self) -> u64 {
+        self.0.len() as u64
+    }
+    fn read_at(&self, at: u64, buf: &mut [u8]) -> usize {
+        let rest = &self.0[self.1.min(at as usize)..self.1];
+        let count = rest.len().min(buf.len());
+        buf[..count].copy_from_slice(&rest[..count]);
+        count
+    }
+}
+
+/// 開く途中で読めなくなったファイルは、壊れたファイルと区別する
+#[test]
+fn tells_read_failure_from_format() {
+    for name in FILES {
+        for readable in [0, 4, 5000] {
+            let music = Music::open(Box::new(Broken(data(name), readable)));
+            assert_eq!(music.err(), Some(Error::Read), "{name} {readable}");
+        }
+    }
+}
+
+/// 長い曲も、書いてある長さのまま開く
+#[test]
+fn opens_long_files() {
+    let mut file = data("tone.m4a");
+    let find = |file: &[u8], kind: &[u8]| file.windows(4).position(|x| x == kind).unwrap();
+    let (elst, stts, stsc, stsz) =
+        (find(&file, b"elst"), find(&file, b"stts"), find(&file, b"stsc"), find(&file, b"stsz"));
+    let mut set = |at: usize, value: u32| file[at..at + 4].copy_from_slice(&value.to_be_bytes());
+    let frames = 10 * 3600 * 44_100 / 1024 + 10;
+    set(elst + 12, 10 * 3600 * 1000); // ミリ秒
+    set(stts + 8, 1);
+    set(stts + 12, frames);
+    set(stsc + 8, 1);
+    set(stsc + 16, frames);
+    set(stsz + 8, 256);
+    set(stsz + 12, frames);
+    assert_eq!(Music::open(Box::new(file)).unwrap().length(), 10 * 3600 * RATE);
 }
 
 /// 読めなくできるファイル
@@ -246,7 +290,7 @@ fn survives_damage() {
                 file[at] = next(256) as u8;
             }
             file.truncate(file.len() - next(file.len() / 2));
-            if let Some(mut music) = Music::open(Box::new(file)) {
+            if let Ok(mut music) = Music::open(Box::new(file)) {
                 if music.length() < 10 * RATE {
                     play(&mut music);
                 }

@@ -68,7 +68,11 @@ impl Sound {
             return Err("read");
         }
         if !matches!(&head, b"RIFF" | b"MThd") {
-            return Music::open(Box::new(source)).map(|music| Self::Music(Box::new(music))).ok_or("format");
+            return match Music::open(Box::new(source)) {
+                Ok(music) => Ok(Self::Music(Box::new(music))),
+                Err(music::Error::Read) => Err("read"),
+                Err(music::Error::Format) => Err("format"),
+            };
         }
         let file = read(path, usize::MAX)?;
         if &head == b"RIFF" {
@@ -285,6 +289,7 @@ struct Player {
     next: usize, // 次に音源へ渡すサンプル（48kHz で数える）
     playing: bool,
     seeking: bool,
+    ended: bool,  // 最後まで鳴らした
     failed: bool, // ファイルを読めずに止まった。もう一度鳴らすと、続きから読み直す
     shown: usize,
     chunk: Vec<u8>,
@@ -304,6 +309,7 @@ impl Player {
     fn jump(&mut self, at: usize) {
         audio_stop();
         self.next = at;
+        self.ended = false;
         self.failed = false;
         self.pending = 0..0;
         self.views.clear();
@@ -339,7 +345,8 @@ impl Player {
             self.next = self.next.saturating_add_signed(music.take_shift());
         }
         self.check();
-        self.next = self.next.min(self.sound.length());
+        // 最後まで鳴らした後に本当の長さが分かっても、最後のままにする
+        self.next = if self.ended { self.sound.length() } else { self.next.min(self.sound.length()) };
         let mut queued = audio_queued().unwrap_or(0);
         while self.playing && !self.seeking && self.next < self.sound.length() && queued < AHEAD {
             if self.pending.is_empty() {
@@ -362,7 +369,7 @@ impl Player {
             queued = audio_queued().unwrap_or(0);
         }
         if self.playing && self.next >= self.sound.length() && queued == 0 {
-            self.playing = false; // 最後まで鳴らした
+            (self.playing, self.ended) = (false, true);
         }
         if !matches!(self.sound, Sound::Midi(_)) {
             return;
@@ -417,7 +424,7 @@ fn open(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     }
     chunk.resize(CHUNK * FRAME, 0);
     *PLAYER.get() = Some(Player {
-        sound, next: 0, playing: false, seeking: false, failed: false, shown: 0, chunk, pending: 0..0,
+        sound, next: 0, playing: false, seeking: false, ended: false, failed: false, shown: 0, chunk, pending: 0..0,
         views: VecDeque::with_capacity(VIEWS), display: Display::new(used), frame: 0,
     });
     Ok(Value::NULL)

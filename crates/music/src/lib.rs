@@ -12,6 +12,7 @@ mod stream;
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::cell::Cell;
 use frames::{Format, Frames};
 use mp3::Header;
 pub use mp4::Source;
@@ -37,6 +38,32 @@ impl Decoder {
     }
 }
 
+/// 開けなかった理由
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// ファイルを読めなかった
+    Read,
+    /// 対応していないか、壊れている
+    Format,
+}
+
+/// 読めなかったことを覚えておく
+struct Watched<'a>(&'a dyn Source, Cell<bool>);
+
+impl Source for Watched<'_> {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+
+    fn read_at(&self, at: u64, buf: &mut [u8]) -> usize {
+        let count = self.0.read_at(at, buf);
+        if count == 0 && !buf.is_empty() && at < self.len() {
+            self.1.set(true);
+        }
+        count
+    }
+}
+
 /// 開いたファイル。位置と長さは、48kHz のサンプル数で表す
 pub struct Music {
     source: Box<dyn Source>,
@@ -51,9 +78,31 @@ pub struct Music {
 }
 
 impl Music {
-    /// 対応していないか、壊れているときは None
-    pub fn open(source: Box<dyn Source>) -> Option<Self> {
-        let mut frames = Frames::open(&*source)?;
+    pub fn open(source: Box<dyn Source>) -> Result<Self, Error> {
+        let watched = Watched(&*source, Cell::new(false));
+        let opened = Self::prepare(&watched);
+        if watched.1.get() {
+            return Err(Error::Read);
+        }
+        let (frames, decoder, rate) = opened.ok_or(Error::Format)?;
+        let resampler = Resampler::new(rate as usize);
+        let music = Self {
+            source,
+            frames,
+            decoder,
+            resampler,
+            pcm: Vec::new(),
+            start: 0,
+            next: 0,
+            frame: Vec::new(),
+            shift: 0,
+        };
+        if music.length() > 0 { Ok(music) } else { Err(Error::Format) }
+    }
+
+    /// フレームの場所と、デコーダーと、元の周波数
+    fn prepare(source: &dyn Source) -> Option<(Frames, Decoder, u32)> {
+        let mut frames = Frames::open(source)?;
         let (decoder, rate) = match &frames.format {
             Format::Mp3(header) => (Decoder::Mp3(mp3::Decoder::new()), header.rate),
             Format::Aac(config) => {
@@ -61,13 +110,10 @@ impl Music {
                 // HE-AAC かどうかは、復号して初めて分かることがある
                 let (mut frame, mut samples) = (Vec::new(), Vec::new());
                 for index in 0..PROBE {
-                    if decoder.frame_len() > 1024 || !frames.read(&*source, index, &mut frame) {
+                    if decoder.frame_len() > 1024 || !frames.read(source, index, &mut frame) {
                         break;
                     }
                     let _ = decoder.decode(&frame, &mut samples);
-                }
-                if frames.failed {
-                    return None;
                 }
                 decoder.reset();
                 let (rate, samples) = (decoder.sample_rate(), decoder.frame_len());
@@ -81,22 +127,7 @@ impl Music {
                 (Decoder::Alac(decoder), rate)
             }
         };
-        if !(1_000..=192_000).contains(&rate) {
-            return None;
-        }
-        let resampler = Resampler::new(rate as usize);
-        let music = Self {
-            source,
-            frames,
-            decoder,
-            resampler,
-            pcm: Vec::new(),
-            start: 0,
-            next: 0,
-            frame: Vec::new(),
-            shift: 0,
-        };
-        (music.length() > 0).then_some(music)
+        (1_000..=192_000).contains(&rate).then_some((frames, decoder, rate))
     }
 
     pub fn kind(&self) -> &'static str {
