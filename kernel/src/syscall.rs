@@ -146,6 +146,7 @@ const LOG: u64 = 109;
 const SCREENSHOT: u64 = 110;
 const OPENERS: u64 = 111;
 const FORMAT_DRIVE: u64 = 112;
+const RENAME_FILE: u64 = 113;
 const LOG_TEXT: u64 = 200; // LOG の1行の長さの上限（バイト）
 const INSTALL_APP: u64 = 102;
 const REMOVE_APP: u64 = 103;
@@ -175,14 +176,14 @@ const APP_DISPLAY_AREA_START_Y: usize = graphics::TOP_ROWS;
 
 pub const TEXT_TOP: usize = 10;
 const MAX_TEXT: u64 = 256; // 1回で描ける文字数（2560 幅の画面の1行が入る）
-const MAX_PATH: u64 = 256;
+const MAX_PATH: u64 = 1024;
 const IMAGE_MAX: u64 = 8 << 20; // シェルが渡す枠の絵の大きさの上限（バイト）
 
 // システムコールを呼ぶのに要る権限（user::READ など）。要らないものは 0
 fn needs(number: u64) -> u8 {
     match number {
         READ_FILE | READ_FILE_AT | READ_DIR | DISK_USAGE | READ_SYSTEM_LOG | READ_SYSCALL_LOG | DRIVES | WIFI_STATUS | WIFI_SCAN => user::READ,
-        WRITE_FILE | APPEND_FILE | DELETE_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE | SET_DISPLAY | SET_LANGUAGE | SET_IME | SET_VOLUME | APPLY_WALLPAPER | SET_TIMEZONE | SET_WIFI | RESTART_SHELL => user::WRITE,
+        WRITE_FILE | APPEND_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE | SET_DISPLAY | SET_LANGUAGE | SET_IME | SET_VOLUME | APPLY_WALLPAPER | SET_TIMEZONE | SET_WIFI | RESTART_SHELL => user::WRITE,
         DNS_RESOLVE | TCP_CONNECT | TCP_SEND | TCP_RECV | TCP_CLOSE => user::EXTERNAL,
         APPLY_UPDATE => user::UPDATE,
         PROFILE_STOP => user::WRITE,
@@ -220,7 +221,7 @@ pub fn name(number: u64) -> &'static [u8] {
         SPAWN_CHILD => b"SPAWN_CHILD", PLACE_CHILD => b"PLACE_CHILD", SEND => b"SEND", RECEIVE => b"RECEIVE",
         CHILD_FOCUS => b"CHILD_FOCUS", PARENT => b"PARENT", TIMEZONE => b"TIMEZONE", SET_TIMEZONE => b"SET_TIMEZONE",
         WIFI_STATUS => b"WIFI_STATUS", WIFI_SCAN => b"WIFI_SCAN", SET_WIFI => b"SET_WIFI",
-        INSTALL_APP => b"INSTALL_APP", REMOVE_APP => b"REMOVE_APP", RESTART_SHELL => b"RESTART_SHELL", RUN_FOLDER => b"RUN_FOLDER", DROP_PERMISSIONS => b"DROP_PERMISSIONS", LOG => b"LOG", OPENERS => b"OPENERS", FORMAT_DRIVE => b"FORMAT_DRIVE",
+        INSTALL_APP => b"INSTALL_APP", REMOVE_APP => b"REMOVE_APP", RESTART_SHELL => b"RESTART_SHELL", RUN_FOLDER => b"RUN_FOLDER", DROP_PERMISSIONS => b"DROP_PERMISSIONS", LOG => b"LOG", OPENERS => b"OPENERS", FORMAT_DRIVE => b"FORMAT_DRIVE", RENAME_FILE => b"RENAME_FILE",
         EXIT => b"EXIT",
         _ => b"?",
     }
@@ -275,7 +276,7 @@ pub fn changed() {
 }
 
 fn handle(number: u64, args: [u64; 6]) -> u64 {
-    if matches!(number, WRITE_FILE | APPEND_FILE | DELETE_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE | APPLY_WALLPAPER) {
+    if matches!(number, WRITE_FILE | APPEND_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE | APPLY_WALLPAPER) {
         unsafe { CHANGES += 1 };
     }
     let needed = needs(number);
@@ -304,7 +305,7 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         PRINT_SMALL => on_canvas(|| print_small(args[0], args[1], args[2], args[3], args[4])),
         DNS_RESOLVE => dns_resolve(args[0], args[1], args[2], args[3] == 1),
         TCP_CONNECT => tcp_connect(args[0], args[1]),
-        TCP_SEND => tcp_send(args[0], args[1], args[2]),
+        TCP_SEND => tcp_send(args[0], args[1], args[2], args[3] != 0),
         TCP_RECV => tcp_recv(args[0], args[1], args[2], args[3] != 0),
         TCP_CLOSE => tcp_close(args[0]),
         SCREEN_SIZE => {
@@ -330,6 +331,7 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
             launcher::written(fs, path);
             fs.delete(path).map(|()| 0)
         }),
+        RENAME_FILE => rename_file(args[0], args[1], args[2], args[3]),
         READ_DIR => read_dir(args[0], args[1], args[2], args[3]),
         CREATE_DIR => with_path(args[0], args[1], |fs, path| {
             writable(fs, path)?;
@@ -699,11 +701,12 @@ fn tcp_connect(ip: u64, port: u64) -> u64 {
     }
 }
 
-fn tcp_send(handle: u64, addr: u64, len: u64) -> u64 {
+// no_wait なら、送信バッファに入る分だけ受け付けてすぐ戻る
+fn tcp_send(handle: u64, addr: u64, len: u64, no_wait: bool) -> u64 {
     let Some(data) = user_slice(addr, len) else {
         return ERROR;
     };
-    net::socket::send(process::current(), handle as usize, data).map_or(ERROR, |n| n as u64)
+    net::socket::send(process::current(), handle as usize, data, !no_wait).map_or(ERROR, |n| n as u64)
 }
 
 // 0 が返ったら、相手が送り終わった。no_wait なら、届いている分だけ受け取ってすぐ戻る
@@ -1019,6 +1022,22 @@ fn append_file(path: u64, path_len: u64, addr: u64, len: u64) -> u64 {
     })
 }
 
+// from のファイルを to に移す。to にファイルがあれば置き換える。同じ USB メモリの中だけ
+fn rename_file(from: u64, from_len: u64, to: u64, to_len: u64) -> u64 {
+    let Some(to) = user_slice(to, to_len).filter(|_| to_len <= MAX_PATH) else {
+        return ERROR;
+    };
+    with_path(from, from_len, |fs, from| {
+        let (other, to) = drives::resolve(to)?;
+        if other.dev() != fs.dev() {
+            return None;
+        }
+        writable(fs, from)?;
+        writable(fs, to)?;
+        fs.rename(from, to).map(|()| 0)
+    })
+}
+
 // アプリが書いてよい場所か。apps/ は INSTALL_APP と REMOVE_APP だけが書く
 fn writable(fs: &Fat32, path: &[u8]) -> Option<()> {
     fs.allow_user_write(path)?;
@@ -1110,8 +1129,7 @@ fn read_dir(path: u64, path_len: u64, addr: u64, len: u64) -> u64 {
     with_path(path, path_len, |fs, path| {
         let dir = fs.open(path).filter(|entry| entry.dir)?;
         let mut used = 0;
-        fs.read_dir(&dir, |entry| {
-            let name = entry.name();
+        fs.read_dir(&dir, |name, entry| {
             if name == b"." || name == b".." {
                 return true;
             }
@@ -1468,17 +1486,38 @@ fn run_folder(addr: u64, len: u64, permissions: u64) -> u64 {
     let allowed = unsafe { &mut *(&raw mut ALLOWED) };
     if !allowed.contains(&(key, permissions)) {
         let folder = path[..path.iter().rposition(|&b| b == b'/').unwrap_or(0)].rsplit(|&b| b == b'/').next().unwrap_or(b"");
-        let mut question = [0u8; 160];
+        let mut question = [0u8; 256];
         let mut used = 0;
         let mut put = |part: &[u8]| {
             let n = part.len().min(question.len() - used);
             question[used..used + n].copy_from_slice(&part[..n]);
             used += n;
         };
-        // 確認は 1 行に出るので短く: 「demo」を実行しますか？ 権限: 読み取り・書き込み・通信
-        put(language::text(b"Run \"", "「".as_bytes()));
-        put(folder);
-        put(language::text(b"\"? Permissions: ", "」を実行しますか？ 権限: ".as_bytes()));
+        // 1 行目に「demo」を実行しますか？、2 行目に権限: 読み取り・書き込み・通信
+        let before = language::text(b"Run \"", "「".as_bytes());
+        let after = language::text(b"\"?", "」を実行しますか？".as_bytes());
+        let width = system_ui::question_width().saturating_sub(font::text_width(before) + font::text_width(after));
+        put(before);
+        if font::text_width(folder) <= width {
+            put(folder);
+        } else {
+            // 長い名前は途中を省く
+            const DOTS: &[u8] = b"...";
+            let width = width.saturating_sub(font::text_width(DOTS));
+            let (head, used) = font::fit(folder, folder.len(), width * 2 / 3, false);
+            let mut tail = head;
+            while font::text_width(&folder[tail..]) > width - used {
+                tail += 1;
+                while folder.get(tail).is_some_and(|&b| b & 0xC0 == 0x80) {
+                    tail += 1;
+                }
+            }
+            put(&folder[..head]);
+            put(DOTS);
+            put(&folder[tail..]);
+        }
+        put(after);
+        put(language::text(b"\nPermissions: ", "\n権限: ".as_bytes()));
         let names: [(u8, &[u8]); 3] = [
             (user::READ, language::text(b"read", "読み取り".as_bytes())),
             (user::WRITE, language::text(b"write", "書き込み".as_bytes())),

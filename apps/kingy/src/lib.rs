@@ -134,6 +134,7 @@ const FRAME: u64 = 100;
 const FRAME_STYLE: u64 = 101;
 const APPEARANCE: u64 = 105;
 const APPEND_FILE: u64 = 106;
+const RENAME_FILE: u64 = 113;
 const RUN_FOLDER: u64 = 107;
 const DROP_PERMISSIONS: u64 = 108;
 const LOG: u64 = 109;
@@ -398,6 +399,11 @@ pub fn tcp_send(handle: u64, data: &[u8]) -> Option<usize> {
     ok(syscall(TCP_SEND, [handle, data.as_ptr() as u64, data.len() as u64, 0, 0, 0])).map(|n| n as usize)
 }
 
+// 待たずに、送れる分だけ渡す。渡した量を返す（今は渡せなければ 0）。切れていたら None
+pub fn tcp_try_send(handle: u64, data: &[u8]) -> Option<usize> {
+    ok(syscall(TCP_SEND, [handle, data.as_ptr() as u64, data.len() as u64, 1, 0, 0])).map(|n| n as usize)
+}
+
 // 届いた分を buf に受け取る。Some(0) は相手が送り終わった
 pub fn tcp_recv(handle: u64, buf: &mut [u8]) -> Option<usize> {
     ok(syscall(TCP_RECV, [handle, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0])).map(|n| n as usize)
@@ -422,6 +428,7 @@ pub fn tcp_try_recv(handle: u64, buf: &mut [u8]) -> TcpRecv {
     }
 }
 
+// 待たずに戻る。渡したデータの残りは、閉じた後もカーネルが送る
 pub fn tcp_close(handle: u64) {
     syscall(TCP_CLOSE, [handle, 0, 0, 0, 0, 0]);
 }
@@ -519,7 +526,7 @@ pub fn resident() -> usize {
     syscall(RESIDENT, [0; 6]) as usize * 4096
 }
 
-// ファイル。道すじは USB メモリのルートから（"memo/a.txt"）。名前は ASCII で 32 文字まで
+// ファイル。道すじは USB メモリのルートから（"memo/a.txt"）。名前は 255 文字（UTF-16）、道すじは 1024 バイトまで
 
 fn with_path(number: u64, path: &str, addr: u64, len: usize) -> Option<u64> {
     ok(syscall(number, [path.as_ptr() as u64, path.len() as u64, addr, len as u64, 0, 0]))
@@ -549,6 +556,11 @@ pub fn append_file(path: &str, data: &[u8]) -> Option<()> {
 // ファイルか、空のディレクトリを消す
 pub fn delete(path: &str) -> Option<()> {
     with_path(DELETE_FILE, path, 0, 0).map(|_| ())
+}
+
+// ファイルを to に移す。to にファイルがあれば置き換える。同じ USB メモリの中だけ
+pub fn rename(from: &str, to: &str) -> Option<()> {
+    with_path(RENAME_FILE, from, to.as_ptr() as u64, to.len()).map(|_| ())
 }
 
 pub fn create_dir(path: &str) -> Option<()> {
@@ -1165,7 +1177,7 @@ pub enum OpenError {
 // ショートカット（○○.link）は、1 行目に書いた指し先を開く。
 // 開いたアプリが前に出て、終わるとこのアプリが前に戻る
 pub fn open(path: &str) -> Result<(), OpenError> {
-    let mut link = [0; 512];
+    let mut link = [0; 1024 + 2]; // 道すじの上限と改行
     let path = if is_link(path) {
         let len = read_file(path, &mut link).ok_or(OpenError::Failed)?.min(link.len());
         let target = core::str::from_utf8(&link[..len]).ok().and_then(|text| text.lines().next()).map(str::trim);

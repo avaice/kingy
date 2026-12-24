@@ -1,10 +1,12 @@
 // TCP: 順番どおり・取りこぼしなく届ける。接続は全部のアプリを合わせて MAX 本まで
 //   送ったデータには番号（seq）を振り、相手は「ここまで受け取った」（ack）を返す。返ってこなければ送り直す
 //   届いたデータは接続ごとの受信バッファに溜めて、アプリが取りに来たら渡す
-//   送るデータは送信バッファに写してすぐ送り、アプリには待たずに戻る。ack が来なければタイマー割り込みで送り直す
+//   送るデータは送信バッファに写して、相手の窓と混み具合（cwnd）が許す分だけ送り、アプリには待たずに戻る。
+//   残りは ack が届くたびに送る。同じ ack が続くか、ack が来なければ送り直す（NewReno）
+//   アプリが閉じた後も、残りを送り終えるまで接続を残す（left）
 //   フレームはタイマー割り込みの中で届くので、接続（Conn）は割り込みを止めている間だけ触る
 use super::{Ip, Mac, ipv4, timer_seed};
-use crate::memory;
+use crate::{entropy, memory};
 
 const FIN: u8 = 0x01; // もう送るものはない
 const SYN: u8 = 0x02; // つなぎたい
@@ -15,9 +17,13 @@ const HEADER_SIZE: usize = 20;
 const MAX_HEADER: usize = 60; // オプションを付けたときの最大
 const MSS: usize = 1460; // 1回に送る最大の量（1500 - IPのヘッダ - TCPのヘッダ）
 const BUFFER_PAGES: [usize; 3] = [256, 64, 16]; // 受信バッファの大きさ（1MB。借りられなければ小さくする）。2の累乗にする
-const SEND_PAGES: [usize; 2] = [4, 1]; // 送信バッファの大きさ（16KB）。2の累乗にする
+const SEND_PAGES: [usize; 3] = [32, 4, 1]; // 送信バッファの大きさ（128KB）。2の累乗にする
 const RTO: u64 = 1000;  // ack を待つ時間（ms）。過ぎたら送り直す
-const RETRIES: u8 = 5;  // 送り直す回数の上限。超えたら切れたとみなす
+const RETRIES: u8 = 5;  // 返事がないまま送り直す回数の上限。超えたら切れたとみなす
+const LINGER: u64 = 60_000; // アプリが閉じた後、残りを受け取ってもらえないまま待つ時間（ms）
+const FIRST_CWND: usize = 10 * MSS; // つないですぐに、ack を待たずに送る量
+const BURST: usize = 8; // 続けて送るセグメントの数。割り込みを止めたまま、長く送り続けないため
+const DUPLICATES: u8 = 3; // 同じ ack がこの回数続いたら、その番号のデータがなくなったとみなす
 const LIT_MS: u64 = 150; // 最後にセグメントが動いてからこの間は「通信中」とみなす
 const WINDOW_SHIFT: u8 = 5; // 窓の欄は 16bit しかないので、2^5 で割った数を伝える（ウィンドウスケール）
 const AHEAD: usize = 64;    // 順番より先に届いたかたまりを覚えておける数
@@ -58,15 +64,27 @@ struct Conn {
     mac: Mac,     // 次に渡す相手（同じLANの相手か、ルーター）
     mss: usize,   // 相手が1回に受け取れる最大の量
     snd_una: u32, // 相手が受け取ったと言ってくれた番号
-    snd_nxt: u32, // 次に送る番号
-    fin_sent: bool, // こちらの FIN を送った（snd_nxt の最後の1つは FIN）
+    snd_nxt: u32, // 次に送る番号（送り直すときは戻る）
+    snd_max: u32, // これまでに送った番号の終わり
+    snd_end: u32, // 送信バッファにあるデータの終わりの番号（FIN はその次の1つ）
+    closing: bool, // データの後に FIN を送る
+    left: bool,    // アプリが閉じた。残りを送り終えたら空きにする
+    snd_wnd: usize, // 相手が受け取れる量
+    snd_shift: u8,  // 相手が伝えてくる窓を割っている桁
+    wnd_from: (u32, u32), // 窓を伝えてきたセグメントの (seq, ack)。前後して届いた古い窓を使わないため
+    cwnd: usize,     // ack を待たずに送ってよい量（混み具合から決める）
+    ssthresh: usize, // cwnd がこれより小さい間は、速く増やす
+    duplicates: u8,  // 同じ ack が続けて届いた回数
+    recover: u32,    // ここまで ack が来たら、なくなったデータの送り直しは終わり
+    recovering: bool,
 
-    // 送信バッファ（輪っか）。番号が snd_una から snd_nxt までの、まだ ack が来ていないデータを置いておく
+    // 送信バッファ（輪っか）。番号が snd_una から snd_end までの、まだ ack が来ていないデータを置いておく
     // 番号 n のデータは、(n - start) を大きさで割った余りの位置にある
     out: usize,      // 番地（0 = 借りていない）
     out_size: usize, // 大きさ
     start: u32,      // 最初のデータの番号
     sent_at: u64,    // ack を待っている一番古いデータを送った時刻（ms）
+    progress_at: u64, // 最後に、送ったデータを受け取ってもらえた時刻（ms）
     retries: u8,     // 続けて送り直した回数
     rcv_nxt: u32, // 次に受け取るはずの番号
     fin: bool,    // 相手が送り終わった
@@ -111,6 +129,20 @@ fn after(a: u32, b: u32) -> bool {
     (a.wrapping_sub(b) as i32) > 0
 }
 
+// オプションに SACK のかたまりがあるか
+fn has_sack(mut options: &[u8]) -> bool {
+    while let [kind, rest @ ..] = options {
+        options = match (kind, rest) {
+            (0, _) => return false,
+            (1, _) => rest, // 詰め物
+            (5, _) => return true,
+            (_, [len, ..]) if *len >= 2 => options.get(*len as usize..).unwrap_or(&[]),
+            _ => return false,
+        };
+    }
+    false
+}
+
 // バッファを借りる。pages の大きい方から試す。(番地, 大きさ)
 fn alloc_buffer(pages: &[usize]) -> Option<(usize, usize)> {
     pages.iter().find_map(|&pages| Some((memory::alloc_contiguous(pages)?, pages * memory::PAGE_SIZE)))
@@ -134,11 +166,23 @@ impl Conn {
         mss: 0, // 全部 0 にして、カーネルのファイルに場所を取らないようにする（つなぐときに MSS にする）
         snd_una: 0,
         snd_nxt: 0,
-        fin_sent: false,
+        snd_max: 0,
+        snd_end: 0,
+        closing: false,
+        left: false,
+        snd_wnd: 0,
+        snd_shift: 0,
+        wnd_from: (0, 0),
+        cwnd: 0,
+        ssthresh: 0,
+        duplicates: 0,
+        recover: 0,
+        recovering: false,
         out: 0,
         out_size: 0,
         start: 0,
         sent_at: 0,
+        progress_at: 0,
         retries: 0,
         rcv_nxt: 0,
         fin: false,
@@ -159,7 +203,15 @@ impl Conn {
     // アプリが閉じた。切って、受信バッファを返して、空きにする
     fn release(&mut self) {
         self.shut();
-        self.used = false;
+        (self.used, self.left) = (false, false);
+    }
+
+    // 相手に知らせて切り、空きにする
+    fn cut(&mut self) {
+        if self.state == State::Established {
+            self.send_segment(RST | ACK, self.ack_seq(), &[]);
+        }
+        self.release();
     }
 
     // 切って、バッファを返す
@@ -171,14 +223,19 @@ impl Conn {
         (self.out, self.out_size) = (0, 0);
     }
 
-    // 送ったデータの終わりの次の番号（FIN の分は除く）
-    fn data_end(&self) -> u32 {
-        self.snd_nxt.wrapping_sub(self.fin_sent as u32)
+    // 送るものの終わりの次の番号（FIN も1つ分の番号を使う）
+    fn last(&self) -> u32 {
+        self.snd_end.wrapping_add(self.closing as u32)
     }
 
     // 送信バッファの空き
     fn room(&self) -> usize {
-        self.out_size - self.data_end().wrapping_sub(self.snd_una) as usize
+        self.out_size - self.snd_end.wrapping_sub(self.snd_una) as usize
+    }
+
+    // 送って、まだ ack が来ていない量
+    fn flight(&self) -> usize {
+        self.snd_nxt.wrapping_sub(self.snd_una) as usize
     }
 
     // 送信バッファから、番号 seq から len byte を into に写す
@@ -194,54 +251,180 @@ impl Conn {
 
     // 送信バッファに入るだけ data を写して送る。写した量を返す。切れていたら None
     fn queue(&mut self, data: &[u8]) -> Option<usize> {
-        if self.state != State::Established || self.fin_sent {
+        if self.state != State::Established || self.closing {
             return None;
         }
         let n = data.len().min(self.room());
         if n == 0 {
             return Some(0);
         }
-        let at = self.snd_nxt.wrapping_sub(self.start) as usize & (self.out_size - 1);
+        self.start_waiting();
+        let at = self.snd_end.wrapping_sub(self.start) as usize & (self.out_size - 1);
         let first = n.min(self.out_size - at);
         unsafe {
             core::ptr::copy_nonoverlapping(data.as_ptr(), (self.out + at) as *mut u8, first);
             core::ptr::copy_nonoverlapping(data[first..].as_ptr(), self.out as *mut u8, n - first);
         }
-        if self.snd_una == self.snd_nxt {
-            (self.sent_at, self.retries) = (crate::timer::ticks(), 0); // ack を待ち始める
-        }
-        let mut segment = [0u8; MSS];
-        let mut seq = self.snd_nxt;
-        self.snd_nxt = seq.wrapping_add(n as u32);
-        while seq != self.snd_nxt {
-            let len = (self.snd_nxt.wrapping_sub(seq) as usize).min(self.mss);
-            self.copy_out(seq, len, &mut segment);
-            self.send_segment(ACK | PSH, seq, &segment[..len]); // 送れなくても、タイマーが送り直す
-            seq = seq.wrapping_add(len as u32);
-        }
+        self.snd_end = self.snd_end.wrapping_add(n as u32);
+        self.push();
         Some(n)
     }
 
-    // ack を待ちすぎたデータを送り直す（一番古い1つ分）。送り直しすぎたら切れたとみなす
-    fn resend(&mut self, now: u64) {
-        let pending = self.data_end().wrapping_sub(self.snd_una) as usize;
-        if self.state != State::Established || pending == 0 || now - self.sent_at < RTO {
+    // 送るものがなかったなら、ここから ack を待ち始める
+    fn start_waiting(&mut self) {
+        if self.snd_una == self.last() {
+            let now = crate::timer::ticks();
+            (self.sent_at, self.progress_at, self.retries) = (now, now, 0);
+        }
+    }
+
+    // 番号 seq から、最大 max byte を1つのセグメントで送る。データの終わりまで来たら FIN も付ける
+    fn transmit(&mut self, seq: u32, max: usize) -> bool {
+        let mut segment = [0u8; MSS];
+        let left = if after(self.snd_end, seq) { self.snd_end.wrapping_sub(seq) as usize } else { 0 };
+        let len = left.min(max).min(self.mss);
+        let fin = self.closing && len == left;
+        self.copy_out(seq, len, &mut segment);
+        let flags = if fin { ACK | PSH | FIN } else { ACK | PSH };
+        if !self.send_segment(flags, seq, &segment[..len]) {
+            return false;
+        }
+        let end = seq.wrapping_add(len as u32 + fin as u32);
+        if after(end, self.snd_nxt) {
+            self.snd_nxt = end;
+        }
+        if after(end, self.snd_max) {
+            self.snd_max = end;
+        }
+        true
+    }
+
+    // 相手の窓と cwnd が許すだけ送る。送れなかった分は、次の ack か flush で送る。
+    // 送り終わるまで戻らない無線のドライバもあるので、BURST 個ごとに、かかった時間の半分だけ休む。
+    // 休みの後は、待っているほかの接続が先に送る
+    fn push(&mut self) {
+        static mut REST: (u64, u64) = (0, 0); // 休み始めた時刻と長さ（TSC）
+        static mut LAST: usize = 0; // 最後に BURST 個を送った接続の番号
+        let start = entropy::rdtsc();
+        let (since, length) = unsafe { REST };
+        if start.wrapping_sub(since) < length {
             return;
         }
-        if self.retries >= RETRIES {
+        let first = (&raw const CONNS).cast::<Conn>();
+        let me = (self as *const Conn as usize - first as usize) / size_of::<Conn>();
+        let last = unsafe { LAST };
+        // LAST の次から順に見て、自分より前に送れる接続があれば譲る（flush が 1ms ごとに呼ぶ）
+        if (1..=MAX).map(|i| (last + i) % MAX).take_while(|&i| i != me).any(|i| unsafe { &*first.add(i) }.sendable().is_some()) {
+            return;
+        }
+        for _ in 0..BURST {
+            if !self.push_segment() {
+                return;
+            }
+        }
+        let now = entropy::rdtsc();
+        unsafe { (REST, LAST) = ((now, now.wrapping_sub(start) / 2), me) };
+    }
+
+    // 続きを今送れるなら、送ってよい量（FIN だけなら 0 のこともある）
+    fn sendable(&self) -> Option<usize> {
+        if self.state != State::Established || !after(self.last(), self.snd_nxt) {
+            return None;
+        }
+        let flight = self.flight();
+        let left = if after(self.snd_end, self.snd_nxt) { self.snd_end.wrapping_sub(self.snd_nxt) as usize } else { 0 };
+        let room = self.snd_wnd.min(self.cwnd).saturating_sub(flight);
+        // 小さく切って送らないように、窓が十分に開くのを待つ
+        (room >= left.min(self.mss) || (flight == 0 && room > 0)).then_some(room)
+    }
+
+    // 続きを1つ送る。今は送るものがないか、送れなければ false
+    fn push_segment(&mut self) -> bool {
+        let Some(room) = self.sendable() else {
+            return false;
+        };
+        if self.flight() == 0 {
+            self.sent_at = crate::timer::ticks();
+        }
+        self.transmit(self.snd_nxt, room)
+    }
+
+    // ack を待ちすぎたら、受け取ってもらえた所から送り直す。相手の窓が閉じているときは、開いたかを確かめることになる。
+    // 返事がないまま送り直しすぎたら切れたとみなす
+    fn resend(&mut self, now: u64) {
+        if self.state != State::Established || self.snd_una == self.last() || now - self.sent_at < RTO {
+            return;
+        }
+        if self.retries >= RETRIES || (self.left && now - self.progress_at >= LINGER) {
             self.state = State::Closed;
             return;
         }
-        let mut segment = [0u8; MSS];
-        let len = pending.min(self.mss);
-        self.copy_out(self.snd_una, len, &mut segment);
-        self.send_segment(ACK | PSH, self.snd_una, &segment[..len]);
+        if self.snd_wnd > 0 {
+            self.ssthresh = (self.flight() / 2).max(2 * self.mss);
+            self.cwnd = self.mss;
+        }
+        (self.recovering, self.duplicates, self.recover) = (false, 0, self.snd_max);
+        self.snd_nxt = self.snd_una;
+        self.transmit(self.snd_una, self.mss);
         (self.sent_at, self.retries) = (now, self.retries + 1);
     }
 
-    // 送ったものを全部受け取ってもらえた（切れたときも true）
-    fn acked_all(&self) -> bool {
-        !after(self.snd_nxt, self.snd_una) || self.state != State::Established
+    // 届いた ack と窓を見て、続きを送る。empty は、データも FIN も付いていないセグメント。
+    // gap は、先に届いたかたまりがあると相手が伝えてきた（SACK）
+    fn acknowledged(&mut self, seq: u32, ack: u32, window: usize, empty: bool, gap: bool) {
+        if after(ack, self.snd_max) || after(self.snd_una, ack) {
+            return; // まだ送っていない番号か、古い ack
+        }
+        let same_window = window == self.snd_wnd;
+        if after(seq, self.wnd_from.0) || (seq == self.wnd_from.0 && !after(self.wnd_from.1, ack)) {
+            self.snd_wnd = window;
+            self.wnd_from = (seq, ack);
+        }
+        if window == 0 {
+            self.retries = 0; // 窓は閉じているが、相手は動いている
+        }
+        let acked = ack.wrapping_sub(self.snd_una) as usize;
+        if acked > 0 {
+            let now = crate::timer::ticks();
+            self.snd_una = ack;
+            if after(ack, self.snd_nxt) {
+                self.snd_nxt = ack;
+            }
+            (self.sent_at, self.progress_at, self.retries, self.duplicates) = (now, now, 0, 0); // 残りの ack を待ち直す
+            if self.recovering && after(self.recover, ack) {
+                self.transmit(ack, self.mss); // 次になくなっている所
+                self.cwnd = (self.cwnd.saturating_sub(acked) + self.mss).max(self.mss);
+            } else if self.recovering {
+                self.recovering = false;
+                self.cwnd = self.ssthresh;
+            } else {
+                let grow = if self.cwnd < self.ssthresh { acked } else { (self.mss * self.mss / self.cwnd).max(1) };
+                self.cwnd = (self.cwnd + grow).min(self.out_size.max(FIRST_CWND));
+            }
+        } else if empty && (same_window || gap) && self.flight() > 0 {
+            self.duplicates = self.duplicates.saturating_add(1);
+            if self.recovering {
+                self.cwnd += self.mss; // 1つ届いた分、続きを送れる
+            } else if self.duplicates == DUPLICATES && !after(self.recover, ack) {
+                self.ssthresh = (self.flight() / 2).max(2 * self.mss);
+                self.cwnd = self.ssthresh + DUPLICATES as usize * self.mss;
+                (self.recovering, self.recover) = (true, self.snd_max);
+                self.transmit(ack, self.mss);
+                self.sent_at = crate::timer::ticks();
+            }
+        }
+        self.push();
+    }
+
+    // データのないセグメントに付ける番号。相手の窓の外だと捨てられるので、窓の中に収める
+    fn ack_seq(&self) -> u32 {
+        let edge = self.snd_una.wrapping_add(self.snd_wnd as u32);
+        if after(self.snd_max, edge) { edge } else { self.snd_max }
+    }
+
+    // アプリが閉じた接続で、もう待つことがない（全部受け取ってもらえたか、切れた）
+    fn finished(&self) -> bool {
+        self.left && (self.state != State::Established || self.snd_una == self.last())
     }
 
     // recv が待たずに返せる（データがある・送り終わった・切れた）
@@ -302,7 +485,7 @@ impl Conn {
 
     // 「ここまで受け取った」と「あと何byte受け取れるか」を伝える。送れなかったら、次の flush でもう一度送る
     fn ack(&mut self) {
-        if !self.send_segment(ACK, self.snd_nxt, &[]) {
+        if !self.send_segment(ACK, self.ack_seq(), &[]) {
             self.unacked = self.unacked.max(1);
         }
     }
@@ -322,7 +505,7 @@ impl Conn {
             };
             match (kind, &option[2..]) {
                 (2, &[high, low]) => self.mss = (u16::from_be_bytes([high, low]) as usize).clamp(64, MSS),
-                (3, [_]) => self.shift = WINDOW_SHIFT, // 相手も対応しているときだけ、窓を割って伝える
+                (3, &[shift]) => (self.shift, self.snd_shift) = (WINDOW_SHIFT, shift.min(14)), // 相手も対応しているときだけ、窓を割って伝える
                 (4, []) => self.sack = true,
                 _ => {}
             }
@@ -402,6 +585,7 @@ impl Conn {
         let ack = super::get32(&packet[8..]);
         let offset = (packet[12] >> 4) as usize * 4;
         let flags = packet[13];
+        let window = super::get16(&packet[14..]) as usize;
         if offset < HEADER_SIZE || offset > packet.len() {
             return;
         }
@@ -418,16 +602,17 @@ impl Conn {
                     self.read_options(&packet[HEADER_SIZE..offset]);
                     self.rcv_nxt = seq.wrapping_add(1);
                     self.snd_una = ack;
+                    (self.snd_wnd, self.wnd_from) = (window, (seq, ack)); // SYN の窓は割られていない
                     self.state = State::Established;
                     self.ack();
                 }
             }
-            State::Established => self.receive_segment(seq, ack, flags, data),
+            State::Established => self.receive_segment(seq, ack, window << self.snd_shift, flags, has_sack(&packet[HEADER_SIZE..offset]), data),
             State::Closed => {}
         }
     }
 
-    fn receive_segment(&mut self, seq: u32, ack: u32, flags: u8, mut data: &[u8]) {
+    fn receive_segment(&mut self, seq: u32, ack: u32, window: usize, flags: u8, gap: bool, mut data: &[u8]) {
         let free = self.size - self.len;
         let mut offset = seq.wrapping_sub(self.rcv_nxt) as i32 as isize; // 窓の先頭から数えた位置。負なら、もう受け取った所
         if flags & RST != 0 {
@@ -436,11 +621,10 @@ impl Conn {
             }
             return;
         }
-        if flags & ACK != 0 && after(ack, self.snd_una) && !after(ack, self.snd_nxt) {
-            self.snd_una = ack;
-            (self.sent_at, self.retries) = (crate::timer::ticks(), 0); // 残りの ack を待ち直す
-        }
         let fin = flags & FIN != 0;
+        if flags & ACK != 0 {
+            self.acknowledged(seq, ack, window, data.is_empty() && !fin, gap);
+        }
         let fin_at = seq.wrapping_add(data.len() as u32);
         if offset < 0 {
             let old = offset.unsigned_abs();
@@ -543,7 +727,7 @@ fn reset(src: Ip, packet: &[u8]) {
 }
 
 // 届いていたフレームを処理し終えたら呼ばれる（タイマー割り込みからは 1ms ごと）。
-// まだ返していない ack を返して、ack が来ないデータを送り直す（割り込みを止めた状態で呼ぶ）
+// まだ返していない ack を返して、ack が来ないデータを送り直し、アプリが閉じて送り終えた接続を空きにする（割り込みを止めた状態で呼ぶ）
 pub fn flush() {
     let now = crate::timer::ticks();
     for c in conns() {
@@ -551,6 +735,10 @@ pub fn flush() {
             c.ack();
         }
         c.resend(now);
+        c.push();
+        if c.finished() {
+            c.release();
+        }
     }
 }
 
@@ -569,7 +757,11 @@ pub fn lights() -> [Light; LIGHTS] {
 
 // 空いている接続を取って、相手を書き込む。取れなければ None（割り込みを止めた状態で呼ぶ）
 fn take(ip: Ip, port: u16, mac: Mac, iss: u32) -> Option<usize> {
-    let id = conns().iter().position(|c| !c.used)?;
+    // 空きがなければ、アプリが閉じて残りを送っている接続を切る
+    let id = conns().iter().position(|c| !c.used).or_else(|| conns().iter().position(|c| c.left))?;
+    if conn(id).left {
+        conn(id).cut();
+    }
     let (buf, size) = alloc_buffer(&BUFFER_PAGES)?;
     let Some((out, out_size)) = alloc_buffer(&SEND_PAGES) else {
         free_buffer(buf, size);
@@ -599,6 +791,11 @@ fn take(ip: Ip, port: u16, mac: Mac, iss: u32) -> Option<usize> {
         mss: MSS,
         snd_una: iss,
         snd_nxt: iss.wrapping_add(1), // SYN も1つ分の番号を使う
+        snd_max: iss.wrapping_add(1),
+        snd_end: iss.wrapping_add(1),
+        cwnd: FIRST_CWND,
+        ssthresh: usize::MAX,
+        recover: iss.wrapping_add(1),
         out,
         out_size,
         start: iss.wrapping_add(1),
@@ -630,20 +827,21 @@ pub fn connect(ip: Ip, port: u16) -> Option<usize> {
     })
 }
 
-// 送信バッファに入れて送る。入りきらない分は、空くまで待つ。切れたら false
-pub fn send(id: usize, mut data: &[u8]) -> bool {
-    while !data.is_empty() {
-        match with(id, |c| c.queue(data)) {
-            None => return false,
-            Some(0) => {
+// 送信バッファに入れて送る。入りきらない分は、wait なら空くまで待つ。入れた量を返す。切れたら None
+pub fn send(id: usize, data: &[u8], wait: bool) -> Option<usize> {
+    let mut sent = 0;
+    while sent < data.len() {
+        match with(id, |c| c.queue(&data[sent..]))? {
+            0 if !wait => break,
+            0 => {
                 if !super::wait(super::socket::TIMEOUT, || conn(id).room() > 0 || conn(id).state != State::Established) {
-                    return false;
+                    return None;
                 }
             }
-            Some(n) => data = &data[n..],
+            n => sent += n,
         }
     }
-    true
+    Some(sent)
 }
 
 // 受け取ったデータを buf に移す。まだ何もなければ timeout_ms まで待つ（0 なら待たない）
@@ -679,29 +877,16 @@ pub fn recv(id: usize, buf: &mut [u8], timeout_ms: u64) -> Recv {
     Recv::Data(n)
 }
 
-// 待たずに切る（アプリが閉じずに終わったとき）
+// 残りを送らずに切る（アプリが閉じずに終わったとき）
 pub fn abort(id: usize) {
-    with(id, |c| {
-        if c.state == State::Established {
-            c.send_segment(RST | ACK, c.snd_nxt, &[]);
-        }
-        c.release();
-    })
+    with(id, |c| c.cut())
 }
 
+// 閉じる。待たずに戻り、送信バッファの残りと FIN は後ろで送る（flush が空きにする）
 pub fn close(id: usize) {
-    let sent = with(id, |c| {
-        if c.state != State::Established {
-            return false;
-        }
-        let seq = c.snd_nxt;
-        c.snd_nxt = seq.wrapping_add(1);
-        c.fin_sent = true;
-        c.send_segment(FIN | ACK, seq, &[]);
-        true
-    });
-    if sent {
-        super::wait(RTO, || conn(id).acked_all());
-    }
-    with(id, |c| c.release());
+    with(id, |c| {
+        c.start_waiting();
+        (c.closing, c.left) = (true, true);
+        c.push();
+    })
 }

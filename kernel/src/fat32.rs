@@ -15,15 +15,13 @@ const ATTR_DIRECTORY: u8 = 0x10;
 const ATTR_ARCHIVE: u8 = 0x20;         // 普通のファイル
 const DELETED: u8 = 0xE5;              // 消されたエントリの先頭
 const SLOT: usize = 32;                // ディレクトリのエントリ1つの大きさ
-const NAME_LEN: usize = 32;            // 名前は最初の32文字（UTF-16）だけ覚える
-pub const NAME_BYTES: usize = NAME_LEN * 3; // その UTF-8 での長さ
+const NAME_LEN: usize = 255;           // 名前の長さの上限（UTF-16）
+const NAME_BYTES: usize = NAME_LEN * 3; // その UTF-8 での長さ
 const LONG_NAME_OFFSETS: [usize; 13] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30]; // 長い名前のエントリの中で、文字（UTF-16）がある場所
 const IO_PAGES: usize = 8;             // アプリのファイルを読み書きするときに、ディスクとやりとりする場所の大きさ
 
 #[derive(Clone, Copy)]
 pub struct Entry {
-    name: [u8; NAME_BYTES], // UTF-8
-    name_len: usize,
     cluster: u32,
     pub size: u32,
     pub dir: bool,
@@ -33,10 +31,22 @@ pub struct Entry {
 }
 
 impl Entry {
-    pub const EMPTY: Entry = Entry { name: [0; NAME_BYTES], name_len: 0, cluster: 0, size: 0, dir: false, parent: 0, slot: 0, long_slots: 0 };
+    pub const EMPTY: Entry = Entry { cluster: 0, size: 0, dir: false, parent: 0, slot: 0, long_slots: 0 };
+}
 
-    pub fn name(&self) -> &[u8] {
-        &self.name[..self.name_len]
+// ファイルの名前（UTF-8）
+struct Name {
+    bytes: [u8; NAME_BYTES],
+    len: usize,
+}
+
+impl Name {
+    fn push(&mut self, c: char) {
+        self.len += c.encode_utf8(&mut self.bytes[self.len..]).len();
+    }
+
+    fn get(&self) -> &[u8] {
+        &self.bytes[..self.len]
     }
 }
 
@@ -321,13 +331,14 @@ impl Fat32 {
         Some(stopped)
     }
 
-    // ディレクトリの中身を f に渡す。f が false を返したら終わる
-    pub fn read_dir(&self, dir: &Entry, mut f: impl FnMut(&Entry) -> bool) -> Option<()> {
+    // ディレクトリの中身を、名前とエントリで f に渡す。f が false を返したら終わる
+    pub fn read_dir(&self, dir: &Entry, mut f: impl FnMut(&[u8], &Entry) -> bool) -> Option<()> {
         self.read_entries(dir, &mut f)
     }
 
     // read_dir の中身。呼ぶところごとに同じコードが作られないように、分けてある
-    fn read_entries(&self, dir: &Entry, f: &mut dyn FnMut(&Entry) -> bool) -> Option<()> {
+    fn read_entries(&self, dir: &Entry, f: &mut dyn FnMut(&[u8], &Entry) -> bool) -> Option<()> {
+        let mut name = Name { bytes: [0; NAME_BYTES], len: 0 };
         let mut long_name = [0u16; NAME_LEN];
         let mut long_len = 0;
         let mut long_start = 0;
@@ -378,16 +389,17 @@ impl Fat32 {
                 slot: index,
                 ..Entry::EMPTY
             };
+            name.len = 0;
             if long_len > 0 && short_name_checksum(&raw[0..11]) == checksum {
                 for c in char::decode_utf16(long_name[..long_len].iter().copied()) {
-                    entry.name_len += c.unwrap_or('?').encode_utf8(&mut entry.name[entry.name_len..]).len();
+                    name.push(c.unwrap_or('?'));
                 }
                 entry.long_slots = index - long_start;
             } else {
-                set_short_name(&mut entry, raw);
+                set_short_name(&mut name, raw);
             }
             long_len = 0;
-            if f(&entry) { Step::Next } else { Step::Stop }
+            if f(name.get(), &entry) { Step::Next } else { Step::Stop }
         })
         .map(|_| ())
     }
@@ -395,8 +407,8 @@ impl Fat32 {
     // ディレクトリの中から名前で探す（大文字・小文字は区別しない）。読めなければ None、なければ Some(None)
     fn lookup(&self, dir: &Entry, name: &[u8]) -> Option<Option<Entry>> {
         let mut found = None;
-        self.read_dir(dir, |entry| {
-            if entry.name().eq_ignore_ascii_case(name) {
+        self.read_dir(dir, |found_name, entry| {
+            if found_name.eq_ignore_ascii_case(name) {
                 found = Some(*entry);
                 return false;
             }
@@ -733,25 +745,54 @@ impl Fat32 {
         let entry = self.find(&dir, name)?;
         if entry.dir {
             let mut empty = true;
-            self.read_dir(&entry, |e| {
-                empty = matches!(e.name(), b"." | b"..");
+            self.read_dir(&entry, |name, _| {
+                empty = matches!(name, b"." | b"..");
                 empty
             })?;
             if !empty {
                 return None;
             }
         }
+        self.remove_entry(&entry)?;
+        let mut cache = FatCache::new();
+        self.free_chain(entry.cluster, &mut cache)?;
+        self.flush(&mut cache)
+    }
+
+    // from のファイルを to に移す。to にファイルがあれば置き換える（途中で抜かれても、to の中身は前のものか新しいもの）
+    pub fn rename(&self, from: &[u8], to: &[u8]) -> Option<()> {
+        let (dir, name) = self.split(from)?;
+        let entry = self.find(&dir, name).filter(|entry| !entry.dir)?;
+        let (dir, name) = self.split(to)?;
+        match self.lookup(&dir, name)? {
+            Some(old) => {
+                if old.dir || (old.parent, old.slot) == (entry.parent, entry.slot) {
+                    return None;
+                }
+                self.update_entry(&old, entry.cluster, entry.size)?;
+                self.remove_entry(&entry)?;
+                let mut cache = FatCache::new();
+                self.free_chain(old.cluster, &mut cache)?;
+                self.flush(&mut cache)
+            }
+            None => {
+                self.add_entry(&dir, name, ATTR_ARCHIVE, entry.cluster, entry.size)?;
+                self.remove_entry(&entry)
+            }
+        }
+    }
+
+    // エントリを、入っているディレクトリから消す。中身のクラスタは放さない
+    fn remove_entry(&self, entry: &Entry) -> Option<()> {
         let first = entry.slot - entry.long_slots;
-        self.each_slot(dir.cluster, |index, slot| {
+        self.each_slot(entry.parent, |index, slot| {
             if index < first {
                 return Step::Next;
             }
             slot[0] = DELETED;
             if index == entry.slot { Step::WriteStop } else { Step::Write }
-        })?;
-        let mut cache = FatCache::new();
-        self.free_chain(entry.cluster, &mut cache)?;
-        self.flush(&mut cache)
+        })?
+        .then_some(())
     }
 
     pub fn create_dir(&self, path: &[u8]) -> Option<()> {
@@ -1063,7 +1104,7 @@ fn civil_from_days(days: u64) -> (u64, u64, u64) {
     (era * 400 + yoe + (month <= 2) as u64, month, day)
 }
 
-// アプリが付けられる名前か（32 文字まで）
+// アプリが付けられる名前か（UTF-16 で NAME_LEN 文字まで）
 pub(crate) fn valid_name(name: &[u8]) -> bool {
     core::str::from_utf8(name).is_ok_and(|name| (1..=NAME_LEN).contains(&name.chars().map(char::len_utf16).sum()))
         && name.iter().all(|&c| !c.is_ascii() || (c.is_ascii_graphic() || c == b' ') && !b"\"*/:<>?\\|".contains(&c))
@@ -1139,13 +1180,12 @@ fn alias(name: &[u8], n: u32) -> [u8; 11] {
 }
 
 // 8.3形式の名前（"HELLO   BIN"）を "HELLO.BIN" にする
-fn set_short_name(entry: &mut Entry, raw: &[u8]) {
+fn set_short_name(name: &mut Name, raw: &[u8]) {
     let lower_base = raw[12] & 0x08 != 0; // Windows などが付ける「小文字で表示してね」の印
     let lower_ext = raw[12] & 0x10 != 0;
     let mut push = |c: u8, lower: bool| {
         let c = if c.is_ascii() { c } else { b'?' }; // 8.3形式の名前の ASCII でない字は、UTF-8 ではない
-        entry.name[entry.name_len] = if lower { c.to_ascii_lowercase() } else { c };
-        entry.name_len += 1;
+        name.push(char::from(if lower { c.to_ascii_lowercase() } else { c }));
     };
     for &c in raw[0..8].iter().filter(|&&c| c != b' ') {
         push(c, lower_base);

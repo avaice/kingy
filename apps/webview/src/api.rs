@@ -1,6 +1,6 @@
 //! JS から Kingy を使うための `kingy` オブジェクト
 //!
-//! readFile(path) → 文字列か null / readBytes(path, offset, length) → offset から length バイトまでの Uint8Array か null（省くと先頭から終わりまで） / writeFile(path, data) → data が ArrayBuffer・型付き配列・DataView ならそのバイト列、ほかは文字列にして書く。真偽 / appendFile(path, data) → あるファイルの後ろに書き足す。真偽 / remove(path) / createDir(path) → 真偽
+//! readFile(path) → 文字列か null / readBytes(path, offset, length) → offset から length バイトまでの Uint8Array か null（省くと先頭から終わりまで） / writeFile(path, data) → data が ArrayBuffer・型付き配列・DataView ならそのバイト列、ほかは文字列にして書く。真偽 / appendFile(path, data) → あるファイルの後ろに書き足す。真偽 / remove(path) / rename(from, to) → ファイルを to に移す（to にファイルがあれば置き換える） / createDir(path) → 真偽
 //! drives() → 外部の USB メモリ [{ path: "usb1:", label }]。ファイルの関数に "usb1:/a.txt" のように渡すと、その USB メモリを読み書きする
 //! disks() → 外部の USB メモリ [{ path: "usb1:", label, model, size }]。FAT32 でないものも含む。size はバイト（Read が要る）
 //! format(path, label) → path（"usb1:"）の USB メモリの中身をすべて消して、空の FAT32 にする。カーネルがユーザーに確かめる。うまくいけば null、だめならその理由 drive・size・cancelled・write・same・large（Write が要る）
@@ -53,6 +53,8 @@
 //!   dir のフォルダー（app.json のあるところ）のアプリを、画面に出さずに動かし、steps（apprun と同じ手順）をしてから絵を撮る。
 //!   image は PNG の data URL。アプリの権限は、app.json の権限のうち、このタスクが持ち AI に禁止していないものにする（このタスクの権限もそれだけになる）
 //! readPage(url) → { url, title, text }。http・https のページを取ってきて、読める文字にする（コネクタだけ。reader.rs。External がなければ例外）
+//! connect(host, port, { tls, certificate }) → Promise<接続>。サーバーと TCP か TLS でつなぐ（画面のあるときだけ。socket.rs。External がなければ例外）
+//!   接続は { read() → Promise<Uint8Array か null（相手が送り終わった）>, write(data), startTls({ host, certificate }), close() }
 //! ai.send({ system, messages, tools, image }) → 返事を少しずつ返す async iterator（ai.rs。Read・External がなければ例外）
 //!   messages は API の messages と同じ形。tools は [{ name, description, parameters }]。image はツールの結果に付ける画像（PNG・JPEG・GIF・WebP）のパス
 //!   届くもの: { type: "text", text } / { type: "thinking", on } / { type: "tool", id, name, arguments }。失敗すると例外
@@ -65,7 +67,7 @@ use i3engine_js::{R, Value, Vm};
 use web::binding::str_arg;
 
 const DIR_BUF: usize = 64 << 10;
-const DIR_ENTRY: usize = 32 * 3 + 2; // 一覧の 1 件の最大の長さ（名前と / と改行）
+const DIR_ENTRY: usize = 255 * 3 + 2; // 一覧の 1 件の最大の長さ（名前と / と改行）
 
 // ネイティブ関数は __kingy に置き、使いやすい形には JS で包む
 const PRELUDE: &str = r#"(() => {
@@ -132,6 +134,7 @@ const PRELUDE: &str = r#"(() => {
         writeFile: n.writeFile,
         appendFile: n.appendFile,
         remove: n.remove,
+        rename: n.rename,
         size: n.size,
         copy: n.copy,
         pack: n.pack,
@@ -319,6 +322,21 @@ const PRELUDE: &str = r#"(() => {
         }),
         unpack: n.unpack && ((path, onProgress = () => {}) => new Promise(resolve => n.unpack(String(path), resolve, onProgress))),
         updateServer: n.updateServer,
+        connect: n.socketOpen && ((host, port, { tls = false, certificate = "" } = {}) => {
+            // start に渡した関数が (理由, 値) で呼ばれるのを待つ
+            const wait = start => new Promise((resolve, reject) => start((reason, value) => {
+                if (reason === null) resolve(value);
+                else reject(Object.assign(new Error(reason), value === null ? {} : { certificate: value }));
+            }));
+            let id;
+            const connection = Object.freeze({
+                read: () => wait(done => n.socketRead(id, done)),
+                write: data => wait(done => n.socketWrite(id, data, done)).then(() => {}),
+                startTls: ({ host: name = host, certificate = "" } = {}) => wait(done => n.socketSecure(id, String(name), String(certificate), done)).then(() => {}),
+                close: () => n.socketClose(id),
+            });
+            return wait(done => { id = n.socketOpen(String(host), Number(port), Boolean(tls), String(certificate), done); }).then(() => connection);
+        }),
         audio: n.audioOpen && Object.freeze({
             open: n.audioOpen,
             play: n.audioPlay,
@@ -553,6 +571,13 @@ fn remove(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
         None => kingy::delete(&path),
     };
     Ok(Value::bool(done.is_some()))
+}
+
+fn rename(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Write)?;
+    let from = str_arg(vm, args, 0)?;
+    let to = str_arg(vm, args, 1)?;
+    Ok(Value::bool(kingy::rename(&from, &to).is_some()))
 }
 
 fn drives(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
@@ -1180,7 +1205,7 @@ fn bytes_arg(vm: &Vm, args: &[Value], i: usize) -> &'static [u8] {
     builtins::typed::bytes_ptr(vm, builtins::arg(args, i)).map_or(&[], |(p, n)| builtins::typed::mem(p, n))
 }
 
-fn usize_arg(vm: &mut Vm, args: &[Value], i: usize) -> R<usize> {
+pub(crate) fn usize_arg(vm: &mut Vm, args: &[Value], i: usize) -> R<usize> {
     let v = vm.to_number(builtins::arg(args, i))?;
     Ok(if v.is_finite() && v >= 0.0 { v as usize } else { 0 })
 }
@@ -1361,6 +1386,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
     builtins::method(vm, natives, "writeFile", 2, write_file);
     builtins::method(vm, natives, "appendFile", 2, append_file);
     builtins::method(vm, natives, "remove", 1, remove);
+    builtins::method(vm, natives, "rename", 2, rename);
     builtins::method(vm, natives, "size", 1, size);
     builtins::method(vm, natives, "copy", 2, copy);
     builtins::method(vm, natives, "pack", 2, pack);
@@ -1416,6 +1442,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
         crate::audio::install(vm, natives);
         crate::update::install(vm, natives);
         crate::unpack::install(vm, natives);
+        crate::socket::install(vm, natives);
     } else {
         crate::reader::install(vm, natives);
         crate::preview::install(vm, natives);
