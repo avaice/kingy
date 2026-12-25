@@ -1,0 +1,39 @@
+{
+  "size": [600, 404],
+  "steps": [
+    "wait 200",
+    "shot start",
+    "click #chk-moves",
+    "click #chk-moves",
+    "click #chk-eval",
+    "click #chk-eval",
+    "click #sel-white",
+    "key Up",
+    "key Enter",
+    "click 272 228",
+    "click 272 272",
+    "click 228 272",
+    "click 272 184",
+    "click 228 140",
+    "click #btn-new",
+    "click 272 228",
+    "click 272 272",
+    "click 228 272",
+    "click #btn-undo",
+    "click #btn-undo",
+    "click #sel-white",
+    "key Down",
+    "key Enter",
+    "wait 1800",
+    "shot played",
+    "click #btn-hint",
+    "wait 1200",
+    "shot hint"
+  ],
+  "expect": [
+    {"text": "#score-black", "is": "3"},
+    {"text": "#score-white", "is": "3"},
+    {"text": "#status", "is": "Black to move"},
+    {"file": "appdata/reversi/settings.json", "is": "{\"black\":\"human\",\"white\":\"ai\",\"level\":4,\"moves\":true,\"eval\":true}"}
+  ]
+}
