@@ -800,6 +800,10 @@ pub fn present(task: usize) {
         return;
     }
     let desktop = desktop();
+    // 最前面の矩形は、絵を出した後に変わる。古い矩形に新しい絵を出さないよう、flush でまとめて出す
+    if task == desktop.overlay_task {
+        return;
+    }
     let Some(i) = desktop.order.iter().position(|&id| id == task) else { return };
     if flush_window(desktop, i, task) {
         if let Some(area) = desktop.outline {
