@@ -462,6 +462,14 @@ fn register_entry(runtime: &RuntimeServices, request: &[u8]) -> Option<()> {
     set_variable(runtime, &variable_name(b"BootNext", None), &number.to_le_bytes())
 }
 
+// 次も、今と同じ起動項目（USB メモリ）から起動する。インストールのあとに、ローダーが起動項目を登録できるように
+fn boot_again(runtime: &RuntimeServices) {
+    let mut current = [0u8; 2];
+    if get_variable(runtime, &variable_name(b"BootCurrent", None), &mut current) == Some(Some(2)) {
+        let _ = set_variable(runtime, &variable_name(b"BootNext", None), &current);
+    }
+}
+
 // インストーラーが頼んだ起動項目があれば、登録して起動し直す。起動し直しても繰り返さないように、先に印を消す
 fn register(boot: &BootServices, runtime: &RuntimeServices, io: *mut BlockIo) {
     let sector = allocate(boot, SECTOR);
@@ -469,6 +477,13 @@ fn register(boot: &BootServices, runtime: &RuntimeServices, io: *mut BlockIo) {
     let mut request = [0u8; 48];
     request.copy_from_slice(unsafe { core::slice::from_raw_parts(sector, 48) });
     if !request.starts_with(ENTRY_MAGIC) {
+        return;
+    }
+    // 別の PC で起動したときは、頼まれたまま残して、USB メモリのカーネルで起動する
+    let found = file_systems(boot).iter().any(|&handle| {
+        device_path(boot, handle).and_then(gpt_partition).is_some_and(|(_, start, guid)| start.to_le_bytes() == request[16..24] && guid == request[32..48])
+    });
+    if !found {
         return;
     }
     let cleared = unsafe {
@@ -483,10 +498,13 @@ fn register(boot: &BootServices, runtime: &RuntimeServices, io: *mut BlockIo) {
 }
 
 // ディスクの KERNEL_LBA〜 のカーネルを読む。インストーラーで起動する印があれば、INSTALLER_LBA〜 のインストーラーを読む
-fn read_kernel(boot: &BootServices, io: *mut BlockIo) {
+fn read_kernel(boot: &BootServices, runtime: &RuntimeServices, io: *mut BlockIo) {
     let head = allocate(boot, SECTOR);
     read(io, INSTALL_FLAG_LBA, head, SECTOR);
     let installer = unsafe { core::slice::from_raw_parts(head, INSTALL_MAGIC.len()) } == INSTALL_MAGIC;
+    if installer {
+        boot_again(runtime);
+    }
     let (lba, limit) = if installer { (INSTALLER_LBA, INSTALLER_LIMIT) } else { (KERNEL_LBA, KERNEL_LIMIT) };
     read(io, lba as u64, head, SECTOR);
     let size = claim_kernel(boot, unsafe { core::slice::from_raw_parts(head, 16) }, limit);
@@ -527,14 +545,19 @@ fn read_kernel_file(boot: &BootServices, handle: Handle) -> bool {
     read
 }
 
+// ファイルを読めるパーティション
+fn file_systems(boot: &BootServices) -> &'static [Handle] {
+    let (mut count, mut handles) = (0, ptr::null_mut());
+    if (boot.locate_handle_buffer)(BY_PROTOCOL, &SIMPLE_FILE_SYSTEM, ptr::null_mut(), &mut count, &mut handles) != SUCCESS {
+        return &[];
+    }
+    unsafe { core::slice::from_raw_parts(handles, count) }
+}
+
 // system/kernel.bin のある GPT のパーティションを探してカーネルを読み、パーティションの（開始位置, GUID）を返す。
 // disk（起動したディスクの device path）と同じディスクのものを先に選ぶ
 fn load_from_partition(boot: &BootServices, disk: Option<&[u8]>) -> Option<(u64, [u8; 16])> {
-    let (mut count, mut handles) = (0, ptr::null_mut());
-    if (boot.locate_handle_buffer)(BY_PROTOCOL, &SIMPLE_FILE_SYSTEM, ptr::null_mut(), &mut count, &mut handles) != SUCCESS {
-        return None;
-    }
-    let handles = unsafe { core::slice::from_raw_parts(handles, count) };
+    let handles = file_systems(boot);
     for same_disk in [true, false] {
         for &handle in handles {
             let Some(path) = device_path(boot, handle) else { continue };
@@ -814,7 +837,7 @@ extern "efiapi" fn efi_main(image: Handle, system: *mut SystemTable) -> Status {
     let partition = match disk {
         Some((io, _)) if kingy_mbr(boot, io) => {
             register(boot, unsafe { &*system.runtime }, io);
-            read_kernel(boot, io);
+            read_kernel(boot, unsafe { &*system.runtime }, io);
             read(io, BOOT_ID_LBA, boot_id, SECTOR);
             None
         }
