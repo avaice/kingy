@@ -3,6 +3,7 @@
 //   起動したディスクの MBR に KNGY があれば（USB メモリ）、KERNEL_LBA〜 のカーネルを 0x200000 に、起動 ID を 0xA000 に読む
 //   なければ（GPT のディスクに入れたとき）、system/kernel.bin のある GPT のパーティションを探してカーネルを読み、
 //   そのパーティションの開始位置と GUID を 0x618 に置く。同じディスクのものを先に選ぶ
+//   インストーラーが頼んだ起動項目があれば、カーネルを読む前に登録して、そこから起動し直す
 //   画面（GOP）の情報を 0x600 に、RSDP の場所を 0x610 に、メモリの一覧を E820 の形で 0x1000 に置く
 //   stage2 と同じページングの表と GDT にして、カーネルの見出しにある入口に飛ぶ
 // 画面のモードは、ここで決めたまま変えられない。カーネルが 0x8004（stage2 の change_mode）を呼んでも、失敗が返る
@@ -14,7 +15,7 @@
 mod remote_update;
 
 use core::{ffi::c_void, panic::PanicInfo, ptr};
-use remote_update::{BOOT_ID_ADDR, BOOT_ID_LBA, INSTALLER_LBA, INSTALLER_LIMIT, INSTALL_FLAG_LBA, INSTALL_MAGIC, KERNEL_FILE, KERNEL_LBA, KERNEL_LIMIT, SECTOR};
+use remote_update::{BOOT_ID_ADDR, BOOT_ID_LBA, ENTRY_MAGIC, INSTALLER_LBA, INSTALLER_LIMIT, INSTALL_FLAG_LBA, INSTALL_MAGIC, KERNEL_FILE, KERNEL_LBA, KERNEL_LIMIT, SECTOR};
 
 type Handle = *mut c_void;
 type Status = usize;
@@ -36,6 +37,7 @@ const BLOCK_IO: Guid = Guid(0x964E5B21, 0x6459, 0x11D2, [0x8E, 0x39, 0x00, 0xA0,
 const SIMPLE_FILE_SYSTEM: Guid = Guid(0x964E5B22, 0x6459, 0x11D2, [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B]);
 const GOP: Guid = Guid(0x9042A9DE, 0x23DC, 0x4A38, [0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A]);
 const ACPI_20: Guid = Guid(0x8868E871, 0xE4F1, 0x11D3, [0xBC, 0x22, 0x00, 0x80, 0xC7, 0x3C, 0x88, 0x81]);
+const GLOBAL_VARIABLE: Guid = Guid(0x8BE4DF61, 0x93CA, 0x11D2, [0xAA, 0x0D, 0x00, 0xE0, 0x98, 0x03, 0x2B, 0x8C]);
 const ACPI_10: Guid = Guid(0xEB9D2D30, 0x2D88, 0x11D3, [0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D]);
 
 #[repr(C)]
@@ -49,7 +51,7 @@ struct SystemTable {
     con_out: *mut TextOutput,
     console_err: Handle,
     std_err: *mut c_void,
-    runtime: *mut c_void,
+    runtime: *const RuntimeServices,
     boot: *const BootServices,
     table_count: usize,
     tables: *const ConfigTable,
@@ -99,6 +101,18 @@ struct BootServices {
 }
 
 #[repr(C)]
+struct RuntimeServices {
+    header: [u8; 24],
+    time: [usize; 4],
+    virtual_memory: [usize; 2],
+    get_variable: extern "efiapi" fn(*const u16, *const Guid, *mut u32, *mut usize, *mut u8) -> Status,
+    get_next_variable_name: usize,
+    set_variable: extern "efiapi" fn(*const u16, *const Guid, u32, usize, *const u8) -> Status,
+    get_next_high_monotonic_count: usize,
+    reset_system: extern "efiapi" fn(u32, Status, usize, *const c_void) -> !,
+}
+
+#[repr(C)]
 struct LoadedImage {
     revision: u32,
     parent: Handle,
@@ -112,6 +126,8 @@ struct BlockIo {
     media: *const Media,
     reset: usize,
     read_blocks: extern "efiapi" fn(*mut BlockIo, u32, u64, usize, *mut u8) -> Status,
+    write_blocks: extern "efiapi" fn(*mut BlockIo, u32, u64, usize, *const u8) -> Status,
+    flush_blocks: extern "efiapi" fn(*mut BlockIo) -> Status,
 }
 
 #[repr(C)]
@@ -352,6 +368,118 @@ fn claim_kernel(boot: &BootServices, head: &[u8], limit: usize) -> usize {
     }
     unsafe { CLAIMED = CLAIMED.max(end) };
     size
+}
+
+const NOT_FOUND: Status = 1 << (usize::BITS - 1) | 14;
+const VARIABLE: u32 = 7; // 電源を切っても残し、起動中も OS からも読める
+
+// UEFI の変数の名前。Boot0000 のような番号付きの名前なら number も渡す
+fn variable_name(name: &[u8], number: Option<u16>) -> [u16; 16] {
+    let mut out = [0u16; 16];
+    for (to, &from) in out.iter_mut().zip(name) {
+        *to = from as u16;
+    }
+    if let Some(number) = number {
+        for i in 0..4 {
+            out[name.len() + i] = b"0123456789ABCDEF"[(number >> (12 - i * 4) & 0xF) as usize] as u16;
+        }
+    }
+    out
+}
+
+// 変数を読んで、大きさを返す。なければ Some(None)、読めなければ None
+fn get_variable(runtime: &RuntimeServices, name: &[u16; 16], buf: &mut [u8]) -> Option<Option<usize>> {
+    let mut size = buf.len();
+    match (runtime.get_variable)(name.as_ptr(), &GLOBAL_VARIABLE, ptr::null_mut(), &mut size, buf.as_mut_ptr()) {
+        SUCCESS => Some(Some(size)),
+        NOT_FOUND => Some(None),
+        _ => None,
+    }
+}
+
+fn set_variable(runtime: &RuntimeServices, name: &[u16; 16], data: &[u8]) -> Option<()> {
+    ((runtime.set_variable)(name.as_ptr(), &GLOBAL_VARIABLE, VARIABLE, data.len(), data.as_ptr()) == SUCCESS).then_some(())
+}
+
+// インストーラーが INSTALL_FLAG_LBA に書いたパーティションの EFI/BOOT/BOOTX64.EFI を、起動項目の先頭に登録する
+fn register_entry(runtime: &RuntimeServices, request: &[u8]) -> Option<()> {
+    static mut OPTION: [u8; 256] = [0; 256];
+    static mut OTHER: [u8; 4096] = [0; 4096];
+    let (option, other) = unsafe { (&mut *(&raw mut OPTION), &mut *(&raw mut OTHER)) };
+    let mut len = 0;
+    let mut push = |bytes: &[u8]| {
+        option[len..len + bytes.len()].copy_from_slice(bytes);
+        len += bytes.len();
+    };
+    // EFI_LOAD_OPTION: 有効・device path の長さ・名前・device path（HardDrive・ファイル・終わり）
+    const PATH: &str = "\\EFI\\BOOT\\BOOTX64.EFI\0";
+    let file = 4 + PATH.len() * 2;
+    push(&1u32.to_le_bytes());
+    push(&((42 + file + 4) as u16).to_le_bytes());
+    "Kingy\0".encode_utf16().for_each(|c| push(&c.to_le_bytes()));
+    push(&[4, 1, 42, 0]);
+    push(&request[8..12]);   // 番号
+    push(&request[16..48]);  // 開始位置・セクタ数・GUID
+    push(&[2, 2]);           // GPT、GUID で見分ける
+    push(&[4, 4]);
+    push(&(file as u16).to_le_bytes());
+    PATH.encode_utf16().for_each(|c| push(&c.to_le_bytes()));
+    push(&[0x7F, 0xFF, 4, 0]);
+    let option = &option[..len];
+    const DRIVE: usize = 6 + 12 + 4 + 4; // HardDrive の開始位置まで
+
+    // 同じ場所に登録したものがあれば、書き換える。なければ、空いている番号
+    let mut free = None;
+    let mut same = None;
+    for number in 0..0x1000 {
+        match get_variable(runtime, &variable_name(b"Boot", Some(number)), other) {
+            Some(Some(size)) if size >= DRIVE + 8 && other[6..18] == option[6..18] && other[DRIVE..DRIVE + 8] == option[DRIVE..DRIVE + 8] => {
+                same = Some(number);
+                break;
+            }
+            Some(None) if free.is_none() => free = Some(number),
+            _ => {}
+        }
+        // 番号は、続けて使われているとは限らない。空きが見つかったら、少し先まで探す
+        if free.is_some_and(|free| number >= free + 64) {
+            break;
+        }
+    }
+    let number = same.or(free)?;
+    set_variable(runtime, &variable_name(b"Boot", Some(number)), option)?;
+
+    let order = variable_name(b"BootOrder", None);
+    let size = get_variable(runtime, &order, &mut other[2..])?.unwrap_or(0) & !1;
+    other[..2].copy_from_slice(&number.to_le_bytes());
+    let mut end = 2;
+    for at in (2..2 + size).step_by(2) {
+        if other[at..at + 2] != number.to_le_bytes() {
+            other.copy_within(at..at + 2, end);
+            end += 2;
+        }
+    }
+    set_variable(runtime, &order, &other[..end])?;
+    set_variable(runtime, &variable_name(b"BootNext", None), &number.to_le_bytes())
+}
+
+// インストーラーが頼んだ起動項目があれば、登録して起動し直す。起動し直しても繰り返さないように、先に印を消す
+fn register(boot: &BootServices, runtime: &RuntimeServices, io: *mut BlockIo) {
+    let sector = allocate(boot, SECTOR);
+    read(io, INSTALL_FLAG_LBA, sector, SECTOR);
+    let mut request = [0u8; 48];
+    request.copy_from_slice(unsafe { core::slice::from_raw_parts(sector, 48) });
+    if !request.starts_with(ENTRY_MAGIC) {
+        return;
+    }
+    let cleared = unsafe {
+        ptr::write_bytes(sector, 0, SECTOR);
+        ((*io).write_blocks)(io, (*(*io).media).id, INSTALL_FLAG_LBA, SECTOR, sector) == SUCCESS && ((*io).flush_blocks)(io) == SUCCESS
+    };
+    if !cleared || register_entry(runtime, &request).is_none() {
+        fail(b"cannot register the boot entry");
+    }
+    const COLD: u32 = 0;
+    (runtime.reset_system)(COLD, SUCCESS, 0, ptr::null())
 }
 
 // ディスクの KERNEL_LBA〜 のカーネルを読む。インストーラーで起動する印があれば、INSTALLER_LBA〜 のインストーラーを読む
@@ -646,6 +774,30 @@ unsafe fn write_page_tables(fb: u64) {
     }
 }
 
+// 使えるメモリをすべて同じ番地に写す表。ファームウェアの表では、番地 0 などが使えないようになっていることがある。
+// ExitBootServices の前に作る
+fn identity_map(boot: &BootServices, map: *const u8, size: usize, descriptor: usize) -> usize {
+    const GIB: u64 = 1 << 30;
+    let top = memory_map(map, size, descriptor).filter(|row| usable(row.0)).map(|row| row.2).max().unwrap_or(0).max(4 * GIB);
+    let gibs = top.div_ceil(GIB) as usize;
+    let pdpts = gibs.div_ceil(512);
+    let tables = allocate(boot, (1 + pdpts + gibs) * PAGE) as usize;
+    let (pdpt, pd) = (tables + PAGE, tables + (1 + pdpts) * PAGE);
+    unsafe {
+        ptr::write_bytes(tables as *mut u8, 0, (1 + pdpts) * PAGE);
+        for i in 0..pdpts {
+            poke(tables + i * 8, (pdpt + i * PAGE) as u64 | 3);
+        }
+        for i in 0..gibs {
+            poke(pdpt + i * 8, (pd + i * PAGE) as u64 | 3);
+        }
+        for i in 0..gibs * 512 {
+            poke(pd + i * 8, (i as u64) << 21 | 0x83);
+        }
+    }
+    tables
+}
+
 #[unsafe(no_mangle)]
 extern "efiapi" fn efi_main(image: Handle, system: *mut SystemTable) -> Status {
     let system = unsafe { &*system };
@@ -661,6 +813,7 @@ extern "efiapi" fn efi_main(image: Handle, system: *mut SystemTable) -> Status {
     let disk = boot_disk(boot, image);
     let partition = match disk {
         Some((io, _)) if kingy_mbr(boot, io) => {
+            register(boot, unsafe { &*system.runtime }, io);
             read_kernel(boot, io);
             read(io, BOOT_ID_LBA, boot_id, SECTOR);
             None
@@ -682,6 +835,11 @@ extern "efiapi" fn efi_main(image: Handle, system: *mut SystemTable) -> Status {
     if (boot.allocate_pool)(LOADER_DATA, capacity, &mut map) != SUCCESS {
         fail(b"out of memory");
     }
+    size = capacity;
+    if (boot.get_memory_map)(&mut size, map, &mut key, &mut descriptor, &mut version) != SUCCESS {
+        fail(b"cannot get the memory map");
+    }
+    let tables = identity_map(boot, map, size, descriptor);
     let mut exited = false;
     for _ in 0..3 {
         size = capacity;
@@ -697,7 +855,7 @@ extern "efiapi" fn efi_main(image: Handle, system: *mut SystemTable) -> Status {
     if !exited {
         halt();
     }
-    unsafe { core::arch::asm!("cli") };
+    unsafe { core::arch::asm!("cli", "mov cr3, {}", in(reg) tables) };
 
     // ここからファームウェアは使えない。借りておいた低い番地に、カーネルに渡すものを書く
     unsafe {

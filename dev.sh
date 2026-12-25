@@ -392,6 +392,19 @@ check_app() {
     if [ -n "$installer" ] && [ "$result" = 0 ]; then
         local installed=(--expect "ahci: boot disk on port 0")
         [ -z "$uefi" ] || installed+=(--expect "disk: boot partition at LBA $installed_at")
+        # ほかの OS を残したときは、USB メモリのローダーが起動項目を登録して、入れた Kingy で起動し直す。
+        # bootindex を付けると、QEMU の UEFI が登録した項目を消すので、付けない（USB が先に起動する）
+        if [ -n "$uefi" ] && [ -n "$dual" ]; then
+            cp "$(dirname "$firmware")/edk2-i386-vars.fd" "$disk.vars" || return 1 # UEFI の変数を、起動し直しても残す
+            chmod u+w "$disk.vars"
+            python3 tools/check.py --timeout "$CHECK_TIMEOUT" --hold "$CHECK_HOLD" "${installed[@]}" --expect '"Kingy" from HD(' -- "${qemu[@]}" \
+                -m 512M \
+                -drive if=pflash,format=raw,file="$disk.vars" \
+                -device qemu-xhci,id=usb \
+                -drive if=none,id=bootdisk,file="$disk",format=raw -device usb-storage,bus=usb.0,drive=bootdisk \
+                "${target_disk[@]}" -device ide-hd,bus=sata.0,drive=target \
+                "${devices[@]}" || return $?
+        fi
         python3 tools/check.py --timeout "$CHECK_TIMEOUT" --hold "$CHECK_HOLD" "${installed[@]}" -- "${qemu[@]}" \
             -m 512M \
             -device qemu-xhci,id=usb \
