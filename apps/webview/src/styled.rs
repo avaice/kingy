@@ -229,10 +229,15 @@ pub(crate) fn read_font(name: &str) -> Option<&'static [u8]> {
     kingy::font(name)
 }
 
+// 足りないフォントのファイル。入れていないものは、本文のフォントで埋める（その字は四角になり、ほかの足りないフォントに進める）
+fn read_missing(name: &str) -> Option<&'static [u8]> {
+    read_font(name).or_else(|| read_font("sans.ttf"))
+}
+
 // painter に足りないフォントを1つ読む。読めたら true。読めなかったものは absent に入れて、もう読みに行かない
 fn load_missing(painter: &mut Painter, absent: &mut Vec<&'static str>) -> bool {
     let Some(file) = painter.missing().map(|missing| missing.file()).filter(|file| !absent.contains(file)) else { return false };
-    let added = read_font(file).is_some_and(|data| painter.add_font(data));
+    let added = read_missing(file).is_some_and(|data| painter.add_font(data));
     if !added {
         absent.push(file);
     }
@@ -251,7 +256,7 @@ pub(crate) fn fill_fonts(fonts: &mut font::Fonts, absent: &mut Vec<&'static str>
         loop {
             fonts.width(font, part);
             let Some(file) = fonts.missing().map(|missing| missing.file()).filter(|file| !absent.contains(file)) else { break };
-            if !read_font(file).is_some_and(|data| fonts.add(data).is_ok()) {
+            if !read_missing(file).is_some_and(|data| fonts.add(data).is_ok()) {
                 absent.push(file);
             }
         }

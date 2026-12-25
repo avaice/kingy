@@ -77,10 +77,6 @@ fn renewed(path: &[u8]) -> bool {
             b"system/fonts/sans.ttf",
             b"system/fonts/mono.ttf",
             b"system/fonts/emoji.ttf",
-            b"system/fonts/hangul.ttf",
-            b"system/fonts/arabic.ttf",
-            b"system/fonts/hebrew.ttf",
-            b"system/fonts/thai.ttf",
             b"system/fonts/symbols.ttf",
         ]
         .iter()

@@ -27,7 +27,7 @@ RENEWED = {
     "system/fonts/font18.bin": "font18.bin",
 } | {
     f"system/fonts/{name}.ttf": f"fonts/{name}.ttf"
-    for name in ("sans", "mono", "emoji", "hangul", "arabic", "hebrew", "thai", "symbols")
+    for name in ("sans", "mono", "emoji", "symbols")
 }
 # インストーラーが入れたアプリは、appdata/<名前>/ に入れたファイルの一覧を残す（apps/webview/src/unpack.rs）
 INSTALLED = "appdata/{}/.kpkg"
@@ -153,7 +153,7 @@ def user_area():
         yield REPLACE, f"system/media/{name}", ROOT / "assets/kingygm" / name
     for path, source in RENEWED.items():
         yield SEED, path, COMMON / source
-    for source in sorted((ROOT / "i3engine/fonts").glob("*.txt")):
+    for source in sorted((COMMON / "fonts").glob("*.txt")):
         yield SEED, f"system/fonts/{source.name}", source
     yield DIRECTORY, DRIVERS.rstrip("/"), None
     for name in DRIVER_NAMES:
