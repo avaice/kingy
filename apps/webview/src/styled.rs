@@ -1454,8 +1454,10 @@ impl Screen {
         }
     }
 
+    // 文書の高さ（画素）。並べ直した後なら、painter に渡す前でも新しい高さ
     pub fn height(&self) -> u32 {
-        self.painter.page().height.max(0) as u32
+        let fresh = self.page.as_ref().filter(|_| self.stale).and_then(|page| page.layouter.list());
+        fresh.unwrap_or(self.painter.page()).height.max(0) as u32
     }
 
     pub fn link_count(&self) -> usize {

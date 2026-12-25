@@ -693,9 +693,14 @@ impl Live {
         web::geometry::target(&self.vm)
     }
 
-    // URL の # が指すところの、スクロール位置（CSS px）。指すものがなければ None。focus なら、フォーカスも移す
-    pub fn fragment_position(&mut self, focus: bool) -> Option<f64> {
-        web::geometry::scroll_to_fragment(&mut self.vm, focus).then(|| self.shared.borrow_mut().scroll_to.take())?
+    // :target を、今の文書と URL に合わせる
+    pub fn update_target(&mut self) {
+        web::geometry::update_target(&mut self.vm);
+    }
+
+    // URL の # が指すところの、スクロール位置（CSS px）。指すものがなければ None。again は、文書が伸びて合わせ直すとき
+    pub fn fragment_position(&mut self, again: bool) -> Option<f64> {
+        web::geometry::scroll_to_fragment(&mut self.vm, again).then(|| self.shared.borrow_mut().scroll_to.take())?
     }
 
     // Screen に渡す文書
@@ -804,6 +809,7 @@ impl Live {
         }
         if self.stats.loaded_ms.is_none() && events::ready_state(&self.vm) == 2 {
             self.stats.loaded_ms = Some(now - self.started);
+            self.update_target(); // スクリプトが作った要素も指せるように
         }
         let mut shared = self.shared.borrow_mut();
         Requests {

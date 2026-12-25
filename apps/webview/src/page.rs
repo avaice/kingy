@@ -97,6 +97,7 @@ struct Go {
 // 開いた文書のスクロール位置を決める途中。文書が伸びるのを、読み終わるまで待つ
 struct Restore {
     to: Option<u32>, // None なら、URL の # が指すところ
+    found: bool,     // # が指すところに、一度は合わせた
     at: Option<u32>, // 今までに戻せた位置。ほかから動かされたらやめる
 }
 
@@ -405,6 +406,7 @@ impl Page {
             if self.frame.live.as_mut().is_some_and(|live| live.traverse(delta)) {
                 self.stop_document();
                 self.catch_up();
+                self.frame.screen.borrow_mut().refresh(); // popstate で変わった高さに合わせて戻す
                 return self.restore_scroll();
             }
         }
@@ -529,7 +531,7 @@ impl Page {
         self.restore = match entry.scroll {
             Some(_) if entry.manual => None,
             None if entry.url.fragment().is_none() => None,
-            to => Some(Restore { to, at: None }),
+            to => Some(Restore { to, found: false, at: None }),
         };
     }
 
@@ -703,6 +705,9 @@ impl Page {
             let _ = self.frame.show(shown_url.clone(), &[], error_page(&shown_url, &message).as_bytes(), HEAP_LIMIT, view);
         }
         self.restore();
+        if let Some(live) = self.frame.live.as_mut() {
+            live.update_target();
+        }
         net::forget_ahead();
         self.entries[self.index].title = self.frame.screen.borrow().doc().map(title).unwrap_or_default();
         self.load = Some(Load::Images);
@@ -743,15 +748,15 @@ impl Page {
 
     fn restore_scroll(&mut self) {
         let restoring = self.restoring(self.frame.scroll);
-        if let Some(Restore { to, at }) = self.restore.take().filter(|_| restoring) {
+        if let Some(Restore { to, found, .. }) = self.restore.take().filter(|_| restoring) {
             let ratio = self.frame.ratio();
-            let place = to.or_else(|| self.frame.live.as_mut()?.fragment_position(at.is_none()).map(|y| (y * ratio) as u32));
+            let place = to.or_else(|| self.frame.live.as_mut()?.fragment_position(found).map(|y| (y * ratio) as u32));
             if let Some(place) = place {
                 self.frame.scroll_to(place);
             }
             let loading = self.load.is_some() || self.frame.live.as_ref().is_some_and(|live| live.stats.loaded_ms.is_none());
             if to.is_none_or(|to| self.frame.scroll != to) && loading {
-                self.restore = Some(Restore { to, at: Some(self.frame.scroll) });
+                self.restore = Some(Restore { to, found: found || place.is_some(), at: Some(self.frame.scroll) });
             }
         }
     }
