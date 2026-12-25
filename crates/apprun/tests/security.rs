@@ -176,6 +176,8 @@ fn security() {
     address(&mut b);
     suffixes();
     cookies();
+    cookie_dates();
+    cookie_limits();
     mixed();
 }
 
@@ -247,6 +249,47 @@ fn suffixes() {
         assert_eq!(guard::site(host), site);
         assert!(!guard::public_suffix(site), "{site}");
     }
+}
+
+fn cookie_dates() {
+    let url = Url::parse("https://dates.example.org/", None).unwrap();
+    let kept = |attributes: &str| {
+        cookie::set(&url, &format!("a=1; {attributes}"), true, Scope::ALL);
+        let kept = !cookie::get(&url, true, Scope::ALL).is_empty();
+        cookie::set(&url, "a=1; Max-Age=0", true, Scope::ALL);
+        kept
+    };
+    for alive in [
+        "Expires=Wed, 21 Oct 2099 07:28:00 GMT", "Expires=Wednesday, 21-Oct-2099 07:28:00 GMT", "Expires=Wed Oct 21 07:28:00 2099", "Max-Age=60", "Max-Age=99999999999999999999999",
+        "Max-Age=60; Expires=Thu, 01 Jan 1970 00:00:00 GMT", "Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=60", "Max-Age=+0", "Max-Age=x",
+        // 日付として読めないものは、ないのと同じ
+        "Expires=0", "Expires=aあい 1 1 1", "Expires=0 Jan 1970 00:00:00", "Expires=30 Feb 1980 00:00:00", "Expires=1 Jan 1980 24:00:00", "Expires=1 Jan 1980",
+        "Expires=1 Jan 18446744073709551615 00:00:00", "Expires=1 Jan 1980 18446744073709551615:00:00", "Expires=1 Jan 1600 00:00:00",
+    ] {
+        assert!(kept(alive), "{alive}");
+    }
+    for gone in ["Expires=Thu, 01 Jan 1970 00:00:00 GMT", "Expires=Mon, 01 Jan 1601 00:00:00 GMT", "Expires=Sun, 06-Nov-94 08:49:37 GMT", "Expires=29 Feb 2000 00:00:00", "Max-Age=0", "Max-Age=-1", "Max-Age=-99999999999999999999999"] {
+        assert!(!kept(gone), "{gone}");
+    }
+}
+
+fn cookie_limits() {
+    let url = |text: &str| Url::parse(text, None).unwrap();
+    let count = |url: &Url| cookie::get(url, true, Scope::ALL).split("; ").filter(|pair| !pair.is_empty()).count();
+    let (quiet, noisy) = (url("https://quiet.example.net/"), url("https://a.noisy.example/"));
+    cookie::set(&quiet, "keep=1", true, Scope::ALL);
+    for n in 0..4000 {
+        cookie::set(&noisy, &format!("n{n}=1; Domain=noisy.example"), true, Scope::ALL);
+    }
+    assert_eq!((count(&noisy), count(&quiet)), (180, 1));
+    let long = url("https://long.example.net/dir/page");
+    cookie::set(&long, &format!("big={}", "x".repeat(4094)), true, Scope::ALL);
+    assert_eq!(count(&long), 0);
+    cookie::set(&long, "a=1; Path=/", true, Scope::ALL);
+    cookie::set(&long, "b=1; Path=/dir", true, Scope::ALL);
+    cookie::set(&long, "c=1; Path=/", true, Scope::ALL);
+    cookie::set(&long, "a=2; Path=/", true, Scope::ALL);
+    assert_eq!(cookie::get(&long, true, Scope::ALL), "b=1; a=2; c=1");
 }
 
 fn cookies() {
