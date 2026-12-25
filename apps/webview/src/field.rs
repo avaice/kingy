@@ -180,6 +180,7 @@ pub struct PageField {
     pub multiline: bool,
     pub disabled: bool,
     pub read_only: bool,
+    pub secret: bool, // 字を伏せている（コピーさせない）
     pub limit: Option<usize>, // maxlength（UTF-16 の長さ）
     pub place: Place,
     text: String,
@@ -219,6 +220,7 @@ impl PageField {
             multiline,
             disabled: false,
             read_only: false,
+            secret: false,
             limit: None,
             place: Place::default(),
             text: String::new(),
@@ -635,7 +637,7 @@ impl Widget for PageField {
     }
 
     fn selection(&self) -> Option<&str> {
-        self.text.get(self.selected())
+        if self.secret { Some("") } else { self.text.get(self.selected()) }
     }
 
     fn composing(&self) -> bool {

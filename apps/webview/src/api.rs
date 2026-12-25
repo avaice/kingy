@@ -110,10 +110,11 @@ const PRELUDE: &str = r#"(() => {
     part("k-select", { value: "string", disabled: "bool" });
     part("k-progress", { value: "number", max: "number" });
     part("k-list", { selected: "index", disabled: "bool" });
-    part("k-webview", { src: "string", url: "string", pageTitle: "string", loading: "bool", progress: "number", canGoBack: "bool", canGoForward: "bool", secure: "string", link: "string", download: "string", downloaded: "number", downloadSize: "number", downloadRate: "number" });
+    part("k-webview", { src: "string", url: "string", pageTitle: "string", loading: "bool", progress: "number", canGoBack: "bool", canGoForward: "bool", secure: "string", link: "string", download: "string", downloaded: "number", downloadSize: "number", downloadRate: "number", found: "string" });
     if (n.webview && typeof HTMLElement !== "undefined") {
         const view = customElements.get("k-webview").prototype;
         for (const op of ["back", "forward", "reload", "stop", "cancelDownload"]) view[op] = function () { n.webview(this, op, ""); };
+        for (const op of ["edit", "find", "findNext", "findPrevious"]) view[op] = function (text = "") { n.webview(this, op, String(text)); };
         view.navigate = function (url) { n.webview(this, "navigate", String(url)); };
         view.history = function () { return JSON.parse(n.webviewHistory(this)); };
     }
@@ -1144,6 +1145,15 @@ pub enum WebviewOp {
     Reload,
     Stop,
     CancelDownload,
+    Edit(String),       // undo・redo・cut・copy・paste・selectAll
+    Find(Find, String), // ページの中の字を探す
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Find {
+    Here, // 今の所から（打つたびに）
+    Next,
+    Previous,
 }
 
 static WEBVIEW_OPS: Static<Vec<(engine::NodeId, WebviewOp)>> = Static(UnsafeCell::new(Vec::new()));
@@ -1159,6 +1169,10 @@ fn webview(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
         "forward" => WebviewOp::Forward,
         "reload" => WebviewOp::Reload,
         "cancelDownload" => WebviewOp::CancelDownload,
+        "edit" => WebviewOp::Edit(str_arg(vm, args, 2)?),
+        "find" => WebviewOp::Find(Find::Here, str_arg(vm, args, 2)?),
+        "findNext" => WebviewOp::Find(Find::Next, str_arg(vm, args, 2)?),
+        "findPrevious" => WebviewOp::Find(Find::Previous, str_arg(vm, args, 2)?),
         _ => WebviewOp::Stop,
     };
     WEBVIEW_OPS.get().push((node, op));

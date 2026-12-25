@@ -1,5 +1,5 @@
 // <k-webview> の中のページ。アプリと同じプロセスで動かすか（view.rs）、子のタスクとして動かす（run）
-use crate::api::{DialogRequest, WebviewOp};
+use crate::api::{DialogRequest, Find, WebviewOp};
 use crate::download;
 use crate::form;
 use crate::frame::{Frame, Viewport};
@@ -42,6 +42,7 @@ pub struct State {
     pub downloaded: u64,
     pub download_size: u64, // 分からなければ 0
     pub download_rate: u64, // byte/秒
+    pub found: String, // ページ内検索の「何番目/いくつ」（探していなければ空）
 }
 
 impl State {
@@ -50,14 +51,14 @@ impl State {
         let flag = |b: bool| if b { "1" } else { "0" };
         let progress = self.progress.to_string();
         let (downloaded, size, rate) = (self.downloaded.to_string(), self.download_size.to_string(), self.download_rate.to_string());
-        let fields = [self.url.as_str(), &self.title, flag(self.loading), &progress, flag(self.back), flag(self.forward), &self.secure, &self.link, &self.download, &downloaded, &size, &rate];
+        let fields = [self.url.as_str(), &self.title, flag(self.loading), &progress, flag(self.back), flag(self.forward), &self.secure, &self.link, &self.download, &downloaded, &size, &rate, &self.found];
         fields.join("\0").into_bytes()
     }
 
     pub fn decode(bytes: &[u8]) -> Option<State> {
         let text = core::str::from_utf8(bytes).ok()?;
         let f: Vec<&str> = text.split('\0').collect();
-        let [url, title, loading, progress, back, forward, secure, link, download, downloaded, size, rate] = f[..] else { return None };
+        let [url, title, loading, progress, back, forward, secure, link, download, downloaded, size, rate, found] = f[..] else { return None };
         Some(State {
             url: url.into(),
             title: title.into(),
@@ -71,6 +72,7 @@ impl State {
             downloaded: downloaded.parse().unwrap_or(0),
             download_size: size.parse().unwrap_or(0),
             download_rate: rate.parse().unwrap_or(0),
+            found: found.into(),
         })
     }
 }
@@ -312,6 +314,7 @@ impl Page {
             secure,
             link,
             url,
+            found: self.frame.found(),
             ..self.download_state()
         }
     }
@@ -456,6 +459,8 @@ impl Page {
                     saving.cancel();
                 }
             }
+            WebviewOp::Edit(command) => self.frame.command(&command),
+            WebviewOp::Find(to, text) => self.frame.find(to, &text),
         }
     }
 
@@ -674,6 +679,10 @@ pub mod message {
     pub const RELOAD: u8 = b'r';
     pub const STOP: u8 = b's';
     pub const CANCEL_DOWNLOAD: u8 = b'x';
+    pub const EDIT: u8 = b'e'; // undo・redo・cut・copy・paste・selectAll
+    pub const FIND: u8 = b'/'; // 探す字
+    pub const FIND_NEXT: u8 = b'>';
+    pub const FIND_PREVIOUS: u8 = b'<';
     pub const FOCUS: u8 = b'F';
     pub const BLUR: u8 = b'B';
     // 子から親へ
@@ -793,6 +802,10 @@ pub fn run() -> ! {
                 message::RELOAD => page.op(WebviewOp::Reload),
                 message::STOP => page.op(WebviewOp::Stop),
                 message::CANCEL_DOWNLOAD => page.op(WebviewOp::CancelDownload),
+                message::EDIT => page.op(WebviewOp::Edit(String::from(text))),
+                message::FIND => page.op(WebviewOp::Find(Find::Here, String::from(text))),
+                message::FIND_NEXT => page.op(WebviewOp::Find(Find::Next, String::from(text))),
+                message::FIND_PREVIOUS => page.op(WebviewOp::Find(Find::Previous, String::from(text))),
                 message::BLUR => page.frame.blur(),
                 _ => {}
             }

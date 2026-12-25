@@ -15,6 +15,12 @@
   </div>
   <div id="bookmarks"></div>
   <k-webview id="page"></k-webview>
+  <div id="findbar" class="hide">
+    <k-field id="query"></k-field><span id="found"></span>
+    <div class="tool" id="previous"><img class="icon" src="icons/up-16.png" width="16" height="16" alt=""></div>
+    <div class="tool" id="next"><img class="icon" src="icons/down-16.png" width="16" height="16" alt=""></div>
+    <div class="tool" id="find-close"><img class="icon" src="icons/stop-16.png" width="16" height="16" alt=""></div>
+  </div>
   <div id="status">
     <span id="s-text"></span><k-progress id="s-progress" max="100"></k-progress>
     <div id="download" class="hide"><span id="d-text"></span><k-progress id="d-progress" max="100"></k-progress><div class="tool" id="d-cancel"><img class="icon" src="icons/stop-16.png" width="16" height="16" alt=""></div></div>

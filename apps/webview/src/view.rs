@@ -1,6 +1,6 @@
 // アプリの文書を画面いっぱいに出して動かす。文書の中の <k-webview> には、Web のページを出して動かす。
 // ページは子のタスク（page::run）で動かす。子を作れなければ（apprun など）、同じプロセスで動かす
-use crate::api::{self, WebviewOp};
+use crate::api::{self, Find, WebviewOp};
 use crate::frame::{Frame, Viewport, inside, union};
 use crate::guard::Visiting;
 use crate::live::HEAP_LIMIT;
@@ -109,6 +109,15 @@ impl Remote {
             WebviewOp::Reload => self.send(message::RELOAD, &[]),
             WebviewOp::Stop => self.send(message::STOP, &[]),
             WebviewOp::CancelDownload => self.send(message::CANCEL_DOWNLOAD, &[]),
+            WebviewOp::Edit(command) => self.send(message::EDIT, command.as_bytes()),
+            WebviewOp::Find(to, text) => self.send(
+                match to {
+                    Find::Here => message::FIND,
+                    Find::Next => message::FIND_NEXT,
+                    Find::Previous => message::FIND_PREVIOUS,
+                },
+                text.as_bytes(),
+            ),
         }
     }
 }
@@ -489,7 +498,7 @@ impl View {
         let progress = state.progress.to_string();
         let downloading = !state.download.is_empty();
         let (downloaded, size, rate) = (state.downloaded.to_string(), state.download_size.to_string(), state.download_rate.to_string());
-        let attrs: [(&str, Option<&str>); 12] = [
+        let attrs: [(&str, Option<&str>); 13] = [
             ("url", Some(&state.url)),
             ("pagetitle", Some(&state.title)),
             ("loading", state.loading.then_some("")),
@@ -499,6 +508,7 @@ impl View {
             ("secure", Some(state.secure.as_str())),
             ("link", (!state.link.is_empty()).then_some(state.link.as_str())),
             ("download", downloading.then_some(state.download.as_str())),
+            ("found", Some(state.found.as_str()).filter(|found| !found.is_empty())),
             ("downloaded", downloading.then_some(downloaded.as_str())),
             ("downloadsize", downloading.then_some(size.as_str())),
             ("downloadrate", downloading.then_some(rate.as_str())),

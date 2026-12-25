@@ -10,6 +10,8 @@
  "paste": "貼り付け",
  "selectAll": "すべて選択",
  "find": "ページ内を検索",
+ "previous": "前へ",
+ "next": "次へ",
  "bookmarkBar": "ブックマークバー",
  "reload": "再読み込み",
  "stop": "中止",

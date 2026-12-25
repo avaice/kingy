@@ -11,7 +11,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use engine::{Document, NodeId, NodeKind, names};
 use engine::css::{Cascade, Env, MotionEvent, States, StyleSheets, Styles};
-use layout::{DisplayList, Item, Layouter, Rect, Scroller, Viewport};
+use layout::{DisplayList, Item, Layouter, Measure, Rect, Scroller, Viewport};
 use paint::Painter;
 use web::security::Context;
 use web::geometry::SvgShapes;
@@ -205,6 +205,7 @@ pub struct Screen {
     lost: Vec<String>,    // 読み直せなかった画像（もう読まない）
     selection: Option<(Point, Point)>, // 文書の選択（始まり, 終わり）
     field_selection: Option<(NodeId, u32, u32)>, // 入力欄の中の選択（UTF-16 の範囲）
+    found: Option<(Point, Point)>, // ページ内検索で見つけた所
     hold: bool, // 届いた画像を、まだ画素にしない（操作している間）
 }
 
@@ -255,7 +256,7 @@ fn font_faces(sheets: &StyleSheets, base: &Url) -> Vec<engine::css::FontFaceRule
 
 impl Screen {
     pub fn new() -> Screen {
-        Screen { context: Context::default(), painter: Painter::new(), page: None, stale: false, relayout: false, restate: false, inner: false, kit: false, updated: false, videos: Vec::new(), controls: Vec::new(), media_states: Vec::new(), media_fonts: font::Fonts::new(), media_visible: None, media_hover: None, media_pressed: None, media_scrub: None, media_dirty: false, canvas_dirty: false, canvases: Vec::new(), pending: Vec::new(), font_queue: Vec::new(), absent: Vec::new(), font_ids: Vec::new(), asked: Vec::new(), wanted: None, svgs: Vec::new(), batch: net::Batch::new(Initiator::default()), ready: Vec::new(), on_screen: false, grew: false, refont: false, loads: Vec::new(), last: None, encoded: Vec::new(), refetch: Vec::new(), redoing: Vec::new(), lost: Vec::new(), selection: None, field_selection: None, hold: false }
+        Screen { context: Context::default(), painter: Painter::new(), page: None, stale: false, relayout: false, restate: false, inner: false, kit: false, updated: false, videos: Vec::new(), controls: Vec::new(), media_states: Vec::new(), media_fonts: font::Fonts::new(), media_visible: None, media_hover: None, media_pressed: None, media_scrub: None, media_dirty: false, canvas_dirty: false, canvases: Vec::new(), pending: Vec::new(), font_queue: Vec::new(), absent: Vec::new(), font_ids: Vec::new(), asked: Vec::new(), wanted: None, svgs: Vec::new(), batch: net::Batch::new(Initiator::default()), ready: Vec::new(), on_screen: false, grew: false, refont: false, loads: Vec::new(), last: None, encoded: Vec::new(), refetch: Vec::new(), redoing: Vec::new(), lost: Vec::new(), selection: None, field_selection: None, found: None, hold: false }
     }
 
     // 足りないフォントを1つ読む。読めたら true
@@ -379,12 +380,43 @@ impl Screen {
 
     fn paint_selection(&mut self) {
         let field = self.page.as_ref().zip(self.field_selection).map(|(_, (node, start, end))| select::field_ranges(self.painter.page(), node, start, end));
-        let ranges = match (self.page.as_ref(), self.selection) {
-            _ if field.is_some() => field.unwrap_or_default(),
+        let ranges = match (self.page.as_ref(), self.found.or(self.selection)) {
+            _ if field.is_some() && self.found.is_none() => field.unwrap_or_default(),
             (Some(page), Some((start, end))) => select::ranges(self.painter.page(), page.doc.get(), &page.styles, start, end),
             _ => Vec::new(),
         };
         self.painter.set_selection(ranges);
+    }
+
+    // ページの中の query を、文書の順に全部探す
+    pub fn find(&mut self, query: &str) -> Vec<(Point, Point)> {
+        self.sync();
+        let Some(page) = self.page.as_ref() else { return Vec::new() };
+        select::find(self.painter.page(), page.doc.get(), &page.styles, query)
+    }
+
+    // 見つけた所を、選んだ字のように描く（None なら、選択に戻す）
+    pub fn set_found(&mut self, found: Option<(Point, Point)>) {
+        if self.found != found {
+            self.found = found;
+            self.paint_selection();
+        }
+    }
+
+    // start から end までの字の、最初の行の場所（ページの画素）
+    pub fn place_of(&mut self, (start, end): (Point, Point)) -> Option<Rect> {
+        self.sync();
+        let page = self.page.as_ref()?;
+        let list = self.painter.page();
+        let &(from, to) = select::ranges(list, page.doc.get(), &page.styles, start, end).first()?;
+        let (entry, x, font, first) = list.entries.iter().find_map(|e| match e.item {
+            Item::Text { x, font, start, len, .. } if start <= from && from < start + len => Some((e.clone(), x, font, start)),
+            _ => None,
+        })?;
+        let text = |a: u32, b: u32| String::from(list.text.get(a as usize..b as usize).unwrap_or(""));
+        let (before, inside) = (text(first, from), text(from, to));
+        let mut m = self.painter.measure();
+        Some(Rect { x: x + (m.width(font, &before) >> 6), y: entry.top, w: m.width(font, &inside) >> 6, h: entry.bottom - entry.top })
     }
 
     // 選んで描いている字

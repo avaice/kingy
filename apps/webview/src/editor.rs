@@ -115,8 +115,13 @@ impl Frame {
     // カーソルが隠れていたら、入っている箱とページをスクロールして出す
     fn reveal_caret(&mut self, host: NodeId) {
         let Some((point, _)) = self.caret_point() else { return };
-        let Some(mut caret) = self.screen.borrow_mut().editor_caret(host, point) else { return };
-        let mut at = Some(point.0);
+        let Some(caret) = self.screen.borrow_mut().editor_caret(host, point) else { return };
+        self.reveal(point.0, caret, false);
+    }
+
+    // node の中の caret（ページの画素）が隠れていたら、見える所へ出す。middle なら、ページの真ん中に
+    pub(crate) fn reveal(&mut self, node: NodeId, mut caret: layout::Rect, middle: bool) {
+        let mut at = Some(node);
         while let Some(node) = at {
             let (next, found) = {
                 let screen = self.screen.borrow();
@@ -136,7 +141,10 @@ impl Frame {
             at = next;
         }
         let (top, height) = (self.scroll as i32, self.rect[3]);
-        if caret.y < top {
+        let hidden = caret.y < top || caret.y + caret.h > top + height;
+        if hidden && middle {
+            self.scroll_to((caret.y - height / 2).max(0) as u32);
+        } else if caret.y < top {
             self.scroll_to(caret.y.max(0) as u32);
         } else if caret.y + caret.h > top + height {
             self.scroll_to((caret.y + caret.h - height) as u32);
@@ -169,22 +177,7 @@ impl Frame {
         let shift = shift || matches!(key, Key::ShiftLeft | Key::ShiftRight);
         let goal = self.editor.goal.take();
         let used = match key {
-            Key::Character(c) if ctrl => match c.to_ascii_lowercase() {
-                b'a' => {
-                    let count = self.screen.borrow().doc().map_or(0, |doc| doc.children(host).count() as u32);
-                    self.select(Some(((host, 0), (host, count))));
-                    true
-                }
-                b'c' => self.copy(),
-                b'x' => self.copy() && self.edit("deleteByCut", None),
-                b'v' => {
-                    let text = crate::kit::clipboard();
-                    self.edit("insertFromPaste", Some(&text))
-                }
-                b'z' => self.edit(if shift { "historyRedo" } else { "historyUndo" }, None),
-                b'y' => self.edit("historyRedo", None),
-                _ => return false,
-            },
+            Key::Character(_) if ctrl => return false,
             Key::Character(c) => self.edit("insertText", Some((c as char).encode_utf8(&mut [0; 4]))),
             Key::Enter if !ctrl => self.edit(if shift { "insertLineBreak" } else { "insertParagraph" }, None),
             Key::Backspace | Key::Delete => self.edit(
@@ -220,7 +213,7 @@ impl Frame {
         used
     }
 
-    fn edit(&mut self, kind: &str, data: Option<&str>) -> bool {
+    pub(crate) fn edit(&mut self, kind: &str, data: Option<&str>) -> bool {
         self.live.as_mut().is_some_and(|live| host::edit(live.vm(), kind, data))
     }
 

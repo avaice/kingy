@@ -1,6 +1,7 @@
 // 1 つの文書を、画面の中の四角に描いて動かす。アプリの文書と、<k-webview> の中のページが使う
 use crate::api;
 use crate::editor::Editor;
+use crate::find::Finder;
 use crate::frames::Frames;
 use crate::kit::{Effect, Kit};
 use crate::live::{self, Live, Requests};
@@ -75,6 +76,7 @@ pub struct Frame {
     pressed: Option<NodeId>,    // 最後に押した要素（キーでスクロールする箱を決める）
     clicks: (f64, Point, i32), // 最後に左を押した時刻・場所・続けて押した回数
     pub(crate) editor: Editor,
+    pub(crate) finder: Finder,
     selection_version: u32,     // 画面に写した、文書の選択の版
     pub(crate) frames: Frames,
     pub(crate) scripts: bool,   // スクリプトを動かす
@@ -138,6 +140,7 @@ impl Frame {
             pressed: None,
             clicks: (f64::MIN, Point { x: 0, y: 0 }, 0),
             editor: Editor::default(),
+            finder: Finder::default(),
             selection_version: 0,
             frames: Frames::new(),
             scripts: true,
@@ -452,7 +455,7 @@ impl Frame {
     }
 
     // JS が動かした入力欄の選択を、部品に合わせる
-    fn follow_field(&mut self) {
+    pub(crate) fn follow_field(&mut self) {
         let Some(kit) = self.kit.as_mut() else { return };
         if let (Some(node), Some(live)) = (kit.focused_field(), self.live.as_ref()) {
             kit.follow_selection(live.field_selection(node));
@@ -507,7 +510,7 @@ impl Frame {
     }
 
     // JS が focus() で動かしたフォーカスを、部品に伝える
-    fn follow_focus(&mut self) {
+    pub(crate) fn follow_focus(&mut self) {
         let (Some(live), Some(kit)) = (self.live.as_ref(), self.kit.as_mut()) else { return };
         let focus = live.focused();
         if focus == self.kit_focus {
@@ -524,7 +527,7 @@ impl Frame {
     }
 
     // 部品のフォーカスを、ページ（document.activeElement、focus・blur イベント）に伝える
-    fn tell_focus(&mut self) {
+    pub(crate) fn tell_focus(&mut self) {
         let focus = self.kit.as_ref().and_then(Kit::focused);
         if focus != self.kit_focus {
             self.kit_focus = focus;
@@ -581,7 +584,7 @@ impl Frame {
     }
 
     // 閉じたダイアログの答えを、ページに渡す
-    fn answer(&mut self) {
+    pub(crate) fn answer(&mut self) {
         let Some(kit) = self.kit.as_mut() else { return };
         let answers = kit.take_answers();
         for (callback, button, text) in answers {
@@ -590,7 +593,7 @@ impl Frame {
     }
 
     // 部品で起きたことを、文書に書いてページに伝える
-    fn apply(&mut self, effects: Vec<Effect>) {
+    pub(crate) fn apply(&mut self, effects: Vec<Effect>) {
         let mut left = effects.iter().filter(|effect| effect.value.is_some()).count();
         for effect in effects {
             let node = effect.node;
@@ -952,14 +955,8 @@ impl Frame {
         }
     }
 
-    // Ctrl+C: 選んだ字をクリップボードへ
-    pub(crate) fn copy(&mut self) -> bool {
-        let text = self.screen.borrow().selected_text();
-        !text.is_empty() && kingy::write_clipboard(&text)
-    }
-
     // Ctrl+A: 本文をすべて選ぶ
-    fn select_all(&mut self) {
+    pub(crate) fn select_all(&mut self) {
         let body = {
             let screen = self.screen.borrow();
             let Some(doc) = screen.doc() else { return };
@@ -1251,33 +1248,19 @@ impl Frame {
                 return true;
             }
         }
+        if !modal && ctrl && !alt && let Key::Character(c) = key && self.shortcut(c.to_ascii_lowercase(), shift) {
+            return true;
+        }
         if !modal && let Some(host) = self.editing_host() && self.editor_key(host, key, mods, numpad) {
             return true;
         }
         let focused = modal || self.kit.as_ref().is_some_and(|kit| kit.focused().is_some());
         if !focused && !matches!(key, Key::Tab | Key::BackTab) {
-            if ctrl && !alt {
-                match key {
-                    Key::Character(b'c' | b'C') => return self.copy(),
-                    Key::Character(b'a' | b'A') => {
-                        self.select_all();
-                        return true;
-                    }
-                    _ => {}
-                }
-            }
             return !alt && !ctrl && self.scroll_key(key);
         }
-        self.follow_field();
-        let effects = {
-            let Some(kit) = self.kit.as_mut() else { return false };
-            let screen = self.screen.borrow();
-            let Some(doc) = screen.doc() else { return false };
-            kit.key(key, numpad, shift, ctrl, doc)
-        };
-        self.apply(effects);
-        self.answer();
-        self.tell_focus();
+        if !self.kit_key(key, numpad, shift, ctrl) {
+            return false;
+        }
         // 入力欄で使わないキー（ファンクションキー・Esc・Ctrl の組み合わせ）は、使っていないことにする
         let editing = matches!(key, Key::Character(b'a' | b'c' | b'v' | b'x' | b'y' | b'z' | b'A' | b'C' | b'V' | b'X' | b'Y' | b'Z'));
         modal || !(alt || ctrl && !editing || matches!(key, Key::Escape | Key::F1 | Key::F2 | Key::F3 | Key::F4 | Key::F5 | Key::F6 | Key::F7 | Key::F8 | Key::F9 | Key::F10 | Key::F11 | Key::F12))

@@ -289,6 +289,11 @@ impl Kit {
         }
     }
 
+    // ページの入力欄で選んでいる字（伏せている欄は空）
+    pub fn selected_text(&self) -> Option<String> {
+        self.field()?.1.selection().map(String::from)
+    }
+
     // ページの入力欄で選んでいる範囲（UTF-16）
     pub fn field_selection(&self) -> Option<(NodeId, u32, u32)> {
         let (node, field) = self.field()?;
@@ -597,6 +602,7 @@ impl Kit {
                 let Some(field) = self.panel.get_mut::<PageField>(id) else { return false };
                 let value = html_value(doc, node);
                 let mut changed = set(&mut field.disabled, disabled) | set(&mut field.read_only, doc.attr(node, names::READONLY).is_some());
+                field.secret = doc.attr(node, names::TYPE).is_some_and(|v| v.eq_ignore_ascii_case("password"));
                 field.limit = doc.attr(node, names::MAXLENGTH).and_then(|v| v.trim().parse().ok());
                 if field.text() != value {
                     field.set_text(&value);
