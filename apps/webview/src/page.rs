@@ -512,7 +512,13 @@ impl Page {
                     self.push(entry);
                     self.restore = None;
                 }
-                HistoryStep::Replace => (now.url, now.state, now.manual) = (url.clone(), state, manual),
+                HistoryStep::Replace => {
+                    let moved = now.url.fragment() != url.fragment();
+                    (now.url, now.state, now.manual) = (url.clone(), state, manual);
+                    if moved && self.restore.as_ref().is_some_and(|restore| restore.to.is_none()) {
+                        self.restore = None; // 開いたときの # はもうない
+                    }
+                }
                 HistoryStep::Traverse(delta) => {
                     now.scroll = scroll;
                     let Some(to) = self.index.checked_add_signed(delta as isize).filter(|&to| to < self.entries.len()) else { continue };
@@ -747,6 +753,9 @@ impl Page {
     }
 
     fn restore_scroll(&mut self) {
+        if self.restore.is_some() {
+            self.catch_up();
+        }
         let restoring = self.restoring(self.frame.scroll);
         if let Some(Restore { to, found, .. }) = self.restore.take().filter(|_| restoring) {
             let ratio = self.frame.ratio();

@@ -74,6 +74,7 @@ struct Shared {
     reload: bool,
     traverse: Vec<i32>,
     changes: Vec<HistoryChange>,
+    fragment_moved: bool,      // 開いてから、URL の # が変わった
     submit: Option<(NodeId, Option<NodeId>)>,
     scroll: (f64, f64),        // CSS px
     scroll_to: Option<f64>,    // JS が頼んだスクロール位置（CSS px）
@@ -346,6 +347,8 @@ impl web::Embedder for Host {
 
     fn history_change(&mut self, step: HistoryStep, entry: &HistoryEntry) {
         if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            let fragment = |url: &str| url.split_once('#').map(|(_, fragment)| String::from(fragment));
+            shared.fragment_moved |= fragment(&shared.url) != fragment(&entry.url);
             shared.url = entry.url.clone();
             let scroll = shared.scroll.1;
             shared.changes.push(HistoryChange { step, entry: entry.clone(), scroll });
@@ -628,6 +631,7 @@ impl Live {
             reload: false,
             traverse: Vec::new(),
             changes: Vec::new(),
+            fragment_moved: false,
             submit: None,
             scroll: (0.0, 0.0),
             scroll_to: None,
@@ -693,9 +697,11 @@ impl Live {
         web::geometry::target(&self.vm)
     }
 
-    // :target を、今の文書と URL に合わせる
+    // 開いたときの # が指す要素を、まだなければ :target にする。履歴の URL だけを変えても :target は変わらない
     pub fn update_target(&mut self) {
-        web::geometry::update_target(&mut self.vm);
+        if !self.shared.borrow().fragment_moved && self.target().is_none() {
+            web::geometry::update_target(&mut self.vm);
+        }
     }
 
     // URL の # が指すところの、スクロール位置（CSS px）。指すものがなければ None。again は、文書が伸びて合わせ直すとき
