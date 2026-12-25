@@ -593,6 +593,14 @@ fn navigations(b: &mut Browser) {
     choose(b, false);
     settle(b);
     assert_eq!(b.page.state().url, format!("{outside}/frames"));
+    // 新しいウィンドウで開けないリンクは、やめたあとも、押すたびに聞く
+    b.eval(&format!("document.body.innerHTML = `<a target=_blank href='{home}#{}' style='position:fixed;inset:0'>x</a>`", "x".repeat(1100)));
+    for _ in 0..2 {
+        b.click(50, 50);
+        asked(b);
+        choose(b, false);
+        settle(b);
+    }
     history(b, &outside, &home);
     let before = hits(b) - 4;
     let device = own.replace("127.0.0.1", "127.0.0.2");

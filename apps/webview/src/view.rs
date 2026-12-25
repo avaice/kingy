@@ -160,7 +160,7 @@ impl Embed {
 
     fn navigate(&mut self, to: Visiting) {
         match &mut self.kind {
-            Kind::Local(page) => page.navigate(to, false),
+            Kind::Local(page) => page.open_here(to),
             Kind::Remote(remote) => {
                 remote.revive();
                 match to.encode(usize::MAX) {

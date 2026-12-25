@@ -499,6 +499,17 @@ impl Page {
         self.load = Some(Load::Waiting(Go { to, place, asked, active }));
     }
 
+    // 新しいウィンドウで開けなかったものを、ここで開く。操作の記録は頼んだときに消えているので、利用者の操作による移動とする
+    pub fn open_here(&mut self, to: Visiting) {
+        if !to.allowed() {
+            return;
+        }
+        self.navigate(to, false);
+        if let Some(Load::Waiting(go)) = &mut self.load {
+            go.active = true;
+        }
+    }
+
     pub fn navigate(&mut self, to: Visiting, replace: bool) {
         if !to.allowed() {
             return;
@@ -925,7 +936,7 @@ impl Page {
         for to in requests.popups {
             match to.encode(LAUNCH_MAX) {
                 Some(text) => self.popups.push(text),
-                None => return self.navigate(to, false),
+                None => return self.open_here(to),
             }
         }
         if let Some(to) = requests.open {
@@ -1126,7 +1137,7 @@ pub fn run() -> ! {
                 message::NAVIGATE => page.op(WebviewOp::Navigate(String::from(text))),
                 message::VISIT => {
                     if let Some(to) = Visiting::decode(text) {
-                        page.navigate(to, false);
+                        page.open_here(to);
                     }
                 }
                 message::REOPEN => {
