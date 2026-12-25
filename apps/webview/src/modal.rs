@@ -126,6 +126,7 @@ pub fn receive(buf: &mut [u8]) -> Option<usize> {
 }
 
 pub fn close_requested() -> bool {
+    STAGE.get().unanswered = 0;
     core::mem::take(&mut STAGE.get().closing) || kingy::poll_close_request()
 }
 
@@ -133,8 +134,10 @@ pub fn take_shown() -> bool {
     core::mem::take(&mut STAGE.get().shown)
 }
 
+// ページを動かすループの 1 周ごとに呼ぶ
 pub fn set_leaving(leaving: bool) {
     STAGE.get().leaving = leaving;
+    STAGE.get().unanswered = 0;
 }
 
 // f の間は、ダイアログを出さない
@@ -164,7 +167,7 @@ fn leaving(stage: &Stage) -> bool {
     stage.leaving || stage.closing || stage.mail.iter().any(|data| data.first().is_some_and(|&kind| message::leaves(kind)))
 }
 
-// 出せないので、取り消したことにする
+// 出せないので、取り消したことにする。移る・閉じるときも、同じ文書に残ることがあるので、すぐには打ち切らない
 fn unanswered() -> Result<Option<String>, Abort> {
     let stage = STAGE.get();
     stage.unanswered += 1;
@@ -277,14 +280,11 @@ impl Script {
     }
 }
 
-// ダイアログを出して、答えを待つ。field は入力欄の初めの字。取り消したら None、ページを離れるなら Err
+// ダイアログを出して、答えを待つ。field は入力欄の初めの字。取り消したら None、スクリプトを打ち切るなら Err
 pub fn ask(title: &str, text: &str, field: Option<&str>, cancel: bool) -> Result<Option<String>, Abort> {
     let stage = STAGE.get();
-    if stage.quiet {
+    if stage.quiet || leaving(stage) {
         return unanswered();
-    }
-    if leaving(stage) {
-        return Err(Abort);
     }
     let Some(mut canvas) = Canvas::open() else { return unanswered() };
     let Some(mut kit) = Kit::new(canvas.surface.scale as i32) else { return unanswered() };
@@ -351,7 +351,7 @@ fn run(kit: &mut Kit, canvas: &mut Canvas, cancel: bool) -> Result<Option<String
             _ => {}
         }
         if leaving(stage) {
-            return Err(Abort);
+            return unanswered();
         }
         // 答えた後のキーは、ページに残しておく
         while !kit.answered() && let Some(code) = if headless { script.keys.pop_front() } else { kingy::get_key_code() } {
