@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>History</title>
+<h1>History</h1>
+<script>
+  // 読み直しても状態が残り、戻る・戻る・進むが読み直さずに届いたら、次のページへ移る
+  if (history.state === null) {
+    history.replaceState(0, '');
+    history.pushState(1, '', '#1');
+    history.pushState(2, '', '#2');
+    location.reload();
+  }
+  const seen = [history.state];
+  addEventListener('popstate', e => {
+    seen.push(e.state + location.hash);
+    if (seen.join() === '2,1#1,0,1#1') location.href = 'fragment.html#章';
+  });
+</script>

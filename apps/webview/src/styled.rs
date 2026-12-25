@@ -595,10 +595,10 @@ impl Screen {
         core::mem::take(&mut self.updated)
     }
 
-    // :hover・:active・:focus の要素を伝える（次の refresh でスタイルに入る）
-    pub fn set_states(&mut self, hover: Option<NodeId>, active: Option<NodeId>, focus: Option<NodeId>) {
+    // :hover・:active・:focus・:target の要素を伝える（次の refresh でスタイルに入る）
+    pub fn set_states(&mut self, hover: Option<NodeId>, active: Option<NodeId>, focus: Option<NodeId>, target: Option<NodeId>) {
         let Some(page) = self.page.as_mut() else { return };
-        let states = States { hover, active, focus, ..page.states };
+        let states = States { hover, active, focus, target };
         if states != page.states {
             page.states = states;
             self.restate = true;
@@ -1469,8 +1469,10 @@ impl Screen {
         }
     }
 
+    // 文書の高さ（画素）。並べ直した後なら、painter に渡す前でも新しい高さ
     pub fn height(&self) -> u32 {
-        self.painter.page().height.max(0) as u32
+        let fresh = self.page.as_ref().filter(|_| self.stale).and_then(|page| page.layouter.list());
+        fresh.unwrap_or(self.painter.page()).height.max(0) as u32
     }
 
     pub fn link_count(&self) -> usize {
