@@ -83,7 +83,7 @@ pub struct Frame {
     clicks: (f64, Point, i32), // 最後に左を押した時刻・場所・続けて押した回数
     pub(crate) editor: Editor,
     pub(crate) finder: Finder,
-    pub(crate) used: bool,   // これを作った外の文書が、操作を受けた
+    pub(crate) used: bool,   // 次に出す文書に、操作を受けたことを引き継ぐ
     pub(crate) asleep: bool, // キーを受けていない（アプリのほかの所にフォーカスがある）
     pub(crate) glides: Vec<crate::glide::Glide>, // なめらかにスクロールしている所
     selection_version: u32,     // 画面に写した、文書の選択の版
@@ -260,7 +260,7 @@ impl Frame {
                 let alike = self.frames.outside.as_ref().is_none_or(|outside| outside.origins.iter().all(|origin| *origin == own && own != "null"));
                 let alike = alike && !sandbox.blocks(Sandbox::ORIGIN);
                 live.set_alike(alike);
-                live.set_used(used && alike);
+                live.set_used(used, self.frames.outside.as_ref().map_or(&[], |outside| &outside.used));
                 live.set_focused(!self.asleep);
                 let top = self.frames.outside.as_ref().and_then(|outside| outside.urls.last());
                 live.set_site(top.map_or(url.as_str(), String::as_str));
@@ -1208,7 +1208,7 @@ impl Frame {
                         None
                     };
                     if let (Some(live), Some(action)) = (self.live.as_mut(), action) {
-                        web::input::activate(live.vm()); // ページの pointer_down を通らない
+                        live.acted(); // ページの pointer_down を通らない
                         media::control(live.vm(), node, action);
                     }
                     self.update_media_pointer(Some(at), true);

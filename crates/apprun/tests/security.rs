@@ -32,8 +32,8 @@ const OK: &str = "Content-Type: text/plain";
 const JS: &str = "Content-Type: text/javascript";
 const HTML: &str = "Content-Type: text/html";
 
-// 押すと、URL をクリップボードに書いてみる。message が来たら、音の出る再生をしてみる
-const COPY: &str = "<body style='margin:0;height:50px'><p id=p></p><script>p.textContent = location.href; const copy = () => { getSelection().selectAllChildren(p); return document.execCommand('copy'); }; onclick = () => parent.postMessage(copy(), '*'); onmessage = () => document.createElement('video').play().catch((e) => parent.postMessage(e.name, '*'));</script>";
+// 押すと、URL をクリップボードに書いてみる。message が来たら、音の出る再生をしてみるか、クリップボードに書けるかを聞く
+const COPY: &str = "<body style='margin:0;height:50px'><p id=p></p><script>p.textContent = location.href; const copy = () => { getSelection().selectAllChildren(p); return document.execCommand('copy'); }; onclick = () => parent.postMessage(copy(), '*'); onmessage = (e) => { if (e.data) navigator.permissions.query({ name: e.data }).then((s) => parent.postMessage(s.state, '*')); else document.createElement('video').play().catch((e) => parent.postMessage(e.name, '*')); };</script>";
 
 // 応答（状態、ヘッダー、本文）。%own%、%other%、%port% は、悪いサイト、相手のサイト、悪いサイトの別のポートになる
 fn answer(line: &str) -> (u16, String, &'static str) {
@@ -64,6 +64,8 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         "GET /copies" => (200, HTML, include_str!("security/copies.html")),
         // 新しいウィンドウで開くリンク。下の 2 つは別のサイトの iframe で、一番上のページを移せるのは、あとの方だけ
         "GET /links" => (200, HTML, "<style>* { margin: 0; border: 0 } a, iframe { display: block; height: 50px }</style><a id=a target=_blank href=/shown>x</a><a target=_blank rel=noreferrer href=/shown>x</a><iframe sandbox='allow-scripts allow-popups allow-popups-to-escape-sandbox' src=%other%/link></iframe><iframe sandbox='allow-scripts allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation' src=%other%/link></iframe>"),
+        "GET /embeds" => (200, HTML, "<style>* { margin: 0; border: 0 } iframe { display: block; height: 50px }</style><iframe src=%other%/next></iframe><script>window.results = []; onmessage = (e) => results.push(e.data)</script>"),
+        "GET /next" => (200, HTML, "<style>* { margin: 0 }</style><a href=/copy style='display:block;height:50px'>x</a>"),
         "GET /link" => (200, HTML, "<style>* { margin: 0 }</style><a target=_blank href=/shown style='display:block;height:50px'>x</a>"),
         "GET /copy" => (200, HTML, COPY),
         "GET /sandboxed" => (200, "Content-Type: text/html\r\nContent-Security-Policy: sandbox allow-scripts", COPY),
@@ -350,6 +352,18 @@ fn sites(b: &mut Browser) {
     write(&format!("{own}\tclipboard=block\n"));
     kingy::write_clipboard("before");
     assert_eq!((b.eval("String(copy())"), clip()), ("false".into(), "before".into()));
+    let query = |b: &mut Browser| {
+        b.eval("window.state = ''; navigator.permissions.query({ name: 'clipboard-write' }).then((s) => { state = s.state; })");
+        b.until("query", |b| b.eval("state") != "");
+        b.eval("state")
+    };
+    assert_eq!(query(b), "denied");
+    write("");
+    assert_eq!(query(b), "granted");
+    b.eval("frames[1].postMessage('clipboard-write', '*')");
+    b.until("query inside", |b| b.eval("String(results.length)") == "1");
+    assert_eq!(b.eval("results.pop()"), "denied");
+    write(&format!("{own}\tclipboard=block\n"));
     // iframe には、一番外の文書のサイトの設定が効く
     b.click(50, 225);
     b.until("copy", |b| b.eval("String(results.length)") == "1");
@@ -432,6 +446,23 @@ fn autoplay(b: &mut Browser) {
     b.until("other", |b| !b.page.loading_document());
     load(b, "/copies");
     assert_eq!(play(b), NO);
+    // 押した処理の中でも、出どころの同じ iframe に効く
+    b.eval("onmousedown = () => { results.length = 0; frames[3].document.createElement('video').play().catch((e) => results.push(e.name)); frames[3].postMessage('', '*'); }");
+    b.click(50, 25);
+    b.until("play in click", |b| b.eval("String(results.length)") == "2");
+    assert_eq!(b.eval("String(results)"), format!("{YES},{YES}"));
+    // 別のサイトの iframe の中の移動でも、引き継ぐ
+    load(b, "/embeds");
+    b.click(50, 25);
+    b.until("next", |b| b.hits("GET /copy") > 0 && !b.page.state().loading);
+    b.wait(300);
+    b.eval("frames[0].postMessage('', '*')");
+    b.until("play after next", |b| b.eval("String(results.length)") == "1");
+    assert_eq!(b.eval("results[0]"), YES);
+    let other = Url::parse(&own.replace("127.0.0.1", "localhost"), None).unwrap();
+    b.page.navigate(Visiting::user(other), false);
+    b.until("other", |b| !b.page.loading_document());
+    load(b, "/copies");
     // 許可は、出どころの同じ文書だけに効く
     write(&format!("{own}\tautoplay=allow\n"));
     assert_eq!((play(b).as_str(), inside(b)), (YES, [NO, NO, NO, YES].map(String::from).to_vec()));
