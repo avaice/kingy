@@ -589,10 +589,10 @@ impl Screen {
         core::mem::take(&mut self.updated)
     }
 
-    // :hover・:active・:focus の要素を伝える（次の refresh でスタイルに入る）
-    pub fn set_states(&mut self, hover: Option<NodeId>, active: Option<NodeId>, focus: Option<NodeId>) {
+    // :hover・:active・:focus・:target の要素を伝える（次の refresh でスタイルに入る）
+    pub fn set_states(&mut self, hover: Option<NodeId>, active: Option<NodeId>, focus: Option<NodeId>, target: Option<NodeId>) {
         let Some(page) = self.page.as_mut() else { return };
-        let states = States { hover, active, focus, ..page.states };
+        let states = States { hover, active, focus, target };
         if states != page.states {
             page.states = states;
             self.restate = true;

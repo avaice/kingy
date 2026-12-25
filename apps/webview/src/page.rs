@@ -94,9 +94,9 @@ struct Go {
     asked: bool, // 出ているページが頼んだ（出るまでは、行き先を見せない）
 }
 
-// スクロール位置を戻す途中。文書が伸びるのを、読み終わるまで待つ
+// 開いた文書のスクロール位置を決める途中。文書が伸びるのを、読み終わるまで待つ
 struct Restore {
-    to: u32,
+    to: Option<u32>, // None なら、URL の # が指すところ
     at: Option<u32>, // 今までに戻せた位置。ほかから動かされたらやめる
 }
 
@@ -396,7 +396,8 @@ impl Page {
             let delta = to as i32 - self.index as i32;
             if self.frame.live.as_mut().is_some_and(|live| live.traverse(delta)) {
                 self.stop_document();
-                return self.catch_up();
+                self.catch_up();
+                return self.restore_scroll();
             }
         }
         self.go(Visiting::user(self.entries[to].url.clone()), Place::Traverse(to), asked);
@@ -514,7 +515,11 @@ impl Page {
     // 今の項目のスクロール位置に戻し始める
     fn restore(&mut self) {
         let entry = &self.entries[self.index];
-        self.restore = entry.scroll.filter(|_| !entry.manual).map(|to| Restore { to, at: None });
+        self.restore = match entry.scroll {
+            Some(_) if entry.manual => None,
+            None if entry.url.fragment().is_none() => None,
+            to => Some(Restore { to, at: None }),
+        };
     }
 
     pub fn op(&mut self, op: WebviewOp) {
@@ -725,19 +730,27 @@ impl Page {
         }
     }
 
+    fn restore_scroll(&mut self) {
+        if let Some(Restore { to, at }) = self.restore.take()
+            && at.is_none_or(|at| at == self.frame.scroll)
+        {
+            let ratio = self.frame.ratio();
+            let place = to.or_else(|| self.frame.live.as_mut()?.fragment_position(at.is_none()).map(|y| (y * ratio) as u32));
+            if let Some(place) = place {
+                self.frame.scroll_to(place);
+            }
+            if to.is_none_or(|to| self.frame.scroll != to) && self.load.is_some() {
+                self.restore = Some(Restore { to, at: Some(self.frame.scroll) });
+            }
+        }
+    }
+
     // 題名と、読み込みの終わりを見る。スクロール位置を戻す
     pub fn follow(&mut self) {
         if matches!(self.load, Some(Load::Images)) && !self.frame.busy() {
             self.load = None;
         }
-        if let Some(Restore { to, at }) = self.restore.take()
-            && at.is_none_or(|at| at == self.frame.scroll)
-        {
-            self.frame.scroll_to(to);
-            if self.frame.scroll != to && self.load.is_some() {
-                self.restore = Some(Restore { to, at: Some(self.frame.scroll) });
-            }
-        }
+        self.restore_scroll();
         let title = self.frame.screen.borrow().doc().map(title);
         if let (Some(entry), Some(title)) = (self.entries.get_mut(self.index), title) {
             entry.title = title;

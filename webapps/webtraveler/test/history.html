@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<meta charset="utf-8">
 <title>History</title>
 <h1>History</h1>
 <script>
@@ -12,6 +13,6 @@
   const seen = [history.state];
   addEventListener('popstate', e => {
     seen.push(e.state + location.hash);
-    if (seen.join() === '2,1#1,0,1#1') location.href = 'next.html';
+    if (seen.join() === '2,1#1,0,1#1') location.href = 'fragment.html#章';
   });
 </script>

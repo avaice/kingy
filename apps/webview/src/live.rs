@@ -688,6 +688,16 @@ impl Live {
         web::Page::focused(&self.vm)
     }
 
+    // URL の # が指す要素（:target）
+    pub fn target(&self) -> Option<NodeId> {
+        web::geometry::target(&self.vm)
+    }
+
+    // URL の # が指すところの、スクロール位置（CSS px）。指すものがなければ None。focus なら、フォーカスも移す
+    pub fn fragment_position(&mut self, focus: bool) -> Option<f64> {
+        web::geometry::scroll_to_fragment(&mut self.vm, focus).then(|| self.shared.borrow_mut().scroll_to.take())?
+    }
+
     // Screen に渡す文書
     pub fn page_ptr(&mut self) -> *mut web::Page {
         &mut *self.page

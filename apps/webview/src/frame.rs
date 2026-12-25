@@ -324,7 +324,7 @@ impl Frame {
         }
         self.sync_selection();
         self.follow_focus();
-        self.screen.borrow_mut().set_states(self.hover, self.active, self.live.as_ref().and_then(Live::focused));
+        self.screen.borrow_mut().set_states(self.hover, self.active, self.live.as_ref().and_then(Live::focused), self.live.as_ref().and_then(Live::target));
         let height = self.rect[3];
         let layout_changed = {
             let mut screen = self.screen.borrow_mut();
