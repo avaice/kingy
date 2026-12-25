@@ -119,10 +119,11 @@ impl Sessions {
         }
     }
 
-    // url と同じサイトの分を、どのサイトの中で使ったものも消す。opened は数の上限に使うので残す
+    // url と同じサイト（http と https を分けない）の分を、どのサイトの中で使ったものも消す。opened は数の上限に使うので残す
     pub fn forget(&mut self, url: &str) {
         let Some(name) = site(url) else { return };
-        self.tops.iter_mut().flat_map(|top| &mut top.sites).filter(|site| site.name == name).for_each(|site| site.areas.clear());
+        let host = |name: &str| name.split_once("://").map(|(_, host)| String::from(host));
+        self.tops.iter_mut().flat_map(|top| &mut top.sites).filter(|site| host(&site.name) == host(&name)).for_each(|site| site.areas.clear());
     }
 
     // top は一番上の文書、origin は使う文書の出どころ

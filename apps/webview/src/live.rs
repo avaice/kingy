@@ -1,7 +1,7 @@
 // JS が動くページ。web::Page と、その Embedder（通信・時計・cookie・localStorage・レイアウトの問い合わせ）
 use crate::sites::Rules;
 use crate::cookie::{self, Scope};
-use crate::guard::{Guard, Visiting, same_site};
+use crate::guard::{self, Guard, Visiting};
 use crate::websocket::Wires;
 use crate::net::{Delivery, Streams, Url};
 use crate::session::Sessions;
@@ -189,7 +189,7 @@ fn storage_path(origin: &str) -> String {
     format!("{STORAGE_DIR}/{h:016x}.txt")
 }
 
-// url と同じサイトの localStorage を消す
+// url と同じサイトの localStorage を消す（cookie と同じく、http と https を分けない）
 pub fn forget_storage(url: &Url) {
     if !crate::api::allowed(kingy::Permission::Write) {
         return;
@@ -200,7 +200,7 @@ pub fn forget_storage(url: &Url) {
         let mut head = [0u8; 512];
         let Some(size) = kingy::read_file(&path, &mut head) else { continue };
         let origin = head[..size.min(head.len())].split(|&b| b == b'\n').next().and_then(|line| core::str::from_utf8(line).ok());
-        if origin.and_then(|origin| Url::parse(origin, None).ok()).is_some_and(|origin| same_site(&origin, url)) {
+        if origin.and_then(|origin| Url::parse(origin, None).ok()).is_some_and(|origin| origin.host().map(guard::site) == url.host().map(guard::site)) {
             let _ = kingy::delete(&path);
         }
     }

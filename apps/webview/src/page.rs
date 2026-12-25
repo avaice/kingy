@@ -553,10 +553,10 @@ impl Page {
     fn reload(&mut self, asked: bool) {
         self.catch_up();
         // アプリに行き先の URL を見せているときは、行き先を読み込み直す
-        if let Some(go) = self.going().filter(|go| !asked && !go.asked) {
-            let (to, place, active) = (go.to.clone(), go.place, go.active);
+        if let Some(go) = self.going().filter(|go| !asked && (!go.asked || self.entries.is_empty())) {
+            let (to, place, asked, active) = (go.to.clone(), go.place, go.asked, go.active);
             net::forget_ahead();
-            self.go(to, place, false);
+            self.go(to, place, asked);
             if let Some(Load::Waiting(go)) = &mut self.load {
                 go.active = active;
             }

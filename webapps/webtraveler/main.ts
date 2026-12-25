@@ -212,8 +212,8 @@ function go(url: string): void {
   page.focus();
 }
 
-function reloadOrStop(): void {
-  if (page.loading) page.stop();
+function reloadOrStop(stop: boolean): void {
+  if (stop) page.stop();
   else page.reload();
 }
 
@@ -416,7 +416,7 @@ function menuItems(name: string): MenuItem[] {
     return [
       { label: t("bookmarkBar"), key: "Ctrl+Shift+B", on: barShown, run: toggleBar },
       "-",
-      { label: page.loading ? t("stop") : t("reload"), key: page.loading ? "Esc" : "F5", run: reloadOrStop },
+      { label: page.loading ? t("stop") : t("reload"), key: page.loading ? "Esc" : "F5", run: reloadOrStop.bind(null, page.loading) },
       "-",
       { label: t("siteSettings"), key: "Ctrl+I", off: site() === "", run: openPanel },
       { label: `${t("changedSites")}...`, run: openSites },
@@ -462,7 +462,9 @@ for (const name of ["file", "edit", "view", "go", "bookmarksMenu"]) {
 // ---- 入力 ----
 $("back").addEventListener("click", () => page.back());
 $("forward").addEventListener("click", () => page.forward());
-$("reload").addEventListener("click", reloadOrStop);
+let stopping = false; // 押したときの絵。押すとパネルが閉じて、読み込みが始まることがある
+$("reload").addEventListener("mousedown", () => stopping = page.loading);
+$("reload").addEventListener("click", () => reloadOrStop(stopping));
 $("home").addEventListener("click", () => go(HOME));
 $("star").addEventListener("click", toggleBookmark);
 for (const [id, label] of [["site", "siteSettings"], ["blocked", "popupBlocked"]]) {

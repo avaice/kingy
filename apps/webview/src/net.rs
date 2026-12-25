@@ -512,7 +512,7 @@ struct Job {
     file: Option<(String, Option<u64>)>, // ファイルとして受け取る（名前、大きさ）
     client: Option<Client>, // つなぐ相手を制限する文書
     visits: bool,           // ページの移動
-    cookieless: bool,       // 頼んだ文書に cookie を断っている
+    asker: Option<Client>,  // 頼んだ文書（guard がないとき、その文書の cookie の範囲に従う）
     granted: Option<Ip>,    // 制限があっても、利用者が移ってよいとした相手
     mover: Option<String>, // 最後に転送したサーバーの URL
     conn: Conn,
@@ -558,7 +558,7 @@ impl Job {
         if bytes {
             loader.body_mode = BodyMode::Bytes;
         }
-        let mut job = Job { loader, bytes, limited: !bytes, preview: None, body: Vec::new(), head: None, hold: false, stream: false, guard: None, scope: Cell::new(scope), preflight: None, stopped: false, at, file: None, client, visits: false, cookieless: false, granted: None, mover: None, conn: Conn::None, ip: None, to: None, reused: false, untouched: true, sent: None, recv_deadline: None, shaking: None, start: kingy::ticks(), timing: Timing::default() };
+        let mut job = Job { loader, bytes, limited: !bytes, preview: None, body: Vec::new(), head: None, hold: false, stream: false, guard: None, scope: Cell::new(scope), preflight: None, stopped: false, at, file: None, client, visits: false, asker: None, granted: None, mover: None, conn: Conn::None, ip: None, to: None, reused: false, untouched: true, sent: None, recv_deadline: None, shaking: None, start: kingy::ticks(), timing: Timing::default() };
         job.take_idle();
         job
     }
@@ -628,7 +628,7 @@ impl Job {
             self.preflight = ask(&guard, request);
         } else {
             hsts::upgrade(&mut request.url);
-            self.scope.set(guard::own_cookies(&request.url).filter(|_| !self.cookieless));
+            self.scope.set(guard::own_cookies(&request.url).filter(|_| self.asker.as_ref().is_none_or(|asker| guard::may_store(asker, &request.url))));
         }
         if let Some(space) = space.filter(|_| self.visits) {
             self.client = Some(guard::moved(self.client.take(), &self.at, space));
@@ -899,10 +899,9 @@ pub struct HttpResult {
 // from は、頼んだ文書
 pub fn request(mut request: Request, max_body: usize, from: Client) -> Result<HttpResult, String> {
     hsts::upgrade(&mut request.url);
-    let cookieless = !guard::may_store(&from, &request.url);
-    let scope = guard::own_cookies(&request.url).filter(|_| !cookieless);
-    let mut job = Job::build(request, true, scope, Some(from));
-    (job.visits, job.cookieless) = (true, cookieless);
+    let scope = guard::own_cookies(&request.url).filter(|_| guard::may_store(&from, &request.url));
+    let mut job = Job::build(request, true, scope, Some(from.clone()));
+    (job.visits, job.asker) = (true, Some(from));
     job.preview = Some(false);
     job.loader.max_body = max_body as u64;
     let result = job.advance(true, &mut vec![0u8; 64 * 1024], &mut |_| {}).unwrap_or(Err("stopped".into()));

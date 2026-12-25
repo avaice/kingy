@@ -580,9 +580,11 @@ fn storage(b: &mut Browser) {
         list
     };
     assert_eq!(origins(files()), [own.clone(), other.clone()]);
-    // 消すのは、出しているサイトの分だけ
+    // 消すのは、出しているサイトの分だけ。http と https は分けない
+    kingy::write_file("system/storage/https.txt", format!("{}\n", own.replace("http:", "https:")).as_bytes()).unwrap();
     b.page.op(WebviewOp::ClearData(own.clone()));
     assert_eq!(origins(files()), [other.clone()]);
+    assert_eq!(kingy::read_file("system/storage/https.txt", &mut []), None);
     let count = b.hits("GET /shop");
     b.until("reload", |b| b.hits("GET /shop") == count + 1);
     assert_eq!(b.cookie("GET /shop"), "");
@@ -619,6 +621,16 @@ fn storage(b: &mut Browser) {
         let url = Url::parse(&format!("{own}/ok"), None).unwrap();
         webview::net::request(webview::net::page_request("GET", url), 1000, client).unwrap();
         assert_eq!(b.cookie("GET /ok"), sent, "{storage:?} {from}");
+    }
+    // リダイレクトの先でも確かめる
+    let get = |storage, url: String| {
+        let client = Context { storage, space: Space::Loopback, ..Context::default() }.client(&own);
+        webview::net::request(webview::net::page_request("GET", Url::parse(&url, None).unwrap()), 1000, client).unwrap();
+    };
+    get(Storage::Allowed, format!("{other}/login"));
+    for (storage, sent) in [(Storage::Allowed, "id=1; any=1"), (Storage::FirstParty, "")] {
+        get(storage, format!("{own}/jump"));
+        assert_eq!(b.cookie("GET /private"), sent, "{storage:?}");
     }
 }
 
@@ -765,6 +777,16 @@ fn session_limits() {
     sessions.embed("null", "null", top);
     sessions.save("null", top, &items(10));
     assert!(!has(&sessions, "null", top));
+
+    // データを消すときは、同じサイトの http と https をまとめて消す
+    let mut sessions = Sessions::default();
+    sessions.visit(top);
+    sessions.embed(top, top, other);
+    for origin in [top, other] {
+        sessions.save(top, origin, &items(10));
+    }
+    sessions.forget("http://a.test:8080/");
+    assert_eq!([top, other].map(|origin| has(&sessions, top, origin)), [false, true]);
 }
 
 // https://github.com/publicsuffix/list の tests/test_psl.txt から
