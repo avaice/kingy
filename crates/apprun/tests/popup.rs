@@ -39,7 +39,7 @@ fn limits() {
     assert!(asked(&format!("https://b.test/{}", "x".repeat(2000)), "https://a.test/", "").encode(1024).is_none());
     // URL の改行は、読むときに消える
     assert_eq!(asked("https://b.test/\nhttps://c.test/", "https://a.test/", "").encode(1024).unwrap().split('\n').count(), 4);
-    for text in ["", "https://b.test/", "file:///a.txt\nhttps://a.test\n\n", "javascript:1\nhttps://a.test\n\n", "\nhttps://a.test\n\n"] {
+    for text in ["", "https://b.test/", "file:///a.txt\n2 https://a.test\n\n", "javascript:1\n2 https://a.test\n\n", "\n2 https://a.test\n\n"] {
         assert!(Visiting::decode(text).is_none(), "{text:?}");
     }
 }

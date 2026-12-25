@@ -96,6 +96,7 @@ fn main() {
                 if kingy::poll_close_request() || kingy::get_key_code().is_some() {
                     kingy::exit(1);
                 }
+                kingy::wait(kingy::IDLE_MS);
             }
         }
     }

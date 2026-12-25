@@ -42,6 +42,12 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         "GET /frames" => (200, HTML, include_str!("security/frames.html")),
         "GET /child" => (200, HTML, "<body style='margin:0'><a target=_top href='/moved' style='display:block;height:100px'>x</a><script>top.location.href = '/hijacked'</script>"),
         "GET /boxed" => (200, HTML, "<form method=post action='/sent'></form><script>document.forms[0].submit(); parent.postMessage('boxed ' + origin, '*')</script>"),
+        "GET /family" => (200, HTML, include_str!("security/family.html")),
+        "GET /member" => (200, HTML, "<title>member</title><script>var secret = 'secret'</script>"),
+        // 中のスクリプトが動いている間に、その iframe を外す
+        "GET /leaves" => (200, HTML, "<script>const up = parent; frameElement.remove(); let n = 0; for (let i = 0; i < 1e5; i++) n += [i].length; up.inner.push('leaves ' + n)</script>"),
+        "GET /called" => (200, HTML, "<body><script>const up = parent; const said = up.drop(window); document.body.append('x'); up.inner.push('called ' + said)</script>"),
+        "GET /bounces" => (200, HTML, "<script>const up = parent; up.last = window; var bounce = (n) => { if (n === 5) up.drop(window); return up.back(n + 1); }; up.inner.push('bounces ' + bounce(0))</script>"),
         "GET /denied" => (200, "Content-Type: text/html\r\nX-Frame-Options: DENY", "<script>parent.postMessage('denied shown', '*')</script>"),
         "GET /focus" => (200, HTML, "<a href=/focused>x</a><script>document.links[0].focus()</script>"),
         "GET /csp" => (200, "Content-Type: text/html\r\nContent-Security-Policy: script-src 'nonce-a'; connect-src 'none'", "<script>window.bad = 1</script><script nonce=a>window.results = ['inline ' + window.bad]; fetch('/ok').then(() => results.push('sent'), () => results.push('blocked')).then(() => window.done = 1)</script>"),
@@ -57,6 +63,8 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         "GET /copy" => (200, HTML, COPY),
         "GET /sandboxed" => (200, "Content-Type: text/html\r\nContent-Security-Policy: sandbox allow-scripts", COPY),
         "GET /home" | "GET /home?q=1" | "POST /home" => (200, HTML, "<title>home</title>home"),
+        "GET /asks" => (200, HTML, "<title>asks</title><script>location.href = '%other%/home'</script>"),
+        "GET /busy" => (200, HTML, "<script>setInterval(() => { window.moved ??= location.href = '%other%/home'; for (const end = Date.now() + 700; Date.now() < end;); }, 0)</script>"),
         "GET /plain-page" => (200, HTML, "page"),
         // 2 回目からは移す
         "GET /turn" if TURNS.fetch_add(1, Ordering::Relaxed) == 0 => (200, HTML, "turn"),
@@ -100,6 +108,7 @@ fn serve(stream: TcpStream, own: &str, other: &str, port: &str, log: &Log) -> st
 struct Browser {
     page: Page,
     view: Viewport,
+    pixels: Vec<u32>,
     own: String,
     log: Log,
 }
@@ -135,7 +144,7 @@ impl Browser {
         let mut page = Page::new(100);
         page.frame.use_host_scrollbar();
         page.frame.place([0, 0, size.0 as i32, size.1 as i32], 100, &view);
-        Browser { page, view, own, log }
+        Browser { page, view, pixels: vec![0; size.0 * size.1], own, log }
     }
 
     fn step(&mut self) {
@@ -146,6 +155,9 @@ impl Browser {
             self.page.requests(requests);
         }
         self.page.follow();
+        if self.page.frame.needs_draw() {
+            self.page.frame.draw(&mut self.pixels, 600, 400, 600);
+        }
         std::thread::sleep(Duration::from_millis(1));
     }
 
@@ -203,6 +215,7 @@ fn security() {
     let mut b = Browser::new();
     attack(&mut b);
     frames(&mut b);
+    family(&mut b);
     clipboard(&mut b);
     sites(&mut b);
     autoplay(&mut b);
@@ -258,6 +271,18 @@ fn clip() -> String {
     let mut buf = [0; 256];
     let len = kingy::read_clipboard_as(kingy::ClipFormat::Text, &mut buf).unwrap_or(0);
     String::from_utf8_lossy(&buf[..len]).into_owned()
+}
+
+// 中の文書に触れるのは、出どころが同じ iframe だけ
+fn family(b: &mut Browser) {
+    b.open("/family");
+    let expected = [
+        "own: member member secret", "other: null SecurityError SecurityError", "port: null SecurityError SecurityError", "boxed: null SecurityError SecurityError",
+        "before: secret", "after: SecurityError null SecurityError SecurityError", "tampered: false",
+        "left: 0", "bounces done", "called dropped", "leaves 100000",
+    ];
+    assert_eq!(b.results(), expected);
+    b.wait(300);
 }
 
 // スクリプトがクリップボードに書けるのは、操作の直後で、フォーカスのある、出どころの同じ文書だけ
@@ -591,6 +616,27 @@ fn navigations(b: &mut Browser) {
         }
     }
 
+    // 新しいウィンドウで開くものは、開いた文書の制限を引き継ぐ
+    for (space, asks) in [(Space::Public, true), (Space::Loopback, false)] {
+        let before = hits(b);
+        let from = Initiator::new(Context { space, ..Default::default() }.client(&format!("{own}/public")), "");
+        let text = Visiting::asked(from, url(&home)).encode(1024).unwrap();
+        b.page = Page::new(100);
+        b.page.frame.use_host_scrollbar();
+        b.page.frame.place([0, 0, 600, 400], 100, &b.view);
+        b.page.navigate(Visiting::decode(&text).unwrap(), false);
+        if asks {
+            asked(b);
+            choose(b, false);
+            assert_eq!((hits(b), b.page.state().url), (before, home.clone()));
+            b.page.op(WebviewOp::Reload);
+            asked(b);
+            choose(b, true);
+        }
+        settle(b);
+        assert_eq!(hits(b), before + 1);
+    }
+
     // 出た直後の答え、答えを待つ間のページの移動、やめたあとの繰り返し
     let before = hits(b);
     public(b, &format!("<script>setInterval(() => location.href = '{home}', 50)</script>"));
@@ -663,6 +709,14 @@ fn navigations(b: &mut Browser) {
     choose(b, false);
     settle(b);
     assert_eq!(b.page.state().url, format!("{outside}/frames"));
+    // 新しいウィンドウで開けないリンクは、やめたあとも、押すたびに聞く
+    b.eval(&format!("document.body.innerHTML = `<a target=_blank href='{home}#{}' style='position:fixed;inset:0'>x</a>`", "x".repeat(1100)));
+    for _ in 0..2 {
+        b.click(50, 50);
+        asked(b);
+        choose(b, false);
+        settle(b);
+    }
     history(b, &outside, &home);
     let before = hits(b) - 4;
     let device = own.replace("127.0.0.1", "127.0.0.2");
@@ -723,6 +777,56 @@ fn history(b: &mut Browser, outside: &str, home: &str) {
     assert!(limited(b));
     open(b, WebviewOp::Forward, false);
     assert!(b.page.state().url.ends_with("/pushed") && limited(b));
+
+    // LAN などの文書から移った公開サイトが決めた URL にも、公開サイトの制限が付く
+    let own = b.own.clone();
+    open(b, WebviewOp::Navigate(format!("{own}/frames")), false);
+    b.eval(&format!("location.href = '{page}'"));
+    b.until("page", |b| b.page.state().url == page);
+    settle(b);
+    assert!(b.page.state().limit.contains(&own));
+    b.eval("history.pushState(1, '', '/pushed')");
+    b.until("push", |b| b.page.state().url.ends_with("/pushed"));
+    assert!(limited(b));
+
+    // ページが戻るときは、利用者が開いた項目でも聞く
+    open(b, WebviewOp::Navigate(home.into()), false);
+    open(b, WebviewOp::Navigate(page.clone()), false);
+    let before = b.hits("GET /home");
+    b.eval("history.back()");
+    b.until("dialog", |b| b.page.frame.dialog_rect().is_some());
+    b.page.op(WebviewOp::Stop);
+    b.wait(100);
+    assert_eq!((b.page.state().url, b.hits("GET /home")), (page.clone(), before));
+    open(b, WebviewOp::Back, false);
+
+    // やめたあと、操作なしで読み直しても聞かない
+    b.page.op(WebviewOp::Navigate(format!("{outside}/asks")));
+    b.until("dialog", |b| b.page.frame.dialog_rect().is_some());
+    b.page.frame.key(Key::Enter, (false, false, false), false);
+    settle(b);
+    let count = b.hits("GET /asks");
+    b.eval("location.reload()");
+    b.until("reload", |b| b.hits("GET /asks") == count + 1);
+    b.wait(500);
+    assert!(b.page.frame.dialog_rect().is_none() && b.eval("document.title") == "asks");
+
+    // 描く前と、JS が動いていて描き直せない間の操作は、答えにならない
+    let before = b.hits("GET /home");
+    b.page.op(WebviewOp::Navigate(format!("{outside}/busy")));
+    for drawn in [false, true] {
+        b.until("dialog", |b| b.page.frame.dialog_rect().is_some());
+        if drawn {
+            b.step();
+        }
+        b.page.frame.key(Key::BackTab, (true, false, false), false);
+        b.page.frame.key(Key::Enter, (false, false, false), false);
+        b.step();
+        assert!(b.page.frame.dialog_rect().is_some());
+    }
+    b.page.op(WebviewOp::Stop);
+    b.wait(100);
+    assert_eq!(b.hits("GET /home"), before);
 
     // 戻った先で転送される
     open(b, WebviewOp::Navigate(format!("{outside}/turn")), false);

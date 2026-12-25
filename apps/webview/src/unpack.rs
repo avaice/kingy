@@ -186,6 +186,14 @@ pub fn pump(vm: &mut Vm) {
     }
 }
 
+// 次に pump が要るまでの時間（ms）
+pub fn rest() -> f64 {
+    match PENDING.get() {
+        Some(Pending { step: Step::Data { .. }, .. }) => 0.0,
+        _ => f64::INFINITY, // 前のウィンドウに戻ったら、カーネルが起こす
+    }
+}
+
 impl Pending {
     fn advance(&mut self) -> Result<Report, &'static str> {
         match &mut self.step {

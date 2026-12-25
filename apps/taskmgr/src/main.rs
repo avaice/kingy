@@ -27,6 +27,7 @@ const SYSTEM_LOG: usize = 3; // ここから後ろはログ
 const SYSTEM_LOG_BYTES: usize = 16 * 1024;
 const SYSCALL_LOG_BYTES: usize = 2048 * (256 + 1); // カーネルに残る最大件数と、改行を含めた最大行長
 const SIZE: (u16, u16) = (525, 320); // ウィンドウの中身の、起動時と最小の大きさ
+const TICK_MS: u64 = 30; // 部品に時刻を伝える間隔
 const MB: u64 = 1024 * 1024;
 const GB: u64 = 1024 * MB;
 
@@ -526,5 +527,6 @@ fn main() {
             app.refresh();
         }
         app.paint();
+        kingy::wait(TICK_MS);
     }
 }

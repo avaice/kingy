@@ -19,6 +19,7 @@ pub fn push(code: u8) {
         }
         QUEUE[HEAD] = code;
         HEAD = next;
+        process::wake_reader();
     }
 }
 

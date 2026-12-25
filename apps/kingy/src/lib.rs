@@ -143,6 +143,7 @@ const LOG: u64 = 109;
 const RESTART_INSTALLER: u64 = 114;
 const TOUCHPAD: u64 = 115;
 const SET_TOUCHPAD: u64 = 116;
+const WAIT: u64 = 117;
 const RESERVE: u64 = 70;
 const RELEASE: u64 = 71;
 const DISCARD: u64 = 72;
@@ -246,6 +247,21 @@ pub fn get_key_code() -> Option<u8> {
         }
         code => Some(code as u8),
     }
+}
+
+/// 決まった予定がないときに [`wait`] で眠る時間（ms）
+pub const IDLE_MS: u64 = 100;
+
+/// 入力、終了の求め、`send` の知らせ、通信、画面やウィンドウの変化があるか、`ms` 経つまで眠ります。
+/// 前に戻ってから届いていれば、すぐ戻ります。用がなくても戻ることがあります。
+pub fn wait(ms: u64) {
+    // 仮の時計は、キーを待つたびに進むので眠らない
+    #[cfg(not(feature = "host"))]
+    if unsafe { (*(&raw const CLOCK)).is_none() } && !dictionary::busy() {
+        syscall(WAIT, [ms, 0, 0, 0, 0, 0]);
+    }
+    #[cfg(feature = "host")]
+    let _ = ms;
 }
 
 // test.json を流すあいだの仮の時計（webview の test.rs）。apprun と同じく、時刻は epoch から始まり、
@@ -1936,6 +1952,7 @@ pub fn pause() -> ! {
                 break;
             }
         }
+        wait(IDLE_MS);
     }
     exit(0);
 }
