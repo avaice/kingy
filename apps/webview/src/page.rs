@@ -230,7 +230,7 @@ impl Handover {
 struct Restore {
     to: Option<u32>, // None なら、URL の # が指すところ
     found: bool,     // # が指すところに、一度は合わせた
-    at: Option<u32>, // 今までに戻せた位置。ほかから動かされたらやめる
+    at: Option<(i32, u32)>, // 今までに戻せた位置。ほかから動かされたらやめる
 }
 
 // 読み込みの途中
@@ -595,13 +595,14 @@ impl Page {
     }
 
     // スクロール位置を戻す途中で、scroll がまだ戻しかけの位置か（文書が縮んで切り詰めた分は、動いたとみなさない）
-    fn restoring(&self, scroll: u32) -> bool {
-        self.restore.as_ref().is_some_and(|restore| restore.at.is_none_or(|at| at.min(self.frame.max_scroll()).abs_diff(scroll) <= 1))
+    fn restoring(&self, (x, y): (i32, u32)) -> bool {
+        let (left, right) = self.frame.scroll_sides();
+        self.restore.as_ref().is_some_and(|restore| restore.at.is_none_or(|at| at.0.clamp(left, right).abs_diff(x) <= 1 && at.1.min(self.frame.max_scroll()).abs_diff(y) <= 1))
     }
 
     // 今の項目に、離れるときのスクロール位置を覚える。戻す途中なら、前に覚えた位置を残す
     fn leave(&mut self) {
-        if self.pdf.is_none() && self.restoring(self.frame.scroll) {
+        if self.pdf.is_none() && self.restoring((self.frame.scroll_x, self.frame.scroll)) {
             return;
         }
         let scroll = self.pdf.as_ref().map_or(Some(self.frame.scroll), |pdf| pdf.place.get());
@@ -809,7 +810,7 @@ impl Page {
         for live::HistoryChange { step, entry: HistoryEntry { url, state, manual }, scroll } in changes {
             let ratio = self.frame.ratio();
             let (across, scroll) = ((scroll.0 * ratio + if scroll.0 < 0.0 { -0.5 } else { 0.5 }) as i32, (scroll.1 * ratio + 0.5) as u32);
-            let restoring = self.restoring(scroll);
+            let restoring = self.restoring((across, scroll));
             let (Ok(url), Some(now)) = (Url::parse(&url, None), self.entries.get_mut(self.index)) else { continue };
             let (across, scroll) = if restoring { (now.across, now.scroll) } else { (across, Some(scroll)) };
             // 文書が決めた URL は、その文書がする移動とみなす
@@ -1162,7 +1163,7 @@ impl Page {
     }
 
     fn restore_scroll(&mut self) {
-        let restoring = self.restoring(self.frame.scroll);
+        let restoring = self.restoring((self.frame.scroll_x, self.frame.scroll));
         if let Some(Restore { to, found, .. }) = self.restore.take().filter(|_| restoring) {
             let ratio = self.frame.ratio();
             let place = match to {
@@ -1174,8 +1175,9 @@ impl Page {
                 self.frame.scroll_to(y);
             }
             let loading = self.load.is_some() || self.frame.live.as_ref().is_some_and(|live| live.stats.loaded_ms.is_none());
-            if to.is_none_or(|to| self.frame.scroll != to) && loading {
-                self.restore = Some(Restore { to, found: found || place.is_some(), at: Some(self.frame.scroll) });
+            let at = (self.frame.scroll_x, self.frame.scroll);
+            if to.is_none_or(|to| at != (self.entries[self.index].across, to)) && loading {
+                self.restore = Some(Restore { to, found: found || place.is_some(), at: Some(at) });
             }
         }
     }

@@ -127,21 +127,22 @@ impl Loaded {
                 }
             };
             let rect = layouter.bounds(doc, node);
-            let (at, max, view, origin) = match inner {
+            // back は、左か上へ動く箱。位置は、右端か下端から測る
+            let (at, max, view, origin, back) = match inner {
                 Some(n) => {
                     let (s, r) = (layouter.scroller(n)?, layouter.rect(n)?);
-                    (pick(s.at), pick(s.max), pick(s.view), pick((r.x + s.border.0, r.y + s.border.1)) - pick(s.at))
+                    (pick(s.at).abs(), pick(s.max) - pick(s.min), pick(s.view), pick((r.x + s.border.0, r.y + s.border.1)) - pick(s.at), pick(s.min) < 0)
                 }
                 None => {
                     let view = pick((self.viewport.width, self.viewport.height));
                     let whole = if line.horizontal { layouter.sides().1 - layouter.sides().0 } else { layouter.list()?.height };
-                    (pick(layouter.scroll()).abs(), (whole - view).max(0), view, 0)
+                    (pick(layouter.scroll()).abs(), (whole - view).max(0), view, 0, line.horizontal && layouter.sides().0 < 0)
                 }
             };
             if max <= 0 && !line.view {
                 return None;
             }
-            let subject = rect.map(|r| (pick((r.x, r.y)) - origin, pick((r.w, r.h))));
+            let subject = rect.map(|r| (pick((r.x, r.y)) - origin, pick((r.w, r.h)))).map(|(pos, size)| (if back { view - pos - size } else { pos }, size));
             if line.view && subject.is_none() {
                 return None;
             }
@@ -903,6 +904,11 @@ impl Screen {
     // 利用者がページを (横, 縦) にスクロールできない
     pub fn locked(&self) -> (bool, bool) {
         self.page.as_ref().and_then(|page| page.layouter.list()).map_or((false, false), |list| (list.locked_across, list.locked))
+    }
+
+    // ページ全体が縦書きか
+    pub fn sideways(&self) -> bool {
+        self.page.as_ref().is_some_and(|page| page.layouter.sideways())
     }
 
     // ページの左端と右端（画素）

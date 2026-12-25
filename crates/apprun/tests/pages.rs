@@ -14,7 +14,7 @@ use webview::net::Url;
 use webview::page::Page;
 
 const SIZE: (usize, usize) = (400, 300);
-const PAGES: [(&str, &str); 13] = [
+const PAGES: [(&str, &str); 18] = [
     ("/wide", "<body style='margin:0'><div id=a style='width:1000px;height:900px;background:linear-gradient(90deg, red 500px, blue 500px)'></div>"),
     ("/vertical", "<html style='writing-mode:vertical-rl'><body style='margin:0'><div style='width:400px;background:red'></div><div id=a style='width:600px;background:blue'></div>"),
     ("/rtl", "<html dir=rtl><body style='margin:0'><div id=a style='width:1000px;height:10px'></div>"),
@@ -22,6 +22,11 @@ const PAGES: [(&str, &str); 13] = [
     ("/narrow", "<body style='margin:0'><div id=a style='height:900px'></div>"),
     ("/inner", "<body style='margin:0'><iframe style='border:0;width:300px;height:200px' srcdoc=\"<body style='margin:0;writing-mode:vertical-rl'><div style='width:900px'></div>\"></iframe>"),
     ("/columns", "<body style='margin:0'><div style='columns:2;column-gap:0;height:100px;width:200px'><div id=a style='height:150px'></div></div>"),
+    ("/fields", "<body style='margin:0'><textarea id=t style='width:200px;height:50px'></textarea><div style='width:1000px;height:900px'></div>"),
+    ("/clip", "<html style='overflow-x:hidden'><body style='margin:0'><div style='width:1000px;font-size:20px'>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</div>"),
+    ("/grow", "<html style='writing-mode:vertical-rl'><body style='margin:0'><div id=a style='width:600px'></div><iframe src=/slow></iframe><script>setTimeout(() => a.style.width = '3000px', 200)</script>"),
+    ("/view", "<html dir=rtl><style>@keyframes k { from { opacity: 0 } to { opacity: 1 } }</style><body style='margin:0'><div style='width:1000px;height:10px'></div><div id=a style='position:absolute;left:-300px;width:100px;height:10px;animation:k linear both;animation-timeline:view(x)'></div>"),
+    ("/slow", ""),
     ("/focus", "<body style='margin:0'><input id=o><br><iframe src=/field></iframe><iframe sandbox=allow-scripts src=/field></iframe>"),
     ("/field", "<input id=i><script>onmessage = () => i.focus(); i.oninput = () => parent.postMessage(i.value, '*')</script>"),
     ("/tab", "<input id=a><video controls id=v></video><iframe id=f src=/two></iframe><iframe id=g src=/deep></iframe><input id=z>"),
@@ -48,6 +53,9 @@ impl Browser {
                     let line = lines.next().unwrap_or_default();
                     lines.find(|line| line.is_empty());
                     let path = line.split(' ').nth(1).unwrap_or_default();
+                    if path == "/slow" {
+                        std::thread::sleep(Duration::from_millis(600));
+                    }
                     let body = PAGES.iter().find(|page| page.0 == path).map_or("", |page| page.1);
                     let _ = write!(stream, "HTTP/1.1 200 x\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: {}\r\n\r\n<!doctype html>{body}", body.len() + 15);
                 });
@@ -137,6 +145,13 @@ fn sideways(b: &mut Browser) {
     assert_eq!(b.at(), "480,20");
     assert!(b.page.frame.key(Key::Right, (false, false, false), false));
     b.until("scrollX", "540");
+    // 広い要素へは、行の始まりが見えるように移る
+    b.eval("scrollTo(0, 0); a.scrollIntoView()");
+    b.wait();
+    assert_eq!(b.at(), "0,0");
+    b.eval("location.hash = 'a'");
+    b.wait();
+    assert_eq!(b.at(), "0,0");
     // 戻ると、横の位置も戻る
     b.eval("scrollTo(120, 30)");
     b.wait();
@@ -161,6 +176,23 @@ fn sideways(b: &mut Browser) {
     assert_eq!(b.at(), "0,0");
     b.eval("a.scrollIntoView()");
     assert_eq!(b.at(), "-400,0");
+    b.eval("scrollTo(0, 0)");
+    b.step();
+    assert!(b.page.frame.key(Key::Character(b' '), (false, false, false), false));
+    b.until("scrollX", "-360");
+
+    // 読み込みの途中で幅が広がっても、戻る
+    b.open("/grow");
+    b.until("a.offsetWidth", "3000");
+    b.eval("scrollTo(-2000, 0)");
+    b.wait();
+    b.open("/narrow");
+    b.eval("history.back()");
+    b.until("location.pathname + ' ' + scrollX", "/grow -2000");
+
+    b.open("/view");
+    b.swipe(-300, 0);
+    assert_eq!(b.eval("scrollX + ' ' + Number(getComputedStyle(a).opacity).toFixed(2)"), "-300 0.20");
 
     b.open("/rtl");
     b.swipe(-5000, 0);
@@ -172,6 +204,17 @@ fn sideways(b: &mut Browser) {
     assert_eq!(b.at(), "0,40");
     b.eval("scrollTo(50, 0)");
     assert_eq!(b.at(), "50,0");
+
+    b.open("/clip");
+    b.page.frame.pointer(PointerKind::Down(MouseButton::Left), Point { x: 20, y: 10 }, (false, false));
+    b.page.frame.pointer_move(Some(Point { x: 460, y: 10 }), 1);
+    b.step();
+    assert_eq!(b.eval("(String(getSelection()).length > 10) + ' ' + scrollX"), "true 0");
+    b.page.frame.pointer(PointerKind::Up(MouseButton::Left), Point { x: 460, y: 10 }, (false, false));
+
+    b.open("/fields");
+    b.page.frame.pointer(PointerKind::Wheel(2), Point { x: 30, y: 20 }, (true, false));
+    b.until("scrollX + ',' + scrollY", "120,0");
 
     b.open("/inner");
     b.until("String(frames[0].document.readyState)", "complete");

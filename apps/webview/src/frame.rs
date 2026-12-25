@@ -1104,10 +1104,10 @@ impl Frame {
         }
         // はみ出したら、その分スクロールする
         let [left, top, width, height] = self.content();
-        if at.x < left {
-            self.scroll_across(self.scroll_x.saturating_add(at.x - left));
-        } else if at.x >= left + width {
-            self.scroll_across(self.scroll_x.saturating_add(at.x - left - width + 1));
+        let locked = self.screen.borrow().locked();
+        if !locked.0 {
+            let over = (at.x - left).min(0) + (at.x - left - width + 1).max(0);
+            self.scroll_across(self.scroll_x.saturating_add(over));
         }
         if at.y < top {
             self.scroll_by(i64::from(at.y - top));
@@ -1295,7 +1295,7 @@ impl Frame {
                     self.kit_event(Event::Wheel(at, i32::from(notches)));
                     self.sync_field();
                     if before == offset(self) {
-                        self.glide_by(None, (0, (delta * self.scale as f64 / 100.0) as i32));
+                        self.wheel_page(delta, mods.0);
                     }
                     self.dirty = true;
                     return;
@@ -1481,6 +1481,7 @@ impl Frame {
     // スクロールに使うキーなら動かして true
     fn scroll_key(&mut self, key: Key) -> bool {
         let page = self.rect[3] * 9 / 10;
+        let across = self.content()[2] * 9 / 10;
         let line = (WHEEL * self.scale as i64 / 100) as i32;
         // フォーカスか最後に押した所が、中でスクロールできる箱の中なら、その箱を動かす
         let ratio = self.ratio();
@@ -1509,6 +1510,8 @@ impl Frame {
             Key::Left => (-line, 0),
             Key::Right => (line, 0),
             Key::PageUp => (0, -page),
+            // 縦書きのページでは、文章の進む向きへ動く
+            Key::Character(b' ') if self.screen.borrow().sideways() => (if self.scroll_sides().0 < 0 { -across } else { across }, 0),
             Key::PageDown | Key::Character(b' ') => (0, page),
             Key::Home => (0, i32::MIN / 2),
             Key::End => (0, i32::MAX / 2),
