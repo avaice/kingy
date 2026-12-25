@@ -121,7 +121,7 @@ function renderBookmarks(): void {
   bar.replaceChildren(...bookmarks.map(b => {
     const el = make("div", "bm");
     el.append(icon("globe"), make("span", "t", b.title));
-    el.setAttribute("title", b.url);
+    el.setAttribute("title", shownUrl(b.url));
     el.addEventListener("click", () => go(b.url));
     el.addEventListener("mouseover", () => setStatus(b.url));
     el.addEventListener("mouseout", () => setStatus(""));
@@ -136,7 +136,7 @@ function setStatus(text: string): void {
 }
 
 function renderStatus(): void {
-  $("s-text").textContent = hint || shownUrl(page.link) || (page.loading ? t("loading", { host: hostOf(page.url) }) : "");
+  $("s-text").textContent = shownUrl(hint || page.link) || (page.loading ? t("loading", { host: hostOf(page.url) }) : "");
   progress.className = page.loading ? "" : "hide";
   progress.value = page.progress;
 }
@@ -289,7 +289,7 @@ function menuItems(name: string): MenuItem[] {
   }
   if (name === "go") {
     const recent = page.history().filter(e => !e.current).slice(-10).reverse()
-      .map((e): MenuItem => ({ label: e.url === HOME ? t("home") : e.title || e.url, icon: "globe", run: () => go(e.url) }));
+      .map((e): MenuItem => ({ label: e.url === HOME ? t("home") : e.title || shownUrl(e.url), icon: "globe", run: () => go(e.url) }));
     return [
       { label: t("back"), key: "Alt+←", off: !page.canGoBack, run: () => page.back() },
       { label: t("forward"), key: "Alt+→", off: !page.canGoForward, run: () => page.forward() },

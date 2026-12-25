@@ -22,6 +22,12 @@ use kingy::{PointerKind, Surface};
 use ui::Point;
 use web::location::{HistoryEntry, HistoryStep};
 
+// アプリに伝えるものの上限（個数のほかは byte）
+const TITLE_MAX: usize = 1024;
+const LINK_MAX: usize = 2048;
+const URL_MAX: usize = 64 << 10;
+const HISTORY_MAX: usize = 50;
+
 // 戻る・進むの 1 つ分
 struct Entry {
     document: u32, // 同じ文書の項目は同じ番号
@@ -53,7 +59,7 @@ pub struct State {
 
 impl State {
     // 子のタスクから親へ送る形
-    fn encode(&self) -> Vec<u8> {
+    pub fn encode(&self) -> Vec<u8> {
         let mut out = Fields::default();
         for text in [&self.url, &self.title, &self.secure, &self.link, &self.download, &self.found] {
             out.text(text);
@@ -66,7 +72,7 @@ impl State {
 
     pub fn decode(bytes: &[u8]) -> Option<State> {
         let mut from = Reader(bytes);
-        Some(State {
+        let state = State {
             url: from.text()?,
             title: from.text()?,
             secure: from.text()?,
@@ -81,7 +87,8 @@ impl State {
             download_size: from.number()?,
             download_rate: from.number()?,
             findable: from.number()? != 0,
-        })
+        };
+        from.0.is_empty().then_some(state)
     }
 }
 
@@ -154,11 +161,19 @@ pub(crate) fn title(doc: &Document) -> String {
             out.push(' ');
         }
         out.push_str(word);
+        if out.len() > TITLE_MAX {
+            return cut(&out, TITLE_MAX).into();
+        }
     }
     out
 }
 
-// ポインタの下の要素から、いちばん近いリンクの URL
+// text の先頭の、max byte に収まる分
+fn cut(text: &str, max: usize) -> &str {
+    &text[..text.floor_char_boundary(max)]
+}
+
+// ポインタの下の要素から、いちばん近いリンクの URL（見せる分だけ）
 fn link_under(frame: &Frame) -> Option<String> {
     let screen = frame.screen.borrow();
     let doc = screen.doc()?;
@@ -166,7 +181,7 @@ fn link_under(frame: &Frame) -> Option<String> {
     while let Some(n) = at {
         if doc.kind(n) == NodeKind::Element && (doc.is_html(n, names::A) || doc.is_html(n, names::AREA)) {
             let href = doc.attr(n, names::HREF)?;
-            return net::join(&frame.url, href).map(|url| String::from(url.as_str()));
+            return net::join(&frame.url, href).map(|url| cut(url.as_str(), LINK_MAX).into());
         }
         at = doc.flat_parent(n);
     }
@@ -313,7 +328,7 @@ impl Page {
 
     pub fn state(&self) -> State {
         let going = self.going().filter(|go| !go.asked);
-        let url = going.map(|go| &go.to.url).or(self.entries.get(self.index).map(|entry| &entry.url)).map_or(String::new(), |url| String::from(url.as_str()));
+        let url = going.map(|go| &go.to.url).or(self.entries.get(self.index).map(|entry| &entry.url)).map_or(String::new(), |url| cut(url.as_str(), URL_MAX).into());
         let secure = String::from(if self.secure && going.is_none() { "secure" } else { "none" });
         let link = link_under(self.frame.innermost()).unwrap_or_default();
         let position = self.position();
@@ -360,9 +375,11 @@ impl Page {
         }
     }
 
+    // アプリに見せる履歴（新しい方から HISTORY_MAX 個）
     pub fn history_json(&self) -> String {
         let entry = |(i, e): (usize, &Entry)| format!("{{\"url\":{},\"title\":{},\"current\":{}}}", json_str(e.url.as_str()), json_str(&e.title), i == self.index);
-        let items: Vec<String> = self.entries.iter().enumerate().map(entry).collect();
+        let mut items: Vec<String> = self.entries.iter().enumerate().rev().filter(|(_, e)| e.url.as_str().len() <= LINK_MAX).take(HISTORY_MAX).map(entry).collect();
+        items.reverse();
         format!("[{}]", items.join(","))
     }
 

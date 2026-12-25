@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 const MORE: u8 = b'+'; // 続きのある知らせ
 const PART: usize = 8 << 10; // 1 つの長さ（カーネルがためられるのは 32KB）
-const LIMIT: usize = 32 << 20;
+pub const LIMIT: usize = 32 << 20;
 
 // kind と body を、送る形に分ける
 pub fn parts(kind: u8, body: &[u8]) -> impl Iterator<Item = Vec<u8>> {
@@ -20,18 +20,23 @@ pub fn parts(kind: u8, body: &[u8]) -> impl Iterator<Item = Vec<u8>> {
 
 // 分けて届いた知らせをつなぐ
 #[derive(Default)]
-pub struct Joiner(Vec<u8>);
+pub struct Joiner {
+    body: Vec<u8>,
+    over: bool, // LIMIT を超えた。残りも最後まで捨てる
+}
 
 impl Joiner {
     // そろったら（種類, 中身）
     pub fn push(&mut self, data: &[u8]) -> Option<(u8, Vec<u8>)> {
         let (&kind, part) = data.split_first()?;
-        if self.0.len() + part.len() > LIMIT {
-            self.0.clear();
+        self.over |= self.body.len() + part.len() > LIMIT;
+        if self.over {
+            self.body = Vec::new();
+            self.over = kind == MORE;
             return None;
         }
-        self.0.extend_from_slice(part);
-        (kind != MORE).then(|| (kind, core::mem::take(&mut self.0)))
+        self.body.extend_from_slice(part);
+        (kind != MORE).then(|| (kind, core::mem::take(&mut self.body)))
     }
 }
 
