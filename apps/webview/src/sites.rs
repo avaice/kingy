@@ -2,6 +2,7 @@
 //   1 行に 1 サイト。「https://example.com」の形の出どころ（file: は、まとめて「file://」）に、変えた権限を「名前=値」でタブ区切りに続ける。
 //   知らない名前と値は読み飛ばす
 use alloc::string::String;
+use web::media::Autoplay;
 use web::url::Url;
 
 const PATH: &str = "system/config/sites.txt";
@@ -11,11 +12,12 @@ const MAX: usize = 1 << 20;
 pub struct Site {
     pub clipboard: bool, // 操作の直後に、クリップボードに書いてよい
     pub popups: bool,    // 操作の後に、新しいウィンドウを開いてよい
+    pub autoplay: Autoplay, // 音の出る再生
 }
 
 impl Default for Site {
     fn default() -> Site {
-        Site { clipboard: true, popups: true }
+        Site { clipboard: true, popups: true, autoplay: Autoplay::AfterActivation }
     }
 }
 
@@ -41,6 +43,8 @@ pub fn parse(text: &str, name: &str) -> Site {
             match field {
                 "clipboard=block" => site.clipboard = false,
                 "popups=block" => site.popups = false,
+                "autoplay=block" => site.autoplay = Autoplay::Blocked,
+                "autoplay=allow" if site.autoplay != Autoplay::Blocked => site.autoplay = Autoplay::Allowed,
                 _ => {}
             }
         }

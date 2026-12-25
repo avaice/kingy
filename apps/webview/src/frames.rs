@@ -436,7 +436,7 @@ impl Frame {
         }
         let referrer = from.referrer(&url).unwrap_or_default();
         let outside = Outside { referrer, name, origins: self.frame_origins(), urls };
-        let scale = self.scale;
+        let (scale, used) = (self.scale, self.used());
         let Some(child) = self.frames.list.iter_mut().find(|child| child.node == node) else { return };
         child.frame = None;
         let size = [0, 0, child.place[2], child.place[3]];
@@ -447,6 +447,7 @@ impl Frame {
         frame.outer = context;
         frame.frames.outside = Some(outside);
         frame.asleep = self.asleep || self.frames.keyed != Some(node);
+        frame.used = used;
         child.told = false;
         child.pixels = Vec::new();
         if net::with_encoding(encoding, || frame.show(url, headers.unwrap_or_default(), html.as_bytes(), HEAP, view)).is_ok() {
@@ -470,6 +471,7 @@ impl Frame {
     // at 番目の iframe の中を進めて、見えていれば描く
     fn frame_tick(&mut self, at: usize, requests: &mut Requests, view: &Viewport) -> bool {
         let outer = self.frames.outside.is_some();
+        let used = self.used();
         let Some(child) = self.frames.list.get_mut(at) else { return false };
         let node = child.node;
         let [_, top, width, height] = child.place;
@@ -481,7 +483,15 @@ impl Frame {
         };
         let height = if width > 0 { height.min((MAX_PIXELS / width as usize) as i32) } else { height };
         frame.place([0, 0, width, height], self.scale, view);
+        if let Some(live) = frame.live.as_mut().filter(|live| live.alike()) {
+            live.set_used(used);
+        }
         let asked = frame.tick(view);
+        // 中の文書への操作は、外の文書への操作でもある
+        let used = frame.used();
+        if let Some(live) = self.live.as_mut() {
+            live.set_used(used);
+        }
         let done = frame.live.as_ref().is_none_or(|live| live.stats.loaded_ms.is_some());
         let up = core::mem::take(&mut frame.frames.up);
         let url = frame.url.clone();

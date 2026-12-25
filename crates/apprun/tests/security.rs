@@ -32,8 +32,8 @@ const OK: &str = "Content-Type: text/plain";
 const JS: &str = "Content-Type: text/javascript";
 const HTML: &str = "Content-Type: text/html";
 
-// 押すと、URL をクリップボードに書いてみる
-const COPY: &str = "<body style='margin:0;height:50px'><p id=p></p><script>p.textContent = location.href; const copy = () => { getSelection().selectAllChildren(p); return document.execCommand('copy'); }; onclick = () => parent.postMessage(copy(), '*');</script>";
+// 押すと、URL をクリップボードに書いてみる。message が来たら、音の出る再生をしてみる
+const COPY: &str = "<body style='margin:0;height:50px'><p id=p></p><script>p.textContent = location.href; const copy = () => { getSelection().selectAllChildren(p); return document.execCommand('copy'); }; onclick = () => parent.postMessage(copy(), '*'); onmessage = () => document.createElement('video').play().catch((e) => parent.postMessage(e.name, '*'));</script>";
 
 // 応答（状態、ヘッダー、本文）。%own%、%other%、%port% は、悪いサイト、相手のサイト、悪いサイトの別のポートになる
 fn answer(line: &str) -> (u16, String, &'static str) {
@@ -205,6 +205,7 @@ fn security() {
     frames(&mut b);
     clipboard(&mut b);
     sites(&mut b);
+    autoplay(&mut b);
     b.open("/csp");
     assert_eq!(b.results(), ["inline undefined", "blocked"]);
     address(&mut b);
@@ -333,6 +334,61 @@ fn sites(b: &mut Browser) {
     b.step();
     assert_eq!((b.page.state().blocked, b.page.popups.len()), (false, 1));
     b.page.popups.clear();
+}
+
+// 音の出る再生は、操作のあとだけ。動画のない要素なので、再生してよければ NotSupportedError になる
+fn autoplay(b: &mut Browser) {
+    const NO: &str = "NotAllowedError";
+    const YES: &str = "NotSupportedError";
+    let own = b.own.clone();
+    let write = |text: &str| kingy::write_file("system/config/sites.txt", text.as_bytes()).unwrap();
+    let play = |b: &mut Browser| {
+        b.eval("window.played = ''; document.createElement('video').play().catch((e) => { played = e.name; })");
+        b.until("play", |b| b.eval("played") != "");
+        b.eval("played")
+    };
+    // iframe: 別のサイト、別のポート、sandbox、同じ出どころ
+    let inside = |b: &mut Browser| {
+        b.eval("results.length = 0");
+        (0..4).map(|i| {
+            b.eval(&format!("frames[{i}].postMessage('', '*')"));
+            b.until("play inside", |b| b.eval("String(results.length)") == (i + 1).to_string());
+            b.eval("results.at(-1)")
+        }).collect::<Vec<_>>()
+    };
+    let load = |b: &mut Browser, path: &str| {
+        b.open(path);
+        b.until("load", |b| b.eval("document.readyState") == "complete");
+    };
+    b.open("/ok"); // 前の試験の操作を、残さない
+    let other = Url::parse(&own.replace("127.0.0.1", "localhost"), None).unwrap();
+    b.page.navigate(Visiting::user(other), false);
+    b.until("other", |b| !b.page.loading_document());
+    load(b, "/copies");
+    assert_eq!((play(b).as_str(), inside(b)), (NO, vec![NO.to_string(); 4]));
+    // 別のサイトの iframe への操作は、外の文書にも効く。ほかの別の出どころには効かない
+    b.click(50, 75);
+    b.wait(100);
+    assert_eq!((play(b).as_str(), inside(b)), (YES, [YES, NO, NO, YES].map(String::from).to_vec()));
+    // 同じサイトの中では引き継ぎ、別のサイトへ移ると消える
+    load(b, "/copies");
+    assert_eq!((play(b).as_str(), inside(b)), (YES, [NO, NO, NO, YES].map(String::from).to_vec()));
+    let other = Url::parse(&own.replace("127.0.0.1", "localhost"), None).unwrap();
+    b.page.navigate(Visiting::user(other), false);
+    b.until("other", |b| !b.page.loading_document());
+    load(b, "/copies");
+    assert_eq!(play(b), NO);
+    // 許可は、出どころの同じ文書だけに効く
+    write(&format!("{own}\tautoplay=allow\n"));
+    assert_eq!((play(b).as_str(), inside(b)), (YES, [NO, NO, NO, YES].map(String::from).to_vec()));
+    // 断ると、操作の直後だけ
+    write(&format!("{own}\tautoplay=block\n{own}\tautoplay=allow\n"));
+    b.click(50, 25);
+    b.step();
+    assert_eq!(play(b), YES);
+    b.wait(5100);
+    assert_eq!((play(b).as_str(), inside(b)), (NO, vec![NO.to_string(); 4]));
+    write("");
 }
 
 fn address(b: &mut Browser) {

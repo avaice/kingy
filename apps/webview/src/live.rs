@@ -20,6 +20,7 @@ use web::events::{self, KeyInit, MouseInit, Target};
 use web::geometry::LayoutBox;
 use web::host::Point;
 use web::location::{Environment, HistoryEntry, HistoryStep};
+use web::media::Autoplay;
 use web::net::NetRequest;
 use web::security::{Context, Kind};
 
@@ -85,7 +86,8 @@ struct Shared {
     view: (f64, f64),          // ビューポートの大きさ（CSS px）
     outer: Option<(f64, f64)>, // ウィンドウの外側の大きさ（CSS px）。なければ view
     resize_to: Option<(f64, f64)>, // JS が頼んだウィンドウの外側の大きさ（CSS px）
-    clipboard: bool, // クリップボードに書いてよい文書
+    alike: bool,     // 外の文書すべてと出どころが同じ
+    used: bool,      // 同じサイトの前の文書、中の iframe、出どころが同じ外の文書のどれかが、操作を受けている
     site: Rules,     // 利用者がサイトごとに変えた権限
     blocked: bool,   // その設定で、新しいウィンドウを開かなかった
     focused: bool,   // キーを受けている
@@ -244,7 +246,24 @@ impl web::Embedder for Host {
     // 利用者の操作の直後かどうかは、エンジンが確かめている。
     // スクリプトが動いている間は、ほかへ移った知らせが届かないので、カーネルにも聞く
     fn clipboard_write(&mut self, text: &str) -> bool {
-        self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.clipboard && shared.focused && shared.site.get().clipboard) && kingy::focused() && kingy::write_clipboard(text)
+        self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.alike && shared.focused && shared.site.get().clipboard) && kingy::focused() && kingy::write_clipboard(text)
+    }
+
+    fn has_clipboard_write(&mut self) -> bool {
+        self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.alike && shared.site.get().clipboard)
+    }
+
+    fn autoplay(&mut self) -> Autoplay {
+        let Ok(mut shared) = self.shared.try_borrow_mut() else { return Autoplay::Blocked };
+        if shared.context.app {
+            return Autoplay::Allowed;
+        }
+        match shared.site.get().autoplay {
+            Autoplay::Blocked => Autoplay::Blocked,
+            Autoplay::Allowed if shared.alike => Autoplay::Allowed,
+            _ if shared.used => Autoplay::Allowed,
+            _ => Autoplay::AfterActivation,
+        }
     }
 
     fn text_metrics(&mut self, font: &str, text: &str) -> (f64, f64, f64) {
@@ -713,7 +732,8 @@ impl Live {
             view: (1024.0, 768.0),
             outer: None,
             resize_to: None,
-            clipboard: false,
+            alike: false,
+            used: false,
             site: Rules::default(),
             blocked: false,
             focused: false,
@@ -1145,8 +1165,20 @@ impl Live {
         self.shared.borrow_mut().site = Rules::new(url);
     }
 
-    pub fn set_clipboard(&mut self, allowed: bool) {
-        self.shared.borrow_mut().clipboard = allowed;
+    pub fn set_alike(&mut self, alike: bool) {
+        self.shared.borrow_mut().alike = alike;
+    }
+
+    pub fn alike(&self) -> bool {
+        self.shared.borrow().alike
+    }
+
+    pub fn set_used(&mut self, used: bool) {
+        self.shared.borrow_mut().used |= used;
+    }
+
+    pub fn used(&self) -> bool {
+        self.shared.borrow().used || web::input::has_been_active(&self.vm)
     }
 
     pub fn set_focused(&mut self, focused: bool) {
