@@ -309,7 +309,8 @@ fn gap(doc: &Document, styles: &Styles, a: NodeId, b: NodeId) -> Gap {
             return Gap::Line;
         }
         match styles.get(n).map(|s| s.boxs.display) {
-            None | Some(Display::None | Display::Inline | Display::Contents | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable) => Gap::None,
+            Some(display) if display.is_inline() => Gap::None,
+            None | Some(Display::None | Display::Contents | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable) => Gap::None,
             Some(Display::TableCell) => Gap::Cell,
             _ => Gap::Line,
         }
@@ -412,7 +413,7 @@ pub fn paragraph(doc: &Document, styles: &Styles, node: NodeId) -> (Point, Point
     let mut at = element_of(doc, node);
     while let Some(n) = at {
         let display = styles.get(n).map(|s| s.boxs.display);
-        if !matches!(display, Some(Display::Inline | Display::Contents) | None) || doc.parent(n).is_none() {
+        if display.is_some_and(|display| !display.is_inline() && display != Display::Contents) || doc.parent(n).is_none() {
             return ((n, 0), (n, doc.children(n).count() as u32));
         }
         at = doc.parent(n);

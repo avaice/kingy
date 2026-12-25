@@ -612,8 +612,10 @@ impl Page {
             self.frame.dialogs(vec![dialog]);
         }
         // 次の文書を取っている間は、前のページの履歴の書き換えは受けない
-        if let Some(url) = requests.pushed.filter(|_| !self.loading_document()).and_then(|url| Url::parse(&url, None).ok()) {
-            if let Some(entry) = self.leave() {
+        if let Some((url, scroll)) = requests.pushed.filter(|_| !self.loading_document()).and_then(|(url, scroll)| Some((Url::parse(&url, None).ok()?, scroll))) {
+            let ratio = self.frame.screen.borrow().scale64() as f64 / 64.0;
+            if let Some(mut entry) = self.leave() {
+                entry.scroll = entry.scroll.map(|_| (scroll * ratio + 0.5) as u32); // 今の位置は、もう # の指すところに動いている
                 self.past.push(entry);
             }
             self.future.clear();
