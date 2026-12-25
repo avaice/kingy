@@ -1,6 +1,6 @@
 // アプリの文書を画面いっぱいに出して動かす。文書の中の <k-webview> には、Web のページを出して動かす。
 // ページは子のタスク（page::run）で動かす。画面に出さないときと apprun では、同じプロセスで動かす
-use crate::api::{self, Find, WebviewOp};
+use crate::api::{self, Find, Static, WebviewOp};
 use crate::frame::{Frame, Viewport, inside, union};
 use crate::files::{self, Desk, Opened};
 use crate::guard::{self, Visiting};
@@ -14,6 +14,7 @@ use alloc::string::{String, ToString};
 use alloc::collections::VecDeque;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::UnsafeCell;
 use engine::{NodeId, NodeKind, names};
 use kingy::ui::Key;
 use kingy::{PointerKind, Received, Surface};
@@ -149,6 +150,13 @@ impl Task {
         self.send(message::LEAVE, &[]);
     }
 
+    // 終わらせる
+    fn end(self) {
+        kingy::kill(self.id as u8);
+        modal::remove_child(self.id);
+        ENDED.get().push(self.id);
+    }
+
     fn stuck(&self) -> bool {
         self.leaving.is_some_and(late)
     }
@@ -176,6 +184,21 @@ impl Task {
             }
         }
     }
+}
+
+// 終わらせた子。終わったことを受け取るまで、カーネルに番号とメモリが残る
+static ENDED: Static<Vec<u64>> = Static(UnsafeCell::new(Vec::new()));
+
+fn reap(buf: &mut [u8]) {
+    ENDED.get().retain(|&id| {
+        loop {
+            match kingy::receive(id, buf) {
+                Some(Received::Message(_)) => {}
+                Some(Received::Gone) => return false,
+                None => return true,
+            }
+        }
+    });
 }
 
 fn late(since: u64) -> bool {
@@ -260,8 +283,8 @@ impl Remote {
 
     // 子が決まりを守っていない。終わらせる
     fn expel(&mut self) {
-        if let Some(task) = &self.task {
-            kingy::kill(task.id as u8);
+        if let Some(task) = self.task.take() {
+            task.end();
         }
         self.lose();
     }
@@ -304,7 +327,7 @@ impl Remote {
     // LEAVE に答えない other を終わらせる
     fn end_stuck(&mut self, test: impl FnOnce(&mut Task) -> bool) {
         let Some(other) = self.other.take_if(test) else { return };
-        kingy::kill(other.id as u8);
+        other.end();
         if !core::mem::take(&mut self.download).download.is_empty() {
             self.send(message::SAVE_FAILED, kingy::tr("The page stopped responding.", "ページが応答しなくなりました").as_bytes());
         }
@@ -667,6 +690,7 @@ impl View {
     // JS・画像の読み込みを進め、変わっていれば描く。入力がない間、繰り返し呼ぶ
     pub fn tick(&mut self) {
         self.resize();
+        reap(&mut self.buf);
         let focused = self.headless.is_some() || kingy::focused();
         if focused != self.focused {
             self.focused = focused;
@@ -752,7 +776,8 @@ impl View {
             Kind::Remote(remote) => Some(remote.rest()),
             Kind::Local(_) => None,
         });
-        pumps.into_iter().chain(remotes).fold(if sending { pages.min(1.0) } else { pages }, f64::min)
+        let ended = if ENDED.get().is_empty() { f64::INFINITY } else { WATCH_MS };
+        pumps.into_iter().chain(remotes).chain([ended]).fold(if sending { pages.min(1.0) } else { pages }, f64::min)
     }
 
     // ダイアログと kingy.overlay の矩形をカーネルに伝える。画面に出した後で呼ぶ。
@@ -970,12 +995,9 @@ impl View {
         // なくなったものを捨てる（子のタスクは終わらせる）
         let before = self.pages.len();
         let focused = self.focus.map(|i| self.pages[i].node);
-        for embed in self.pages.iter().filter(|embed| !found.iter().any(|(n, ..)| *n == embed.node)) {
-            if let Kind::Remote(remote) = &embed.kind {
-                for task in remote.task.iter().chain(&remote.other) {
-                    kingy::kill(task.id as u8);
-                    modal::remove_child(task.id);
-                }
+        for embed in self.pages.iter_mut().filter(|embed| !found.iter().any(|(n, ..)| *n == embed.node)) {
+            if let Kind::Remote(remote) = &mut embed.kind {
+                remote.task.take().into_iter().chain(remote.other.take()).for_each(Task::end);
             }
         }
         self.pages.retain(|embed| found.iter().any(|(n, ..)| *n == embed.node));
