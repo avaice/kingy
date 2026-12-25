@@ -479,6 +479,11 @@ impl Frame {
         self.kit.as_ref().and_then(|kit| kit.dialog_rect())
     }
 
+    // 出しているダイアログを、もう描いたか
+    pub fn dialog_drawn(&self) -> bool {
+        self.kit.as_ref().is_some_and(Kit::dialog_drawn)
+    }
+
     pub fn dialogs(&mut self, requests: Vec<api::DialogRequest>) {
         self.stirred |= !requests.is_empty();
         for request in requests {

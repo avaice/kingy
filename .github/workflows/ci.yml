@@ -46,6 +46,9 @@ jobs:
           rustup set profile minimal
           rustup toolchain install
 
+      - name: Fonts
+        run: tools/prepare_fonts.sh
+
       - name: Test
         run: |
           failed=

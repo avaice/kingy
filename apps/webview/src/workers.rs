@@ -177,7 +177,7 @@ impl Workers {
             };
             for (id, delivery) in deliveries {
                 match delivery {
-                    Delivery::Head { status, text, headers, url, tainting } => web::net::net_response(&mut w.vm, id, status, &text, &headers, &url, tainting),
+                    Delivery::Head { status, text, headers, url, tainting, .. } => web::net::net_response(&mut w.vm, id, status, &text, &headers, &url, tainting),
                     Delivery::Data(bytes) => web::net::net_data(&mut w.vm, id, &bytes),
                     Delivery::Done(error) => web::net::net_done(&mut w.vm, id, error.as_deref()),
                 }

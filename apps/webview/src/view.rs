@@ -104,9 +104,9 @@ impl Remote {
             WebviewOp::Back => self.send(message::BACK, &[]),
             WebviewOp::Forward => self.send(message::FORWARD, &[]),
             WebviewOp::Reload if self.child.is_none() => {
-                let url = self.state.url.clone();
+                let body = format!("{}\0{}", self.state.limit, self.state.url);
                 self.revive();
-                self.send(message::NAVIGATE, url.as_bytes());
+                self.send(message::REOPEN, body.as_bytes());
             }
             WebviewOp::Reload => self.send(message::RELOAD, &[]),
             WebviewOp::Stop => self.send(message::STOP, &[]),

@@ -12,7 +12,7 @@ use fetch::encoding::{Encoding, TextDecoder};
 use ui::Point;
 use web::frames::{self, PARENT, POPUP, Packet, Source, TOP};
 use web::host::Destination;
-use web::security::{Context, Sandbox};
+use web::security::{Context, Sandbox, Space};
 
 const MAX_DEPTH: usize = 3;          // 入れ子の深さ
 const MAX_FRAMES: usize = 12;        // 1 つの文書の中で、文書を出す iframe の数
@@ -36,6 +36,7 @@ struct Loading {
     html: bool,
     text: bool,
     refused: bool,
+    space: Option<Space>, // 取ってきた相手の場所
     charset: Option<String>,
     body: Vec<u8>,
 }
@@ -163,7 +164,7 @@ impl Frame {
         }
         for (to, url) in core::mem::take(&mut requests.opens) {
             let Ok(url) = Url::parse(&url, None) else { continue };
-            let go = Visiting { url, body: None, form: false, from: Some(self.initiator()) };
+            let go = Visiting::asked(self.initiator(), url);
             if !matches!(to, PARENT | TOP | POPUP) {
                 self.frame_load(NodeId::from_index(to as usize), go);
             } else if self.may_leave(to == POPUP) {
@@ -225,7 +226,7 @@ impl Frame {
         requests.submit = None;
         match found {
             Some((to, s)) => {
-                let go = Visiting { url: s.url, body: s.body, form: true, from: Some(self.initiator()) };
+                let go = Visiting::form(self.initiator(), s.url, s.body);
                 match to {
                     Destination::Frame(frame) => self.frame_load(frame, go),
                     to if self.may_leave(to == Destination::New) => requests.open = Some(go),
@@ -295,7 +296,7 @@ impl Frame {
     // iframe の中を移す
     fn frame_load(&mut self, node: NodeId, go: Visiting) {
         let embedder = self.initiator();
-        let Visiting { url, body, form, from } = go;
+        let Visiting { url, body, form, from, .. } = go;
         let guard = Guard::frame(from.unwrap_or_else(|| embedder.clone()), embedder.client, form);
         let frames = &mut self.frames;
         let Some(child) = frames.list.iter_mut().find(|child| child.node == node) else { return };
@@ -310,7 +311,7 @@ impl Frame {
         let id = frames.next;
         frames.next += 1;
         frames.streams.start(id, request, guard, false, false);
-        child.loading = Some(Loading { id, url, headers: Vec::new(), html: false, text: false, refused: false, charset: None, body: Vec::new() });
+        child.loading = Some(Loading { id, url, headers: Vec::new(), html: false, text: false, refused: false, space: None, charset: None, body: Vec::new() });
         child.lazy = false;
         child.told = false;
     }
@@ -339,7 +340,7 @@ impl Frame {
             }
             match self.frames.list[at].source.clone() {
                 Source::Blank => self.frame_told(node),
-                Source::Srcdoc(text) | Source::Written(text) => self.frame_show(node, self.url.clone(), None, text, Encoding::Utf8, view),
+                Source::Srcdoc(text) | Source::Written(text) => self.frame_show(node, self.url.clone(), None, None, text, Encoding::Utf8, view),
                 Source::Url(url) => {
                     // 自分か、外にある文書と同じものは出さない
                     let same = |other: &str| bare(other) == bare(&url);
@@ -356,7 +357,8 @@ impl Frame {
             let Some(child) = self.frames.list.iter_mut().find(|child| child.loading.as_ref().is_some_and(|l| l.id == id)) else { continue };
             let Some(loading) = child.loading.as_mut() else { continue };
             match delivery {
-                Delivery::Head { headers, url, .. } => {
+                Delivery::Head { headers, url, space, .. } => {
+                    loading.space = space;
                     if let Ok(url) = Url::parse(&url, None) {
                         loading.url = url;
                     }
@@ -395,7 +397,7 @@ impl Frame {
                     } else {
                         (crate::page::image_page(&loading.url, "", &loading.body), Encoding::Utf8)
                     };
-                    self.frame_show(node, loading.url, Some(&loading.headers), text, encoding, view);
+                    self.frame_show(node, loading.url, Some(&loading.headers), loading.space, text, encoding, view);
                 }
             }
         }
@@ -411,7 +413,7 @@ impl Frame {
     }
 
     // headers は取ってきた応答のもの。この文書が中身を持っていたなら None
-    fn frame_show(&mut self, node: NodeId, url: Url, headers: Option<&[(String, String)]>, html: String, encoding: Encoding, view: &Viewport) {
+    fn frame_show(&mut self, node: NodeId, url: Url, headers: Option<&[(String, String)]>, space: Option<Space>, html: String, encoding: Encoding, view: &Viewport) {
         let (name, sandbox) = {
             let screen = self.screen.borrow();
             let Some(doc) = screen.doc() else { return };
@@ -426,6 +428,7 @@ impl Frame {
             app: false,
             secure: from.client.secure,
             third_party: from.client.third_party || headers.is_some() && !same_site(&self.url, &url),
+            space: space.unwrap_or(from.client.space), // 通信していない文書は、この文書のものを受け継ぐ
         };
         let own = bare(self.url.as_str());
         let mut urls = alloc::vec![String::from(own)];
@@ -486,7 +489,7 @@ impl Frame {
         let url = frame.url.clone();
         let mut go = None;
         if let Some(asked) = asked {
-            let from = Some(frame.initiator());
+            let from = frame.initiator();
             if let Some(dialog) = asked.link_dialog {
                 requests.link_dialog = Some(dialog);
             }
@@ -499,11 +502,11 @@ impl Frame {
             if let Some((form, submitter)) = asked.submit {
                 let screen = frame.screen.borrow();
                 let sent = screen.doc().and_then(|doc| form::submission(doc, submitter.unwrap_or(form), &frame.url).ok());
-                go = sent.map(|s| Visiting { url: s.url, body: s.body, form: true, from });
+                go = sent.map(|s| Visiting::form(from, s.url, s.body));
             } else if let Some((url, _)) = asked.navigate {
-                go = Url::parse(&url, None).ok().map(|url| Visiting { url, body: None, form: false, from });
+                go = Url::parse(&url, None).ok().map(|url| Visiting::asked(from, url));
             } else if asked.reload {
-                go = Some(Visiting { url, body: None, form: false, from });
+                go = Some(Visiting::asked(from, url));
             }
         }
         // 見えている所か、その近くにあるものだけを描く

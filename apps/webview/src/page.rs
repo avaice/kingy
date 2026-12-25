@@ -3,7 +3,7 @@ use crate::api::{DialogRequest, Find, WebviewOp};
 use crate::download;
 use crate::form;
 use crate::frame::{Frame, Viewport};
-use crate::guard::Visiting;
+use crate::guard::{Visiting, decode_limit, encode_limit, outer};
 use crate::live::{self, HEAP_LIMIT, Requests};
 use crate::modal;
 use crate::net::{self, Download, Opened, Url};
@@ -11,7 +11,7 @@ use crate::pdf_view::{self, Viewer};
 use crate::wire::{self, Fields, Reader};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -21,6 +21,7 @@ use kingy::ui::Key;
 use kingy::{PointerKind, Surface};
 use ui::Point;
 use web::location::{HistoryEntry, HistoryStep};
+use web::security::{Client, Space};
 
 // アプリに伝えるものの上限（個数のほかは byte）
 const TITLE_MAX: usize = 1024;
@@ -36,6 +37,7 @@ struct Entry {
     state: String,       // history.state（web::location::HistoryEntry の形）
     manual: bool,        // history.scrollRestoration が manual
     scroll: Option<u32>, // 戻す位置。まだ離れていなければ None
+    limit: Option<Client>, // ページやリダイレクトで移ったとき、つなぐ相手を制限する文書
 }
 
 // ページの状態のうち、<k-webview> の属性に書くもの
@@ -55,13 +57,14 @@ pub struct State {
     pub download_rate: u64, // byte/秒
     pub findable: bool, // ページ内検索ができる
     pub found: String, // ページ内検索の「何番目/いくつ」（探していなければ空）
+    pub limit: String, // url を開き直すとき、つなぐ相手を制限する文書（guard::encode_limit）
 }
 
 impl State {
     // 子のタスクから親へ送る形
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Fields::default();
-        for text in [&self.url, &self.title, &self.secure, &self.link, &self.download, &self.found] {
+        for text in [&self.url, &self.title, &self.secure, &self.link, &self.download, &self.found, &self.limit] {
             out.text(text);
         }
         for number in [self.loading.into(), self.progress.into(), self.back.into(), self.forward.into(), self.downloaded, self.download_size, self.download_rate, self.findable.into()] {
@@ -79,6 +82,7 @@ impl State {
             link: from.text()?,
             download: from.text()?,
             found: from.text()?,
+            limit: from.text()?,
             loading: from.number()? != 0,
             progress: from.number()? as u32,
             back: from.number()? != 0,
@@ -105,7 +109,21 @@ enum Place {
 struct Go {
     to: Visiting,
     place: Place,
-    asked: bool, // 出ているページが頼んだ（出るまでは、行き先を見せない）
+    asked: bool,  // 出ているページが頼んだ（出るまでは、行き先を見せない）
+    active: bool, // 頼んだとき、利用者がページを操作したところだった
+}
+
+// 出す文書を取ってきた所
+struct Source {
+    url: Url,
+    space: Space,
+    limit: Option<Client>, // 開き直すとき、つなぐ相手を制限する文書
+}
+
+impl Source {
+    fn of(to: &Visiting) -> Source {
+        Source { url: to.url.clone(), space: Space::default(), limit: to.limit() }
+    }
 }
 
 // 開いた文書のスクロール位置を決める途中。文書が伸びるのを、読み終わるまで待つ
@@ -120,7 +138,15 @@ enum Load {
     Waiting(Go),                  // 次に描いてから取ってくる
     Fetching(net::Visit, Go),     // 待たずに取っている。前のページは出したまま動かす
     Receiving(Box<Receiving>, Go), // PDF を受け取っている
+    Asking(Box<Asking>, Go),      // LAN などへ移ってよいか、利用者に聞いている
     Images,                       // 文書は出した。画像を読んでいる
+}
+
+struct Asking {
+    blocked: net::Blocked,
+    shown: Option<Rc<Cell<Option<bool>>>>, // 出したダイアログの答え
+    seen: u64, // ダイアログが見えていた時間
+    last: u64, // 前に確かめた時刻
 }
 
 struct Receiving {
@@ -147,6 +173,7 @@ pub struct Page {
     load: Option<Load>,
     restore: Option<Restore>,
     pdf: Option<Rc<Viewer>>, // 出している PDF
+    declined: bool,          // LAN などへの移動を利用者がやめた。操作なしで移った先でも残る
     failed: bool,            // 出しているのは、読み込めなかったことを伝えるページ
     secure: bool,            // 出している文書を https で取った
     saving: Rc<RefCell<Option<download::Saving>>>, // 受け取っているファイル（保存するか聞いたダイアログからも置く）
@@ -294,6 +321,38 @@ fn save_dialog(file: Download, head: Vec<u8>, slot: Rc<RefCell<Option<download::
     }
 }
 
+// LAN や自分の機器へ移ってよいか聞く
+fn open_dialog(blocked: &mut net::Blocked, answer: Rc<Cell<Option<bool>>>) -> DialogRequest {
+    let from = Url::parse(blocked.from(), None).ok().and_then(|url| url.host().map(download::short)).unwrap_or_default();
+    let from = if from.is_empty() { String::from(kingy::tr("This page", "このページ")) } else { from };
+    let (sends, ip, to) = (blocked.sends(), blocked.ip(), blocked.to());
+    let [a, b, c, d] = ip;
+    let port = to.port().map_or(String::new(), |port| format!(":{port}"));
+    let host = to.host().unwrap_or("");
+    let mut place = format!("{}://{}{port}", to.scheme(), download::short(host));
+    if !crate::guard::is_ip(host) {
+        place.push_str(&format!(" ({a}.{b}.{c}.{d})"));
+    }
+    let where_to = match Space::of(ip) {
+        Space::Loopback => kingy::tr("this device", "この機器"),
+        _ => kingy::tr("your local network", "ローカルネットワーク"),
+    };
+    let text = match (kingy::language() == kingy::Language::Japanese, sends) {
+        (true, false) => format!("{from} が、{where_to}のアドレスを開こうとしています。\n{place}"),
+        (true, true) => format!("{from} が、{where_to}のアドレスへフォームの内容を送ろうとしています。\n{place}"),
+        (false, false) => format!("{from} wants to open an address on {where_to}.\n{place}"),
+        (false, true) => format!("{from} wants to send form data to an address on {where_to}.\n{place}"),
+    };
+    DialogRequest {
+        title: "WebTraveler".into(),
+        text,
+        warning: true,
+        buttons: vec![kingy::tr("Open", "開く").into(), kingy::tr("Don't Open", "やめる").into()],
+        default: 1, cancel: 1, field: None,
+        callback: Box::new(move |_, button, _| answer.set(Some(button == 0))),
+    }
+}
+
 fn save_failed(message: String) -> DialogRequest {
     let text = kingy::tr("Could not save the file.", "保存できませんでした");
     DialogRequest {
@@ -329,6 +388,7 @@ impl Page {
             load: None,
             restore: None,
             pdf: None,
+            declined: false,
             failed: false,
             secure: false,
             saving: Rc::new(RefCell::new(None)),
@@ -337,7 +397,7 @@ impl Page {
 
     fn going(&self) -> Option<&Go> {
         match &self.load {
-            Some(Load::Waiting(go) | Load::Fetching(_, go) | Load::Receiving(_, go)) => Some(go),
+            Some(Load::Waiting(go) | Load::Fetching(_, go) | Load::Receiving(_, go) | Load::Asking(_, go)) => Some(go),
             _ => None,
         }
     }
@@ -345,16 +405,21 @@ impl Page {
     pub fn state(&self) -> State {
         let going = self.going().filter(|go| !go.asked);
         let url = going.map(|go| &go.to.url).or(self.entries.get(self.index).map(|entry| &entry.url)).map_or(String::new(), |url| shown_url(url, URL_MAX));
+        let limit = match going {
+            Some(go) => go.to.limit(),
+            None => self.entries.get(self.index).and_then(|entry| entry.limit.clone()),
+        };
         let secure = String::from(if self.secure && going.is_none() { "secure" } else { "none" });
         let link = link_under(self.frame.innermost()).unwrap_or_default();
         let position = self.position();
         State {
             title: self.entries.get(self.index).filter(|_| going.is_none()).map_or(String::new(), |entry| entry.title.clone()),
-            loading: self.load.is_some(),
+            loading: !matches!(self.load, None | Some(Load::Asking(..))),
             progress: match self.load {
                 Some(Load::Waiting(..)) => 0,
                 Some(Load::Fetching(..)) => 30,
                 Some(Load::Receiving(..)) => 45,
+                Some(Load::Asking(..)) => 30,
                 Some(Load::Images) => 60,
                 None => 100,
             },
@@ -365,6 +430,7 @@ impl Page {
             url,
             findable: self.pdf.is_none(),
             found: self.frame.found(),
+            limit: encode_limit(limit.as_ref()),
             ..self.download_state()
         }
     }
@@ -424,7 +490,9 @@ impl Page {
     }
 
     fn go(&mut self, to: Visiting, place: Place, asked: bool) {
-        self.load = Some(Load::Waiting(Go { to, place, asked }));
+        self.close_question();
+        let active = self.active();
+        self.load = Some(Load::Waiting(Go { to, place, asked, active }));
     }
 
     pub fn navigate(&mut self, to: Visiting, replace: bool) {
@@ -452,21 +520,31 @@ impl Page {
                 return self.restore_scroll();
             }
         }
-        self.go(Visiting::user(self.entries[to].url.clone()), Place::Traverse(to), asked);
+        let entry = &self.entries[to];
+        let limit = if asked {
+            let own = self.frame.initiator().client;
+            Some(entry.limit.iter().fold(own, outer))
+        } else {
+            entry.limit.clone()
+        };
+        self.go(Visiting::again(entry.url.clone(), limit), Place::Traverse(to), asked);
     }
 
     fn reload(&mut self, asked: bool) {
         self.catch_up();
         if let Some(entry) = self.entries.get(self.index) {
-            self.go(Visiting::user(entry.url.clone()), Place::Reload, asked);
+            // 出ている文書を開き直すのは、その文書がする移動とみなす
+            let limit = if self.failed { entry.limit.clone() } else { Some(self.frame.initiator().client) };
+            self.go(Visiting::again(entry.url.clone(), limit), Place::Reload, asked);
         }
     }
 
     fn stop(&mut self) {
         if let (Some(go), true) = (self.going(), self.entries.is_empty()) {
             // まだ何も出していない。行き先だけ覚えておく
-            let url = go.to.url.clone();
-            self.commit(url, Place::Push);
+            let source = Source::of(&go.to);
+            self.commit(source.url, source.limit, Place::Push);
+            self.failed = true;
         }
         if matches!(self.load, Some(Load::Images)) {
             self.frame.screen.borrow_mut().stop_images();
@@ -477,6 +555,7 @@ impl Page {
 
     // 文書の読み込みをやめる。履歴は、文書を出すまで変わっていない
     fn stop_document(&mut self) {
+        self.close_question();
         if self.loading_document() {
             net::forget_ahead();
             self.load = None;
@@ -484,11 +563,11 @@ impl Page {
     }
 
     // これから出す文書を履歴に入れる
-    fn commit(&mut self, url: Url, place: Place) {
+    fn commit(&mut self, url: Url, limit: Option<Client>, place: Place) {
         match place {
             Place::Push | Place::Replace => {
                 self.documents += 1;
-                let entry = Entry { document: self.documents, url, title: String::new(), state: String::new(), manual: false, scroll: None };
+                let entry = Entry { document: self.documents, url, title: String::new(), state: String::new(), manual: false, scroll: None, limit };
                 if matches!(place, Place::Push) || self.entries.is_empty() {
                     self.push(entry);
                 } else {
@@ -506,6 +585,7 @@ impl Page {
                     (entry.document, entry.state, entry.manual) = (self.documents, String::new(), false);
                 }
                 entry.url = url;
+                entry.limit = entry.limit.take().map_or(limit.clone(), |old| Some(limit.iter().fold(old, outer)));
             }
         }
     }
@@ -538,17 +618,20 @@ impl Page {
     fn follow_history(&mut self, changes: Vec<live::HistoryChange>) {
         let opening = self.frame.live.as_mut().is_some_and(|live| live.opening());
         let opened = self.frame.url.clone();
+        let own = (!changes.is_empty()).then(|| self.frame.initiator().client);
         for live::HistoryChange { step, entry: HistoryEntry { url, state, manual }, scroll } in changes {
             let scroll = (scroll * self.frame.ratio() + 0.5) as u32;
             let restoring = self.restoring(scroll);
             let (Ok(url), Some(now)) = (Url::parse(&url, None), self.entries.get_mut(self.index)) else { continue };
             let scroll = if restoring { now.scroll } else { Some(scroll) };
+            // 文書が決めた URL は、その文書がする移動とみなす
+            let limit = now.limit.iter().cloned().chain(own.clone()).reduce(|one, other| outer(one, &other));
             match step {
                 HistoryStep::Push => {
                     now.scroll = scroll;
-                    let entry = Entry { document: now.document, url: url.clone(), title: now.title.clone(), state, manual, scroll: None };
+                    let entry = Entry { document: now.document, url: url.clone(), title: now.title.clone(), state, manual, scroll: None, limit };
                     // 進んでいる途中なら、その行き先の項目は消える
-                    if let Some(Load::Waiting(go) | Load::Fetching(_, go) | Load::Receiving(_, go)) = &mut self.load
+                    if let Some(Load::Waiting(go) | Load::Fetching(_, go) | Load::Receiving(_, go) | Load::Asking(_, go)) = &mut self.load
                         && matches!(go.place, Place::Traverse(to) if to > self.index)
                     {
                         go.place = Place::Push;
@@ -556,7 +639,7 @@ impl Page {
                     self.push(entry);
                     self.restore = None;
                 }
-                HistoryStep::Replace => (now.url, now.state, now.manual) = (url.clone(), state, manual),
+                HistoryStep::Replace => (now.url, now.state, now.manual, now.limit) = (url.clone(), state, manual, limit),
                 HistoryStep::Traverse(delta) => {
                     now.scroll = scroll;
                     let Some(to) = self.index.checked_add_signed(delta as isize).filter(|&to| to < self.entries.len()) else { continue };
@@ -615,7 +698,7 @@ impl Page {
 
     // 文書を取ってくる途中（step で進める）
     pub fn loading_document(&self) -> bool {
-        matches!(self.load, Some(Load::Waiting(..) | Load::Fetching(..) | Load::Receiving(..)))
+        matches!(self.load, Some(Load::Waiting(..) | Load::Fetching(..) | Load::Receiving(..) | Load::Asking(..)))
     }
 
     // 次に進めるまでの時間（ms）
@@ -623,6 +706,8 @@ impl Page {
         let load = match self.load {
             Some(Load::Waiting(..)) => 0.0,
             Some(Load::Fetching(..) | Load::Receiving(..)) => net::REST_MS,
+            Some(Load::Asking(ref asking, _)) if asking.shown.is_none() => 0.0,
+            Some(Load::Asking(ref asking, _)) if asking.seen < kingy::ticks_per_second() / 2 => live::FRAME_MS, // 見えていた時間を数える
             _ if self.saving.borrow().is_some() => net::REST_MS,
             _ => f64::INFINITY,
         };
@@ -651,23 +736,24 @@ impl Page {
             },
             Some(Load::Receiving(mut receiving, go)) => match receiving.poll() {
                 // 大きさが分からないまま受け取っていたら、大きすぎた
-                _ if receiving.body.len() > pdf_view::MAX_SIZE => self.ask_to_save(view, go.to.url, receiving.file, receiving.body),
+                _ if receiving.body.len() > pdf_view::MAX_SIZE => self.ask_to_save(view, Source::of(&go.to), receiving.file, receiving.body),
                 Some(result) => {
                     let Receiving { file, body, .. } = *receiving;
-                    let (shown, name) = (file.url().clone(), file.name.clone());
-                    let (url, place) = (go.to.url, go.place);
+                    let name = file.name.clone();
+                    let shown = Source { url: file.url().clone(), space: file.space(), limit: file.limit() };
                     match file.finish(result) {
-                        Ok(()) => self.open_pdf(view, shown, &name, pdf::Source::whole(body), Some(name.clone()), place),
-                        Err(message) => self.show_error(view, url.clone(), &error_page(&url, &message), place),
+                        Ok(()) => self.open_pdf(view, shown, &name, pdf::Source::whole(body), Some(name.clone()), go.place),
+                        Err(message) => self.show_error(view, Source::of(&go.to), &message, go.place),
                     }
                 }
                 None => self.load = Some(Load::Receiving(receiving, go)),
             },
+            Some(Load::Asking(asking, go)) => self.wait_answer(asking, go),
             load => self.load = load,
         }
     }
 
-    fn open_pdf(&mut self, view: &Viewport, url: Url, name: &str, source: pdf::Source, save: Option<String>, place: Place) {
+    fn open_pdf(&mut self, view: &Viewport, shown: Source, name: &str, source: pdf::Source, save: Option<String>, place: Place) {
         self.leave();
         let at = match place {
             Place::Push | Place::Replace => None,
@@ -677,17 +763,17 @@ impl Page {
         let scroll = at.and_then(|at| self.entries.get(at)?.scroll);
         let viewer = Viewer::open(source, save, scroll);
         self.frame.pdf = Some(viewer.clone());
-        self.show(view, url, &[], viewer.page(name).as_bytes(), place);
+        self.show(view, shown, &[], viewer.page(name).as_bytes(), place);
         self.restore = None; // PDF を見る画面が自分で戻す
         self.pdf = Some(viewer);
     }
 
     // ページは変えずに、保存するか聞く
-    fn ask_to_save(&mut self, view: &Viewport, url: Url, file: Download, head: Vec<u8>) {
+    fn ask_to_save(&mut self, view: &Viewport, source: Source, file: Download, head: Vec<u8>) {
         self.stop_document();
         if self.entries.is_empty() {
             // ダイアログは文書の上に出す
-            self.show(view, url, &[], b"", Place::Push);
+            self.show(view, source, &[], b"", Place::Push);
         }
         let dialog = if self.saving.borrow().is_some() {
             save_failed(String::from(kingy::tr("Another file is being downloaded.", "ほかのファイルをダウンロードしています")))
@@ -695,6 +781,65 @@ impl Page {
             save_dialog(file, head, self.saving.clone())
         };
         self.frame.dialogs(vec![dialog]);
+    }
+
+    // 利用者がページを操作したところか
+    fn active(&mut self) -> bool {
+        self.frame.live.as_mut().is_some_and(|live| web::input::active(live.vm()))
+    }
+
+    // LAN などへ移ってよいか聞く。やめたあとに、操作なしで繰り返すものは聞かない
+    fn ask_to_open(&mut self, view: &Viewport, go: Go, blocked: net::Blocked) {
+        if self.entries.is_empty() {
+            // ダイアログは文書の上に出す
+            let _ = self.frame.show(go.to.url.clone(), &[], b"", HEAP_LIMIT, view);
+        }
+        self.load = Some(Load::Asking(Box::new(Asking { blocked, shown: None, seen: 0, last: 0 }), go));
+        if self.declined {
+            self.stop();
+        }
+    }
+
+    fn wait_answer(&mut self, mut asking: Box<Asking>, go: Go) {
+        let now = kingy::ticks();
+        let second = kingy::ticks_per_second();
+        if modal::closed() > asking.last {
+            asking.seen = 0;
+        }
+        // 出た直後や、手前のダイアログを閉じた直後の操作は、ほかに向けたものかもしれない
+        let late = asking.seen >= second / 2;
+        // JS が長く動いた間の操作は、いつのものか分からないので、1 周を 0.1 秒までに数える
+        if self.frame.dialog_drawn() {
+            asking.seen += (now - asking.last).min(second / 10);
+        }
+        asking.last = now;
+        match asking.shown.as_ref().and_then(|answer| answer.take()).map(|open| (open, late)) {
+            Some((true, true)) => return self.load = Some(Load::Fetching(asking.blocked.allow(), go)),
+            Some((true, false)) => asking.shown = None,
+            Some((false, _)) => {
+                self.declined = true;
+                asking.shown = None;
+                self.load = Some(Load::Asking(asking, go));
+                return self.stop();
+            }
+            None => {}
+        }
+        // ほかのダイアログが閉じてから出す
+        if asking.shown.is_none() && self.frame.dialog_rect().is_none() {
+            let answer = Rc::new(Cell::new(None));
+            (asking.shown, asking.seen) = (Some(answer.clone()), 0);
+            self.frame.dialogs(vec![open_dialog(&mut asking.blocked, answer)]);
+        }
+        self.load = Some(Load::Asking(asking, go));
+    }
+
+    // 出している質問を閉じる
+    fn close_question(&mut self) {
+        if let Some(Load::Asking(asking, _)) = &self.load
+            && asking.shown.as_ref().is_some_and(|answer| answer.get().is_none())
+        {
+            self.frame.key(Key::Escape, (false, false, false), false);
+        }
     }
 
     // ホストが明示的に開いたファイルだけをトップレベルの文書として渡せるようにする。
@@ -706,56 +851,60 @@ impl Page {
 
     // 取ってきた結果を出す。result が None なら動画の再生ページ
     fn open(&mut self, view: &Viewport, go: Go, result: Option<Result<Opened, String>>) {
-        let (url, place) = (go.to.url.clone(), go.place);
-        let mut headers = Vec::new();
-        let preview = local_preview(&url);
-        let (shown_url, html) = if let (Some((_, name)), None) = (&preview, &result) {
-            (url.clone(), video_page(name).into_bytes())
+        let (mut source, place) = (Source::of(&go.to), go.place);
+        self.declined &= go.asked && !go.active;
+        let preview = local_preview(&source.url);
+        let html = if let (Some((_, name)), None) = (&preview, &result) {
+            video_page(name).into_bytes()
         } else {
             match result.unwrap_or_else(|| Err(String::new())) {
-                Ok(Opened::Page(response)) if response.html => {
-                    headers = response.headers;
-                    (response.url, response.body)
-                }
                 Ok(Opened::Page(response)) => {
+                    source = Source { url: response.url.clone(), space: response.space, limit: response.limit };
+                    if response.html {
+                        return self.show(view, source, &response.headers, &response.body, place);
+                    }
                     if let Some(("application/pdf", name)) = &preview {
-                        return self.open_pdf(view, response.url, name, pdf::Source::whole(response.body), None, place);
+                        return self.open_pdf(view, source, name, pdf::Source::whole(response.body), None, place);
                     }
                     let html = if let Some((_, name)) = &preview {
                         image_page(&response.url, name, &response.body)
                     } else {
                         text_page(&String::from_utf8_lossy(&response.body))
                     };
-                    (response.url, html.into_bytes())
+                    html.into_bytes()
                 }
                 Ok(Opened::File(file)) if file.is_pdf() && file.size.is_none_or(|size| size <= pdf_view::MAX_SIZE as u64) => {
                     let receiving = Receiving { file, body: Vec::new(), buf: vec![0u8; 64 << 10] };
                     self.load = Some(Load::Receiving(Box::new(receiving), go));
                     return;
                 }
-                Ok(Opened::File(file)) => return self.ask_to_save(view, url, file, Vec::new()),
-                Ok(Opened::Pdf(shown, source)) => {
+                Ok(Opened::File(file)) => return self.ask_to_save(view, source, file, Vec::new()),
+                Ok(Opened::Pdf(url, pdf)) => {
                     let name = preview.map_or(String::new(), |(_, name)| name);
-                    return self.open_pdf(view, shown, &name, source, None, place);
+                    return self.open_pdf(view, Source { url, ..source }, &name, pdf, None, place);
                 }
-                Err(message) => return self.show_error(view, url.clone(), &error_page(&url, &message), place),
+                Ok(Opened::Blocked(blocked)) => return self.ask_to_open(view, go, blocked),
+                Err(message) => return self.show_error(view, source, &message, place),
             }
         };
-        self.show(view, shown_url, &headers, &html, place);
+        self.show(view, source, &[], &html, place);
     }
 
     // 読み込めなかったことを伝えるページ。戻す位置は、読み込めたときのために残す
-    fn show_error(&mut self, view: &Viewport, url: Url, html: &str, place: Place) {
-        self.show(view, url, &[], html.as_bytes(), place);
+    fn show_error(&mut self, view: &Viewport, source: Source, message: &str, place: Place) {
+        let html = error_page(&source.url, message);
+        self.show(view, source, &[], html.as_bytes(), place);
         self.failed = true;
         self.secure = false;
         self.restore = None;
     }
 
     // headers は文書の応答のヘッダー（CSP などを読む）
-    fn show(&mut self, view: &Viewport, shown_url: Url, headers: &[(String, String)], html: &[u8], place: Place) {
+    fn show(&mut self, view: &Viewport, source: Source, headers: &[(String, String)], html: &[u8], place: Place) {
         self.leave();
-        self.commit(shown_url.clone(), place);
+        let Source { url: shown_url, space, limit } = source;
+        self.frame.outer.space = space;
+        self.commit(shown_url.clone(), limit, place);
         self.frame.history = Some(self.document_history());
         self.pdf = None;
         self.failed = false;
@@ -779,6 +928,9 @@ impl Page {
             self.frame.dialogs(vec![dialog]);
         }
         self.follow_history(requests.changes);
+        if matches!(self.load, Some(Load::Asking(..))) {
+            return; // 利用者が答えるまで、ページには移らせない
+        }
         if let Some(to) = requests.open {
             return self.navigate(to, false);
         }
@@ -788,13 +940,13 @@ impl Page {
                 screen.doc().ok_or("no page").and_then(|doc| form::submission(doc, submitter.unwrap_or(form_node), &self.frame.url))
             };
             if let Ok(form::Submission { url, body }) = submission {
-                self.navigate(Visiting { url, body, form: true, from: Some(self.frame.initiator()) }, false);
+                self.navigate(Visiting::form(self.frame.initiator(), url, body), false);
             }
             return;
         }
         if let Some((target, replace)) = requests.navigate {
             if let Ok(url) = Url::parse(&target, None) {
-                self.navigate(Visiting { url, body: None, form: false, from: Some(self.frame.initiator()) }, replace);
+                self.navigate(Visiting::asked(self.frame.initiator(), url), replace);
             }
             return;
         }
@@ -840,6 +992,7 @@ pub mod message {
     // 親から子へ
     pub const SIZE: u8 = b'g';     // 幅 高さ 倍率（画素、%）
     pub const NAVIGATE: u8 = b'n'; // 行き先
+    pub const REOPEN: u8 = b'o';   // State::limit と行き先（\0 で区切る）
     pub const BACK: u8 = b'b';
     pub const FORWARD: u8 = b'f';
     pub const RELOAD: u8 = b'r';
@@ -851,7 +1004,7 @@ pub mod message {
     pub const FIND_PREVIOUS: u8 = b'<';
     // 今のページを離れる知らせか
     pub fn leaves(kind: u8) -> bool {
-        matches!(kind, NAVIGATE | BACK | FORWARD | RELOAD)
+        matches!(kind, NAVIGATE | REOPEN | BACK | FORWARD | RELOAD)
     }
     pub const FOCUS: u8 = b'F';
     pub const BLUR: u8 = b'B';
@@ -972,6 +1125,13 @@ pub fn run() -> ! {
                     }
                 }
                 message::NAVIGATE => page.op(WebviewOp::Navigate(String::from(text))),
+                message::REOPEN => {
+                    if let Some((limit, url)) = text.split_once('\0')
+                        && let Some(url) = net::parse(url)
+                    {
+                        page.navigate(Visiting::again(url, decode_limit(limit)), false);
+                    }
+                }
                 message::BACK => page.op(WebviewOp::Back),
                 message::FORWARD => page.op(WebviewOp::Forward),
                 message::RELOAD => page.op(WebviewOp::Reload),

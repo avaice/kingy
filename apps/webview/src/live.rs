@@ -363,7 +363,7 @@ impl web::Embedder for Host {
 
     fn handle_link(&mut self, url: &web::url::Url) -> bool {
         let Ok(mut shared) = self.shared.try_borrow_mut() else { return false };
-        let Some(dialog) = crate::midi_link::confirm(&shared.url, url) else { return false };
+        let Some(dialog) = crate::midi_link::confirm(shared.context.client(&shared.url), url) else { return false };
         shared.link_dialog = Some(dialog);
         true
     }
@@ -818,7 +818,7 @@ impl Live {
         let vm = &mut *self.vm;
         for (id, delivery) in deliveries {
             match delivery {
-                Delivery::Head { status, text, headers, url, tainting } => web::net::net_response(vm, id, status, &text, &headers, &url, tainting),
+                Delivery::Head { status, text, headers, url, tainting, .. } => web::net::net_response(vm, id, status, &text, &headers, &url, tainting),
                 Delivery::Data(bytes) => web::net::net_data(vm, id, &bytes),
                 Delivery::Done(error) => web::net::net_done(vm, id, error.as_deref()),
             }
