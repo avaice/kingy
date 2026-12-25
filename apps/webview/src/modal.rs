@@ -302,9 +302,6 @@ pub fn ask(title: &str, text: &str, field: Option<&str>, cancel: bool) -> Result
         callback: Box::new(|_, _, _| {}),
     });
     let window = matches!(stage.place, Place::Window);
-    if window {
-        kingy::focus_child(0);
-    }
     let answer = run(&mut kit, &mut canvas, cancel);
     canvas.restore();
     if window {
@@ -342,6 +339,7 @@ fn run(kit: &mut Kit, canvas: &mut Canvas, cancel: bool) -> Result<Option<String
             }
             Place::Window => {
                 stage.closing |= kingy::poll_close_request();
+                kingy::focus_child(0); // 子のタスクのページをクリックすると、キーの送り先がそこへ移る
                 resized = kingy::screen_size() != canvas.screen;
             }
             Place::Memory(..) if !script.advance(canvas) => return unanswered(),
