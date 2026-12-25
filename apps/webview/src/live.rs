@@ -126,7 +126,7 @@ impl Shared {
     fn asked(&self) -> bool {
         self.navigate.is_some() || self.link_dialog.is_some() || self.reload || self.submit.is_some() || self.scroll_to.is_some() || self.resize_to.is_some()
             || !(self.traverse.is_empty() && self.changes.is_empty() && self.scrolled.is_empty() && self.smooth.is_empty())
-            || !(self.posts.is_empty() && self.opens.is_empty() && self.worker_ops.is_empty())
+            || !(self.posts.is_empty() && self.opens.is_empty() && self.windows.is_empty() && self.worker_ops.is_empty())
     }
 
     fn note_scroll(&mut self, node: NodeId) {
