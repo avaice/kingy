@@ -4,6 +4,7 @@ use crate::api::{self, Find, WebviewOp};
 use crate::frame::{Frame, Viewport, inside, union};
 use crate::guard::Visiting;
 use crate::live::HEAP_LIMIT;
+use crate::modal;
 use crate::net::{self, Url};
 use crate::page::{self, Page, State, message};
 use crate::wire::Joiner;
@@ -13,7 +14,7 @@ use alloc::collections::VecDeque;
 use alloc::vec;
 use alloc::vec::Vec;
 use engine::{NodeId, NodeKind, names};
-use kingy::ui::{Key, Keyboard};
+use kingy::ui::Key;
 use kingy::{PointerKind, Received, Surface};
 use ui::Point;
 
@@ -46,7 +47,6 @@ pub struct View {
     surface: Surface,
     size: (u64, u64), // surface を借りたときの画面の大きさ（論理）
     outer: Option<(u64, u64)>,
-    keyboard: Keyboard,
     app: Frame,
     pages: Vec<Embed>,
     focus: Option<usize>,        // キーを渡すページ（None ならアプリ）
@@ -181,12 +181,18 @@ impl Embed {
         let mut placed: Vec<[u32; 4]> = Vec::new();
         if let Some(area) = clip(rect) {
             placed.push(area);
-            placed.extend(self.covers.iter().filter_map(|&c| clip(c)).take(8));
+            placed.extend(self.covers.iter().filter_map(|&c| clip(c)).take(modal::MAX_COVERS));
         }
         if placed != remote.placed {
-            kingy::place_child(child, &placed);
+            modal::place_child(child, placed.clone());
             remote.placed = placed;
         }
+    }
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        modal::set_place(modal::Place::None);
     }
 }
 
@@ -215,7 +221,6 @@ impl View {
             size: if headless.is_some() { logical } else { kingy::screen_size() },
             outer: if headless.is_some() { None } else { kingy::window_size() },
             surface,
-            keyboard: Keyboard::new(),
             app,
             pages: Vec::new(),
             focus: None,
@@ -227,6 +232,10 @@ impl View {
             overlays: (Vec::new(), 0),
             headless,
         };
+        modal::set_place(match view.headless.as_mut() {
+            Some(h) => modal::Place::Memory(h.pixels.as_mut_ptr(), view.surface.width, view.surface.height),
+            None => modal::Place::Window,
+        });
         view.load(url)?;
         Ok(view)
     }
@@ -321,6 +330,13 @@ impl View {
             page.follow();
             self.tell(i);
         }
+        if modal::take_shown() {
+            self.app.invalidate();
+            for page in self.pages.iter_mut().filter_map(Embed::local) {
+                page.frame.invalidate();
+            }
+            self.overlays = (Vec::new(), u8::MAX); // 伝え直す
+        }
         let pages_draw = self.pages.iter_mut().any(|embed| embed.local().is_some_and(|page| page.frame.needs_draw()));
         if self.app.needs_draw() || pages_draw {
             self.sync_overlays(true);
@@ -365,6 +381,7 @@ impl View {
                 None => return,
                 Some(Received::Gone) => {
                     remote.child = None;
+                    modal::remove_child(child);
                     remote.placed.clear();
                     remote.size = (0, 0, 0);
                     remote.state.loading = false;
@@ -445,6 +462,7 @@ impl View {
         for embed in self.pages.iter().filter(|embed| !found.iter().any(|(n, ..)| *n == embed.node)) {
             if let Kind::Remote(Remote { child: Some(child), .. }) = embed.kind {
                 kingy::kill(child as u8);
+                modal::remove_child(child);
             }
         }
         self.pages.retain(|embed| found.iter().any(|(n, ..)| *n == embed.node));
@@ -589,18 +607,18 @@ impl View {
     }
 
     fn mods(&self) -> (bool, bool) {
-        (self.keyboard.shift_pressed(), self.keyboard.ctrl_pressed())
+        (modal::keyboard().shift_pressed(), modal::keyboard().ctrl_pressed())
     }
 
     // たまっているキーとマウスの入力を渡す
     pub fn input(&mut self) {
         while let Some(code) = self.headless.as_mut().map_or_else(kingy::get_key_code, |h| h.keys.pop_front()) {
-            if let Some(key) = self.keyboard.process(code) {
+            if let Some(key) = modal::keyboard().process(code) {
                 self.key(key);
             }
         }
         let mut moved = None;
-        while let Some(event) = self.headless.as_mut().map_or_else(kingy::poll_pointer_event, |h| h.pointers.pop_front()) {
+        while let Some(event) = self.headless.as_mut().map_or_else(modal::pointer_event, |h| modal::late_pointer().or_else(|| h.pointers.pop_front())) {
             let scale = self.surface.scale as i64;
             let px = |v: i64| (v * scale / 100) as i32;
             if let Some(scroll) = kingy::scroll_event(event) {
@@ -698,7 +716,7 @@ impl View {
             Kind::Local(_) => None,
         });
         if self.headless.is_none() {
-            kingy::focus_child(child.unwrap_or(0));
+            modal::focus_child(child.unwrap_or(0));
         }
         if let Some(i) = target {
             match &mut self.pages[i].kind {
@@ -712,8 +730,8 @@ impl View {
     }
 
     fn key(&mut self, key: Key) {
-        let mods = (self.keyboard.shift_pressed(), self.keyboard.ctrl_pressed(), self.keyboard.alt_pressed());
-        let numpad = self.keyboard.numpad();
+        let mods = (modal::keyboard().shift_pressed(), modal::keyboard().ctrl_pressed(), modal::keyboard().alt_pressed());
+        let numpad = modal::keyboard().numpad();
         if let Some(page) = self.focus.and_then(|i| self.pages[i].local()) {
             if !page::reserved(key, mods) && page.frame.key(key, mods, numpad) {
                 return;
@@ -755,7 +773,7 @@ impl View {
     // 閉じられるまで動かす
     pub fn run(mut self) -> ! {
         loop {
-            if kingy::poll_close_request() && self.app.live.as_mut().is_none_or(crate::live::Live::before_unload) {
+            if modal::close_requested() && self.app.live.as_mut().is_none_or(crate::live::Live::before_unload) {
                 drop(self);
                 kingy::exit(0);
             }

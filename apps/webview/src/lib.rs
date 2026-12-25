@@ -23,6 +23,7 @@ mod pdf_view;
 pub mod kit;
 pub mod live;
 mod midi_link;
+pub mod modal;
 pub mod select;
 pub mod caret;
 mod clip;

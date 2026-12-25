@@ -703,6 +703,56 @@ impl Kit {
         self.panel.popup(&self.fonts, id, items, at);
     }
 
+    // text を幅 width（論理）で折り返す。rows 行より多ければ、残りを省く
+    pub fn wrap(&self, text: &str, width: i32, rows: usize) -> String {
+        let look = self.panel.look;
+        let room = look.px(width) * font::UNIT;
+        let mut out: Vec<String> = Vec::new();
+        for line in text.split('\n') {
+            let (mut row, mut used, mut space) = (String::new(), 0, None);
+            for c in line.chars().map(|c| if c.is_control() { ' ' } else { c }) {
+                let wide = self.fonts.width(look.font, c.encode_utf8(&mut [0; 4]));
+                if used + wide > room && !row.is_empty() {
+                    // 単語の途中なら、その前の空白で折る
+                    let rest = match space.filter(|_| c != ' ' && c.is_ascii()) {
+                        Some(at) => row.split_off(at),
+                        None => String::new(),
+                    };
+                    out.push(core::mem::replace(&mut row, rest));
+                    (used, space) = (self.fonts.width(look.font, &row), None);
+                    if out.len() > rows {
+                        break;
+                    }
+                }
+                row.push(c);
+                used += wide;
+                if c == ' ' || !c.is_ascii() {
+                    space = Some(row.len());
+                }
+            }
+            out.push(row);
+            if out.len() > rows {
+                out.truncate(rows);
+                if let Some(last) = out.last_mut() {
+                    last.push('…');
+                }
+                break;
+            }
+        }
+        out.join("\n")
+    }
+
+    // text を幅 width（論理）に収める。長ければ頭を省く（ホスト名は後ろが大事）
+    pub fn fit_end(&self, text: &str, width: i32) -> String {
+        let look = self.panel.look;
+        let room = look.px(width) * font::UNIT;
+        if self.fonts.width(look.font, text) <= room {
+            return text.into();
+        }
+        let cut = text.char_indices().map(|(at, _)| at).find(|&at| self.fonts.width(look.font, &text[at..]) + self.fonts.width(look.font, "…") <= room);
+        format!("…{}", &text[cut.unwrap_or(text.len())..])
+    }
+
     // kingy.dialog のダイアログを出す（出ているものがあれば、閉じてから）
     pub fn dialog(&mut self, request: api::DialogRequest) {
         self.dialogs.push(request);
@@ -725,6 +775,10 @@ impl Kit {
     // 答えの出たダイアログ（callback, ボタンの番号, 入力欄の字）
     pub fn take_answers(&mut self) -> Vec<(api::DialogCallback, usize, String)> {
         core::mem::take(&mut self.answers)
+    }
+
+    pub fn answered(&self) -> bool {
+        !self.answers.is_empty()
     }
 
     fn show_dialog(&mut self) {
@@ -1062,9 +1116,17 @@ impl Kit {
             .then(|| Key::Character(b'1' + row as u8)))
     }
 
+    pub fn candidate_rect(&self) -> Option<[i32; 4]> {
+        let rect = self.candidate_box;
+        (rect.w > 0 && rect.h > 0).then_some([rect.x, rect.y, rect.w, rect.h])
+    }
+
     fn candidate_anchor(&self) -> Option<Rect> {
-        if self.panel.menu_open() || self.panel.dialog_open() || self.ime.candidates().rows().len() == 0 {
+        if self.panel.menu_open() || self.ime.candidates().rows().len() == 0 {
             return None;
+        }
+        if self.panel.dialog_open() {
+            return self.panel.dialog_rect(); // 入力欄の場所は分からないので、ダイアログの下に出す
         }
         if self.editing {
             return self.anchor;
