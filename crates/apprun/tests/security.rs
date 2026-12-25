@@ -430,6 +430,7 @@ fn storage(b: &mut Browser) {
     assert_eq!(shop(b).0, "ad on any=1; ad=1|ad on shop=1; ad=1|shop 2 shop=1; ad=1");
     b.open("/ok");
     b.open("/shop");
+    b.until("shop", |b| b.eval("String(results.length)") == "3"); // 途中の通信が、消したあとに cookie を足さないように
     let other = own.replace("127.0.0.1", "localhost");
     let origins = |list: Vec<String>| {
         let mut list: Vec<_> = list.iter().map(|text| text.lines().next().unwrap_or("").to_string()).collect();
