@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<body>
+<iframe id="own" src="/member"></iframe>
+<iframe id="other" src="%other%/member"></iframe>
+<iframe id="port" src="%port%/member"></iframe>
+<iframe id="boxed" src="/member" sandbox="allow-scripts"></iframe>
+<div id="leaving"><iframe src="/leaves"></iframe><iframe src="/called"></iframe><iframe src="/bounces"></iframe></div>
+<div id="moving"><iframe id="moved" src="/member"></iframe></div>
+<script>
+window.results = [];
+window.inner = [];
+const get = (f) => { try { return String(f()); } catch (e) { return e.name; } };
+const by = (id) => document.getElementById(id);
+const reach = (id) => `${get(() => by(id).contentDocument && by(id).contentDocument.title)} ${get(() => by(id).contentWindow.document.title)} ${get(() => by(id).contentWindow.secret)}`;
+var drop = (w) => { w.frameElement.remove(); return 'dropped'; };
+var back = (n) => n > 9 ? 'done' : last.eval('(n) => bounce(n)')(n);
+var last;
+onload = async () => {
+    for (const id of ['own', 'other', 'port', 'boxed']) results.push(`${id}: ${reach(id)}`);
+    // 前に取り出したものも、別の出どころに移ったら使えない
+    const kept = by('moved').contentWindow;
+    results.push(`before: ${get(() => kept.secret)}`);
+    const loaded = new Promise((done) => by('moved').onload = done);
+    by('moved').src = '%other%/member';
+    await loaded;
+    results.push(`after: ${get(() => kept.secret)} ${reach('moved')}`);
+    // 標準のものを書き換えても、読めない
+    Object.defineProperty(self, 'origin', { value: '%other%' });
+    Object.defineProperty(Document.prototype, 'domain', { value: 'localhost' });
+    JSON.parse = JSON.stringify = String;
+    for (const name of ['get', 'apply', 'getOwnPropertyDescriptor', 'getPrototypeOf']) Reflect[name] = () => 'x';
+    Map.prototype.get = WeakMap.prototype.get = () => ({ origin: '%other%' });
+    results.push(`tampered: ${/member|secret/.test(reach('other'))}`, `left: ${by('leaving').children.length}`, ...inner.sort());
+    window.done = 1;
+};
+</script>

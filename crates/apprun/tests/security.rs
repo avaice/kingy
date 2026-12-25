@@ -44,6 +44,12 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         "GET /websocket" => (200, HTML, include_str!("security/websocket.html")),
         "GET /child" => (200, HTML, "<body style='margin:0'><a target=_top href='/moved' style='display:block;height:100px'>x</a><script>top.location.href = '/hijacked'</script>"),
         "GET /boxed" => (200, HTML, "<form method=post action='/sent'></form><script>document.forms[0].submit(); parent.postMessage('boxed ' + origin, '*')</script>"),
+        "GET /family" => (200, HTML, include_str!("security/family.html")),
+        "GET /member" => (200, HTML, "<title>member</title><script>var secret = 'secret'</script>"),
+        // 中のスクリプトが動いている間に、その iframe を外す
+        "GET /leaves" => (200, HTML, "<script>const up = parent; frameElement.remove(); let n = 0; for (let i = 0; i < 1e5; i++) n += [i].length; up.inner.push('leaves ' + n)</script>"),
+        "GET /called" => (200, HTML, "<body><script>const up = parent; const said = up.drop(window); document.body.append('x'); up.inner.push('called ' + said)</script>"),
+        "GET /bounces" => (200, HTML, "<script>const up = parent; up.last = window; var bounce = (n) => { if (n === 5) up.drop(window); return up.back(n + 1); }; up.inner.push('bounces ' + bounce(0))</script>"),
         "GET /denied" => (200, "Content-Type: text/html\r\nX-Frame-Options: DENY", "<script>parent.postMessage('denied shown', '*')</script>"),
         "GET /focus" => (200, HTML, "<a href=/focused>x</a><script>document.links[0].focus()</script>"),
         "GET /csp" => (200, "Content-Type: text/html\r\nContent-Security-Policy: script-src 'nonce-a'; connect-src 'none'", "<script>window.bad = 1</script><script nonce=a>window.results = ['inline ' + window.bad]; fetch('/ok').then(() => results.push('sent'), () => results.push('blocked')).then(() => window.done = 1)</script>"),
@@ -241,6 +247,7 @@ fn security() {
     let mut b = Browser::new();
     attack(&mut b);
     frames(&mut b);
+    family(&mut b);
     clipboard(&mut b);
     b.open("/csp");
     assert_eq!(b.results(), ["inline undefined", "blocked"]);
@@ -289,6 +296,18 @@ fn frames(b: &mut Browser) {
     b.click(300, 300);
     b.wait(200);
     assert_eq!(b.hits("GET /focused"), 0);
+}
+
+// 中の文書に触れるのは、出どころが同じ iframe だけ
+fn family(b: &mut Browser) {
+    b.open("/family");
+    let expected = [
+        "own: member member secret", "other: null SecurityError SecurityError", "port: null SecurityError SecurityError", "boxed: null SecurityError SecurityError",
+        "before: secret", "after: SecurityError null SecurityError SecurityError", "tampered: false",
+        "left: 0", "bounces done", "called dropped", "leaves 100000",
+    ];
+    assert_eq!(b.results(), expected);
+    b.wait(300);
 }
 
 // スクリプトがクリップボードに書けるのは、操作の直後で、フォーカスのある、出どころの同じ文書だけ
