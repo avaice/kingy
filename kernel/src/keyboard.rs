@@ -4,7 +4,7 @@ use driver::Light;
 #[path = "../../shared/keyboard.rs"]
 #[allow(dead_code)] // Key::Click などはアプリだけが使う
 mod decoder;
-pub use decoder::{Key, Keyboard};
+pub use decoder::{JIS, Key, Keyboard};
 
 const QUEUE_SIZE: usize = 64;
 static mut QUEUE: [u8; QUEUE_SIZE] = [0; QUEUE_SIZE];
@@ -96,6 +96,44 @@ pub fn set_toggle(value: u64) {
     unsafe { TOGGLE = toggle };
 }
 
+// キーボードの設定。シェルが system/config/keyboard.ini を読んで SET_KEYBOARD で渡す
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct Settings {
+    pub jis: bool,  // JIS 配列（違えば US 配列）
+    pub swap: bool, // Ctrl と Super を入れ替える
+}
+
+static mut SETTINGS: Settings = Settings { jis: false, swap: false };
+
+pub fn settings() -> Settings {
+    unsafe { SETTINGS }
+}
+
+pub fn set(settings: Settings) {
+    io::without_interrupts(|| unsafe {
+        if settings.swap != SETTINGS.swap {
+            // 押したままのキーは、離したときに別のキーになるので、ここで離す
+            CTRL = false;
+            SUPER = false;
+            SUPER_ALONE = false;
+            push(0x9D);
+        }
+        SETTINGS = settings;
+    });
+}
+
+// Ctrl と Super を入れ替える
+fn swap(extended: bool, code: u8) -> (bool, u8) {
+    let release = code & 0x80;
+    match (extended, code & 0x7F) {
+        (false, 0x1D) => (true, 0x5B | release),
+        (true, 0x1D) => (true, 0x5C | release),
+        (true, 0x5B) => (false, 0x1D | release),
+        (true, 0x5C) => (true, 0x1D | release),
+        _ => (extended, code),
+    }
+}
+
 // 明るさのキー（0xE0 を付けて届く）。セット1に決まった番号がないので、使われていないものを使う
 pub const SCREEN_DOWN: u8 = 0x05;
 pub const SCREEN_UP: u8 = 0x06;
@@ -114,7 +152,7 @@ enum Hotkey {
     Light(Light, isize), // 明るさを変える段数
 }
 
-static mut EXTENDED: bool = false;
+static mut EXTENDED: bool = false; // 0xE0 が届いて、続きを待っている
 static mut LEFT_ALT: bool = false;
 static mut RIGHT_ALT: bool = false;
 static mut CTRL: bool = false;
@@ -127,14 +165,8 @@ static mut PRINT_DOWN: bool = false;
 static mut MUTE_DOWN: bool = false;
 static mut SELECT_DOWN: bool = false; // Super+Shift+S で撮ってから、S を離していない
 
-fn hotkey(code: u8) -> Option<Hotkey> {
+fn hotkey(extended: bool, code: u8) -> Option<Hotkey> {
     unsafe {
-        if code == 0xE0 {
-            EXTENDED = true;
-            return None;
-        }
-        let extended = EXTENDED;
-        EXTENDED = false;
         if code & 0x80 == 0 && !(extended && matches!(code, 0x5B | 0x5C)) {
             SUPER_ALONE = false;
         }
@@ -221,12 +253,20 @@ extern "C" fn keyboard_handler() {
 // キーボードから届いた1バイト（セット1）を処理する。割り込みの中から呼ぶ（USB キーボードはタイマー割り込みから）
 pub fn receive(code: u8) {
     crate::entropy::add(crate::entropy::rdtsc() ^ code as u64); // キーを押したタイミングは予測できない
+    if code == 0xE0 {
+        unsafe { EXTENDED = true };
+        return;
+    }
+    let extended = unsafe { core::mem::take(&mut *(&raw mut EXTENDED)) };
+    let (extended, code) = if settings().swap { swap(extended, code) } else { (extended, code) };
     // インストーラーにはアプリもホームもないので、すべてそのまま受け取る
     if cfg!(feature = "installer") {
+        if extended {
+            push(0xE0);
+        }
         return push(code);
     }
-    let extended = unsafe { EXTENDED };
-    let hotkey = hotkey(code);
+    let hotkey = hotkey(extended, code);
     let fresh_y = if !extended && matches!(code, 0x15 | 0x95) {
         let pressed = code == 0x15;
         let was_down = unsafe { Y_DOWN };
@@ -256,8 +296,7 @@ pub fn receive(code: u8) {
             push(code); // アプリにも渡す（アプリは知らないキーとして捨てる）
         }
         Some(Hotkey::Light(light, change)) => crate::light::press(light, change),
-        // 0xE0 は、次のキーと一緒に入れる（Super はアプリに渡さない。スタートメニューのために start_key が渡す）
-        None if code == 0xE0 => {}
+        // Super はアプリに渡さない。スタートメニューのために start_key が渡す
         None if extended && matches!(code, 0x5B | 0x5C | 0xDB | 0xDC) => {}
         None => {
             if extended {

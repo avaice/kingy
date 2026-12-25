@@ -172,7 +172,7 @@ int 0x80
     <tr>
       <td>6</td><td>GET_KEY_CODE</td>
       <td>-</td>
-      <td>スキャンコード。キーがなければ <code>ERROR</code></td>
+      <td>スキャンコード（JIS 配列なら 0x100 を足す）。キーがなければ <code>ERROR</code></td>
       <td>キーが届くのは前面のタスクだけ。<code>ERROR</code> のとき、他のタスクに順番を譲る</td>
     </tr>
     <tr>
@@ -620,6 +620,18 @@ int 0x80
       <td>speed, tap</td>
       <td>0</td>
       <td>トラックパッドの設定を変える。保存はしない（シェルが <code>system/config/touchpad.ini</code> を読んで渡す）</td>
+    </tr>
+    <tr>
+      <td>119</td><td>KEYBOARD</td><td>-</td>
+      <td>-</td>
+      <td>(Ctrl と Super の入れ替え &lt;&lt; 1) | JIS 配列</td>
+      <td>キーボードの設定</td>
+    </tr>
+    <tr>
+      <td>120</td><td>SET_KEYBOARD</td><td>WRITE</td>
+      <td>jis, swap</td>
+      <td>0</td>
+      <td>キーボードの設定を変える。保存はしない（シェルが <code>system/config/keyboard.ini</code> を読んで渡す）</td>
     </tr>
   </tbody>
 </table>

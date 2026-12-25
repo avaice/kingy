@@ -371,7 +371,7 @@ fn run(kit: &mut Kit, canvas: &mut Canvas, cancel: bool) -> Result<Option<String
             return unanswered();
         }
         // 答えた後のキーは、ページに残しておく
-        while !kit.answered() && let Some(code) = if headless { script.keys.pop_front() } else { kingy::get_key_code() } {
+        while !kit.answered() && let Some(code) = if headless { script.keys.pop_front().map(u16::from) } else { kingy::get_key_code() } {
             let Some(key) = stage.keyboard.process(code) else { continue };
             let mods = (stage.keyboard.shift_pressed(), stage.keyboard.ctrl_pressed(), stage.keyboard.alt_pressed());
             let numpad = stage.keyboard.numpad();

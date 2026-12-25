@@ -351,6 +351,13 @@ const PRELUDE: &str = r#"(() => {
                 return now !== null && n.setTouchpad(speed ?? now.speed, tap ?? now.tap);
             },
         }),
+        keyboard: Object.freeze({
+            settings: () => JSON.parse(n.keyboard()),
+            set({ layout, swap } = {}) {
+                const now = this.settings();
+                return n.setKeyboard(String(layout ?? now.layout), swap ?? now.swap);
+            },
+        }),
         audio: n.audioOpen && Object.freeze({
             open: n.audioOpen,
             play: n.audioPlay,
@@ -909,6 +916,23 @@ fn set_touchpad(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     Ok(Value::bool(kingy::set_touchpad(speed, tap).is_some()))
 }
 
+fn keyboard(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    let now = kingy::keyboard_settings();
+    Ok(vm.new_str(&alloc::format!(r#"{{"layout":"{}","swap":{}}}"#, if now.jis { "jis" } else { "us" }, now.swap)))
+}
+
+fn set_keyboard(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Write)?;
+    let layout = vm.to_string(builtins::arg(args, 0))?;
+    let jis = match vm.to_rust(layout).as_str() {
+        "us" => false,
+        "jis" => true,
+        _ => return Ok(Value::FALSE),
+    };
+    let swap = vm.to_boolean(builtins::arg(args, 1));
+    Ok(Value::bool(kingy::set_keyboard(kingy::KeyboardSettings { jis, swap }).is_some()))
+}
+
 fn wallpaper(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     let mut buf = [0u8; 512];
     let size = kingy::read_file(WALLPAPER_INI, &mut buf).unwrap_or(0).min(buf.len());
@@ -1460,6 +1484,8 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
     builtins::method(vm, natives, "wallpaper", 0, wallpaper);
     builtins::method(vm, natives, "touchpad", 0, touchpad);
     builtins::method(vm, natives, "setTouchpad", 2, set_touchpad);
+    builtins::method(vm, natives, "keyboard", 0, keyboard);
+    builtins::method(vm, natives, "setKeyboard", 2, set_keyboard);
     builtins::method(vm, natives, "revision", 0, revision);
     builtins::method(vm, natives, "applyWallpaper", 1, apply_wallpaper);
     builtins::method(vm, natives, "language", 0, language);
