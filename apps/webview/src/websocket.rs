@@ -19,6 +19,7 @@ use web::security::Client;
 
 const MAX_OPEN: usize = 6; // 1 つのタスクで同時に開く数（iframe と Worker の分も合わせる。カーネルの枠は全部のアプリで 24 本）
 const CHUNK: usize = 64 << 10; // 1 回に受け取る最大
+const MAX_SENDING: usize = 32 << 20; // 相手が受け取るのを待って、ためておく量の上限。超えたら切る（仕様の full）
 const OPEN_MS: f64 = 30_000.0; // つながるのを待つ時間（TLS の握手まで）
 const CLOSE_MS: f64 = 5_000.0; // 閉じるときに、残りを送るのを待つ時間
 
@@ -42,6 +43,8 @@ struct Wire {
     closing: bool,
     sending: VecDeque<Vec<u8>>,
     at: usize, // sending の先頭のうち、渡し終えた量
+    left: usize, // sending に残っている量
+    full: bool,
 }
 
 static OPENED: AtomicUsize = AtomicUsize::new(0);
@@ -86,13 +89,13 @@ impl Wires {
         crate::hsts::upgrade(&mut url);
         let guard = Guard::new(Initiator::new(client.clone(), ""), "", "websocket", Credentials::Include);
         let scope = guard.cookies(&Request::get(url.clone()));
-        self.list.push(Wire { id, url, client: client.clone(), scope, stage: Stage::Waiting, conn: Conn::None, slot: None, since: 0.0, closing: false, sending: VecDeque::new(), at: 0 });
+        self.list.push(Wire { id, url, client: client.clone(), scope, stage: Stage::Waiting, conn: Conn::None, slot: None, since: 0.0, closing: false, sending: VecDeque::new(), at: 0, left: 0, full: false });
         true
     }
 
     pub fn send(&mut self, id: u32, data: Vec<u8>) {
         if let Some(wire) = self.find(id) {
-            wire.sending.push_back(data);
+            wire.push(data);
         }
     }
 
@@ -147,6 +150,19 @@ impl From<Trouble> for String {
 }
 
 impl Wire {
+    fn push(&mut self, mut data: Vec<u8>) {
+        self.full |= data.len() > MAX_SENDING - self.left;
+        if self.full {
+            (self.sending, self.at, self.left) = (VecDeque::new(), 0, 0);
+            return;
+        }
+        self.left += data.len();
+        match self.sending.back_mut() {
+            Some(last) if last.len() + data.len() <= CHUNK => last.append(&mut data), // 短いものはまとめる
+            _ => self.sending.push_back(data),
+        }
+    }
+
     // 進められるだけ進める。もういらなければ false
     fn advance(&mut self, events: &mut Vec<(u32, Event)>) -> Result<bool, String> {
         if !matches!(self.stage, Stage::Open) {
@@ -163,11 +179,15 @@ impl Wire {
             events.push((self.id, Event::Open(self.headers())));
             return Ok(true);
         }
+        if self.full {
+            return Err("net::ERR_CONNECTION_CLOSED".into());
+        }
         let mut sent = 0;
         while let Some(data) = self.sending.front() {
             let n = self.conn.write(&data[self.at..])?;
             sent += n;
             self.at += n;
+            self.left -= n;
             if self.at < data.len() {
                 break;
             }
