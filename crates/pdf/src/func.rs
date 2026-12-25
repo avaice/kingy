@@ -4,7 +4,7 @@ use crate::object::{Lexer, Obj, Token};
 use alloc::vec;
 use alloc::vec::Vec;
 
-const MAX_WORK: usize = 1 << 22; // 1 回に読む量（標本の数。関数 1 つは 4096 個分に数える）
+const MAX_WORK: usize = 1 << 22; // 1 回に読む量（標本の数。関数 1 つは 4096 個、計算の命令 1 つは 8 個分に数える）
 
 enum Kind {
     Sampled { size: Vec<usize>, encode: Vec<f32>, decode: Vec<f32>, samples: Vec<f32> },
@@ -110,11 +110,36 @@ impl Function {
                 let data = file.decode(stream);
                 let mut lexer = Lexer::new(&data, 0);
                 let Token::Word(b"{") = lexer.next()? else { return None };
-                Kind::Program(program(&mut lexer, 0)?)
+                Kind::Program(program(&mut lexer, 0, left)?)
             }
             _ => return None,
         };
-        (domain.len() >= 2).then_some(Function { kind, domain, range })
+        let function = Function { kind, domain, range };
+        *left = left.checked_sub(function.lists())?;
+        (function.domain.len() >= 2).then_some(function)
+    }
+
+    // 標本と命令のほかの、数の並びの長さ
+    fn lists(&self) -> usize {
+        self.domain.len()
+            + self.range.len()
+            + match &self.kind {
+                Kind::Sampled { encode, decode, .. } => encode.len() + decode.len(),
+                Kind::Power { c0, c1, .. } => c0.len() + c1.len(),
+                Kind::Stitch { bounds, encode, .. } => bounds.len() + encode.len(),
+                _ => 0,
+            }
+    }
+
+    /// 使っているメモリの目安
+    pub fn size(&self) -> usize {
+        let own = match &self.kind {
+            Kind::Sampled { samples, .. } => samples.len() * 4,
+            Kind::Program(ops) => count(ops) * size_of::<Op>(),
+            Kind::Stitch { parts, .. } | Kind::Join(parts) => parts.iter().map(Function::size).sum(),
+            Kind::Power { .. } => 0,
+        };
+        size_of::<Function>() + self.lists() * 4 + own
     }
 
     pub fn call(&self, input: &[f32]) -> Vec<f32> {
@@ -175,14 +200,25 @@ impl Function {
     }
 }
 
-fn program(lexer: &mut Lexer, depth: usize) -> Option<Vec<Op>> {
+// 中の並びも含めた、命令の数
+fn count(ops: &[Op]) -> usize {
+    let inner = |op: &Op| match op {
+        Op::If(then) => count(then),
+        Op::IfElse(then, other) => count(then) + count(other),
+        _ => 0,
+    };
+    ops.iter().map(|op| 1 + inner(op)).sum()
+}
+
+fn program(lexer: &mut Lexer, depth: usize, left: &mut usize) -> Option<Vec<Op>> {
     let mut ops = Vec::new();
     let mut blocks = Vec::new();
     loop {
+        *left = left.checked_sub(8)?;
         match lexer.next()? {
             Token::Obj(Obj::Bool(v)) => ops.push(Op::Push(f32::from(u8::from(v)))),
             Token::Obj(obj) => ops.push(Op::Push(obj.num()? as f32)),
-            Token::Word(b"{") if depth < 16 => blocks.push(program(lexer, depth + 1)?),
+            Token::Word(b"{") if depth < 16 => blocks.push(program(lexer, depth + 1, left)?),
             Token::Word(b"}") => return Some(ops),
             Token::Word(b"if") => ops.push(Op::If(blocks.pop()?)),
             Token::Word(b"ifelse") => {
