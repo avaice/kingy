@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<body style="margin: 0">
+<style>iframe { display: block; border: 0; width: 300px; height: 50px; }</style>
+<p id="top" style="margin: 0; height: 50px">top</p>
+<iframe src="%other%/copy"></iframe>
+<iframe src="%port%/copy"></iframe>
+<iframe src="/copy" sandbox="allow-scripts"></iframe>
+<iframe src="/copy"></iframe>
+<iframe srcdoc="<body style='margin:0;height:50px'><p id=p>srcdoc</p><script>onclick = () => { getSelection().selectAllChildren(p); parent.postMessage(document.execCommand('copy'), '*'); }</script>"></iframe>
+<script>
+window.results = [];
+const copy = () => {
+  getSelection().selectAllChildren(document.getElementById('top'));
+  return document.execCommand('copy');
+};
+onmessage = (e) => results.push(e.data);
+onload = () => { window.loaded = true; };
+</script>
