@@ -76,9 +76,9 @@ pub fn boot_status(text: &'static [u8]) {
     crate::log::text(text);
 }
 
-// デスクトップが最初の画面を用意したら、点を集めてから表示する。
+// デスクトップが最初の画面を用意したら、点を集めてから表示する。点を止めた後なら、すぐに表示する。
 pub fn ready_to_show() -> bool {
-    !booting() || ripple::ready()
+    matches!(unsafe { BOOT_SCREEN }, BootScreen::Stalled | BootScreen::Finished) || ripple::ready()
 }
 
 pub fn draw_confirmation(app: &[u8], question: &[u8]) {
