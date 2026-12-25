@@ -111,6 +111,11 @@ fn mounted(path: &str) -> Option<&'static [u8]> {
     package::Package::open(bytes)?.file(rest)
 }
 
+// パッケージの中身の URL か
+pub fn packaged(url: &Url) -> bool {
+    local_path(url).is_ok_and(|path| mounted(&path).is_some())
+}
+
 // USB メモリのファイル（パッケージの中身も）を読む
 pub fn read_local(path: &str) -> Option<Vec<u8>> {
     if let Some(bytes) = mounted(path) {

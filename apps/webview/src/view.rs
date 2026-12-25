@@ -1,13 +1,14 @@
 // アプリの文書を画面いっぱいに出して動かす。文書の中の <k-webview> には、Web のページを出して動かす。
-// ページは子のタスク（page::run）で動かす。子を作れなければ（apprun など）、同じプロセスで動かす
+// ページは子のタスク（page::run）で動かす。画面に出さないときと apprun では、同じプロセスで動かす
 use crate::api::{self, Find, WebviewOp};
 use crate::frame::{Frame, Viewport, inside, union};
 use crate::guard::Visiting;
+use crate::files::{self, Desk};
 use crate::live::HEAP_LIMIT;
 use crate::modal;
 use crate::net::{self, Url};
-use crate::page::{self, LAUNCH_MAX, Page, State, message};
-use crate::wire::Joiner;
+use crate::page::{self, Handover, LAUNCH_MAX, Page, State, message};
+use crate::wire::{self, Joiner};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::collections::VecDeque;
@@ -20,21 +21,44 @@ use ui::Point;
 
 const POPUP_APP: &str = "webtraveler"; // ページに頼まれたものを開くアプリ
 const MEMORY_MIN: u64 = 64 << 20; // 新しいウィンドウを開くのに要る空き（byte）
-const WINDOWS: usize = 4; // ページが開けるのは、このウィンドウの数まで（カーネルの子のタスクの数に合わせる）
+const WINDOWS: usize = 6; // ページが開けるのは、このウィンドウの数まで（1 つに子のタスクを 2 つまで使い、カーネルが動かせる子は 16 まで）
+
+// 子のタスク 1 つ
+struct Task {
+    id: u64,
+    local: Option<bool>, // 手元のファイルを見せる子か（files::confine）。まだ何も開いていなければ None
+    outbox: VecDeque<Vec<u8>>, // まだ送れていない知らせ
+    joiner: Joiner,
+    desk: Desk,
+}
+
+enum Told {
+    Message(u8, Vec<u8>),
+    Gone, // 子が終わった
+}
+
+const OPENED: usize = 256;
 
 // 子のタスクで動いているページ
 struct Remote {
-    child: Option<u64>,    // None = 落ちた
+    task: Option<Task>,    // None = 落ちた
+    other: Option<Task>,   // Web のページと手元のファイルは、別の子で開く。今は出していない方（cookie とダウンロードを残す）
+    opened: VecDeque<String>, // 開いてよい手元のファイル
+    lost: bool,            // 子がなくなったことを、まだアプリに伝えていない
     placed: Vec<[u32; 4]>, // 最後に伝えた場所と、手前に出すもの
     size: (i32, i32, u32), // 最後に伝えた大きさと倍率
     state: State,          // 子から届いた状態
     history: String,
-    joiner: Joiner,
 }
 
 enum Kind {
     Local(Page),
     Remote(Remote),
+}
+
+// url の # より前
+fn document(url: &Url) -> String {
+    String::from(url.as_str().split('#').next().unwrap_or(""))
 }
 
 // <k-webview> 1 つ
@@ -71,47 +95,146 @@ pub struct Headless {
     pointers: VecDeque<u64>, // ポインタのイベント（POLL_POINTER と同じ形）
 }
 
-fn send(child: u64, kind: u8, body: &[u8]) -> bool {
-    let mut data = Vec::with_capacity(1 + body.len());
-    data.push(kind);
-    data.extend_from_slice(body);
-    kingy::send(child, &data)
-}
-
-impl Remote {
-    fn spawn() -> Option<Remote> {
-        let child = kingy::spawn_child("")?;
-        Some(Remote { child: Some(child), placed: Vec::new(), size: (0, 0, 0), state: State::default(), history: String::from("[]"), joiner: Joiner::default() })
+impl Task {
+    fn spawn() -> Option<Task> {
+        let id = kingy::spawn_child("")?;
+        Some(Task { id, local: None, outbox: VecDeque::new(), joiner: Joiner::default(), desk: Desk::default() })
     }
 
-    fn send(&self, kind: u8, body: &[u8]) {
-        if let Some(child) = self.child {
-            send(child, kind, body);
+    // 送る。子の受け取りが追いつかない分は、ためておく
+    fn send(&mut self, kind: u8, body: &[u8]) {
+        self.outbox.extend(wire::parts(kind, body));
+        self.flush();
+    }
+
+    fn flush(&mut self) {
+        while self.outbox.front().is_some_and(|data| kingy::send(self.id, data)) {
+            self.outbox.pop_front();
         }
     }
 
-    // 落ちていたら起こし直す
-    fn revive(&mut self) {
-        if self.child.is_none() {
-            if let Some(fresh) = Remote::spawn() {
-                *self = Remote { state: core::mem::take(&mut self.state), ..fresh };
+    // 子からの知らせを 1 つ受け取る。ファイルの頼みは、ここで済ませる
+    fn receive(&mut self, buf: &mut [u8]) -> Option<Told> {
+        self.flush();
+        loop {
+            let n = match kingy::receive(self.id, buf)? {
+                Received::Gone => return Some(Told::Gone),
+                Received::Message(n) => n.min(buf.len()),
+            };
+            match self.joiner.push(&buf[..n]) {
+                Some((message::FILE, order)) => {
+                    if let Some(answer) = self.desk.serve(&order, self.local == Some(true)) {
+                        self.send(message::FILE, &answer);
+                    }
+                }
+                Some((kind, body)) => return Some(Told::Message(kind, body)),
+                None => {}
             }
+        }
+    }
+}
+
+impl Remote {
+    fn new() -> Remote {
+        Remote { task: Task::spawn(), other: None, opened: VecDeque::new(), lost: false, placed: Vec::new(), size: (0, 0, 0), state: State::default(), history: String::from("[]") }
+    }
+
+    fn sending(&self) -> bool {
+        [&self.task, &self.other].into_iter().flatten().any(|task| !task.outbox.is_empty())
+    }
+
+    fn child(&self) -> Option<u64> {
+        self.task.as_ref().map(|task| task.id)
+    }
+
+    fn send(&mut self, kind: u8, body: &[u8]) {
+        if let Some(task) = &mut self.task {
+            task.send(kind, body);
+        }
+    }
+
+    fn lose(&mut self) {
+        if let Some(task) = self.task.take() {
+            modal::remove_child(task.id);
+        }
+        self.reset();
+        self.state.loading = false;
+        self.lost = true;
+    }
+
+    // 子が変わった。場所と大きさを伝え直す
+    fn reset(&mut self) {
+        self.placed.clear();
+        self.size = (0, 0, 0);
+    }
+
+    // 子に url を開かせる。落ちていたら起こし直す
+    fn open(&mut self, url: &Url, kind: u8, body: &[u8]) {
+        if self.task.is_none() {
+            self.task = self.other.take().filter(|other| other.local == Some(files::is_local(url))).or_else(Task::spawn);
+            self.reset();
+        }
+        self.remember(url);
+        if let Some(task) = &mut self.task {
+            task.local.get_or_insert(files::is_local(url));
+            task.send(kind, body);
+        } else {
+            self.state.url = String::from(url.as_str());
+            self.lose();
+        }
+    }
+
+    // 利用者が開いた手元のファイルと、そこからたどったものを覚える
+    fn remember(&mut self, url: &Url) {
+        if files::is_local(url) && !self.knows(url) {
+            self.opened.push_back(document(url));
+            if self.opened.len() > OPENED {
+                self.opened.pop_front();
+            }
+        }
+    }
+
+    fn knows(&self, url: &Url) -> bool {
+        self.opened.contains(&document(url))
+    }
+
+    // 今の子では開けない移動を、もう 1 つの子に引き継ぐ。子が勝手に手元のファイルを開くことはできない
+    fn hand_over(&mut self, body: &[u8]) {
+        let Some(from) = self.task.take() else { return };
+        modal::remove_child(from.id);
+        let ok = |handover: &Handover| from.local == Some(true) || handover.urls().all(|url| !files::is_local(url) || self.knows(url));
+        let Some(handover) = Handover::decode(body).filter(ok) else {
+            kingy::kill(from.id as u8);
+            return self.lose();
+        };
+        let local = files::is_local(handover.to());
+        kingy::place_child(from.id, &[]);
+        self.task = self.other.replace(from).or_else(Task::spawn);
+        self.reset();
+        if let Some(task) = &mut self.task {
+            task.local = Some(local);
+            task.send(message::TAKE_OVER, body);
+        } else {
+            self.state.url = String::from(handover.to().as_str());
+            self.lose();
         }
     }
 
     fn op(&mut self, op: WebviewOp) {
         match op {
             WebviewOp::Navigate(text) => {
-                let target = net::parse(&self.state.url).and_then(|base| net::join(&base, &text)).map_or(text, |url| String::from(url.as_str()));
-                self.revive();
-                self.send(message::NAVIGATE, target.as_bytes());
+                let base = net::parse(&self.state.url);
+                if let Some(url) = base.and_then(|base| net::join(&base, &text)).or_else(|| net::parse(&text)) {
+                    self.open(&url, message::NAVIGATE, url.as_str().as_bytes());
+                }
             }
             WebviewOp::Back => self.send(message::BACK, &[]),
             WebviewOp::Forward => self.send(message::FORWARD, &[]),
-            WebviewOp::Reload if self.child.is_none() => {
-                let body = format!("{}\0{}", self.state.limit, self.state.url);
-                self.revive();
-                self.send(message::REOPEN, body.as_bytes());
+            WebviewOp::Reload if self.task.is_none() => {
+                if let Some(url) = net::parse(&self.state.url) {
+                    let body = format!("{}\0{url}", self.state.limit);
+                    self.open(&url, message::REOPEN, body.as_bytes());
+                }
             }
             WebviewOp::Reload => self.send(message::RELOAD, &[]),
             WebviewOp::Stop => self.send(message::STOP, &[]),
@@ -161,25 +284,22 @@ impl Embed {
     fn navigate(&mut self, to: Visiting) {
         match &mut self.kind {
             Kind::Local(page) => page.open_here(to),
-            Kind::Remote(remote) => {
-                remote.revive();
-                match to.encode(usize::MAX) {
-                    Some(text) => remote.send(message::VISIT, text.as_bytes()),
-                    None => remote.send(message::NAVIGATE, to.url.as_str().as_bytes()),
-                }
-            }
+            Kind::Remote(remote) => match to.encode(usize::MAX) {
+                Some(text) => remote.open(&to.url, message::VISIT, text.as_bytes()),
+                None => remote.open(&to.url, message::NAVIGATE, to.url.as_str().as_bytes()),
+            },
         }
     }
 
     // 子に場所と大きさを伝える
     fn place(&mut self, scale: u32) {
         let Kind::Remote(remote) = &mut self.kind else { return };
-        let Some(child) = remote.child else { return };
+        let Some(child) = remote.child() else { return };
         let rect = self.rect;
         let size = (rect[2], rect[3], scale);
         if size != remote.size && rect[2] > 0 && rect[3] > 0 {
             remote.size = size;
-            send(child, message::SIZE, format!("{} {} {}", rect[2], rect[3], scale).as_bytes());
+            remote.send(message::SIZE, format!("{} {} {}", rect[2], rect[3], scale).as_bytes());
         }
         let clip = |r: [i32; 4]| -> Option<[u32; 4]> {
             let (x0, y0) = (r[0].max(rect[0]).max(0), r[1].max(rect[1]).max(0));
@@ -362,7 +482,10 @@ impl View {
     fn rest(&mut self) -> f64 {
         let pumps = [crate::audio::rest(), crate::ai::rest(), crate::update::rest(), crate::unpack::rest()];
         let pages = self.pages.iter_mut().filter_map(Embed::local).map(|page| page.rest());
-        pages.chain(pumps).fold(self.app.rest(), f64::min)
+        let pages = pages.fold(self.app.rest(), f64::min);
+        // 子が受け取りきれていない分は、すぐ続きを送る
+        let sending = self.pages.iter().any(|embed| matches!(&embed.kind, Kind::Remote(remote) if remote.sending()));
+        pumps.into_iter().fold(if sending { pages.min(1.0) } else { pages }, f64::min)
     }
 
     // ダイアログと kingy.overlay の矩形をカーネルに伝える。画面に出した後で呼ぶ。
@@ -396,15 +519,18 @@ impl View {
     fn receive(&mut self, index: usize) {
         loop {
             let Kind::Remote(remote) = &mut self.pages[index].kind else { return };
-            let Some(child) = remote.child else { return };
-            match kingy::receive(child, &mut self.buf) {
-                None => return,
-                Some(Received::Gone) => {
-                    remote.child = None;
-                    modal::remove_child(child);
-                    remote.placed.clear();
-                    remote.size = (0, 0, 0);
-                    remote.state.loading = false;
+            // 出していない方の子は、ファイルの頼みだけを聞く
+            while let Some(told) = remote.other.as_mut().and_then(|other| other.receive(&mut self.buf)) {
+                if matches!(told, Told::Gone) {
+                    remote.other = None;
+                }
+            }
+            let told = remote.task.as_mut().and_then(|task| task.receive(&mut self.buf));
+            if matches!(told, Some(Told::Gone)) {
+                remote.lose();
+            }
+            match told {
+                _ if core::mem::take(&mut remote.lost) => {
                     self.app.stirred = true;
                     let node = self.pages[index].node;
                     if self.focus == Some(index) {
@@ -416,13 +542,17 @@ impl View {
                     }
                     return;
                 }
-                Some(Received::Message(n)) => {
+                None | Some(Told::Gone) => return,
+                Some(Told::Message(kind, body)) => {
                     self.app.stirred = true;
-                    let Some((kind, body)) = remote.joiner.push(&self.buf[..n.min(self.buf.len())]) else { continue };
+                    let local = remote.task.as_ref().is_some_and(|task| task.local == Some(true));
                     let body = &body[..];
                     match kind {
                         message::STATE => {
                             if let Some(state) = State::decode(body) {
+                                if let Some(url) = net::parse(&state.url).filter(|_| local) {
+                                    remote.remember(&url);
+                                }
                                 remote.state = state;
                             }
                         }
@@ -430,6 +560,12 @@ impl View {
                         message::KEY => {
                             if let Some((key, mods, numpad)) = page::decode_key(body) {
                                 self.app.key(key, mods, numpad);
+                            }
+                        }
+                        message::HAND_OVER => {
+                            remote.hand_over(body);
+                            if self.focus == Some(index) {
+                                modal::focus_child(remote.child().unwrap_or(0));
                             }
                         }
                         message::PRESSED => self.set_focus(Some(index)),
@@ -505,9 +641,11 @@ impl View {
         let before = self.pages.len();
         let focused = self.focus.map(|i| self.pages[i].node);
         for embed in self.pages.iter().filter(|embed| !found.iter().any(|(n, ..)| *n == embed.node)) {
-            if let Kind::Remote(Remote { child: Some(child), .. }) = embed.kind {
-                kingy::kill(child as u8);
-                modal::remove_child(child);
+            if let Kind::Remote(remote) = &embed.kind {
+                for task in remote.task.iter().chain(&remote.other) {
+                    kingy::kill(task.id as u8);
+                    modal::remove_child(task.id);
+                }
             }
         }
         self.pages.retain(|embed| found.iter().any(|(n, ..)| *n == embed.node));
@@ -520,10 +658,7 @@ impl View {
             let index = match self.pages.iter().position(|embed| embed.node == node) {
                 Some(index) => index,
                 None => {
-                    let kind = match Remote::spawn().filter(|_| self.headless.is_none()) {
-                        Some(remote) => Kind::Remote(remote),
-                        None => Kind::Local(Page::new(scale)),
-                    };
+                    let kind = if self.headless.is_some() || kingy::HOST { Kind::Local(Page::new(scale)) } else { Kind::Remote(Remote::new()) };
                     self.pages.push(Embed { node, src: None, rect: [0, 0, 0, 0], covers: Vec::new(), told: State::default(), kind });
                     self.pages.len() - 1
                 }
@@ -769,7 +904,7 @@ impl View {
         self.tell_page(false);
         self.focus = target;
         let child = target.and_then(|i| match &self.pages[i].kind {
-            Kind::Remote(remote) => remote.child,
+            Kind::Remote(remote) => remote.child(),
             Kind::Local(_) => None,
         });
         if self.headless.is_none() {
@@ -828,6 +963,9 @@ impl View {
     pub fn run(mut self) -> ! {
         loop {
             if modal::close_requested() && self.app.live.as_mut().is_none_or(crate::live::Live::before_unload) {
+                for i in 0..self.pages.len() {
+                    self.receive(i); // まだ書いていないものを書く
+                }
                 drop(self);
                 kingy::exit(0);
             }

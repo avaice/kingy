@@ -17,6 +17,8 @@ use webview::frame::Viewport;
 use webview::hsts;
 use webview::guard::{self, Guard, Initiator, Visiting};
 use webview::net::{Batch, Url};
+use webview::wire::Fields;
+use webview::files::Desk;
 use webview::page::Page;
 use webview::session::{FRAME_SIZE, FRAMES_MAX, LEFT_TOP_SIZE, ORIGINS_MAX, Sessions, TOP_SIZE, TOPS_MAX};
 
@@ -234,6 +236,7 @@ fn security() {
     address(&mut b);
     sessions(&mut b);
     session_limits();
+    desk();
     suffixes();
     cookies();
     cookie_dates();
@@ -534,6 +537,47 @@ fn session_limits() {
     sessions.embed("null", "null", top);
     sessions.save("null", top, &items(10));
     assert!(!has(&sessions, "null", top));
+}
+
+// 子のタスクが頼めるのは、決まった用だけ
+fn desk() {
+    let mut desk = Desk::default();
+    let ask = |kind: u64, id: Option<u64>, text: &str| {
+        let mut fields = Fields::default();
+        fields.number(kind);
+        if let Some(id) = id {
+            fields.number(id);
+        }
+        fields.text(text);
+        fields.0
+    };
+    let (create, append, finish, play) = (4, 5, 6, 8);
+    // 名前に入れた道すじでは、downloads/ の外に書けない
+    let path = String::from_utf8(desk.serve(&ask(create, Some(1), "../../system/evil.txt"), false).unwrap()).unwrap();
+    assert!(path.starts_with("downloads/") && !path.contains(".."), "{path}");
+    assert!(desk.serve(&ask(create, Some(1), "again.txt"), false).unwrap().is_empty());
+    desk.serve(&ask(append, Some(1), "body"), false);
+    // 書き終えたもの以外は開けない
+    assert!(desk.serve(&ask(play, None, "secret.txt"), false).unwrap().is_empty());
+    assert!(desk.serve(&ask(play, None, &path), false).unwrap().is_empty());
+    assert_eq!(desk.serve(&ask(finish, Some(1), ""), false).unwrap(), [1]);
+    assert_eq!(kingy::read_file(&path, &mut []), Some(4));
+    // 同時に書けるのは 4 つまで。捨てれば消える
+    let paths: Vec<Vec<u8>> = (10..15).map(|id| desk.serve(&ask(create, Some(id), "many.txt"), false).unwrap()).collect();
+    assert_eq!(paths.iter().filter(|path| !path.is_empty()).count(), 4);
+    drop(desk);
+    assert_eq!(kingy::read_file(std::str::from_utf8(&paths[0]).unwrap(), &mut []), None);
+    // サイトの設定は、変えた権限だけを答える
+    kingy::write_file("system/config/sites.txt", b"https://a.example\tpopups=block\n").unwrap();
+    let mut desk = Desk::default();
+    for (name, site) in [("https://a.example", [1, 0]), ("https://b.example", [1, 1])] {
+        assert_eq!(desk.serve(&ask(9, None, name), false).unwrap(), site);
+    }
+    kingy::write_file("system/config/sites.txt", b"").unwrap();
+    // 壊れた頼み
+    for order in [&b""[..], &[1, 0, 0], &[0xFF; 40], &ask(create, None, "x")[..9]] {
+        assert!(Desk::default().serve(order, false).is_none_or(|answer| answer.is_empty()));
+    }
 }
 
 // https://github.com/publicsuffix/list の tests/test_psl.txt から
