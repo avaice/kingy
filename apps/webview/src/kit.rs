@@ -99,6 +99,7 @@ pub struct Kit {
     revealed: Option<(NodeId, u32, usize, [i32; 4])>, // 最後に見える所へ出したカーソル（中身の版, 位置, 欄の範囲）
     options: Vec<NodeId>,        // 出している <select> のメニューの選択肢
     menu: bool,                  // メニューかダイアログを描いた（閉じた跡を消すまで、空にしない）
+    painted: bool,               // 要素の部品を描いた
 }
 
 fn kind_of(doc: &Document, node: NodeId) -> Option<Kind> {
@@ -218,7 +219,7 @@ impl Kit {
         let mut panel = Panel::new(look, ui::skin::FACE);
         let owner = panel.add(Rect::default(), Label::new(""));
         panel.hide(&fonts, owner, true);
-        Some(Kit { fonts, panel, slots: Vec::new(), owner, dialogs: Vec::new(), showing: false, answers: Vec::new(), ime: kingy::new_ime(), candidate_box: Rect::default(), compose: [0; COMPOSE], bar: None, bar_moved: false, told: None, revealed: None, options: Vec::new(), menu: false })
+        Some(Kit { fonts, panel, slots: Vec::new(), owner, dialogs: Vec::new(), showing: false, answers: Vec::new(), ime: kingy::new_ime(), candidate_box: Rect::default(), compose: [0; COMPOSE], bar: None, bar_moved: false, told: None, revealed: None, options: Vec::new(), menu: false, painted: false })
     }
 
     fn slot(&self, id: Id) -> Option<usize> {
@@ -368,10 +369,19 @@ impl Kit {
         true
     }
 
-    // 描くもの（部品・ダイアログ）も、消すもの（前に描いた候補の一覧）もない
+    // 描くもの（部品・ダイアログ）も、消すもの（前に描いたもの）もない
     pub fn is_empty(&self) -> bool {
-        !self.slots.iter().any(|slot| slot.used) && !self.panel.dialog_open() && !self.panel.menu_open() && !self.menu && self.bar.is_none()
-            && self.candidate_box.w == 0
+        !self.slots.iter().any(|slot| slot.used) && !self.panel.dialog_open() && !self.panel.menu_open() && self.bar.is_none() && !self.covered()
+    }
+
+    // 前の paint で、文書の上に描いた（ページのスクロールバーは、文書の外にある）
+    pub fn covered(&self) -> bool {
+        self.painted || self.popped()
+    }
+
+    // 前の paint で、メニュー・ダイアログ・候補の一覧を描いた
+    pub fn popped(&self) -> bool {
+        self.menu || self.candidate_box.w != 0
     }
 
     // ページのスクロールバーを rect に出す。total・page・top は同じ単位
@@ -1014,6 +1024,7 @@ impl Kit {
             rect = rect.union(self.candidate_box);
         }
         self.menu = self.panel.menu_open() || self.panel.dialog_open();
+        self.painted = self.slots.iter().any(|slot| slot.used);
         (rect.w > 0 && rect.h > 0).then_some([rect.x, rect.y, rect.w, rect.h])
     }
 }
