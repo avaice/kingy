@@ -1,0 +1,41 @@
+<body>
+<script>
+const other = "%other%";
+window.results = [];
+onmessage = () => window.framed = 1;
+const fetched = (url, options) => fetch(url, options).then(() => "ok", () => "blocked");
+const loaded = (name, set) => new Promise(done => {
+  const element = document.createElement(name);
+  element.onload = () => done("ok");
+  element.onerror = () => done("blocked");
+  set(element);
+  document.body.append(element);
+});
+const tests = {
+  own: () => fetched("/ok"),
+  fetch: () => fetched(other + "/allowed"),
+  "no-cors": () => fetched(other + "/allowed", { mode: "no-cors" }),
+  preflight: () => fetched(other + "/allowed", { method: "PUT" }),
+  redirect: () => fetched("/jump", { mode: "no-cors" }),
+  xhr: () => new Promise(done => {
+    const xhr = new XMLHttpRequest();
+    xhr.onload = () => done("ok");
+    xhr.onerror = () => done("blocked");
+    xhr.open("GET", other + "/allowed");
+    xhr.send();
+  }),
+  script: () => loaded("script", element => element.src = other + "/script"),
+  worker: () => new Promise(done => {
+    const worker = new Worker("/worker");
+    worker.onmessage = e => done(e.data);
+    worker.postMessage(other + "/allowed");
+  }),
+};
+const frame = document.createElement("iframe");
+frame.src = other + "/boxed";
+document.body.append(frame);
+(async () => {
+  for (const [name, run] of Object.entries(tests)) results.push(name + ": " + await run());
+  window.done = 1;
+})();
+</script>
