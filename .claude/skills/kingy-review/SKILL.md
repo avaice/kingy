@@ -1,6 +1,6 @@
 ---
 name: kingy-review
-description: Kingy（kingy と kingy-apps）の PR や差分を読み、不具合、実用を妨げる仕様、Kingy の決まりに反する変更を探す。PR を出す前、「レビュー」と言われたとき、CI の自動レビューで使う。
+description: Kingy（kingy、kingy-apps、i3engine）の PR や差分を読み、不具合、実用を妨げる仕様、Kingy の決まりに反する変更を探す。PR を出す前、「レビュー」と言われたとき、CI の自動レビューで使う。
 ---
 
 # Kingy レビュー
@@ -17,11 +17,13 @@ description: Kingy（kingy と kingy-apps）の PR や差分を読み、不具�
 1. PR の説明と差分をすべて読む。変わったファイルは、差分の外の関係する所（呼び出し元、呼び出し先、同じ値を使う所）まで読む。
 2. submodule（kingy の `i3engine/`、kingy-apps の `kingy/`）の参照が変わっていれば、`git -C <submodule> diff <前> <後>` も読む。`kingy/` は、アプリに影響する所だけでよい。
 3. Web アプリ（kingy の `webapps/`、kingy-apps の `apps/`）の画面が変わっていれば、変わったアプリに `kingy-design-review` の基準も当てる。
-4. 「どんな入力や状態のとき、何が起きるか」を書けるものを挙げる。確信がなくても挙げ、見落とさないことを優先する。
+4. ブラウザ（i3engine、kingy の `apps/webview`、`apps/tls`、`crates/pdf`、`webapps/webtraveler`）が変わっていれば、[browser-security.md](browser-security.md) も当てる。
+5. 「どんな入力や状態のとき、何が起きるか」を書けるものを挙げる。確信がなくても挙げ、見落とさないことを優先する。
 
 ### 検証する役
 
 懸念は間違っているものとして、1件ずつ、否定する証拠をコード、仕様書、履歴、画面から探す。
+ブラウザのセキュリティの懸念は、[browser-security.md](browser-security.md) の「判断」に従う。
 
 - 起きるという条件に、実際に到達できるか。呼び出し元、型、カーネル、i3engine がすでに防いでいないか。
 - 変更の前から同じではないか。わざとそうした理由が、コメント、仕様書、履歴、PR の説明にないか。ただし「仕様」の懸念では、実装の都合（API がない、全体をメモリに読み込む、など）は理由と認めない。
@@ -39,7 +41,7 @@ description: Kingy（kingy と kingy-apps）の PR や差分を読み、不具�
 
 ## 見る所
 
-kingy-apps では、この文書の `kernel/`、`docs/syscalls.html` などの Kingy 本体のファイルは `kingy/` の中にある。
+kingy-apps と i3engine では、この文書の `kernel/`、`docs/syscalls.html` などの Kingy 本体のファイルは `kingy/` の中にある。
 
 `CLAUDE.md` の決まりのほかに、下の観点を、変更に関係するものはすべて見る。
 

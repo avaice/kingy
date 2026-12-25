@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Fragment</title>
+<style>h2 { margin-top: 3000px } a { position: fixed; top: 80px; left: 8px }</style>
+<a href="#%E7%AB%A0">Go</a>
+<h2 id="章">章</h2>
+<div style="height: 3000px"></div>
+<script>
+  // 開いたときに # の位置へ、リンクで章へ動いたら、次のページへ移る
+  const near = y => Math.abs(scrollY - y) < 100;
+  let opened = false;
+  addEventListener('load', () => setTimeout(() => {
+    opened = near(document.getElementById('章').offsetTop);
+    scrollTo(0, 0);
+  }, 200));
+  addEventListener('popstate', () => setTimeout(() => {
+    if (opened && near(document.getElementById('章').offsetTop)) location.href = 'next.html';
+  }, 100));
+</script>
