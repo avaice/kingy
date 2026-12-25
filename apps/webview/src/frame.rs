@@ -616,14 +616,6 @@ impl Frame {
         }
     }
 
-    // url と同じサイトの文書（iframe も）が持っている localStorage と sessionStorage を空にする
-    pub fn clear_storage(&mut self, url: &Url) {
-        if let Some(live) = self.live.as_mut().filter(|_| same_site(&self.url, url)) {
-            live.clear_storage();
-        }
-        self.frames.each(&mut |frame| frame.clear_storage(url));
-    }
-
     // 利用者の操作を受けたことがあるか（引き継いだものを含む）
     pub fn used(&self) -> bool {
         self.live.as_ref().is_some_and(Live::used)

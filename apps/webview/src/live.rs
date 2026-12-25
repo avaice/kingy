@@ -1304,10 +1304,6 @@ impl Live {
         self.shared.borrow_mut().alike = alike;
     }
 
-    pub fn clear_storage(&mut self) {
-        web::Page::clear_storage(&mut self.vm);
-    }
-
     // before: 同じサイトの前の文書が、操作を受けている。outer: 外の文書それぞれの used
     pub fn set_used(&mut self, before: bool, outer: &[Rc<Cell<bool>>]) {
         let mut shared = self.shared.borrow_mut();

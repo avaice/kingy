@@ -44,7 +44,7 @@ fn play(url: Url, from: Client) -> Option<()> {
     let path = if url.scheme() == "file" {
         String::from(core::str::from_utf8(path.strip_prefix(b"/")?).ok()?)
     } else {
-        let result = net::request(net::page_request("GET", url), download::MAX_SIZE, Some(from)).ok()?;
+        let result = net::request(net::page_request("GET", url), download::MAX_SIZE, from).ok()?;
         if result.truncated || !(200..300).contains(&result.response.status) || !result.body.starts_with(b"MThd") {
             return None;
         }

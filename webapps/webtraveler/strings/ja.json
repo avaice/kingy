@@ -41,7 +41,7 @@
  "allow": "許可",
  "block": "拒否",
  "clearData": "データを消す...",
- "clearConfirm": "{site} の Cookie と保存データを消しますか？",
+ "clearConfirm": "{site} 全体の Cookie と保存データを消しますか？ ほかのウィンドウの分は残ります。",
  "clear": "消す",
  "reset": "既定に戻す",
  "settingsFailed": "設定を保存できませんでした"

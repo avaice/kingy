@@ -2,7 +2,7 @@
 // ページは子のタスク（page::run）で動かす。子を作れなければ（apprun など）、同じプロセスで動かす
 use crate::api::{self, Find, WebviewOp};
 use crate::frame::{Frame, Viewport, inside, union};
-use crate::guard::Visiting;
+use crate::guard::{self, Visiting};
 use crate::live::HEAP_LIMIT;
 use crate::modal;
 use crate::net::{self, Url};
@@ -116,7 +116,15 @@ impl Remote {
             WebviewOp::Reload => self.send(message::RELOAD, &[]),
             WebviewOp::Stop => self.send(message::STOP, &[]),
             WebviewOp::CancelDownload => self.send(message::CANCEL_DOWNLOAD, &[]),
-            WebviewOp::ClearData => self.send(message::CLEAR_DATA, &[]),
+            WebviewOp::ClearData(url) => {
+                let crashed = self.child.is_none();
+                let body = format!("{}\0{}", self.state.limit, self.state.url);
+                self.revive();
+                self.send(message::CLEAR_DATA, url.as_bytes());
+                if crashed {
+                    self.send(message::REOPEN, body.as_bytes());
+                }
+            }
             WebviewOp::Edit(command) => self.send(message::EDIT, command.as_bytes()),
             WebviewOp::Find(to, text) => self.send(
                 match to {
@@ -569,8 +577,10 @@ impl View {
         let progress = state.progress.to_string();
         let downloading = !state.download.is_empty();
         let (downloaded, size, rate) = (state.downloaded.to_string(), state.download_size.to_string(), state.download_rate.to_string());
-        let attrs: [(&str, Option<&str>); 15] = [
+        let site = net::parse(&state.url).and_then(|url| url.host().map(|host| String::from(guard::site(host))));
+        let attrs: [(&str, Option<&str>); 16] = [
             ("url", Some(&state.url)),
+            ("site", site.as_deref()),
             ("pagetitle", Some(&state.title)),
             ("loading", state.loading.then_some("")),
             ("progress", Some(&progress)),

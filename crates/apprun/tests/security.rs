@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use kingy::ui::Key;
 use ui::Point;
 use web::net::Credentials;
-use web::security::{Context, Space};
+use web::security::{Context, Space, Storage};
 use webview::api::WebviewOp;
 use webview::cookie::{self, Scope};
 use webview::frame::Viewport;
@@ -551,7 +551,7 @@ fn storage(b: &mut Browser) {
     write("");
     // 前のテストの cookie を消す
     b.open("/ok");
-    b.page.op(WebviewOp::ClearData);
+    b.page.op(WebviewOp::ClearData(own.clone()));
     b.until("clear", |b| !b.page.loading_document() && b.eval("document.cookie") == "");
     let (page, sent) = shop(b);
     assert_eq!(page, "ad on any=1; ad=1|ad on shop=1; ad=1|shop 2 shop=1; ad=1");
@@ -581,7 +581,7 @@ fn storage(b: &mut Browser) {
     };
     assert_eq!(origins(files()), [own.clone(), other.clone()]);
     // 消すのは、出しているサイトの分だけ
-    b.page.op(WebviewOp::ClearData);
+    b.page.op(WebviewOp::ClearData(own.clone()));
     assert_eq!(origins(files()), [other.clone()]);
     let count = b.hits("GET /shop");
     b.until("reload", |b| b.hits("GET /shop") == count + 1);
@@ -590,6 +590,36 @@ fn storage(b: &mut Browser) {
     // 出どころの同じ iframe には、外の文書が書き直した count が見える
     assert_eq!(b.eval("results.sort().join('|')"), "ad on any=1; ad=1|ad on shop=1; ad=1|shop 1 shop=1");
     assert_eq!(b.eval("String(sessionStorage.kept)"), "undefined");
+    // 前の文書は、消したあとに書き戻せない
+    b.open("/ok");
+    b.eval("setInterval(() => { document.cookie = 'back=1'; localStorage.back = sessionStorage.back = 1; }, 0)");
+    b.until("write", |b| b.eval("document.cookie").contains("back=1"));
+    let count = b.hits("GET /ok");
+    b.page.op(WebviewOp::ClearData(own.clone()));
+    b.until("reload", |b| b.hits("GET /ok") > count && !b.page.loading_document());
+    assert_eq!(b.eval("document.cookie + localStorage.length + sessionStorage.length"), "00");
+    // ほかのサイトへ移っている途中なら、行き先のデータを消して、行き先を読み込み直す
+    b.eval("document.cookie = 'mine=1'");
+    let slow = format!("{other}/slow");
+    for op in [WebviewOp::Reload, WebviewOp::ClearData(other.clone())] {
+        b.open("/ok");
+        let count = b.hits("GET /slow");
+        b.page.navigate(Visiting::user(Url::parse(&slow, None).unwrap()), false);
+        b.until("request", |b| b.hits("GET /slow") == count + 1);
+        b.page.op(op);
+        b.until("slow", |b| !b.page.loading_document());
+        assert_eq!((b.page.state().url, b.hits("GET /slow")), (slow.clone(), count + 2));
+    }
+    assert_eq!(b.cookie("GET /slow"), "");
+    b.open("/ok");
+    assert_eq!(b.eval("document.cookie"), "mine=1");
+    // MIDI のリンク
+    for (storage, from, sent) in [(Storage::Allowed, &own, "mine=1"), (Storage::FirstParty, &own, "mine=1"), (Storage::FirstParty, &other, ""), (Storage::Blocked, &own, "")] {
+        let client = Context { storage, space: Space::Loopback, ..Context::default() }.client(from);
+        let url = Url::parse(&format!("{own}/ok"), None).unwrap();
+        webview::net::request(webview::net::page_request("GET", url), 1000, client).unwrap();
+        assert_eq!(b.cookie("GET /ok"), sent, "{storage:?} {from}");
+    }
 }
 
 fn address(b: &mut Browser) {

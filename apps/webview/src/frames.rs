@@ -82,10 +82,6 @@ impl Frames {
         Frames { list: Vec::new(), streams: Streams::new(), next: 1, version: None, outside: None, up: Vec::new(), over: None, grab: None, keyed: None }
     }
 
-    pub fn each(&mut self, f: &mut dyn FnMut(&mut Frame)) {
-        self.list.iter_mut().filter_map(|child| child.frame.as_deref_mut()).for_each(f);
-    }
-
     // 次に進めるまでの時間（ms）
     pub fn rest(&self) -> f64 {
         // pixels が空なのは、見えている所から離れていて描かないもの

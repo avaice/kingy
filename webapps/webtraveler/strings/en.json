@@ -41,7 +41,7 @@
  "allow": "Allow",
  "block": "Block",
  "clearData": "Clear data...",
- "clearConfirm": "Clear cookies and site data for {site}?",
+ "clearConfirm": "Clear cookies and site data for all of {site}? Data in other windows is kept.",
  "clear": "Clear",
  "reset": "Restore defaults",
  "settingsFailed": "Could not save the settings"

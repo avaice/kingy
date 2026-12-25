@@ -552,7 +552,15 @@ impl Page {
 
     fn reload(&mut self, asked: bool) {
         self.catch_up();
-        if let Some(entry) = self.entries.get(self.index) {
+        // アプリに行き先の URL を見せているときは、行き先を読み込み直す
+        if let Some(go) = self.going().filter(|go| !asked && !go.asked) {
+            let (to, place, active) = (go.to.clone(), go.place, go.active);
+            net::forget_ahead();
+            self.go(to, place, false);
+            if let Some(Load::Waiting(go)) = &mut self.load {
+                go.active = active;
+            }
+        } else if let Some(entry) = self.entries.get(self.index) {
             // 出ている文書を開き直すのは、その文書がする移動とみなす
             let limit = if self.failed { entry.limit.clone() } else { Some(self.frame.initiator().client) };
             self.go(Visiting::again(entry.url.clone(), limit), Place::Reload, asked);
@@ -706,13 +714,15 @@ impl Page {
                     saving.cancel();
                 }
             }
-            WebviewOp::ClearData => {
-                let url = self.frame.url.clone();
+            WebviewOp::ClearData(text) => {
+                let Some(url) = net::parse(&text) else { return };
+                self.reload(false);
+                // 前の文書と通信を先に止めて、消したものを書き戻させない
+                net::forget_ahead();
+                self.frame.clear();
                 cookie::forget(&url);
                 live::forget_storage(&url);
                 self.frame.sessions.borrow_mut().forget(url.as_str());
-                self.frame.clear_storage(&url);
-                self.reload(false);
             }
             WebviewOp::Edit(command) => self.frame.command(&command),
             WebviewOp::Find(to, text) => self.frame.find(to, &text),
@@ -1035,14 +1045,14 @@ pub mod message {
     pub const RELOAD: u8 = b'r';
     pub const STOP: u8 = b's';
     pub const CANCEL_DOWNLOAD: u8 = b'x';
-    pub const CLEAR_DATA: u8 = b'c';
+    pub const CLEAR_DATA: u8 = b'c'; // サイトの URL
     pub const EDIT: u8 = b'e'; // undo・redo・cut・copy・paste・selectAll
     pub const FIND: u8 = b'/'; // 探す字
     pub const FIND_NEXT: u8 = b'>';
     pub const FIND_PREVIOUS: u8 = b'<';
     // 今のページを離れる知らせか
     pub fn leaves(kind: u8) -> bool {
-        matches!(kind, NAVIGATE | VISIT | REOPEN | BACK | FORWARD | RELOAD)
+        matches!(kind, NAVIGATE | VISIT | REOPEN | BACK | FORWARD | RELOAD | CLEAR_DATA)
     }
     pub const FOCUS: u8 = b'F';
     pub const BLUR: u8 = b'B';
@@ -1181,7 +1191,7 @@ pub fn run() -> ! {
                 message::RELOAD => page.op(WebviewOp::Reload),
                 message::STOP => page.op(WebviewOp::Stop),
                 message::CANCEL_DOWNLOAD => page.op(WebviewOp::CancelDownload),
-                message::CLEAR_DATA => page.op(WebviewOp::ClearData),
+                message::CLEAR_DATA => page.op(WebviewOp::ClearData(String::from(text))),
                 message::EDIT => page.op(WebviewOp::Edit(String::from(text))),
                 message::FIND => page.op(WebviewOp::Find(Find::Here, String::from(text))),
                 message::FIND_NEXT => page.op(WebviewOp::Find(Find::Next, String::from(text))),
