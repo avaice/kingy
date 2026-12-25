@@ -337,6 +337,7 @@ type Target = (bool, String, u16);
 // 接続はカーネルの枠と受信バッファを使うので、ページを読み終えたら release で閉じる
 struct Pool {
     open: usize,
+    held: usize, // open のうち、Slot の分
     idle: Vec<(Conn, Target, Ip)>,
     encoding: fetch::encoding::Encoding, // 今のページの文字コード。charset のない CSS はこれで読む
     pictures: Vec<Rc<Picture>>,
@@ -345,7 +346,7 @@ struct Pool {
 }
 struct Shared(UnsafeCell<Pool>);
 unsafe impl Sync for Shared {} // アプリは1つの流れでしか動かない
-static POOL: Shared = Shared(UnsafeCell::new(Pool { encoding: fetch::encoding::Encoding::Utf8, open: 0, idle: Vec::new(), pictures: Vec::new(), sheets: Vec::new(), ahead: Vec::new() }));
+static POOL: Shared = Shared(UnsafeCell::new(Pool { encoding: fetch::encoding::Encoding::Utf8, open: 0, held: 0, idle: Vec::new(), pictures: Vec::new(), sheets: Vec::new(), ahead: Vec::new() }));
 
 fn pool() -> &'static mut Pool {
     unsafe { &mut *POOL.0.get() }
@@ -460,6 +461,7 @@ impl Slot {
     pub fn new() -> Slot {
         make_room();
         pool().open += 1;
+        pool().held += 1;
         Slot(())
     }
 }
@@ -467,6 +469,7 @@ impl Slot {
 impl Drop for Slot {
     fn drop(&mut self) {
         pool().open -= 1;
+        pool().held -= 1;
     }
 }
 
@@ -1871,7 +1874,7 @@ impl Streams {
 
     // 待たずに進めて、届いたものを返す（送るときは待つ）
     pub fn poll(&mut self) -> Vec<(u32, Delivery)> {
-        while self.jobs.len() < MAX_STREAMS {
+        while self.jobs.len() < MAX_STREAMS - pool().held {
             let free = |request: &Request| {
                 let to = target(&request.url);
                 to.is_none() || self.jobs.iter().filter(|s| target(&s.job.at) == to).count() < MAX_PER_HOST

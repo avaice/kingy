@@ -96,7 +96,8 @@ fn serve(stream: TcpStream, own: &str, other: &str, port: &str, log: &Log) -> st
         log.lock().unwrap().push(Hit { line: line.clone(), headers });
         if let Some(key) = key {
             write!(stream, "HTTP/1.1 101 x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\nSet-Cookie: hidden=1; HttpOnly\r\n\r\n", web::websocket::accept(&key))?;
-            return echo(reader, stream);
+            let last = line.contains("/ws-last").then_some(&b"\x81\x03bye\x88\x02\x0F\xA1"[..]);
+            return echo(reader, stream, last);
         }
         let (code, headers, body) = answer(&line);
         let fill = |text: &str| text.replace("%own%", own).replace("%other%", other).replace("%port%", port);
@@ -106,7 +107,7 @@ fn serve(stream: TcpStream, own: &str, other: &str, port: &str, log: &Log) -> st
 }
 
 // 届いたフレームを、マスクを外して返す
-fn echo(mut reader: BufReader<TcpStream>, mut stream: TcpStream) -> std::io::Result<()> {
+fn echo(mut reader: BufReader<TcpStream>, mut stream: TcpStream, last: Option<&[u8]>) -> std::io::Result<()> {
     loop {
         let mut head = [0; 2];
         reader.read_exact(&mut head)?;
@@ -120,6 +121,9 @@ fn echo(mut reader: BufReader<TcpStream>, mut stream: TcpStream) -> std::io::Res
         let mut body = vec![0; len];
         reader.read_exact(&mut body)?;
         body.iter_mut().zip(mask.iter().cycle()).for_each(|(b, m)| *b ^= m);
+        if let Some(last) = last {
+            return stream.write_all(last);
+        }
         stream.write_all(&[&head[..], &size, &body].concat())?;
         if head[0] == 0x88 {
             return Ok(());
@@ -718,7 +722,7 @@ fn history(b: &mut Browser, outside: &str, home: &str) {
 
 fn websocket(b: &mut Browser) {
     b.open("/websocket");
-    let expected = ["own: やあ 1005 true", "cookie: seen=1", "again: 1005 true", "other: 1005 true", "big: 3000000 1005 true true", "refused: 1006 false", "many: 1", "full: 1006 false 40", "small: true", "worker: w"];
+    let expected = ["own: やあ 1005 true", "cookie: seen=1", "again: 1005 true", "other: 1005 true", "big: 3000000 1005 true true", "refused: 1006 false", "many: 1", "full: 1006 false 40", "small: true", "last: bye 4001 true", "worker: w"];
     assert_eq!(b.results(), expected);
     assert_eq!(b.header("GET /ws-own", "origin"), Some(b.own.clone()));
     assert_eq!(b.header("GET /ws-own", "cookie").as_deref(), Some("seen=1"));
@@ -729,6 +733,25 @@ fn websocket(b: &mut Browser) {
     b.eval("new WebSocket(location.origin + '/ws-csp').onclose = (event) => window.closed = event.code");
     b.until("closed", |b| b.eval("String(window.closed)") == "1006");
     assert_eq!(b.hits("GET /ws-csp"), 0);
+
+    // 別のサイトの文書だけでは、枠を使い切れない
+    let url = web::url::Url::parse(&format!("{}/ws-many", b.own.replace("http", "ws")), None).unwrap();
+    let client = |third_party| Context { space: Space::Loopback, third_party, ..Default::default() }.client(&b.own);
+    let opened = |wires: &mut Wires| {
+        let mut count = 0;
+        for _ in 0..50 {
+            count += wires.poll().iter().filter(|event| matches!(event.1, Event::Open(_))).count();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        count
+    };
+    let (mut third, mut first) = (Wires::default(), Wires::default());
+    (0..6).for_each(|id| assert!(third.open(id, &url, &client(true)) && first.open(id, &url, &client(false))));
+    assert_eq!(opened(&mut third), 4);
+    assert_eq!(opened(&mut first), 2);
+    drop(third);
+    assert_eq!(opened(&mut first), 4);
+    drop(first);
 
     // 公開サイトの文書から、手元のサーバーへ
     let mut wires = Wires::default();

@@ -18,9 +18,11 @@ use web::net::Credentials;
 use web::security::Client;
 
 const MAX_OPEN: usize = 6; // 1 つのタスクで同時に開く数（iframe と Worker の分も合わせる。カーネルの枠は全部のアプリで 24 本）
+const MAX_THIRD: usize = 4; // そのうち、別のサイトの iframe などが開ける数
 const CHUNK: usize = 64 << 10; // 1 回に受け取る最大
 const MAX_SENDING: usize = 32 << 20; // 相手が受け取るのを待って、ためておく量の上限。超えたら切る（仕様の full）
-const OPEN_MS: f64 = 30_000.0; // つながるのを待つ時間（TLS の握手まで）
+const OPEN_MS: f64 = 30_000.0; // 空きを待つ時間と、つなぎ始めてから答えの頭が届くまでを待つ時間
+const STEP_MS: f64 = 8.0; // 1 回の poll で進める時間（画面を止めないため）
 const CLOSE_MS: f64 = 5_000.0; // 閉じるときに、残りを送るのを待つ時間
 
 enum Stage {
@@ -39,7 +41,9 @@ struct Wire {
     stage: Stage,
     conn: Conn,
     slot: Option<Opened>,
-    since: f64, // つなぎ始めたか、閉じ始めた時刻
+    since: f64, // 頼まれたか、つなぎ始めたか、閉じ始めた時刻
+    answered: u8, // 答えの頭の終わり（CR LF CR LF）を、何字まで見たか
+    broken: bool, // もう送れない
     closing: bool,
     sending: VecDeque<Vec<u8>>,
     at: usize, // sending の先頭のうち、渡し終えた量
@@ -48,25 +52,29 @@ struct Wire {
 }
 
 static OPENED: AtomicUsize = AtomicUsize::new(0);
+static THIRD: AtomicUsize = AtomicUsize::new(0); // OPENED のうち、別のサイトのもの
 
 // 開いている 1 本分
 struct Opened {
+    third: bool,
     _slot: Slot,
 }
 
 impl Opened {
-    fn new() -> Option<Opened> {
-        if OPENED.load(Relaxed) >= MAX_OPEN {
+    fn new(third: bool) -> Option<Opened> {
+        if OPENED.load(Relaxed) >= MAX_OPEN || third && THIRD.load(Relaxed) >= MAX_THIRD {
             return None;
         }
         OPENED.fetch_add(1, Relaxed);
-        Some(Opened { _slot: Slot::new() })
+        THIRD.fetch_add(third as usize, Relaxed);
+        Some(Opened { third, _slot: Slot::new() })
     }
 }
 
 impl Drop for Opened {
     fn drop(&mut self) {
         OPENED.fetch_sub(1, Relaxed);
+        THIRD.fetch_sub(self.third as usize, Relaxed);
     }
 }
 
@@ -81,6 +89,7 @@ pub enum Event {
 #[derive(Default)]
 pub struct Wires {
     list: Vec<Wire>,
+    buf: Vec<u8>, // 受け取るところ
 }
 
 impl Wires {
@@ -89,7 +98,7 @@ impl Wires {
         crate::hsts::upgrade(&mut url);
         let guard = Guard::new(Initiator::new(client.clone(), ""), "", "websocket", Credentials::Include);
         let scope = guard.cookies(&Request::get(url.clone()));
-        self.list.push(Wire { id, url, client: client.clone(), scope, stage: Stage::Waiting, conn: Conn::None, slot: None, since: 0.0, closing: false, sending: VecDeque::new(), at: 0, left: 0, full: false });
+        self.list.push(Wire { id, url, client: client.clone(), scope, stage: Stage::Waiting, conn: Conn::None, slot: None, since: now_ms(), answered: 0, broken: false, closing: false, sending: VecDeque::new(), at: 0, left: 0, full: false });
         true
     }
 
@@ -118,15 +127,24 @@ impl Wires {
 
     pub fn poll(&mut self) -> Vec<(u32, Event)> {
         let mut events = Vec::new();
+        if self.list.is_empty() {
+            return events;
+        }
+        self.buf.resize(CHUNK, 0);
+        let until = now_ms() + STEP_MS;
         self.list.retain_mut(|wire| {
             if matches!(wire.stage, Stage::Waiting) && !wire.closing {
-                wire.slot = Opened::new();
+                wire.slot = Opened::new(wire.client.third_party);
                 if wire.slot.is_none() {
-                    return true;
+                    let waiting = now_ms() - wire.since < OPEN_MS;
+                    if !waiting {
+                        events.push((wire.id, Event::Closed("net::ERR_INSUFFICIENT_RESOURCES".into())));
+                    }
+                    return waiting;
                 }
                 (wire.stage, wire.since) = (Stage::Resolving, now_ms());
             }
-            match wire.advance(&mut events) {
+            match wire.advance(&mut self.buf, until, &mut events) {
                 Ok(keep) => keep,
                 Err(_) if wire.closing => false,
                 Err(why) => {
@@ -164,7 +182,7 @@ impl Wire {
     }
 
     // 進められるだけ進める。もういらなければ false
-    fn advance(&mut self, events: &mut Vec<(u32, Event)>) -> Result<bool, String> {
+    fn advance(&mut self, buf: &mut [u8], until: f64, events: &mut Vec<(u32, Event)>) -> Result<bool, String> {
         if !matches!(self.stage, Stage::Open) {
             if self.closing {
                 return Ok(false); // つながる前にやめた
@@ -182,35 +200,67 @@ impl Wire {
         if self.full {
             return Err("net::ERR_CONNECTION_CLOSED".into());
         }
-        let mut sent = 0;
-        while let Some(data) = self.sending.front() {
-            let n = self.conn.write(&data[self.at..])?;
-            sent += n;
-            self.at += n;
-            self.left -= n;
-            if self.at < data.len() {
+        if !self.closing && self.answered < 4 && now_ms() - self.since >= OPEN_MS {
+            return Err("net::ERR_CONNECTION_TIMED_OUT".into());
+        }
+        // 相手が最後に送ったものを渡せるように、先に受け取る
+        while !self.closing {
+            let Some(n) = self.conn.read(buf)? else {
+                if self.broken {
+                    return Err("net::ERR_CONNECTION_CLOSED".into());
+                }
+                break;
+            };
+            if n == 0 {
+                return Err("net::ERR_CONNECTION_CLOSED".into());
+            }
+            for &byte in &buf[..n] {
+                self.answered = match (self.answered, byte) {
+                    (4, _) => break,
+                    (0 | 2, b'\r') | (1 | 3, b'\n') => self.answered + 1,
+                    (_, b'\r') => 1,
+                    _ => 0,
+                };
+            }
+            events.push((self.id, Event::Data(buf[..n].to_vec())));
+            if now_ms() >= until {
                 break;
             }
-            self.at = 0;
-            self.sending.pop_front();
         }
-        let flushed = self.conn.flush()?;
-        if self.closing {
-            return Ok(!(self.sending.is_empty() && flushed) && now_ms() - self.since < CLOSE_MS);
+        if self.broken {
+            return Ok(!self.closing);
         }
-        if sent > 0 {
-            events.push((self.id, Event::Sent(sent)));
+        let before = self.left;
+        let written = self.write(until);
+        if !self.closing && self.left < before {
+            events.push((self.id, Event::Sent(before - self.left)));
         }
-        let mut data = vec![0; CHUNK];
-        match self.conn.read(&mut data)? {
-            None => {}
-            Some(0) => return Err("net::ERR_CONNECTION_CLOSED".into()),
-            Some(n) => {
-                data.truncate(n);
-                events.push((self.id, Event::Data(data)));
+        match written {
+            Ok(done) if self.closing => Ok(!done && now_ms() - self.since < CLOSE_MS),
+            Err(why) if self.closing => Err(why),
+            Err(_) => {
+                self.broken = true; // 届いているものを読み終えてから切る
+                Ok(true)
+            }
+            Ok(_) => Ok(true),
+        }
+    }
+
+    // 送れるだけ送る。全部送ったら true
+    fn write(&mut self, until: f64) -> Result<bool, String> {
+        while let Some(data) = self.sending.front() {
+            let n = self.conn.write(&data[self.at..])?;
+            self.at += n;
+            self.left -= n;
+            if self.at == data.len() {
+                self.at = 0;
+                self.sending.pop_front();
+            }
+            if n == 0 || now_ms() >= until {
+                break;
             }
         }
-        Ok(true)
+        Ok(self.conn.flush()? && self.sending.is_empty())
     }
 
     // つなぐのを進める。使えるようになったら true

@@ -22,6 +22,7 @@ const own = "%own%".replace("http", "ws"), other = "%other%".replace("http", "ws
   let sent = 0;
   results.push("full: " + await run(own + "/ws-full", { open(ws) { for (const block = new Uint8Array(1 << 20); sent < 40; sent++) ws.send(block); } }) + " " + sent);
   results.push("small: " + await run(own + "/ws-small", { open(ws) { for (let i = 0; i < 1000; i++) ws.send(String(i)); }, message: (ws, event) => event.data === "999" }).then((text) => text === Array.from({ length: 1000 }, (_, i) => i).join(" ") + " 1005 true"));
+  results.push("last: " + await run(own + "/ws-last", { open(ws) { ws.send("x"); }, message(ws) { ws.send("y"); return false; } }));
   const worker = new Worker(URL.createObjectURL(new Blob([`const ws = new WebSocket("${own}/ws-worker"); ws.onopen = () => ws.send("w"); ws.onmessage = (event) => { postMessage(event.data); ws.close(); };`])));
   results.push("worker: " + await new Promise((done) => worker.onmessage = (event) => done(event.data)));
   window.done = 1;
