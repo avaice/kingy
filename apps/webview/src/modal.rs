@@ -6,6 +6,7 @@ use crate::live::now_ms;
 use crate::page::{self, message};
 use crate::script::Step;
 use crate::test::Shot;
+use crate::wire;
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::string::String;
@@ -390,7 +391,7 @@ fn run(kit: &mut Kit, canvas: &mut Canvas, cancel: bool) -> Result<Option<String
                 PointerKind::Wheel(_) => {}
                 PointerKind::Down(button) => {
                     if matches!(stage.place, Place::Child) {
-                        page::send(message::PRESSED, &[]);
+                        wire::tell(message::PRESSED, &[]);
                     }
                     let (mouse, index) = which(button);
                     pressed[index] = true;

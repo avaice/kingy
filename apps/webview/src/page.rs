@@ -8,11 +8,12 @@ use crate::live::{self, HEAP_LIMIT, Requests};
 use crate::modal;
 use crate::net::{self, Download, Opened, Url};
 use crate::pdf_view::{self, Viewer};
+use crate::wire::{self, Fields, Reader};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use core::cell::RefCell;
 use alloc::format;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use engine::{Document, NodeKind, names};
@@ -20,6 +21,12 @@ use kingy::ui::Key;
 use kingy::{PointerKind, Surface};
 use ui::Point;
 use web::location::{HistoryEntry, HistoryStep};
+
+// アプリに伝えるものの上限（個数のほかは byte）
+const TITLE_MAX: usize = 1024;
+const LINK_MAX: usize = 2048;
+const URL_MAX: usize = 64 << 10;
+const HISTORY_MAX: usize = 50;
 
 // 戻る・進むの 1 つ分
 struct Entry {
@@ -51,35 +58,37 @@ pub struct State {
 }
 
 impl State {
-    // 子のタスクから親へ送る形（\0 で区切る）
-    fn encode(&self) -> Vec<u8> {
-        let flag = |b: bool| if b { "1" } else { "0" };
-        let progress = self.progress.to_string();
-        let (downloaded, size, rate) = (self.downloaded.to_string(), self.download_size.to_string(), self.download_rate.to_string());
-        let fields = [self.url.as_str(), &self.title, flag(self.loading), &progress, flag(self.back), flag(self.forward), &self.secure, &self.link, &self.download, &downloaded, &size, &rate, flag(self.findable), &self.found];
-        fields.join("\0").into_bytes()
+    // 子のタスクから親へ送る形
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Fields::default();
+        for text in [&self.url, &self.title, &self.secure, &self.link, &self.download, &self.found] {
+            out.text(text);
+        }
+        for number in [self.loading.into(), self.progress.into(), self.back.into(), self.forward.into(), self.downloaded, self.download_size, self.download_rate, self.findable.into()] {
+            out.number(number);
+        }
+        out.0
     }
 
     pub fn decode(bytes: &[u8]) -> Option<State> {
-        let text = core::str::from_utf8(bytes).ok()?;
-        let f: Vec<&str> = text.split('\0').collect();
-        let [url, title, loading, progress, back, forward, secure, link, download, downloaded, size, rate, findable, found] = f[..] else { return None };
-        Some(State {
-            url: url.into(),
-            title: title.into(),
-            loading: loading == "1",
-            progress: progress.parse().unwrap_or(0),
-            back: back == "1",
-            forward: forward == "1",
-            secure: secure.into(),
-            link: link.into(),
-            download: download.into(),
-            downloaded: downloaded.parse().unwrap_or(0),
-            download_size: size.parse().unwrap_or(0),
-            download_rate: rate.parse().unwrap_or(0),
-            findable: findable == "1",
-            found: found.into(),
-        })
+        let mut from = Reader(bytes);
+        let state = State {
+            url: from.text()?,
+            title: from.text()?,
+            secure: from.text()?,
+            link: from.text()?,
+            download: from.text()?,
+            found: from.text()?,
+            loading: from.number()? != 0,
+            progress: from.number()? as u32,
+            back: from.number()? != 0,
+            forward: from.number()? != 0,
+            downloaded: from.number()?,
+            download_size: from.number()?,
+            download_rate: from.number()?,
+            findable: from.number()? != 0,
+        };
+        from.0.is_empty().then_some(state)
     }
 }
 
@@ -152,11 +161,35 @@ pub(crate) fn title(doc: &Document) -> String {
             out.push(' ');
         }
         out.push_str(word);
+        if out.len() > TITLE_MAX {
+            return cut(&out, TITLE_MAX).into();
+        }
     }
     out
 }
 
-// ポインタの下の要素から、いちばん近いリンクの URL
+// text の先頭の、max byte に収まる分
+fn cut(text: &str, max: usize) -> &str {
+    &text[..text.floor_char_boundary(max)]
+}
+
+// 見せる URL。長ければ、ホストが残るように、ユーザー名とパスワードを除いてから切る
+pub fn shown_url(url: &Url, max: usize) -> String {
+    let text = url.as_str();
+    if text.len() <= max {
+        return text.into();
+    }
+    let (name, password) = (url.username().len(), url.password().len());
+    let user = name + if password > 0 { password + 1 } else { 0 };
+    if user == 0 {
+        return cut(text, max).into();
+    }
+    let start = url.scheme().len() + 3; // ://
+    let rest = &text[start + user + 1..]; // @
+    format!("{}{}", &text[..start], cut(rest, max - start))
+}
+
+// ポインタの下の要素から、いちばん近いリンクの URL（見せる分だけ）
 fn link_under(frame: &Frame) -> Option<String> {
     let screen = frame.screen.borrow();
     let doc = screen.doc()?;
@@ -164,7 +197,7 @@ fn link_under(frame: &Frame) -> Option<String> {
     while let Some(n) = at {
         if doc.kind(n) == NodeKind::Element && (doc.is_html(n, names::A) || doc.is_html(n, names::AREA)) {
             let href = doc.attr(n, names::HREF)?;
-            return net::join(&frame.url, href).map(|url| String::from(url.as_str()));
+            return net::join(&frame.url, href).map(|url| shown_url(&url, LINK_MAX));
         }
         at = doc.flat_parent(n);
     }
@@ -311,7 +344,7 @@ impl Page {
 
     pub fn state(&self) -> State {
         let going = self.going().filter(|go| !go.asked);
-        let url = going.map(|go| &go.to.url).or(self.entries.get(self.index).map(|entry| &entry.url)).map_or(String::new(), |url| String::from(url.as_str()));
+        let url = going.map(|go| &go.to.url).or(self.entries.get(self.index).map(|entry| &entry.url)).map_or(String::new(), |url| shown_url(url, URL_MAX));
         let secure = String::from(if self.secure && going.is_none() { "secure" } else { "none" });
         let link = link_under(self.frame.innermost()).unwrap_or_default();
         let position = self.position();
@@ -358,9 +391,11 @@ impl Page {
         }
     }
 
+    // アプリに見せる履歴（新しい方から HISTORY_MAX 個）
     pub fn history_json(&self) -> String {
         let entry = |(i, e): (usize, &Entry)| format!("{{\"url\":{},\"title\":{},\"current\":{}}}", json_str(e.url.as_str()), json_str(&e.title), i == self.index);
-        let items: Vec<String> = self.entries.iter().enumerate().map(entry).collect();
+        let mut items: Vec<String> = self.entries.iter().enumerate().rev().filter(|(_, e)| e.url.as_str().len() <= LINK_MAX).take(HISTORY_MAX).map(entry).collect();
+        items.reverse();
         format!("[{}]", items.join(","))
     }
 
@@ -877,22 +912,10 @@ pub fn reserved(key: Key, mods: (bool, bool, bool)) -> bool {
     ctrl && matches!(key, Key::Character(b'l' | b'w' | b'n' | b'L' | b'W' | b'N')) || alt && matches!(key, Key::Left | Key::Right)
 }
 
-pub(crate) fn send(kind: u8, body: &[u8]) {
-    let mut data = Vec::with_capacity(1 + body.len());
-    data.push(kind);
-    data.extend_from_slice(body);
-    // 親の受け取りが追いつくまで待つ
-    while !kingy::send(0, &data) {
-        if kingy::parent().is_none() {
-            kingy::exit(0);
-        }
-    }
-}
-
 // ページが使わないキーを親に渡す
 pub(crate) fn send_key(key: Key, mods: (bool, bool, bool), numpad: bool) {
     if let Some(bytes) = encode_key(key, mods, numpad) {
-        send(message::KEY, &bytes);
+        wire::tell(message::KEY, &bytes);
     }
 }
 
@@ -985,7 +1008,7 @@ pub fn run() -> ! {
                 page.frame.pointer_move(Some(at), buttons);
             }
             if matches!(pointer.kind, PointerKind::Down(_)) {
-                send(message::PRESSED, &[]);
+                wire::tell(message::PRESSED, &[]);
             }
             let mods = (keyboard().shift_pressed(), keyboard().ctrl_pressed());
             page.frame.pointer(pointer.kind, at, mods);
@@ -1026,12 +1049,12 @@ pub fn run() -> ! {
         }
         let state = page.state();
         if state != told {
-            send(message::STATE, &state.encode());
+            wire::tell(message::STATE, &state.encode());
             told = state;
         }
         let history = page.history_json();
         if history != told_history {
-            send(message::HISTORY, history.as_bytes());
+            wire::tell(message::HISTORY, history.as_bytes());
             told_history = history;
         }
         if page.frame.needs_draw() && !draw(&mut page, &mut surface) {

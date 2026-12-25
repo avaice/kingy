@@ -67,8 +67,13 @@ function argumentUrl(text: string): string {
   return toUrl(text);
 }
 
+// 見せる URL。ホストと見間違えないように、ユーザー名とパスワードを除く
+function shownUrl(url: string): string {
+  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, "$1");
+}
+
 function hostOf(url: string): string {
-  const m = /^[a-z]+:\/\/([^/?#]+)/.exec(url);
+  const m = /^[a-z]+:\/\/([^/?#]+)/.exec(shownUrl(url));
   return m ? m[1] : url;
 }
 
@@ -104,7 +109,7 @@ function renderToolbar(): void {
   $("reload-i").setAttribute("src", `icons/${page.loading ? "stop" : "reload"}-16.png`);
   $("reload").setAttribute("title", t(page.loading ? "stop" : "reload"));
   $("site-i").setAttribute("src", `icons/${page.secure === "secure" ? "lock" : "globe"}-16.png`);
-  if (document.activeElement !== urlField) urlField.value = isHome() ? "" : page.url;
+  if (document.activeElement !== urlField) urlField.value = isHome() ? "" : shownUrl(page.url);
   $("star-i").setAttribute("src", `icons/${marked() ? "star-on" : "star"}-16.png`);
   $("star").setAttribute("title", t(marked() ? "removeBookmark" : "addBookmark"));
   document.title = page.pageTitle || hostOf(page.url) || t("home");
@@ -116,7 +121,7 @@ function renderBookmarks(): void {
   bar.replaceChildren(...bookmarks.map(b => {
     const el = make("div", "bm");
     el.append(icon("globe"), make("span", "t", b.title));
-    el.setAttribute("title", b.url);
+    el.setAttribute("title", shownUrl(b.url));
     el.addEventListener("click", () => go(b.url));
     el.addEventListener("mouseover", () => setStatus(b.url));
     el.addEventListener("mouseout", () => setStatus(""));
@@ -131,7 +136,7 @@ function setStatus(text: string): void {
 }
 
 function renderStatus(): void {
-  $("s-text").textContent = hint || page.link || (page.loading ? t("loading", { host: hostOf(page.url) }) : "");
+  $("s-text").textContent = shownUrl(hint || page.link) || (page.loading ? t("loading", { host: hostOf(page.url) }) : "");
   progress.className = page.loading ? "" : "hide";
   progress.value = page.progress;
 }
@@ -284,7 +289,7 @@ function menuItems(name: string): MenuItem[] {
   }
   if (name === "go") {
     const recent = page.history().filter(e => !e.current).slice(-10).reverse()
-      .map((e): MenuItem => ({ label: e.url === HOME ? t("home") : e.title || e.url, icon: "globe", run: () => go(e.url) }));
+      .map((e): MenuItem => ({ label: e.url === HOME ? t("home") : e.title || shownUrl(e.url), icon: "globe", run: () => go(e.url) }));
     return [
       { label: t("back"), key: "Alt+←", off: !page.canGoBack, run: () => page.back() },
       { label: t("forward"), key: "Alt+→", off: !page.canGoForward, run: () => page.forward() },

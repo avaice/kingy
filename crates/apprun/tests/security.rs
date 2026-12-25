@@ -27,7 +27,10 @@ const OK: &str = "Content-Type: text/plain";
 const JS: &str = "Content-Type: text/javascript";
 const HTML: &str = "Content-Type: text/html";
 
-// 応答（状態、ヘッダー、本文）。%own% と %other% は、悪いサイトと相手のサイトになる
+// 押すと、URL をクリップボードに書いてみる
+const COPY: &str = "<body style='margin:0;height:50px'><p id=p></p><script>p.textContent = location.href; const copy = () => { getSelection().selectAllChildren(p); return document.execCommand('copy'); }; onclick = () => parent.postMessage(copy(), '*');</script>";
+
+// 応答（状態、ヘッダー、本文）。%own%、%other%、%port% は、悪いサイト、相手のサイト、悪いサイトの別のポートになる
 fn answer(line: &str) -> (u16, String, &'static str) {
     let (code, headers, body) = match line {
         "GET /attack" => (200, HTML, include_str!("security/attack.html")),
@@ -44,6 +47,9 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         "GET /allowed" => (200, "Content-Type: text/plain\r\nAccess-Control-Allow-Origin: *", "allowed"),
         "OPTIONS /allowed" => (204, "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: PUT", ""),
         "PUT /allowed" => (200, "Content-Type: text/plain\r\nAccess-Control-Allow-Origin: *", "put"),
+        "GET /copies" => (200, HTML, include_str!("security/copies.html")),
+        "GET /copy" => (200, HTML, COPY),
+        "GET /sandboxed" => (200, "Content-Type: text/html\r\nContent-Security-Policy: sandbox allow-scripts", COPY),
         "GET /jump" => (302, "Location: %other%/private", ""),
         "GET /script" => (200, JS, "window.ran = 1"),
         "GET /plain" => (200, "Content-Type: text/plain\r\nX-Content-Type-Options: nosniff", "window.ran = 2"),
@@ -52,7 +58,7 @@ fn answer(line: &str) -> (u16, String, &'static str) {
     (code, headers.into(), body)
 }
 
-fn serve(stream: TcpStream, own: &str, other: &str, log: &Log) -> std::io::Result<()> {
+fn serve(stream: TcpStream, own: &str, other: &str, port: &str, log: &Log) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut stream = stream;
     loop {
@@ -72,7 +78,7 @@ fn serve(stream: TcpStream, own: &str, other: &str, log: &Log) -> std::io::Resul
         reader.read_exact(&mut vec![0; length])?;
         log.lock().unwrap().push(Hit { line: line.clone(), headers });
         let (code, headers, body) = answer(&line);
-        let fill = |text: &str| text.replace("%own%", own).replace("%other%", other);
+        let fill = |text: &str| text.replace("%own%", own).replace("%other%", other).replace("%port%", port);
         let (headers, body) = (fill(&headers), fill(body));
         write!(stream, "HTTP/1.1 {code} x\r\n{headers}\r\nContent-Length: {}\r\n\r\n{body}", body.len())?;
     }
@@ -90,13 +96,15 @@ impl Browser {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let (own, other) = (format!("http://127.0.0.1:{port}"), format!("http://localhost:{port}"));
+        let second = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = format!("http://{}", second.local_addr().unwrap());
         let log = Log::default();
-        {
-            let (own, log) = (own.clone(), log.clone());
+        for listener in [listener, second] {
+            let (own, other, port, log) = (own.clone(), other.clone(), port.clone(), log.clone());
             std::thread::spawn(move || {
                 for stream in listener.incoming().flatten() {
-                    let (own, other, log) = (own.clone(), other.clone(), log.clone());
-                    std::thread::spawn(move || serve(stream, &own, &other, &log));
+                    let (own, other, port, log) = (own.clone(), other.clone(), port.clone(), log.clone());
+                    std::thread::spawn(move || serve(stream, &own, &other, &port, &log));
                 }
             });
         }
@@ -152,6 +160,15 @@ impl Browser {
         self.page.frame.live.as_mut().map_or(String::new(), |live| live.evaluate(js).unwrap_or_else(|e| e))
     }
 
+    fn click(&mut self, x: i32, y: i32) {
+        let at = Point { x, y };
+        self.page.frame.pointer_move(Some(at), 0);
+        self.step();
+        self.page.frame.pointer(kingy::PointerKind::Down(kingy::MouseButton::Left), at, (false, false));
+        self.step();
+        self.page.frame.pointer(kingy::PointerKind::Up(kingy::MouseButton::Left), at, (false, false));
+    }
+
     fn hits(&self, line: &str) -> usize {
         self.log.lock().unwrap().iter().filter(|hit| hit.line == line).count()
     }
@@ -172,6 +189,7 @@ fn security() {
     let mut b = Browser::new();
     attack(&mut b);
     frames(&mut b);
+    clipboard(&mut b);
     b.open("/csp");
     assert_eq!(b.results(), ["inline undefined", "blocked"]);
     address(&mut b);
@@ -210,13 +228,51 @@ fn frames(b: &mut Browser) {
     assert_eq!(b.eval("String(results)"), "boxed null");
     assert_eq!((b.hits("GET /hijacked"), b.hits("POST /sent")), (0, 0));
     // 利用者が押したリンクは、トップのページを移せる
-    let at = Point { x: 50, y: 50 };
-    b.page.frame.pointer_move(Some(at), 0);
-    b.step();
-    b.page.frame.pointer(kingy::PointerKind::Down(kingy::MouseButton::Left), at, (false, false));
-    b.step();
-    b.page.frame.pointer(kingy::PointerKind::Up(kingy::MouseButton::Left), at, (false, false));
+    b.click(50, 50);
     b.until("click", |b| b.hits("GET /moved") == 1);
+}
+
+// スクリプトがクリップボードに書けるのは、操作の直後で、フォーカスのある、出どころの同じ文書だけ
+fn clipboard(b: &mut Browser) {
+    let clip = || {
+        let mut buf = [0; 256];
+        let len = kingy::read_clipboard_as(kingy::ClipFormat::Text, &mut buf).unwrap_or(0);
+        String::from_utf8_lossy(&buf[..len]).into_owned()
+    };
+    let own = b.own.clone();
+    kingy::write_clipboard("before");
+    b.open("/copies");
+    b.until("load", |b| b.eval("String(window.loaded)") == "true");
+    assert_eq!(b.eval("String(copy())"), "false");
+    // 別のサイト、別のポート、sandbox の iframe
+    for (i, y) in [75, 125, 175].into_iter().enumerate() {
+        b.click(50, y);
+        b.until("copy", |b| b.eval("String(results.length)") == (i + 1).to_string());
+        assert_eq!((b.eval("String(results.at(-1))"), clip()), ("false".into(), "before".into()), "{y}");
+    }
+    b.click(50, 225);
+    b.until("copy", |b| b.eval("String(results.length)") == "4");
+    assert_eq!((b.eval("String(results.at(-1))"), clip()), ("true".into(), format!("{own}/copy")));
+    b.click(50, 275);
+    b.until("copy", |b| b.eval("String(results.length)") == "5");
+    assert_eq!((b.eval("String(results.at(-1))"), clip()), ("true".into(), "srcdoc".into()));
+    b.click(50, 25);
+    b.step();
+    assert_eq!((b.eval("String(copy())"), clip()), ("true".into(), "top".into()));
+    // ほかの所へ移ったら書けず、戻れば書ける
+    kingy::write_clipboard("before");
+    b.page.frame.blur();
+    assert_eq!((b.eval("String(copy())"), clip()), ("false".into(), "before".into()));
+    b.page.frame.refocus();
+    assert_eq!(b.eval("String(copy())"), "true");
+    b.wait(5100);
+    assert_eq!(b.eval("String(copy())"), "false");
+    // 出どころのないトップの文書
+    kingy::write_clipboard("before");
+    b.open("/sandboxed");
+    b.click(50, 25);
+    b.step();
+    assert_eq!((b.eval("String(copy())"), clip()), ("false".into(), "before".into()));
 }
 
 fn address(b: &mut Browser) {

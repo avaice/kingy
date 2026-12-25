@@ -7,6 +7,7 @@ use crate::live::HEAP_LIMIT;
 use crate::modal;
 use crate::net::{self, Url};
 use crate::page::{self, Page, State, message};
+use crate::wire::Joiner;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::collections::VecDeque;
@@ -24,6 +25,7 @@ struct Remote {
     size: (i32, i32, u32), // 最後に伝えた大きさと倍率
     state: State,          // 子から届いた状態
     history: String,
+    joiner: Joiner,
 }
 
 enum Kind {
@@ -74,7 +76,7 @@ fn send(child: u64, kind: u8, body: &[u8]) -> bool {
 impl Remote {
     fn spawn() -> Option<Remote> {
         let child = kingy::spawn_child("")?;
-        Some(Remote { child: Some(child), placed: Vec::new(), size: (0, 0, 0), state: State::default(), history: String::from("[]") })
+        Some(Remote { child: Some(child), placed: Vec::new(), size: (0, 0, 0), state: State::default(), history: String::from("[]"), joiner: Joiner::default() })
     }
 
     fn send(&self, kind: u8, body: &[u8]) {
@@ -283,6 +285,7 @@ impl View {
             if let Some(live) = self.app.live.as_mut() {
                 live.window_focus(focused);
             }
+            self.tell_page(focused);
         }
         let view = self.viewport();
         if let Some(requests) = self.app.tick(&view) {
@@ -394,8 +397,8 @@ impl View {
                     return;
                 }
                 Some(Received::Message(n)) => {
-                    let data = self.buf[..n.min(self.buf.len())].to_vec();
-                    let Some((&kind, body)) = data.split_first() else { continue };
+                    let Some((kind, body)) = remote.joiner.push(&self.buf[..n.min(self.buf.len())]) else { continue };
+                    let body = &body[..];
                     match kind {
                         message::STATE => {
                             if let Some(state) = State::decode(body) {
@@ -697,17 +700,22 @@ impl View {
         }
     }
 
+    // キーを渡すページに、キーを受けるようになったか、受けなくなったかを伝える
+    fn tell_page(&mut self, on: bool) {
+        let Some(i) = self.focus else { return };
+        match &mut self.pages[i].kind {
+            Kind::Local(page) if on => page.frame.refocus(),
+            Kind::Local(page) => page.frame.blur(),
+            Kind::Remote(remote) => remote.send(if on { message::FOCUS } else { message::BLUR }, &[]),
+        }
+    }
+
     // キーを渡す先を決める。ページなら、アプリの文書ではその <k-webview> にフォーカスを置く
     fn set_focus(&mut self, target: Option<usize>) {
         if target == self.focus {
             return;
         }
-        if let Some(before) = self.focus {
-            match &mut self.pages[before].kind {
-                Kind::Local(page) => page.frame.blur(),
-                Kind::Remote(remote) => remote.send(message::BLUR, &[]),
-            }
-        }
+        self.tell_page(false);
         self.focus = target;
         let child = target.and_then(|i| match &self.pages[i].kind {
             Kind::Remote(remote) => remote.child,
@@ -717,10 +725,7 @@ impl View {
             modal::focus_child(child.unwrap_or(0));
         }
         if let Some(i) = target {
-            match &mut self.pages[i].kind {
-                Kind::Local(page) => page.frame.refocus(),
-                Kind::Remote(remote) => remote.send(message::FOCUS, &[]),
-            }
+            self.tell_page(self.focused);
             let node = self.pages[i].node;
             self.app.focus_node(Some(node));
             self.app_focus = Some(node);
