@@ -87,10 +87,13 @@ function hostOf(url: string): string {
 }
 
 // ---- 状態 ----
-// ホームにできるのは http(s) と file だけ
+// ホームにできる URL を整えたもの。http(s) と file のほかは ""
+function homeFrom(url: string): string {
+  return siteOf(url) ? new URL(url).href : "";
+}
+
 function homeUrl(): string {
-  const url = (kingy.readFile(HOME_FILE) ?? "").trim();
-  return siteOf(url) ? url : HOME;
+  return homeFrom(kingy.readFile(HOME_FILE) ?? "") || HOME;
 }
 
 function loadBookmarks(): Bookmark[] {
@@ -240,18 +243,21 @@ function toggleBookmark(): void {
 
 async function setHome(): Promise<void> {
   const current = homeUrl();
-  const here = site() ? page.url : "";
   let field = current === HOME ? "" : current;
   for (;;) {
     const answer = await kingy.dialog({ title: t("setHome"), text: t("homeUrl"), field, buttons: [
       { label: "OK", value: "ok" },
-      ...(here ? [{ label: t("useCurrentPage"), value: "here" }] : []),
+      ...(site() ? [{ label: t("useCurrentPage"), value: "here" }] : []),
       { label: t("cancel"), value: "" },
     ] });
     if (!answer.button) return;
     field = answer.text.trim();
-    const url = answer.button === "here" ? here : typedUrl(field);
-    if (url ? siteOf(url) : !field) {
+    if (answer.button === "here") { // 出している間にページが移れるので、入れる URL を見せてから決めてもらう
+      if (site()) field = shownUrl(page.url);
+      continue;
+    }
+    const url = homeFrom(typedUrl(field));
+    if (url || !field) {
       if (!kingy.writeFile(HOME_FILE, url)) await kingy.dialog({ title: t("setHome"), text: t("settingsFailed"), icon: "warning", buttons: [{ label: "OK", value: "" }] });
       return;
     }
