@@ -94,15 +94,17 @@ impl Space {
                     range: [a.min(b), a.max(b), c.min(d), c.max(d)],
                 }
             }
-            b"Indexed" | b"I" => Space::Indexed {
-                base: inner(1).filter(|b| !matches!(**b, Space::Indexed { .. } | Space::Pattern(_)))?,
-                top: items.get(2)?.int()?.clamp(0, 255) as usize,
-                table: match items.get(3)? {
-                    Obj::Str(text) => text.to_vec(),
-                    Obj::Stream(stream) => file.decode(stream).into_owned(),
+            b"Indexed" | b"I" => {
+                let base = inner(1).filter(|b| !matches!(**b, Space::Indexed { .. } | Space::Pattern(_)))?;
+                let top = items.get(2)?.int()?.clamp(0, 255) as usize;
+                let size = (top + 1) * base.inputs();
+                let table = match items.get(3)? {
+                    Obj::Str(text) => text[..text.len().min(size)].to_vec(),
+                    Obj::Stream(stream) => file.unpack(stream).most(size).into_owned(),
                     _ => return None,
-                },
-            },
+                };
+                Space::Indexed { base, top, table }
+            }
             b"Separation" | b"DeviceN" => {
                 let names = items.get(1)?;
                 let inputs = if let Obj::Arr(names) = names { names.len() } else { 1 };
@@ -129,6 +131,17 @@ impl Space {
             Space::Tint { inputs, .. } => *inputs,
             Space::Pattern(base) => base.as_ref().map_or(0, |b| b.inputs()),
         }
+    }
+
+    /// 使っているメモリの目安
+    pub fn size(&self) -> usize {
+        size_of::<Space>()
+            + match self {
+                Space::Indexed { base, table, .. } => base.size() + table.len(),
+                Space::Tint { base, function, .. } => base.size() + function.as_ref().map_or(0, Function::size),
+                Space::Pattern(Some(base)) => base.size(),
+                _ => 0,
+            }
     }
 
     /// 最初の色

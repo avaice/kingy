@@ -15,6 +15,8 @@ fn i16_at(d: &[u8], at: usize) -> Option<i16> {
     u16_at(d, at).map(|v| v as i16)
 }
 
+const MAX_POINTS: usize = 200_000; // 1 字の輪郭の長さ
+
 #[derive(Clone, Copy, Default)]
 struct Table(usize, usize); // 場所、長さ
 
@@ -68,6 +70,11 @@ impl TrueType {
         }
         let upem = f32::from(upem);
         Some(TrueType { glyf, loca, long, upem, glyphs, cff, cmaps, names, data })
+    }
+
+    /// 使っているメモリの目安
+    pub fn size(&self) -> usize {
+        self.data.len() + self.cmaps.len() * 16 + self.names.iter().map(|name| name.len() + 32).sum::<usize>()
     }
 
     pub fn table_data(&self, (at, len): (usize, usize)) -> &[u8] {
@@ -152,7 +159,7 @@ impl TrueType {
     }
 
     fn add(&self, gid: u16, ts: Transform, depth: u32, budget: &mut u32, out: &mut PathBuilder) -> Option<()> {
-        *budget = budget.checked_sub(1)?;
+        *budget = budget.checked_sub(1).filter(|_| out.len() < MAX_POINTS)?;
         let gid = usize::from(gid);
         let place = |i: usize| {
             if self.long {
@@ -291,7 +298,7 @@ fn post(d: &[u8]) -> Option<Vec<String>> {
     let count = usize::from(u16_at(d, 32)?);
     let mut own = Vec::new();
     let mut at = 34 + count * 2;
-    while let Some(&len) = d.get(at) {
+    while let Some(&len) = d.get(at).filter(|_| own.len() < 65536) {
         let Some(name) = d.get(at + 1..at + 1 + usize::from(len)) else { break };
         own.push(String::from_utf8_lossy(name).into_owned());
         at += 1 + usize::from(len);

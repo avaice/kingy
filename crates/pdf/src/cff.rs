@@ -8,6 +8,10 @@ use tiny_skia::{Path, PathBuilder};
 
 type Index = Vec<(usize, usize)>;
 
+const MAX_FONTS: usize = 256; // フォントの辞書の数（番号は 1 byte）
+const MAX_LOCALS: usize = 1 << 18; // フォントの辞書ごとのサブルーチンの合計
+const MAX_NAME: usize = 127; // 字の名前の長さ
+
 pub struct Cff {
     data: Vec<u8>,
     chars: Index,
@@ -136,9 +140,12 @@ impl Cff {
         };
         let (mut locals, mut matrices, mut select) = (Vec::new(), Vec::new(), Vec::new());
         if let Some(at) = offset(&top, 0x0C24).filter(|_| cid) {
-            for (from, to) in index(d, at)?.0 {
+            let mut left = MAX_LOCALS;
+            for (from, to) in index(d, at)?.0.into_iter().take(MAX_FONTS) {
                 let font = dict(&d[from..to]);
-                locals.push(local(&font).unwrap_or_default());
+                let subrs = local(&font).filter(|subrs| subrs.len() <= left).unwrap_or_default();
+                left -= subrs.len();
+                locals.push(subrs);
                 matrices.push(matrix(&font));
             }
             select = fd_select(d, offset(&top, 0x0C25)?, count).unwrap_or_default();
@@ -164,6 +171,13 @@ impl Cff {
         Some(Cff { chars, global, strings, locals, select, matrices, charset, encoding, names, cid, matrix, data })
     }
 
+    /// 使っているメモリの目安
+    pub fn size(&self) -> usize {
+        let places = [&self.chars, &self.global, &self.strings].into_iter().chain(&self.locals).map(Vec::len);
+        let names = if self.cid { 0 } else { self.chars.len() * (MAX_NAME + 33) };
+        self.data.len() + places.sum::<usize>() * 16 + self.charset.len() * 2 + self.select.len() + names
+    }
+
     pub fn glyphs(&self) -> usize {
         self.chars.len()
     }
@@ -180,7 +194,9 @@ impl Cff {
                 let id = usize::from(id);
                 let own = || self.strings.get(id - standard.len()).map(|&(from, to)| &self.data[from..to]);
                 if let Some(name) = standard.get(id).map(|name| name.as_bytes()).or_else(own) {
-                    names.entry(name.to_vec()).or_insert(gid as u16);
+                    if name.len() <= MAX_NAME {
+                        names.entry(name.to_vec()).or_insert(gid as u16);
+                    }
                 }
             }
             names

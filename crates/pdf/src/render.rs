@@ -1,12 +1,15 @@
 //! ページの中身（描画の命令の並び）を動かして、画素にする
 use crate::color::{Rgb, Space};
 use crate::file::File;
+use crate::filter::MAX_OUT;
 use crate::font::{Font, Glyph, Table};
 use crate::func::Function;
 use crate::image;
+use crate::meter::{Held, Meter, Metered};
 use crate::object::{Dict, Lexer, Obj, Stream, Token, is_space};
 use crate::shading::Shading;
 use crate::{LoadFont, japan1};
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
@@ -27,29 +30,36 @@ const MAX_KEPT: usize = 32 << 20; // 覚えておくパターンの量
 const MAX_IMAGES: usize = 48 << 20; // 覚えておく画像の量
 const MAX_IMAGE: f32 = 2_000_000.0; // これより大きく描く画像は、見える部分だけを読む（画素）
 const MAX_FONTS: usize = 32 << 20; // 次のページまで覚えておくフォントの量
+const MAX_LIVE_FONTS: usize = 72 << 20; // 描いている間に持つフォントの量
+const MAX_LIVE: usize = 96 << 20; // 描いている間に持つ、フォントと画像のほかの量（マスク、重ねる絵、描画の命令など）
+const MAX_PATH: usize = 1 << 19; // 1 つの経路の点の数
+const MAX_PIECE: usize = 1 << 17; // 線を引くときの、1 回に扱う経路の点の数
+const MAX_DASHES: f32 = 50_000.0; // 1 つの経路の点線の数
+const MAX_DASH: usize = 256; // 点線の模様の長さ
 const FAR: f32 = 30000.0; // これより遠い点は、ここに寄せる
 
 type Area = [i32; 4]; // 左、上、右、下
+type Layer = Rc<Metered<Mask>>;
 type Key = (usize, u32, u32, Rgb); // 描いた画像とパターンの、ファイルの中の場所、幅、高さ、塗る色
 
 #[derive(Clone)]
 enum Ink {
     Color(Rgb),
-    Pattern(Obj, Rgb), // 色のないパターンを塗る色
+    Pattern(Rc<Metered<Obj>>, Rgb), // 色のないパターンを塗る色
     None,
 }
 
 #[derive(Clone)]
 struct State {
     ctm: Transform,
-    spaces: [Rc<Space>; 2], // 塗り、線
+    spaces: [Rc<Metered<Rc<Space>>>; 2], // 塗り、線
     inks: [Ink; 2],
     alphas: [f32; 2],
     blend: BlendMode,
-    soft: Option<Rc<Mask>>,
+    soft: Option<Layer>,
     clip: Area,
-    mask: Option<Rc<Mask>>,            // 四角でない切り抜き
-    joined: RefCell<Option<Rc<Mask>>>, // clip・mask・soft を合わせたもの（要るときに作る）
+    mask: Option<Layer>,            // 四角でない切り抜き
+    joined: RefCell<Option<Layer>>, // clip・mask・soft を合わせたもの（要るときに作る）
     width: f32,
     cap: LineCap,
     join: LineJoin,
@@ -70,7 +80,7 @@ impl State {
     fn new(ctm: Transform, (width, height): (u32, u32)) -> State {
         State {
             ctm,
-            spaces: [Rc::new(Space::Gray), Rc::new(Space::Gray)],
+            spaces: [Space::Gray, Space::Gray].map(|space| Rc::new(Metered::new(Rc::new(space), None))),
             inks: [Ink::Color([0; 3]), Ink::Color([0; 3])],
             alphas: [1.0; 2],
             blend: BlendMode::SourceOver,
@@ -101,17 +111,17 @@ impl State {
     }
 
     // area の大きさの別の画面に描くときの状態。まとめて重ねるときに掛けるもの（透明度など）は除く
-    fn moved(mut self, area: Area) -> State {
+    fn moved(mut self, area: Area, meter: &Meter) -> State {
         self.ctm = shift(self.ctm, area);
         self.clip = [0, 0, area[2] - area[0], area[3] - area[1]];
-        self.mask = self.mask.and_then(|mask| cut(&mask, area)).map(Rc::new);
+        self.mask = self.mask.and_then(|mask| cut(&mask, area, meter));
         (self.alphas, self.blend, self.soft) = ([1.0; 2], BlendMode::SourceOver, None);
         self.joined.take();
         self
     }
 
     // area に描くときに渡すマスク。切り抜きが要らなければ None
-    fn mask(&self, area: Area, (width, height): (u32, u32)) -> Option<Rc<Mask>> {
+    fn mask(&self, area: Area, (width, height): (u32, u32), meter: &Meter) -> Option<Layer> {
         let within = cross(area, [0, 0, width as i32, height as i32]);
         let inside = cross(within, self.clip) == within;
         match (&self.mask, &self.soft) {
@@ -132,7 +142,12 @@ impl State {
                     multiply(out, &soft.data()[row]);
                 }
             }
-            *joined = Some(Rc::new(mask));
+            // 残りが少なければ覚えず、毎回作る
+            let size = mask.data().len();
+            if size > meter.left() {
+                return Some(Rc::new(Metered::new(mask, None)));
+            }
+            *joined = Some(Rc::new(Metered::new(mask, meter.take(size))));
         }
         joined.clone()
     }
@@ -147,6 +162,10 @@ fn shift(ts: Transform, area: Area) -> Transform {
     ts.post_translate(-area[0] as f32, -area[1] as f32)
 }
 
+fn plain(mask: &Option<Layer>) -> Option<&Mask> {
+    mask.as_ref().map(|mask| &***mask)
+}
+
 // 画面の幅が width のときの、area の行ごとの画素の場所
 fn rows(area: Area, width: u32) -> impl Iterator<Item = Range<usize>> {
     let [x0, y0, x1, y1] = area.map(|v| v as usize);
@@ -154,13 +173,15 @@ fn rows(area: Area, width: u32) -> impl Iterator<Item = Range<usize>> {
 }
 
 // マスクの area の分だけを取り出す
-fn cut(mask: &Mask, area: Area) -> Option<Mask> {
-    let mut out = Mask::new((area[2] - area[0]) as u32, (area[3] - area[1]) as u32)?;
+fn cut(mask: &Mask, area: Area, meter: &Meter) -> Option<Layer> {
+    let (width, height) = ((area[2] - area[0]) as u32, (area[3] - area[1]) as u32);
+    let held = meter.take(width as usize * height as usize)?;
+    let mut out = Mask::new(width, height)?;
     let width = out.width() as usize;
     for (to, from) in out.data_mut().chunks_exact_mut(width).zip(rows(area, mask.width())) {
         to.copy_from_slice(&mask.data()[from]);
     }
-    Some(out)
+    Some(Rc::new(Metered::new(out, Some(held))))
 }
 
 fn cross(a: Area, b: Area) -> Area {
@@ -293,14 +314,48 @@ fn matrix(file: &File, dict: &Dict) -> Transform {
 }
 
 /// 読んだフォント。次のページでも使う
-#[derive(Default)]
-pub struct Embedded(BTreeMap<u32, Rc<Font>>);
+pub struct Embedded {
+    fonts: BTreeMap<u32, (Rc<Font>, bool)>, // 真なら、今のページで使った
+    meter: Meter,
+}
+
+impl Default for Embedded {
+    fn default() -> Embedded {
+        Embedded { fonts: BTreeMap::new(), meter: Meter::new(MAX_LIVE_FONTS) }
+    }
+}
 
 impl Embedded {
-    // 多すぎれば忘れる。描いている途中のページのフォントを消さないように、ページの終わりに呼ぶ
+    fn read(&mut self, file: &File, obj: &Obj) -> Option<Rc<Font>> {
+        let number = if let Obj::Ref(n) = obj { Some(*n) } else { None };
+        if let Some((font, used)) = number.and_then(|n| self.fonts.get_mut(&n)) {
+            *used = true;
+            return Some(font.clone());
+        }
+        let obj = file.resolve(obj);
+        let dict = obj.dict()?;
+        let mut font = Font::read(file, dict, &self.meter);
+        // 足りなければ、今のページで使っていないものを忘れて、読み直す
+        if font.as_ref().is_none_or(|font| font.reduced) && self.fonts.values().any(|(_, used)| !used) {
+            self.fonts.retain(|_, (_, used)| *used);
+            drop(font);
+            font = Font::read(file, dict, &self.meter);
+        }
+        let font = Rc::new(font?);
+        if let Some(n) = number {
+            self.fonts.insert(n, (font.clone(), true));
+        }
+        Some(font)
+    }
+
+    // ページの終わりに、多すぎれば忘れる
     fn limit(&mut self) {
-        if self.0.values().map(|font| font.size()).sum::<usize>() > MAX_FONTS {
-            self.0.clear();
+        self.fonts.retain(|_, (font, used)| {
+            *used = false;
+            !font.reduced
+        });
+        if self.fonts.values().map(|(font, _)| font.size()).sum::<usize>() > MAX_FONTS {
+            self.fonts.clear();
         }
     }
 }
@@ -353,7 +408,8 @@ pub struct Renderer<'a> {
     fonts: &'a mut font::Fonts,
     load: LoadFont,
     embedded: &'a mut Embedded,
-    patterns: BTreeMap<Key, Rc<Pixmap>>,
+    meter: Meter,
+    patterns: BTreeMap<Key, Rc<Metered<Pixmap>>>,
     images: &'a mut Images,
     kept_size: usize,
     unicode: &'a dyn Fn() -> Table,
@@ -361,8 +417,8 @@ pub struct Renderer<'a> {
     hidden: usize, // 見せない部分の入れ子
     depth: usize,
     steps: u32,
-    pub missing: bool, // 描けないものがあった
-    pub rough: bool,   // 粗くしか描けない画像があった
+    missing: bool,   // 描けないものがあった
+    pub rough: bool, // 粗くしか描けない画像があった
 }
 
 impl<'a> Renderer<'a> {
@@ -382,6 +438,7 @@ impl<'a> Renderer<'a> {
             fonts,
             load,
             embedded,
+            meter: Meter::new(MAX_LIVE),
             patterns: BTreeMap::new(),
             images,
             kept_size: 0,
@@ -400,12 +457,39 @@ impl<'a> Renderer<'a> {
         self.out
     }
 
+    pub fn is_missing(&self) -> bool {
+        self.missing || self.meter.refused()
+    }
+
+    // 描画の命令。捨てるまで、使っている分を数える
+    fn contents<'s>(&self, stream: &'s Stream) -> Option<(Cow<'s, [u8]>, Option<Held>)>
+    where
+        'a: 's,
+    {
+        let most = self.meter.left().min(MAX_OUT);
+        let data = self.file.unpack(stream).most(most);
+        if most < MAX_OUT && data.len() == most {
+            self.meter.refuse();
+            return None;
+        }
+        let held = if let Cow::Owned(data) = &data { Some(self.meter.take(data.len())?) } else { None };
+        Some((data, held))
+    }
+
+    // 別に書かれた Resources。なければ above
+    fn resources(&self, dict: &Dict, above: &Rc<Dict>) -> Option<Metered<Rc<Dict>>> {
+        let Some(own) = self.file.dict(dict, "Resources") else { return Some(Metered::new(above.clone(), None)) };
+        let held = self.meter.take(own.size())?;
+        Some(Metered::new(own, Some(held)))
+    }
+
     fn size(&self) -> (u32, u32) {
         (self.out.width(), self.out.height())
     }
 
     pub fn page(&mut self, data: &[u8], resources: &Rc<Dict>) {
         let state = State::new(self.base, self.size());
+        let Some(_held) = self.meter.take(data.len()) else { return };
         self.run(data, resources, state);
     }
 
@@ -498,6 +582,7 @@ impl<'a> Renderer<'a> {
                         self.image(&Rc::new(stream), &machine.state, resources);
                     }
                     args.clear();
+                    lexer.refill();
                 }
                 Token::Word(word) => {
                     self.steps = self.steps.saturating_sub(1);
@@ -507,9 +592,11 @@ impl<'a> Renderer<'a> {
                     }
                     self.operator(&mut machine, word, &args);
                     args.clear();
+                    lexer.refill();
                 }
             }
         }
+        self.missing |= lexer.is_full();
         self.hidden = hidden;
     }
 
@@ -542,6 +629,7 @@ impl<'a> Renderer<'a> {
                 self.extended(m, &dict);
             }
             // 経路
+            b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" if m.path.len() >= MAX_PATH => self.missing = true,
             b"m" => m.move_to(n(0), n(1)),
             b"l" => m.line_to(n(0), n(1)),
             b"c" => m.curve_to([n(0), n(1), n(2), n(3), n(4), n(5)]),
@@ -592,17 +680,20 @@ impl<'a> Renderer<'a> {
             b"cs" | b"CS" => {
                 let which = usize::from(word == b"CS");
                 let Some(space) = args.first().and_then(|v| Space::read(file, v, Some(&m.resources))) else { return };
+                let Some(held) = self.meter.take(space.size()) else { return };
                 m.state.inks[which] = ink(&space, &space.initial());
-                m.state.spaces[which] = space;
+                m.state.spaces[which] = Rc::new(Metered::new(space, Some(held)));
             }
             b"sc" | b"scn" | b"SC" | b"SCN" => {
                 let which = usize::from(word[0] == b'S');
                 let space = m.state.spaces[which].clone();
                 let values: Vec<f32> = args.iter().filter_map(Obj::num).map(|v| v as f32).collect();
-                m.state.inks[which] = if let Space::Pattern(base) = &*space {
+                m.state.inks[which] = if let Space::Pattern(base) = &***space {
                     let pattern = self.resource(m, "Pattern", &args[all.saturating_sub(1)..]);
                     let color = base.as_ref().map_or([0; 3], |b| b.rgb(&values));
-                    pattern.map_or(Ink::None, |p| Ink::Pattern(p, color))
+                    let held = pattern.as_ref().and_then(|p| self.meter.take(p.size()));
+                    let kept = pattern.filter(|_| held.is_some()).map(|p| Rc::new(Metered::new(p, held)));
+                    kept.map_or(Ink::None, |p| Ink::Pattern(p, color))
                 } else {
                     ink(&space, &values)
                 };
@@ -721,15 +812,9 @@ impl<'a> Renderer<'a> {
     }
 
     fn read_font(&mut self, obj: &Obj) -> Option<Rc<Font>> {
-        let number = if let Obj::Ref(n) = obj { Some(*n) } else { None };
-        if let Some(font) = number.and_then(|n| self.embedded.0.get(&n)) {
-            return Some(font.clone());
-        }
-        let font = Rc::new(Font::read(self.file, self.file.resolve(obj).dict()?));
-        if let Some(n) = number {
-            self.embedded.0.insert(n, font.clone());
-        }
-        Some(font)
+        let font = self.embedded.read(self.file, obj);
+        self.missing |= font.is_none();
+        font
     }
 
     // gs の辞書
@@ -778,7 +863,7 @@ impl<'a> Renderer<'a> {
         core::mem::replace(&mut self.out, kept)
     }
 
-    fn soft_mask(&mut self, dict: &Dict, state: &State, resources: &Rc<Dict>) -> Option<Rc<Mask>> {
+    fn soft_mask(&mut self, dict: &Dict, state: &State, resources: &Rc<Dict>) -> Option<Layer> {
         let file = self.file;
         let stream = file.stream(dict, "G")?;
         let area = state.clip; // 後で切り抜きが広がることはない
@@ -786,7 +871,10 @@ impl<'a> Renderer<'a> {
             return None;
         }
         let light = file.name(dict, "S").as_deref() == Some(b"Luminosity");
+        let (width, height) = self.size();
+        let held = self.meter.take(width as usize * height as usize)?;
         let mut out = Pixmap::new((area[2] - area[0]) as u32, (area[3] - area[1]) as u32)?;
+        let _drawing = self.meter.take(out.data().len())?;
         if light {
             let group = file.dict(&stream.dict, "Group");
             let space = group.and_then(|g| Space::read(file, g.raw("CS")?, Some(resources)));
@@ -806,12 +894,11 @@ impl<'a> Renderer<'a> {
                 .collect();
             part.data_mut().iter_mut().for_each(|v| *v = table[usize::from(*v)]);
         }
-        let (width, height) = self.size();
         let mut mask = Mask::new(width, height)?;
         for (row, from) in rows(area, width).zip(part.data().chunks_exact(part.width() as usize)) {
             mask.data_mut()[row].copy_from_slice(from);
         }
-        Some(Rc::new(mask))
+        Some(Rc::new(Metered::new(mask, Some(held))))
     }
 
     fn form(&mut self, stream: &Rc<Stream>, resources: &Rc<Dict>, state: &State) {
@@ -831,18 +918,19 @@ impl<'a> Renderer<'a> {
         if is_empty(inner.clip) {
             return;
         }
-        let resources = file.dict(dict, "Resources").unwrap_or_else(|| resources.clone());
-        let decoded = file.decode(stream);
+        let Some(resources) = self.resources(dict, resources) else { return };
+        let Some((decoded, _held)) = self.contents(stream) else { return };
         let base = self.base;
         self.depth += 1;
         let plain = state.alphas[0] == 1.0 && state.blend == BlendMode::SourceOver && state.soft.is_none();
         let group = file.dict(dict, "Group").is_some_and(|g| file.name(&g, "S").as_deref() == Some(b"Transparency"));
         let clip = inner.clip;
         let (width, height) = ((clip[2] - clip[0]) as u32, (clip[3] - clip[1]) as u32);
-        let layer = if group && !plain { Pixmap::new(width, height) } else { None };
-        if let Some(layer) = layer {
+        // メモリが足りなければ、まとめずに描く
+        let held = if group && !plain { self.meter.take(width as usize * height as usize * 4) } else { None };
+        if let Some(layer) = held.as_ref().and_then(|_| Pixmap::new(width, height)) {
             // まとめて描いてから、透明度などを 1 度だけ掛ける
-            let inner = inner.moved(clip);
+            let inner = inner.moved(clip, &self.meter);
             self.base = inner.ctm;
             let drawn = self.aside(layer, |r| r.run(&decoded, &resources, inner));
             let mut outer = state.clone();
@@ -859,9 +947,9 @@ impl<'a> Renderer<'a> {
 
     // 画面と同じ向きの絵を、at に重ねる
     fn lay(&mut self, layer: &Pixmap, at: (i32, i32), area: Area, state: &State) {
-        let mask = state.mask(area, self.size());
+        let mask = state.mask(area, self.size(), &self.meter);
         let paint = PixmapPaint { opacity: state.alphas[0], blend_mode: state.blend, quality: FilterQuality::Nearest };
-        self.out.draw_pixmap(at.0, at.1, layer.as_ref(), &paint, Transform::identity(), mask.as_deref());
+        self.out.draw_pixmap(at.0, at.1, layer.as_ref(), &paint, Transform::identity(), plain(&mask));
     }
 
     // 画面の座標の経路で切り抜く
@@ -870,14 +958,17 @@ impl<'a> Renderer<'a> {
         if is_rect(path) || is_empty(state.clip) {
             return;
         }
-        let Some(mut mask) = Mask::new(self.out.width(), self.out.height()) else { return };
+        let (width, height) = self.size();
+        // メモリが足りなければ、経路を囲む四角で切り抜く
+        let Some(held) = self.meter.take(width as usize * height as usize) else { return };
+        let Some(mut mask) = Mask::new(width, height) else { return };
         mask.fill_path(path, rule, true, Transform::identity());
         if let Some(old) = &state.mask {
             for row in rows(state.clip, old.width()) {
                 multiply(&mut mask.data_mut()[row.clone()], &old.data()[row]);
             }
         }
-        state.mask = Some(Rc::new(mask));
+        state.mask = Some(Rc::new(Metered::new(mask, Some(held))));
     }
 
     // 経路を塗り、線を引き、切り抜きに使う
@@ -928,7 +1019,7 @@ impl<'a> Renderer<'a> {
         let Some(path) = near else { return };
         let resolution = PathStroker::compute_resolution_scale(&state.ctm);
         let (list, phase) = &state.dash;
-        let dashed = if list.iter().sum::<f32>() * scale > 0.5 {
+        let dashed = if list.iter().sum::<f32>() * scale > 0.5 && dashes(&path, list) <= MAX_DASHES {
             StrokeDash::new(list.clone(), *phase).and_then(|dash| path.dash(&dash, resolution))
         } else {
             None
@@ -937,16 +1028,17 @@ impl<'a> Renderer<'a> {
             && let Some(line) = crisp(dashed.as_ref().unwrap_or(&path), state.ctm)
         {
             let stroke = Stroke { width: 1.0, line_cap: state.cap, ..Stroke::default() };
-            if let Some(outline) = line.stroke(&stroke, 1.0) {
+            for outline in pieces(line).iter().filter_map(|piece| piece.stroke(&stroke, 1.0)) {
                 self.fill(&outline, FillRule::Winding, 1, state);
             }
             return;
         }
         let stroke =
             Stroke { width, miter_limit: state.miter.max(1.0), line_cap: state.cap, line_join: state.join, dash: None };
-        let outline = dashed.as_ref().unwrap_or(&path).stroke(&stroke, resolution).and_then(|p| place(&p, state.ctm));
-        if let Some(outline) = outline {
-            self.fill(&outline, FillRule::Winding, 1, state);
+        for piece in pieces(dashed.unwrap_or(path)) {
+            if let Some(outline) = piece.stroke(&stroke, resolution).and_then(|p| place(&p, state.ctm)) {
+                self.fill(&outline, FillRule::Winding, 1, state);
+            }
         }
     }
 
@@ -974,12 +1066,12 @@ impl<'a> Renderer<'a> {
                 paint.shader = Pattern::new((*layer).as_ref(), spread, FilterQuality::Bilinear, alpha, ts);
             }
         }
-        let mask = state.mask(area, self.size());
-        self.out.fill_path(path, &paint, rule, Transform::identity(), mask.as_deref());
+        let mask = state.mask(area, self.size(), &self.meter);
+        self.out.fill_path(path, &paint, rule, Transform::identity(), plain(&mask));
     }
 
     // パターンの絵と、それを画面に置く変換
-    fn pattern(&mut self, obj: &Obj, color: Rgb, area: Area) -> Option<(Rc<Pixmap>, Transform, SpreadMode)> {
+    fn pattern(&mut self, obj: &Obj, color: Rgb, area: Area) -> Option<(Rc<Metered<Pixmap>>, Transform, SpreadMode)> {
         let file = self.file;
         let dict = obj.dict()?.clone();
         let ts = self.base.pre_concat(matrix(file, &dict));
@@ -989,7 +1081,8 @@ impl<'a> Renderer<'a> {
                 return None;
             };
             let layer = shading.layer(ts, area, true)?;
-            return Some((Rc::new(layer), Transform::from_translate(area[0] as f32, area[1] as f32), SpreadMode::Pad));
+            let layer = Rc::new(Metered::new(layer, None));
+            return Some((layer, Transform::from_translate(area[0] as f32, area[1] as f32), SpreadMode::Pad));
         }
         let Obj::Stream(stream) = obj else { return None };
         if self.depth >= MAX_DEPTH {
@@ -1012,9 +1105,14 @@ impl<'a> Renderer<'a> {
         if let Some(drawn) = self.patterns.get(&key) {
             return Some((drawn.clone(), place_cell, SpreadMode::Repeat));
         }
+        let size = width as usize * height as usize * 4;
+        if size > self.meter.left() {
+            self.forget_patterns();
+        }
+        let held = self.meter.take(size)?;
         let out = Pixmap::new(width as u32, height as u32)?;
-        let resources = file.dict(&dict, "Resources").unwrap_or_default();
-        let decoded = file.decode(stream);
+        let resources = self.resources(&dict, &Rc::default())?;
+        let (decoded, _held) = self.contents(stream)?;
         // 1 つの中身が隣にはみ出す分も描く
         let around = |size: f32, step: f32| (libm::ceilf(size.abs() / step - 0.01) as i32 - 1).clamp(0, 3);
         let (nx, ny) = (around(x1 - x0, dx), around(y1 - y0, dy));
@@ -1039,7 +1137,7 @@ impl<'a> Renderer<'a> {
         });
         self.depth -= 1;
         self.base = base;
-        let drawn = Rc::new(drawn);
+        let drawn = Rc::new(Metered::new(drawn, Some(held)));
         self.make_room(&drawn);
         self.patterns.insert(key, drawn.clone());
         Some((drawn, place_cell, SpreadMode::Repeat))
@@ -1049,9 +1147,14 @@ impl<'a> Renderer<'a> {
     fn make_room(&mut self, pixmap: &Pixmap) {
         self.kept_size += pixmap.data().len();
         if self.kept_size > MAX_KEPT {
-            self.patterns.clear();
+            self.forget_patterns();
             self.kept_size = pixmap.data().len();
         }
+    }
+
+    fn forget_patterns(&mut self) {
+        self.patterns.clear();
+        self.kept_size = 0;
     }
 
     fn image(&mut self, stream: &Rc<Stream>, state: &State, resources: &Rc<Dict>) {
@@ -1119,8 +1222,8 @@ impl<'a> Renderer<'a> {
             self.lay(&out, (seen[0], seen[1]), seen, state);
             return;
         }
-        let mask = state.mask(area, self.size());
-        draw(&mut self.out, (*pixmap).as_ref(), ts, state.alphas[0], state.blend, mask.as_deref());
+        let mask = state.mask(area, self.size(), &self.meter);
+        draw(&mut self.out, (*pixmap).as_ref(), ts, state.alphas[0], state.blend, plain(&mask));
     }
 
     fn show(&mut self, m: &mut Machine, text: Option<&Obj>) {
@@ -1149,7 +1252,11 @@ impl<'a> Renderer<'a> {
                     if state.mode >= 4
                         && let Some(path) = place(path, device)
                     {
-                        m.text_clip.push_path(&path);
+                        if m.text_clip.len() + path.len() <= MAX_PATH {
+                            m.text_clip.push_path(&path);
+                        } else {
+                            self.missing = true;
+                        }
                     }
                 }
                 Glyph::Text(c) => {
@@ -1163,11 +1270,13 @@ impl<'a> Renderer<'a> {
                     }
                 }
                 Glyph::Proc(stream) => {
-                    if self.depth < MAX_DEPTH && state.mode != 3 {
+                    if self.depth < MAX_DEPTH
+                        && state.mode != 3
+                        && let Some((decoded, _held)) = self.contents(stream)
+                    {
                         let mut inner = state.clone();
                         inner.ctm = state.ctm.pre_concat(em).pre_concat(font.matrix);
                         let resources = font.resources.clone().unwrap_or_else(|| m.resources.clone());
-                        let decoded = self.file.decode(stream);
                         self.depth += 1;
                         self.run(&decoded, &resources, inner);
                         self.depth -= 1;
@@ -1241,8 +1350,8 @@ impl<'a> Renderer<'a> {
         let Some(area) = bounds(ts, [0.0, 0.0, pixmap.width() as f32, pixmap.height() as f32]).map(cover) else {
             return;
         };
-        let mask = state.mask(area, self.size());
-        draw(&mut self.out, pixmap.as_ref(), ts, state.alphas[which], state.blend, mask.as_deref());
+        let mask = state.mask(area, self.size(), &self.meter);
+        draw(&mut self.out, pixmap.as_ref(), ts, state.alphas[which], state.blend, plain(&mask));
     }
 }
 
@@ -1313,7 +1422,7 @@ impl Machine {
     fn color(&mut self, which: usize, space: Space, args: &[Obj]) {
         let values: Vec<f32> = args.iter().filter_map(Obj::num).map(|v| v as f32).collect();
         self.state.inks[which] = ink(&space, &values);
-        self.state.spaces[which] = Rc::new(space);
+        self.state.spaces[which] = Rc::new(Metered::new(Rc::new(space), None));
     }
 }
 
@@ -1339,11 +1448,78 @@ fn join(v: f32) -> LineJoin {
 
 fn dash(list: Option<&Obj>, phase: f32) -> (Vec<f32>, f32) {
     let Some(Obj::Arr(items)) = list else { return (Vec::new(), 0.0) };
-    let mut list: Vec<f32> = items.iter().filter_map(Obj::num).map(|v| (v as f32).max(0.0)).collect();
+    let mut list: Vec<f32> = items.iter().take(MAX_DASH).filter_map(Obj::num).map(|v| (v as f32).max(0.0)).collect();
     if list.len() % 2 == 1 {
         list.extend_from_within(..);
     }
     (list, phase)
+}
+
+// 長い経路を、線の輪郭が大きくなりすぎないように分ける
+fn pieces(path: Path) -> Vec<Path> {
+    if path.len() <= MAX_PIECE {
+        return [path].to_vec();
+    }
+    let mut out = Vec::new();
+    let (mut piece, mut at, mut start, mut cut) = (PathBuilder::new(), Point::zero(), Point::zero(), false);
+    for segment in path.segments() {
+        if piece.len() >= MAX_PIECE {
+            out.extend(core::mem::replace(&mut piece, PathBuilder::new()).finish());
+            piece.move_to(at.x, at.y);
+            cut = true;
+        }
+        match segment {
+            PathSegment::MoveTo(p) => {
+                piece.move_to(p.x, p.y);
+                (start, at, cut) = (p, p, false);
+            }
+            PathSegment::LineTo(p) => {
+                piece.line_to(p.x, p.y);
+                at = p;
+            }
+            PathSegment::QuadTo(a, p) => {
+                piece.quad_to(a.x, a.y, p.x, p.y);
+                at = p;
+            }
+            PathSegment::CubicTo(a, b, p) => {
+                piece.cubic_to(a.x, a.y, b.x, b.y, p.x, p.y);
+                at = p;
+            }
+            // 途中で分けていれば、始まりは前の分にある
+            PathSegment::Close => {
+                if cut {
+                    piece.line_to(start.x, start.y);
+                } else {
+                    piece.close();
+                }
+                at = start;
+            }
+        }
+    }
+    out.extend(piece.finish());
+    out
+}
+
+// 点線にしたときの、線の数の目安
+fn dashes(path: &Path, list: &[f32]) -> f32 {
+    let (mut length, mut from, mut start) = (0.0, Point::zero(), Point::zero());
+    for segment in path.segments() {
+        let points: &[Point] = match &segment {
+            PathSegment::MoveTo(p) => {
+                (from, start) = (*p, *p);
+                &[]
+            }
+            PathSegment::LineTo(p) => &[*p],
+            PathSegment::QuadTo(a, p) => &[*a, *p],
+            PathSegment::CubicTo(a, b, p) => &[*a, *b, *p],
+            PathSegment::Close => &[start],
+        };
+        for p in points {
+            length += from.distance(*p);
+            from = *p;
+        }
+    }
+    length / list.iter().sum::<f32>() * (list.len() / 2) as f32
 }
 
 fn blend(name: &[u8]) -> Option<BlendMode> {

@@ -6,6 +6,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use tiny_skia::{Path, PathBuilder};
 
+const MAX_CHARS: usize = 65536;
+
 pub struct Type1 {
     chars: BTreeMap<String, Vec<u8>>,
     subrs: Vec<Vec<u8>>,
@@ -108,7 +110,7 @@ impl Type1 {
                             }
                             subrs[index] = code;
                         }
-                        (_, Some(name)) => {
+                        (_, Some(name)) if chars.len() < MAX_CHARS => {
                             chars.insert(name, code);
                         }
                         _ => {}
@@ -121,6 +123,12 @@ impl Type1 {
             }
         }
         (!chars.is_empty()).then_some(Type1 { chars, subrs, encoding, matrix })
+    }
+
+    /// 使っているメモリの目安
+    pub fn size(&self) -> usize {
+        let chars = self.chars.iter().map(|(name, code)| name.len() + code.len() + 96).sum::<usize>();
+        chars + self.subrs.iter().map(|code| code.len() + 40).sum::<usize>()
     }
 
     pub fn has(&self, name: &str) -> bool {

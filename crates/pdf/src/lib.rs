@@ -19,6 +19,7 @@ mod japan1;
 mod jbig2;
 mod jpeg;
 mod jpx;
+mod meter;
 mod mq;
 mod names;
 mod object;
@@ -234,7 +235,7 @@ impl Document {
                 renderer.annotation(dict);
             }
         }
-        let (missing, rough) = (renderer.missing, renderer.rough);
+        let (missing, rough) = (renderer.is_missing(), renderer.rough);
         Some(Picture { width, height, rgba: renderer.finish().take(), missing, rough })
     }
 
