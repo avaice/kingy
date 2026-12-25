@@ -40,9 +40,9 @@ pub enum Layout {
 }
 
 impl Layout {
-    // ほかの OS を残すので、UEFI の起動項目に登録しないと起動できないことがある
+    // UEFI の起動項目に登録する
     pub fn needs_entry(self) -> bool {
-        matches!(self, Layout::Free { .. } | Layout::Replace { .. })
+        !matches!(self, Layout::Bios)
     }
 }
 
