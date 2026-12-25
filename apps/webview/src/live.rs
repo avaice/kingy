@@ -74,7 +74,6 @@ struct Shared {
     reload: bool,
     traverse: Vec<i32>,
     changes: Vec<HistoryChange>,
-    fragment_moved: bool,      // 開いてから、URL の # が変わった
     submit: Option<(NodeId, Option<NodeId>)>,
     scroll: (f64, f64),        // CSS px
     scroll_to: Option<f64>,    // JS が頼んだスクロール位置（CSS px）
@@ -347,8 +346,6 @@ impl web::Embedder for Host {
 
     fn history_change(&mut self, step: HistoryStep, entry: &HistoryEntry) {
         if let Ok(mut shared) = self.shared.try_borrow_mut() {
-            let fragment = |url: &str| url.split_once('#').map(|(_, fragment)| String::from(fragment));
-            shared.fragment_moved |= fragment(&shared.url) != fragment(&entry.url);
             shared.url = entry.url.clone();
             let scroll = shared.scroll.1;
             shared.changes.push(HistoryChange { step, entry: entry.clone(), scroll });
@@ -609,6 +606,7 @@ pub struct Live {
     last_media: f64,
     last_flush: f64,
     started: f64,
+    parsing: bool,         // opening を前に呼んだとき、文書を解析中だった
     scrolled: f64,         // JS に伝えたスクロール位置
     pub mods: (bool, bool), // Shift・Ctrl が押されている（イベントに載せる）
     pub alt: bool,          // Alt が押されている（キーのイベントに載せる）
@@ -637,7 +635,6 @@ impl Live {
             reload: false,
             traverse: Vec::new(),
             changes: Vec::new(),
-            fragment_moved: false,
             submit: None,
             scroll: (0.0, 0.0),
             scroll_to: None,
@@ -666,7 +663,7 @@ impl Live {
         // Core2 Duo の 1 コアで間に合う大きさまで
         web::media::set_limits(&vm, web::media::Limits { max_long: 640, max_short: 360, max_fps: 30, max_level: 40 });
         let now = now_ms();
-        Ok(Live { vm, page, shared, screen, pcm: Vec::new(), workers: Default::default(), last_frame: 0.0, last_media: 0.0, last_flush: now, started: now, scrolled: 0.0, mods: (false, false), alt: false, numpad: false, stats: Stats { heap, ..Stats::default() } })
+        Ok(Live { vm, page, shared, screen, pcm: Vec::new(), workers: Default::default(), last_frame: 0.0, last_media: 0.0, last_flush: now, started: now, parsing: true, scrolled: 0.0, mods: (false, false), alt: false, numpad: false, stats: Stats { heap, ..Stats::default() } })
     }
 
     // 文書を出す前に始めた通信（先読み）を、このページの通信にする
@@ -703,16 +700,20 @@ impl Live {
         web::geometry::target(&self.vm)
     }
 
-    // 開いたときの # が指す要素を、まだなければ :target にする。履歴の URL だけを変えても :target は変わらない
+    // :target を、今の文書と移動の行き先に合わせる
     pub fn update_target(&mut self) {
-        if !self.shared.borrow().fragment_moved && self.target().is_none() {
-            web::geometry::update_target(&mut self.vm);
-        }
+        web::geometry::update_target(&mut self.vm);
     }
 
     // URL の # が指すところの、スクロール位置（CSS px）。指すものがなければ None。again は、文書が伸びて合わせ直すとき
     pub fn fragment_position(&mut self, again: bool) -> Option<f64> {
         web::geometry::scroll_to_fragment(&mut self.vm, again).then(|| self.shared.borrow_mut().scroll_to.take())?
+    }
+
+    // 前に呼んだときは解析中で、そのまま今の URL が移動の行き先になったか
+    pub fn opening(&mut self) -> bool {
+        let parsing = events::ready_state(&self.vm) == 0;
+        core::mem::replace(&mut self.parsing, parsing) && web::geometry::indicates_url(&self.vm)
     }
 
     // Screen に渡す文書

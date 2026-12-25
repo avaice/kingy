@@ -494,8 +494,10 @@ impl Page {
     }
 
     fn follow_history(&mut self, changes: Vec<live::HistoryChange>) {
+        let opening = self.frame.live.as_mut().is_some_and(|live| live.opening());
+        let opened = self.frame.url.clone();
         for live::HistoryChange { step, entry: HistoryEntry { url, state, manual }, scroll } in changes {
-            let scroll = (scroll * self.frame.ratio()) as u32;
+            let scroll = (scroll * self.frame.ratio() + 0.5) as u32;
             let restoring = self.restoring(scroll);
             let (Ok(url), Some(now)) = (Url::parse(&url, None), self.entries.get_mut(self.index)) else { continue };
             let scroll = if restoring { now.scroll } else { Some(scroll) };
@@ -512,13 +514,7 @@ impl Page {
                     self.push(entry);
                     self.restore = None;
                 }
-                HistoryStep::Replace => {
-                    let moved = now.url.fragment() != url.fragment();
-                    (now.url, now.state, now.manual) = (url.clone(), state, manual);
-                    if moved && self.restore.as_ref().is_some_and(|restore| restore.to.is_none()) {
-                        self.restore = None; // 開いたときの # はもうない
-                    }
-                }
+                HistoryStep::Replace => (now.url, now.state, now.manual) = (url.clone(), state, manual),
                 HistoryStep::Traverse(delta) => {
                     now.scroll = scroll;
                     let Some(to) = self.index.checked_add_signed(delta as isize).filter(|&to| to < self.entries.len()) else { continue };
@@ -528,6 +524,9 @@ impl Page {
                 HistoryStep::Restoration => now.manual = manual,
             }
             self.frame.url = url;
+        }
+        if opening && self.frame.url.fragment() != opened.fragment() && self.entries[self.index].scroll.is_none() {
+            self.restore(); // 解析中に変えた # は、開くときの行き先になる
         }
     }
 
@@ -753,9 +752,6 @@ impl Page {
     }
 
     fn restore_scroll(&mut self) {
-        if self.restore.is_some() {
-            self.catch_up();
-        }
         let restoring = self.restoring(self.frame.scroll);
         if let Some(Restore { to, found, .. }) = self.restore.take().filter(|_| restoring) {
             let ratio = self.frame.ratio();
