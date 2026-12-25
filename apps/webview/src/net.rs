@@ -1376,7 +1376,7 @@ impl KeptSheet {
 
     fn take(js: bool, url: &str, owner: &str) -> Option<KeptSheet> {
         let (sheets, url) = (&mut pool().sheets, sent(url));
-        let at = sheets.iter().position(|sheet| sheet.js == js && sheet.url == url && sheet.owner == owner)?;
+        let at = sheets.iter().position(|sheet| sheet.js == js && sent(&sheet.url) == url && sheet.owner == owner)?;
         Some(sheets.remove(at))
     }
 
@@ -1423,7 +1423,7 @@ fn bare(url: &str) -> &str {
     url.split('#').next().unwrap_or("")
 }
 
-// 取りに行く URL（HSTS で変わった後のもの）。断片は外す
+// 取りに行く URL（HSTS で変わった後のもの）。断片は外す。取っている間に HSTS を覚えることもあるので、保存した URL も比べるときに通す
 fn sent(url: &str) -> String {
     match Url::parse(url, None) {
         Ok(mut url) if url.scheme() == "http" => {
@@ -1437,7 +1437,7 @@ fn sent(url: &str) -> String {
 impl Picture {
     fn find(url: &str) -> Option<Rc<Picture>> {
         let url = sent(url);
-        pool().pictures.iter().find(|picture| picture.url == url).cloned()
+        pool().pictures.iter().find(|picture| sent(&picture.url) == url).cloned()
     }
 
     // 中身を受け取る。もう覚えておかない。ほかにも待っていれば写しを渡す
