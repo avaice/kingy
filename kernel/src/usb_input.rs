@@ -1,6 +1,6 @@
 // USB のマウス・キーボードを探して、レポートを受け取る
 //
-// 起動した USB メモリと同じコントローラのものは disk が、それ以外は HOSTS が持つ
+// 起動した USB メモリと同じコントローラのものは disk が、それ以外は HOSTS が持つ（SATA から起動したら、すべて disk が持つ）
 // 探すのは時間がかかるので専用のタスクでし、レポートはタイマー割り込みで受け取る
 use crate::{disk, ehci, hid, memory, pci, process, timer, uhci::{self, Uhci}, usb::Host, usb_keyboard, xhci::{self, Xhci}};
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -124,6 +124,9 @@ extern "C" fn work() {
 }
 
 fn open_controllers() {
+    if disk::open_usb() {
+        return;
+    }
     unsafe { HOSTS = memory::alloc_table() };
     let boot = disk::controller_pci();
     pci::find(ehci::PCI_CLASS, |pci| {
