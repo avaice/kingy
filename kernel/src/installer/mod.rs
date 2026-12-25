@@ -695,7 +695,7 @@ fn draw(ui: &Ui) {
             Page::Installing => paint_progress(Step::Partition, 0, 1, true),
             Page::Done if ui.entry => {
                 let (x, y) = body();
-                paragraph(x, y, text("Keep the USB drive connected until the computer restarts.", "再起動が終わるまで、USB メモリを抜かないでください。"), color::BLACK);
+                paragraph(x, y, text("Start from the USB drive again to add Kingy to the boot menu.", "もう一度 USB メモリから起動すると、起動メニューに Kingy が追加されます。"), color::BLACK);
             }
             Page::Done => {}
             Page::Failed => paint_failure(ui.error),
