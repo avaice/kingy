@@ -27,6 +27,7 @@
  "cancel": "キャンセル",
  "cancelDownload": "ダウンロードを中止",
  "siteSettings": "サイトの設定",
+ "changedSites": "サイトの設定の一覧",
  "popupBlocked": "新しいウィンドウを開きませんでした",
  "localFiles": "このコンピューターのファイル",
  "encrypted": "接続は暗号化されています",

@@ -177,10 +177,12 @@ impl Frame {
             }
         }
         for (url, referrer) in core::mem::take(&mut requests.windows) {
-            let Ok(url) = Url::parse(&url, None) else { continue };
-            let from = self.initiator();
-            let from = if referrer { from } else { from.without_referrer() };
-            requests.popups.push(Visiting::asked(from, url));
+            requests.popups.extend(self.link(&url, referrer));
+        }
+        if let Some((url, referrer)) = requests.in_place.take()
+            && self.may_leave(false)
+        {
+            requests.open = self.link(&url, referrer);
         }
         if let Some((node, submitter)) = requests.submit {
             self.frames_submit(requests, node, submitter);
@@ -207,6 +209,13 @@ impl Frame {
             drawn |= self.frame_tick(at, requests, view);
         }
         drawn
+    }
+
+    // _blank のリンクか window.open の行き先
+    fn link(&self, url: &str, referrer: bool) -> Option<Visiting> {
+        let from = self.initiator();
+        let from = if referrer { from } else { from.without_referrer() };
+        Some(Visiting::asked(from, Url::parse(url, None).ok()?))
     }
 
     // 一番上のページを移してよいか。別のサイトの文書には、利用者の操作を受けたときだけ許す。popup は新しいタブの代わり

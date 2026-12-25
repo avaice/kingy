@@ -29,15 +29,15 @@
 <div id="popup"></div>
 <div id="panel">
   <div id="site-name"></div>
-  <div id="site-secure"></div>
   <div class="row"><span class="name" data-t="clipboard"></span><k-select data-rule="clipboard"><option value="" data-t="afterAction"></option><option value="block" data-t="block"></option></k-select></div>
-  <div class="row"><span class="name" data-t="popups"></span><k-select data-rule="popups"><option value="" data-t="afterAction"></option><option value="block" data-t="block"></option></k-select></div>
   <div class="row"><span class="name" data-t="autoplay"></span><k-select data-rule="autoplay"><option value="" data-t="afterAction"></option><option value="allow" data-t="allow"></option><option value="block" data-t="block"></option></k-select></div>
   <div class="row"><span class="name" data-t="storage"></span><k-select data-rule="storage"><option value="" data-t="allow"></option><option value="first-party" data-t="firstParty"></option><option value="block" data-t="block"></option></k-select></div>
+  <div class="row"><span class="name" data-t="popups"></span><k-select data-rule="popups"><option value="" data-t="afterAction"></option><option value="block" data-t="block"></option></k-select></div>
+  <div id="site-secure"></div>
   <div class="buttons"><k-button id="site-clear" data-t="clearData"></k-button><k-button id="site-reset" data-t="reset"></k-button></div>
 </div>
 <div class="veil" id="sites"><div class="dialog"><div class="dlg-in">
-  <div class="dlg-title"><span data-t="siteSettings"></span><span class="dlg-x" id="sites-x">×</span></div>
+  <div class="dlg-title"><span data-t="changedSites"></span><span class="dlg-x" id="sites-x">×</span></div>
   <k-list id="sites-list"></k-list>
   <div id="sites-rules"></div>
   <div class="dlg-buttons"><k-button id="sites-reset" data-t="reset"></k-button><k-button id="sites-close" data-t="close"></k-button></div>
