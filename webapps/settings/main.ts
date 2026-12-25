@@ -11,6 +11,7 @@ interface Entry { name: string; dir: boolean }
 interface Zone { id: string; offset: number }
 interface Network { ssid: string; signal: number; security: string }
 interface Touchpad { speed: number; max: number; tap: boolean }
+interface Keyboard { layout: string; swap: boolean }
 interface Wifi { state: string; error: string; ssid: string; scanning: boolean; scanError: string; networks: Network[] }
 
 declare const kingy: {
@@ -30,6 +31,7 @@ declare const kingy: {
   setTime(ms: number): boolean;
   networkTime(server: string): Promise<number | null>;
   touchpad: { settings(): Touchpad | null; set(changes: { speed?: number; tap?: boolean }): boolean };
+  keyboard: { settings(): Keyboard; set(changes: Partial<Keyboard>): boolean };
   wifi: { status(): Wifi; scan(): boolean; connect(ssid: string, password: string): boolean; disconnect(): boolean };
   wallpaper(): string | null;
   applyWallpaper(path: string | null): boolean;
@@ -69,7 +71,6 @@ function save(path: string, text: string): boolean {
 
 // ---- 部品 ----
 if (kingy.wifi.status().state === "none") $("tabs").querySelector("[data-tab=wifi]")?.remove();
-if (kingy.touchpad.settings() === null) $("tabs").querySelector("[data-tab=trackpad]")?.remove();
 const tabs = all<HTMLElement>(".tab");
 const resolution = $("resolution") as List;
 const scale = $("scale") as Value;
@@ -394,12 +395,32 @@ volume.addEventListener("input", () => {
   $("volume-value").textContent = String(volume.value);
 });
 
+// ---- キーボード（変えるとすぐ効く） ----
+const layout = $("layout") as Value;
+const swap = $("swap") as HTMLElement & { checked: boolean };
+
+function showKeyboard(): void {
+  const keyboard = kingy.keyboard.settings();
+  layout.value = keyboard.layout;
+  swap.checked = keyboard.swap;
+}
+
+async function setKeyboard(changes: Partial<Keyboard>): Promise<void> {
+  const done = kingy.keyboard.set(changes);
+  showKeyboard();
+  if (!done && !answering) await message(t("saveFailed"));
+}
+
+layout.addEventListener("change", () => void setKeyboard({ layout: layout.value }));
+swap.addEventListener("change", () => void setKeyboard({ swap: swap.checked }));
+
 // ---- トラックパッド（変えるとすぐ効く） ----
 const pointerSpeed = $("pointer-speed") as Slider;
 const tap = $("tap") as HTMLElement & { checked: boolean };
 
 function showTouchpad(): void {
   const pad = kingy.touchpad.settings();
+  $("trackpad").hidden = pad === null;
   if (pad === null) return;
   pointerSpeed.max = pad.max;
   pointerSpeed.value = pad.speed;
@@ -705,11 +726,11 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
 });
 
 // ウィンドウの中身を width × height にする。幅はタブがすべて入るだけ
-const width = kingy.touchpad.settings() === null ? 480 : 528;
-window.resizeTo(width + window.outerWidth - window.innerWidth, 476 + window.outerHeight - window.innerHeight);
+window.resizeTo(480 + window.outerWidth - window.innerWidth, 476 + window.outerHeight - window.innerHeight);
 saved = load();
 show();
 showVolume();
+showKeyboard();
 showTouchpad();
 // 引数があれば、そのタブを開く
 const first = tabs.find((tab: HTMLElement): boolean => tab.dataset.tab === kingy.argument) ?? tabs[0];

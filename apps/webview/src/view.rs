@@ -876,7 +876,7 @@ impl View {
 
     // たまっているキーとマウスの入力を渡す
     pub fn input(&mut self) {
-        while let Some(code) = self.headless.as_mut().map_or_else(kingy::get_key_code, |h| h.keys.pop_front()) {
+        while let Some(code) = self.headless.as_mut().map_or_else(kingy::get_key_code, |h| h.keys.pop_front().map(u16::from)) {
             if let Some(key) = modal::keyboard().process(code) {
                 self.key(key);
             }

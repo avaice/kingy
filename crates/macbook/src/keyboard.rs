@@ -1,15 +1,13 @@
 // MacBook の内蔵キーボード。fn はブートプロトコルでは届かないので、レポートディスクリプタから場所を調べて読む。
 // 届いたレポートは、ファンクションキーを印刷された機能に替えて、ブートプロトコルの形（8バイト）にする
 
-use crate::usage::{KEYS_DOWN, KEYS_UP, SCREEN_DOWN, SCREEN_UP};
+use crate::usage::{KEYS_DOWN, KEYS_UP, SCREEN_DOWN, SCREEN_UP, START};
 
 const MUTE: u8 = 0x7F;
 const VOLUME_UP: u8 = 0x80;
 const VOLUME_DOWN: u8 = 0x81;
-const SUPER: u8 = 1 << 3; // 修飾キーのうち、左 Super
 
 const F1: u8 = 0x3A;
-const F4: u8 = F1 + 3;
 const NONE: u8 = 0;
 const ROLL_OVER: u8 = 1; // 一度に押しすぎた
 
@@ -18,6 +16,7 @@ fn printed(usage: u8) -> u8 {
     match usage.wrapping_sub(F1) {
         0 => SCREEN_DOWN,
         1 => SCREEN_UP,
+        3 => START, // Launchpad の代わり
         4 => KEYS_DOWN,
         5 => KEYS_UP,
         9 => MUTE,
@@ -59,7 +58,7 @@ impl Keyboard {
         if layout.id != 0 && data.first() != Some(&layout.id) {
             return None;
         }
-        let mut modifiers = *data.get(layout.modifiers / 8)?;
+        let modifiers = *data.get(layout.modifiers / 8)?;
         let keys = data.get(layout.keys / 8..layout.keys / 8 + 6)?;
         if keys.contains(&ROLL_OVER) {
             return None;
@@ -72,11 +71,7 @@ impl Keyboard {
             let before = self.held.iter().find(|(key, _)| *key == usage);
             let special = before.map_or(!fn_pressed, |(_, special)| *special);
             held[index] = (usage, special);
-            if special && usage == F4 {
-                modifiers |= SUPER; // Launchpad の代わりに、スタートメニュー
-            } else {
-                report[2 + index] = if special { printed(usage) } else { usage };
-            }
+            report[2 + index] = if special { printed(usage) } else { usage };
         }
         self.held = held;
         report[0] = modifiers;
@@ -200,10 +195,9 @@ mod tests {
 
     #[test]
     fn printed_functions_without_fn() {
-        for (key, expected) in [(1, SCREEN_DOWN), (2, SCREEN_UP), (3, F1 + 2), (5, KEYS_DOWN), (6, KEYS_UP), (7, F1 + 6), (8, F1 + 7), (9, F1 + 8), (10, 0x7F), (11, 0x81), (12, 0x80)] {
+        for (key, expected) in [(1, SCREEN_DOWN), (2, SCREEN_UP), (3, F1 + 2), (4, START), (5, KEYS_DOWN), (6, KEYS_UP), (7, F1 + 6), (8, F1 + 7), (9, F1 + 8), (10, 0x7F), (11, 0x81), (12, 0x80)] {
             assert_eq!(plain().boot_report(&report(0, &[F1 + key - 1], false)), Some([0, 0, expected, 0, 0, 0, 0, 0]));
         }
-        assert_eq!(plain().boot_report(&report(0, &[F4], false)), Some([SUPER, 0, 0, 0, 0, 0, 0, 0]));
     }
 
     #[test]

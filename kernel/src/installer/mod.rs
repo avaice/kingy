@@ -435,7 +435,7 @@ fn next_input(keyboard: &mut Keyboard) -> Option<Input> {
     unsafe { core::arch::asm!("sti") };
     match click {
         Some((x, y)) => Some(Input::Click(x, y)),
-        None => keyboard.process(code?).map(Input::Key),
+        None => keyboard.process(code?.into()).map(Input::Key),
     }
 }
 

@@ -173,6 +173,8 @@ const TOUCHPAD: u64 = 115;
 const SET_TOUCHPAD: u64 = 116;
 const WAIT: u64 = 117;
 const SET_TIME: u64 = 118;
+const KEYBOARD: u64 = 119;
+const SET_KEYBOARD: u64 = 120;
 const NETWORK_TIME: u64 = 121;
 const EXIT: u64 = u64::MAX - 1;
 const ERROR: u64 = u64::MAX;
@@ -189,7 +191,7 @@ const IMAGE_MAX: u64 = 8 << 20; // シェルが渡す枠の絵の大きさの上
 fn needs(number: u64) -> u8 {
     match number {
         READ_FILE | READ_FILE_AT | READ_DIR | DISK_USAGE | READ_SYSTEM_LOG | READ_SYSCALL_LOG | DRIVES | WIFI_STATUS | WIFI_SCAN => user::READ,
-        WRITE_FILE | APPEND_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE | SET_DISPLAY | SET_LANGUAGE | SET_IME | SET_VOLUME | SET_TOUCHPAD | APPLY_WALLPAPER | SET_TIME | SET_TIMEZONE | SET_WIFI | RESTART_SHELL => user::WRITE,
+        WRITE_FILE | APPEND_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE | SET_DISPLAY | SET_LANGUAGE | SET_IME | SET_VOLUME | SET_TOUCHPAD | SET_KEYBOARD | APPLY_WALLPAPER | SET_TIME | SET_TIMEZONE | SET_WIFI | RESTART_SHELL => user::WRITE,
         DNS_RESOLVE | TCP_CONNECT | TCP_SEND | TCP_RECV | TCP_CLOSE | NETWORK_TIME => user::EXTERNAL,
         APPLY_UPDATE | RESTART_INSTALLER => user::UPDATE,
         PROFILE_STOP => user::WRITE,
@@ -214,7 +216,7 @@ pub fn name(number: u64) -> &'static [u8] {
         PROFILE_STOP => b"PROFILE_STOP", SURFACE => b"SURFACE", PRESENT => b"PRESENT", AUDIO_WRITE => b"AUDIO_WRITE",
         AUDIO_QUEUED => b"AUDIO_QUEUED", AUDIO_STOP => b"AUDIO_STOP", VOLUME => b"VOLUME",
         SET_VOLUME => b"SET_VOLUME", DISK_USAGE => b"DISK_USAGE", DICTIONARY => b"DICTIONARY", SET_IME => b"SET_IME",
-        TOUCHPAD => b"TOUCHPAD", SET_TOUCHPAD => b"SET_TOUCHPAD", WAIT => b"WAIT",
+        TOUCHPAD => b"TOUCHPAD", SET_TOUCHPAD => b"SET_TOUCHPAD", KEYBOARD => b"KEYBOARD", SET_KEYBOARD => b"SET_KEYBOARD", WAIT => b"WAIT",
         SET_TIME => b"SET_TIME", NETWORK_TIME => b"NETWORK_TIME",
         PANIC => b"PANIC", CONNECTORS => b"CONNECTORS", READ_SYSTEM_LOG => b"READ_SYSTEM_LOG",
         READ_SYSCALL_LOG => b"READ_SYSCALL_LOG", APPLY_UPDATE => b"APPLY_UPDATE",
@@ -475,6 +477,15 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
             changed();
             0
         }
+        // キーボードの設定。bit 0 は JIS 配列、bit 1 は Ctrl と Super の入れ替え
+        KEYBOARD => {
+            let settings = keyboard::settings();
+            (settings.swap as u64) << 1 | settings.jis as u64
+        }
+        SET_KEYBOARD => {
+            keyboard::set(keyboard::Settings { jis: args[0] != 0, swap: args[1] != 0 });
+            0
+        }
         DISK_USAGE => launcher::fs().and_then(|fs| disk::locked(|| fs.usage())).map_or(ERROR, |(used, total)| (used << 32) | total),
         DICTIONARY => dictionary(args[0], args[1], args[2]),
         USER_DICTIONARY => user_dictionary(args[0], args[1]),
@@ -706,7 +717,8 @@ fn draw_kbmp(addr: u64, len: u64, x: u64, y: u64, scale: u64, transparent: u64) 
 
 fn get_key_code() -> u64 {
     if let Some(code) = process::pop_key() {
-        return code as u64;
+        let layout = if keyboard::settings().jis { keyboard::JIS } else { 0 };
+        return (layout | code as u16) as u64;
     }
     process::schedule(); // キーが無ければ、他のタスクに順番を譲る
     ERROR

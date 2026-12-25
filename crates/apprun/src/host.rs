@@ -539,6 +539,7 @@ fn kingy_host_heap() -> (usize, usize) {
 }
 
 static VOLUME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(8);
+static KEYBOARD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static TOUCHPAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(5 | 1 << 16);
 static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -891,6 +892,11 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             116 => {
                 // SET_TOUCHPAD
                 TOUCHPAD.store(a[0].clamp(1, 9) | u64::from(a[1] != 0) << 16, Relaxed);
+                0
+            }
+            119 => KEYBOARD.load(Relaxed), // KEYBOARD
+            120 => {
+                KEYBOARD.store(u64::from(a[1] != 0) << 1 | u64::from(a[0] != 0), Relaxed); // SET_KEYBOARD
                 0
             }
             46 => (used(&h.setup.disk) / 512) << 32 | h.setup.disk_size / 512, // DISK_USAGE
