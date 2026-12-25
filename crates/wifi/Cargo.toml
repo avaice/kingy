@@ -4,4 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 # 無線LAN（802.11 と WPA2）。カーネルの無線LANドライバが使う。機器に依存しないので Mac でテストできる
+[features]
+testing = [] # 試験用の AP の部品（testing.rs）を、他のクレートの試験でも使う
+
 [dependencies]
