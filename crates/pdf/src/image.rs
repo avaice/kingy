@@ -475,7 +475,11 @@ pub fn load(
     });
     let Some(alpha) = alpha else { return loaded(data, cells.total, cells.x, cells.y, rough) };
     // 透明度のほうが細かければ、そちらに合わせる
-    let total = (cells.total.0.max(alpha.cells.total.0), cells.total.1.max(alpha.cells.total.1));
+    let mut total = (cells.total.0.max(alpha.cells.total.0), cells.total.1.max(alpha.cells.total.1));
+    // 色は横だけ、透明度は縦だけ細かい画像を合わせると、大きくなりすぎる
+    if range(total.0, part[0], part[2]).len() * range(total.1, part[1], part[3]).len() > MAX_PIXELS {
+        total = cells.total;
+    }
     if total == cells.total {
         for (i, color) in data.chunks_exact_mut(4).enumerate() {
             let (x, y) = (cells.x.start + i % cells.x.len(), cells.y.start + i / cells.x.len());

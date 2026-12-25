@@ -1,8 +1,10 @@
 //! PDF の値と、その読み取り
 use alloc::rc::Rc;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 const MAX_DEPTH: usize = 64;
+const MAX_ITEMS: usize = 500_000; // 1 つの値の中の、配列と辞書の要素の数
 
 #[derive(Clone, Debug)]
 pub enum Obj {
@@ -19,7 +21,7 @@ pub enum Obj {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct Dict(pub Vec<(Rc<[u8]>, Obj)>);
+pub struct Dict(pub Vec<(Rc<[u8]>, Obj)>, Cell<usize>); // 後ろは、数えた後の size（まだなら 0）
 
 #[derive(Debug)]
 pub struct Stream {
@@ -31,9 +33,20 @@ pub struct Stream {
 }
 
 impl Dict {
+    pub fn new(items: Vec<(Rc<[u8]>, Obj)>) -> Dict {
+        Dict(items, Cell::new(0))
+    }
+
     /// 参照をたどらずに引く
     pub fn raw(&self, key: &str) -> Option<&Obj> {
         self.0.iter().find(|(k, _)| **k == *key.as_bytes()).map(|(_, v)| v)
+    }
+
+    pub fn size(&self) -> usize {
+        if self.1.get() == 0 {
+            self.1.set(40 + self.0.iter().map(|(key, value)| key.len() + 32 + value.size()).sum::<usize>());
+        }
+        self.1.get()
     }
 }
 
@@ -52,6 +65,18 @@ impl Obj {
             Obj::Real(v) => Some(*v as i64),
             _ => None,
         }
+    }
+
+    /// 使っているメモリの目安。参照の先は含まない
+    pub fn size(&self) -> usize {
+        size_of::<Obj>()
+            + match self {
+                Obj::Str(v) | Obj::Name(v) => v.len() + 16,
+                Obj::Arr(items) => 40 + items.iter().map(Obj::size).sum::<usize>(),
+                Obj::Dict(dict) => dict.size(),
+                Obj::Stream(stream) => size_of::<Stream>() + stream.dict.size(),
+                _ => 0,
+            }
     }
 
     pub fn name(&self) -> Option<&[u8]> {
@@ -92,11 +117,27 @@ pub enum Token<'a> {
 pub struct Lexer<'a> {
     pub data: &'a [u8],
     pub pos: usize,
+    left: usize, // あと読める要素の数
 }
 
 impl<'a> Lexer<'a> {
     pub fn new(data: &'a [u8], pos: usize) -> Lexer<'a> {
-        Lexer { data, pos: pos.min(data.len()) }
+        Lexer { data, pos: pos.min(data.len()), left: MAX_ITEMS }
+    }
+
+    /// 前に読んだ値を捨てたので、また MAX_ITEMS まで読める
+    pub fn refill(&mut self) {
+        self.left = MAX_ITEMS;
+    }
+
+    /// 要素が多すぎて、読むのをやめた
+    pub fn is_full(&self) -> bool {
+        self.left == 0
+    }
+
+    fn spend(&mut self) -> Option<()> {
+        self.left = self.left.saturating_sub(1);
+        (self.left > 0).then_some(())
     }
 
     pub fn peek(&self) -> Option<u8> {
@@ -195,7 +236,10 @@ impl<'a> Lexer<'a> {
                         // 閉じ忘れ
                         Some(b'>') if self.data.get(self.pos + 1) == Some(&b'>') => break,
                         _ if depth >= MAX_DEPTH => return None,
-                        _ => items.push(self.object_at(depth + 1)?),
+                        _ => {
+                            self.spend()?;
+                            items.push(self.object_at(depth + 1)?);
+                        }
                     }
                 }
                 Obj::Arr(Rc::new(items))
@@ -261,7 +305,7 @@ impl<'a> Lexer<'a> {
                     if self.peek() == Some(b'>') && self.data.get(self.pos + 1) == Some(&b'>') {
                         continue;
                     }
-                    let Some(value) = self.object_at(depth) else { break };
+                    let Some(value) = self.spend().and_then(|()| self.object_at(depth)) else { break };
                     items.push((key, value));
                 }
                 _ => {
@@ -278,7 +322,7 @@ impl<'a> Lexer<'a> {
                 }
             }
         }
-        Dict(items)
+        Dict::new(items)
     }
 
     fn string(&mut self) -> Obj {

@@ -19,6 +19,7 @@ mod japan1;
 mod jbig2;
 mod jpeg;
 mod jpx;
+mod meter;
 mod mq;
 mod names;
 mod object;
@@ -179,6 +180,7 @@ impl Document {
     /// ファイルを読めなければ None
     pub fn render(&mut self, page: usize, scale: f32, area: Option<[u32; 4]>) -> Option<Picture> {
         self.file.source.retry();
+        self.file.start();
         self.images.start();
         let picture = self.draw(page, scale, area);
         if !self.file.source.failed() {
@@ -234,13 +236,14 @@ impl Document {
                 renderer.annotation(dict);
             }
         }
-        let (missing, rough) = (renderer.missing, renderer.rough);
+        let (missing, rough) = (renderer.is_missing(), renderer.rough);
         Some(Picture { width, height, rgba: renderer.finish().take(), missing, rough })
     }
 
     pub fn links(&self, page: usize) -> Vec<Link> {
         let Some(page) = self.pages.get(page) else { return Vec::new() };
         let file = &self.file;
+        file.start();
         let base = self.base(page, 1.0);
         let annotations = file.array(&page.dict, "Annots").unwrap_or_default();
         let link = |dict: &Rc<Dict>| {

@@ -6,6 +6,8 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use fetch::encoding::Encoding;
 
+const MAX_SIZE: usize = 8 << 20; // 1 つの表の大きさ
+
 /// 名前で決まっている符号化方式
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Known {
@@ -25,6 +27,15 @@ pub struct CMap {
     ranges: BTreeMap<u32, (u32, u32)>, // 最初の符号 →（最後の符号, 最初の CID）
     texts: BTreeMap<u32, Rc<[u16]>>,   // 符号 → UTF-16
     text_ranges: BTreeMap<u32, (u32, Rc<[u16]>)>,
+    pub size: usize, // 使っているメモリの目安
+}
+
+// 表に入れたときに使うメモリの目安
+fn weight(arg: &Obj) -> usize {
+    match arg {
+        Obj::Arr(items) => items.len() * 80,
+        other => 40 + other.str().map_or(0, <[u8]>::len),
+    }
 }
 
 fn code(bytes: &[u8]) -> u32 {
@@ -77,6 +88,10 @@ impl CMap {
                 }
                 Token::Word(word) => word,
             };
+            if map.size > MAX_SIZE {
+                break;
+            }
+            map.size += args.iter().map(weight).sum::<usize>();
             match word {
                 b"usecmap" => {
                     if let Some(base) = args.last().and_then(Obj::name).and_then(CMap::named) {
