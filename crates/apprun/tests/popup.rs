@@ -5,7 +5,7 @@ use webview::net::Url;
 
 fn asked(to: &str, from: &str, policy: &str) -> Visiting {
     let client = Client { url: from.into(), origin: "https://a.test".into(), ..Client::default() };
-    Visiting { url: Url::parse(to, None).unwrap(), body: None, form: false, from: Some(Initiator::new(client, policy)) }
+    Visiting::asked(Initiator::new(client, policy), Url::parse(to, None).unwrap())
 }
 
 // 開いた側が送る Referer
