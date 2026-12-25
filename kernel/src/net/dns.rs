@@ -10,15 +10,17 @@ const HEADER_SIZE: usize = 12;
 const QUESTION: usize = 5;    // 質問の、名前の終わりの 0 と、種類とクラス
 const TYPE_A: u16 = 1; // IPv4アドレス
 const CLASS_IN: u16 = 1;
+const NO_ERROR: u8 = 0; // 返事の結果
+const NO_NAME: u8 = 3;  // その名前はない
 
 const MAX: usize = 32;       // 覚えておく名前の数
 const MAX_NAME: usize = 253;
 const TRIES: u8 = 3;         // 聞く回数
 const TIMEOUT: u64 = 1000;   // 返事を待つ時間（ms）。聞き直すたびに、この分だけ延ばす
 const GIVE_UP: u64 = 10_000; // DNSサーバーのMACアドレスが分からないときも含めて、待つ時間の上限（ms）
-const MIN_KEEP: u64 = 1000;  // TTL が 0 でも、聞いた側が取りに来るまでは覚えておく（ms）
+const MIN_KEEP: u64 = 1000;  // TTL が 0 や一時的な失敗でも、聞いた側が取りに来るまでは覚えておく（ms）
 const MAX_KEEP: u64 = 3_600_000; // TTL が長くても、これ以上は覚えておかない（ms）
-const KEEP_FAILED: u64 = 3000;   // 失敗を覚えておく時間（ms）
+const KEEP_MISSING: u64 = 3000;  // 名前かIPアドレスがないという返事を覚えておく時間（ms）
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Answer {
@@ -54,7 +56,7 @@ impl Entry {
             return;
         }
         if self.tries == TRIES || now >= self.until {
-            return self.finish(None, KEEP_FAILED);
+            return self.finish(None, MIN_KEEP);
         }
         let server = super::config().dns;
         let Some(mac) = ipv4::find_route(server, &mut self.asked_mac) else {
@@ -161,7 +163,7 @@ pub fn receive(src: Ip, src_port: u16, port: u16, msg: &[u8]) {
         if answers(msg, query) {
             match parse(msg, query.len()) {
                 Some((ip, ttl)) => e.finish(Some(ip), (ttl as u64 * 1000).clamp(MIN_KEEP, MAX_KEEP)),
-                None => e.finish(None, KEEP_FAILED),
+                None => e.finish(None, if matches!(msg[3] & 0xF, NO_ERROR | NO_NAME) { KEEP_MISSING } else { MIN_KEEP }),
             }
             return;
         }
