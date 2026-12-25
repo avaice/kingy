@@ -50,6 +50,13 @@ impl Internal {
         }
     }
 
+    // 電源を切る前に呼ぶ
+    pub fn shutdown(&mut self) {
+        if let Internal::Nvme(nvme) = self {
+            nvme.shutdown();
+        }
+    }
+
     pub fn close(self) {
         match self {
             Internal::Ahci(ahci) => ahci.close(),

@@ -23,8 +23,12 @@ const DOORBELLS: usize = 0x1000;
 
 const CC_EN: u32 = 1 << 0;
 const CC_ENTRIES: u32 = 6 << 16 | 4 << 20; // 命令は 64 バイト、返事は 16 バイト
+const CC_SHN: u32 = 0b11 << 14; // 電源を切る前の知らせ
+const CC_SHN_NORMAL: u32 = 0b01 << 14;
 const CSTS_RDY: u32 = 1 << 0;
 const CSTS_CFS: u32 = 1 << 1; // コントローラが動けなくなった
+const CSTS_SHST: u32 = 0b11 << 2;
+const CSTS_SHST_DONE: u32 = 0b10 << 2;
 
 // 管理用の命令
 const CREATE_SQ: u8 = 0x01;
@@ -240,6 +244,23 @@ impl Nvme {
     // SSD のキャッシュに残っている分を書き込ませる
     pub fn sync(&mut self) -> Result<(), &'static [u8]> {
         self.retry(FLUSH, 0, 0, 0)
+    }
+
+    // 電源を切ることを知らせて、SSD の片付けが終わるまで待つ
+    pub fn shutdown(&mut self) {
+        write32(self.regs + CC, read32(self.regs + CC) & !CC_SHN | CC_SHN_NORMAL);
+        let end = timer::ticks() + COMMAND_TIMEOUT;
+        loop {
+            let status = read32(self.regs + CSTS);
+            if status & CSTS_SHST == CSTS_SHST_DONE {
+                return;
+            }
+            if timer::ticks() > end || status & CSTS_CFS != 0 {
+                log::text(b"nvme: did not shut down");
+                return;
+            }
+            core::hint::spin_loop();
+        }
     }
 
     fn transfer(&mut self, command: u8, lba: u64, addr: usize, len: usize) -> Result<(), &'static [u8]> {

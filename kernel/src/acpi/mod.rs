@@ -101,7 +101,7 @@ fn poll_power_button() {
     let pressed = unsafe { POWER_BUTTON }.into_iter().any(|port| port != 0 && unsafe { io::inw(port) } & PWRBTN_STS != 0);
     if pressed && !crate::disk::busy() {
         log::text(b"ACPI: power button");
-        crate::disk::locked(crate::disk::sync);
+        crate::disk::locked(crate::disk::shutdown);
         crate::power::shutdown();
     }
 }

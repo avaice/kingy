@@ -446,6 +446,16 @@ pub fn sync() -> Option<()> {
     sync_on(0)
 }
 
+// 電源を切る前に、書き込みを終わらせて、起動したディスクを片付ける
+pub fn shutdown() {
+    sync();
+    using(0, |disk| {
+        if let Disk::Internal(internal) = disk {
+            internal.shutdown();
+        }
+    });
+}
+
 // dev 番（0 は起動した USB メモリ、1 からは外部）の USB メモリを読む
 pub fn read_on(dev: usize, lba: u64, buf: &mut [u8]) -> Option<()> {
     #[cfg(feature = "installer")]
