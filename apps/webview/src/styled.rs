@@ -237,6 +237,20 @@ fn load_missing(painter: &mut Painter, absent: &mut Vec<&'static str>) -> bool {
     added
 }
 
+// text を font で描くのに足りないフォントを読む。幅を測る前に呼ぶ。読めなかったものは absent に入れて、もう読みに行かない
+pub(crate) fn fill_fonts(fonts: &mut font::Fonts, absent: &mut Vec<&'static str>, font: font::Font, text: &str) {
+    if text.is_ascii() {
+        return;
+    }
+    loop {
+        fonts.width(font, text);
+        let Some(file) = fonts.missing().map(|missing| missing.file()).filter(|file| !absent.contains(file)) else { return };
+        if !read_font(file).is_some_and(|data| fonts.add(data).is_ok()) {
+            absent.push(file);
+        }
+    }
+}
+
 // @font-face の規則。url() は文書の URL から解決した絶対 URL にする
 fn font_faces(sheets: &StyleSheets, base: &Url) -> Vec<engine::css::FontFaceRule> {
     use engine::css::FontSrc;

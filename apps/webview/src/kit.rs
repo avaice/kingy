@@ -13,7 +13,7 @@
 // 場所と大きさは CSS が決める。状態は属性に置き、JS からは同じ名前のプロパティで読み書きする（api.rs）
 use crate::api;
 use crate::field::{PageField, Place};
-use crate::styled::read_font;
+use crate::styled::{fill_fonts, read_font};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -84,6 +84,7 @@ pub struct Effect {
 
 pub struct Kit {
     fonts: Fonts,
+    absent: Vec<&'static str>, // 読めなかったフォント
     panel: Panel,
     slots: Vec<Slot>,
     owner: Id,                          // ダイアログの持ち主（隠した部品）
@@ -219,7 +220,20 @@ impl Kit {
         let mut panel = Panel::new(look, ui::skin::FACE);
         let owner = panel.add(Rect::default(), Label::new(""));
         panel.hide(&fonts, owner, true);
-        Some(Kit { fonts, panel, slots: Vec::new(), owner, dialogs: Vec::new(), showing: false, answers: Vec::new(), ime: kingy::new_ime(), candidate_box: Rect::default(), compose: [0; COMPOSE], bar: None, bar_moved: false, told: None, revealed: None, options: Vec::new(), menu: false, painted: false })
+        Some(Kit { fonts, absent: Vec::new(), panel, slots: Vec::new(), owner, dialogs: Vec::new(), showing: false, answers: Vec::new(), ime: kingy::new_ime(), candidate_box: Rect::default(), compose: [0; COMPOSE], bar: None, bar_moved: false, told: None, revealed: None, options: Vec::new(), menu: false, painted: false })
+    }
+
+    // text の字を部品で描けるようにする。部品に渡す前に呼ぶ
+    fn prepare(&mut self, text: &str) {
+        fill_fonts(&mut self.fonts, &mut self.absent, self.panel.look.font, text);
+    }
+
+    // フォーカスのある部品に、字を入れる
+    fn write(&mut self, edit: Edit) -> Option<(Id, Message)> {
+        if let Edit::Insert(text) | Edit::Compose(text, _) = edit {
+            self.prepare(text);
+        }
+        self.panel.edit(&self.fonts, edit)
     }
 
     fn slot(&self, id: Id) -> Option<usize> {
@@ -345,14 +359,18 @@ impl Kit {
         self.finish_compose();
         self.options = doc.descendants(node).filter(|&n| doc.is_html(n, names::OPTION)).collect();
         let current = crate::form::chosen(doc, &self.options, node);
+        let texts: Vec<String> = self.options.iter().map(|&option| doc.attr(option, names::LABEL).filter(|v| !v.is_empty()).map_or_else(|| label(doc, option), String::from)).collect();
+        for text in &texts {
+            self.prepare(text);
+        }
         let items = self
             .options
             .iter()
+            .zip(&texts)
             .enumerate()
-            .map(|(index, &option)| {
-                let text = doc.attr(option, names::LABEL).filter(|v| !v.is_empty()).map_or_else(|| label(doc, option), String::from);
+            .map(|(index, (&option, text))| {
                 let off = doc.attr(option, names::DISABLED).is_some() || doc.parent(option).is_some_and(|p| doc.is_html(p, names::OPTGROUP) && doc.attr(p, names::DISABLED).is_some());
-                Item::new(index as u32, if text.is_empty() { " " } else { &text }).checked(current == Some(option)).disabled(off)
+                Item::new(index as u32, if text.is_empty() { " " } else { text }).checked(current == Some(option)).disabled(off)
             })
             .collect();
         self.panel.popup(&self.fonts, self.owner, items, at);
@@ -530,9 +548,12 @@ impl Kit {
         let disabled = doc.attr(node, names::DISABLED).is_some();
         let checked = doc.attr(node, names::CHECKED).is_some();
         let set = |target: &mut bool, value: bool| core::mem::replace(target, value) != value;
-        let set_text = |target: &mut String, value: String| {
+        let font = self.panel.look.font;
+        let mut prepare = |text: &str| fill_fonts(&mut self.fonts, &mut self.absent, font, text);
+        let mut set_text = |target: &mut String, value: String| {
             let changed = *target != value;
             if changed {
+                prepare(&value);
                 *target = value;
             }
             changed
@@ -576,6 +597,7 @@ impl Kit {
                 let Some(field) = self.panel.get_mut::<TextField>(id) else { return false };
                 let mut changed = set(&mut field.disabled, disabled) | set(&mut field.read_only, doc.attr(node, names::READONLY).is_some());
                 if field.text() != value {
+                    prepare(value);
                     field.set_text(value);
                     changed = true;
                 }
@@ -586,6 +608,7 @@ impl Kit {
                 let Some(area) = self.panel.get_mut::<TextArea>(id) else { return false };
                 let mut changed = set(&mut area.disabled, disabled) | set(&mut area.read_only, doc.attr(node, names::READONLY).is_some());
                 if area.text() != value {
+                    prepare(value);
                     area.set_text(value);
                     changed = true;
                 }
@@ -601,6 +624,7 @@ impl Kit {
                 // 選択肢の字は、値と一緒に items に控えておく（字, 値 の順）
                 let all: Vec<String> = texts.iter().chain(&values).cloned().collect();
                 if slot.items != all {
+                    texts.iter().for_each(|text| prepare(text));
                     select.set_options(&texts.iter().map(String::as_str).collect::<Vec<_>>());
                     slot.items = all;
                     changed = true;
@@ -624,6 +648,7 @@ impl Kit {
                 let Some(list) = self.panel.get_mut::<List>(id) else { return false };
                 let mut changed = set(&mut list.disabled, disabled);
                 if slot.items != rows {
+                    rows.iter().for_each(|row| prepare(row));
                     list.rows = rows.iter().map(|row| Row::new(&[row.as_str()])).collect();
                     slot.items = rows;
                     changed = true;
@@ -687,6 +712,9 @@ impl Kit {
         }
         self.finish_compose();
         let request = &self.dialogs[0];
+        for text in request.buttons.iter().chain([&request.title, &request.text]).chain(&request.field) {
+            fill_fonts(&mut self.fonts, &mut self.absent, self.panel.look.font, text);
+        }
         let choices: Vec<Choice> = request
             .buttons
             .iter()
@@ -830,6 +858,7 @@ impl Kit {
         self.panel.clipboard = String::from_utf8_lossy(&buf[..size]).into_owned();
         drop(buf);
         let before = self.panel.clipboard.clone();
+        self.prepare(&before);
         let result = f(self);
         if self.panel.clipboard != before {
             kingy::write_clipboard(&self.panel.clipboard);
@@ -856,7 +885,7 @@ impl Kit {
         let result = if matches!(edit, Edit::Cut | Edit::Copy | Edit::Paste) {
             self.with_clipboard(|kit| kit.panel.edit(&kit.fonts, edit))
         } else {
-            self.panel.edit(&self.fonts, edit)
+            self.write(edit)
         };
         self.effect(result, doc, &mut out);
         self.caret(&mut out);
@@ -871,8 +900,9 @@ impl Kit {
             return None;
         }
         self.panel.edit(&self.fonts, Edit::Compose("", None));
-        let text = core::str::from_utf8(&self.compose[..shown]).unwrap_or("");
-        self.panel.edit(&self.fonts, Edit::Insert(text))
+        let compose = self.compose;
+        let text = core::str::from_utf8(&compose[..shown]).unwrap_or("");
+        self.write(Edit::Insert(text))
     }
 
     fn finish_compose_into(&mut self, doc: &Document, out: &mut Vec<Effect>) {
@@ -928,12 +958,13 @@ impl Kit {
                 if committed > 0 {
                     self.panel.edit(&self.fonts, Edit::Compose("", None));
                     let text = core::str::from_utf8(&buffer[context..context + committed]).unwrap_or("");
-                    let result = self.panel.edit(&self.fonts, Edit::Insert(text));
+                    let result = self.write(Edit::Insert(text));
                     self.effect(result, doc, &mut out);
                 }
                 self.compose[..shown].copy_from_slice(&buffer[cursor - shown..cursor]);
-                let text = core::str::from_utf8(&self.compose[..shown]).unwrap_or("");
-                let result = self.panel.edit(&self.fonts, Edit::Compose(text, self.ime.selected()));
+                let compose = self.compose;
+                let text = core::str::from_utf8(&compose[..shown]).unwrap_or("");
+                let result = self.write(Edit::Compose(text, self.ime.selected()));
                 self.effect(result, doc, &mut out);
                 return out;
             }
@@ -991,6 +1022,11 @@ impl Kit {
         let look = self.panel.look;
         let anchor = self.candidate_anchor();
         self.panel.damage(core::mem::take(&mut self.candidate_box));
+        if anchor.is_some() {
+            for (word, _) in self.ime.candidates().rows() {
+                fill_fonts(&mut self.fonts, &mut self.absent, look.font, word);
+            }
+        }
         let mut canvas = Canvas::with_stride(pixels, width, height, stride, &mut self.fonts, look);
         let bounds = canvas.bounds();
         let mut under = |pixels: &mut [u32], rect: Rect| under(pixels, [rect.x, rect.y, rect.w, rect.h]);
