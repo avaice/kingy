@@ -305,7 +305,8 @@ impl Frame {
                 }
                 self.screen.borrow_mut().set_live(node, 0, 0, Vec::new(), true);
             }
-            let lazy = self.screen.borrow().doc().is_some_and(|doc| doc.attr(node, names::LOADING).is_some_and(|v| v.eq_ignore_ascii_case("lazy")));
+            // スクリプトを止めた文書では、読んだ所がサーバーに伝わらないように、すぐに読む
+            let lazy = self.context.scripting() && self.screen.borrow().doc().is_some_and(|doc| doc.attr(node, names::LOADING).is_some_and(|v| v.eq_ignore_ascii_case("lazy")));
             if lazy {
                 frames::gone(live.vm(), node); // load を待たせない
             } else if !quiet {

@@ -37,7 +37,7 @@ const JS: &str = "Content-Type: text/javascript";
 const HTML: &str = "Content-Type: text/html";
 
 // 押すと、URL をクリップボードに書いてみる。message が来たら、音の出る再生をしてみるか、クリップボードに書けるかを聞く
-const SCRIPTED: &str = "<style>* { margin: 0; border: 0 } a, iframe { display: block; height: 50px } @media (scripting: none) { #m { width: 7px } }</style><link rel=modulepreload href=/ran?preload><script>new Image().src = '/ran?inline'</script><script src=/ran?script></script><script type=module src=/ran?module></script><body onload=\"new Image().src='/ran?load'\"><a href=#there onclick=\"new Image().src='/ran?click'\">x</a><iframe src=%other%/inside></iframe><iframe src=/inside sandbox=allow-same-origin></iframe><iframe srcdoc=\"<script>new Image().src='/ran?srcdoc'</script>\"></iframe><noscript><img src=/noscript-image></noscript><div id=m></div>";
+const SCRIPTED: &str = "<style>* { margin: 0; border: 0 } a, iframe { display: block; height: 50px } @media (scripting: none) { #m { width: 7px } }</style><link rel=modulepreload href=/ran?preload><script>new Image().src = '/ran?inline'</script><script src=/ran?script></script><script type=module src=/ran?module></script><body onload=\"new Image().src='/ran?load'\"><a href=#there onclick=\"new Image().src='/ran?click'\">x</a><iframe src=%other%/inside></iframe><iframe src=/inside sandbox=allow-same-origin></iframe><iframe srcdoc=\"<script>new Image().src='/ran?srcdoc'</script>\"></iframe><noscript><img src=/noscript-image></noscript><div id=m></div><iframe loading=lazy src=/lazy style='margin-top:9999px'></iframe>";
 const DELEGATED: &str = "<style>* { margin: 0; border: 0 } iframe { display: block; height: 50px }</style><iframe src=%other%/copy allow='autoplay; clipboard-write'></iframe><iframe src=%other%/tocopy allow='autoplay; clipboard-write'></iframe><iframe src=%other%/copy allow='autoplay %port%; clipboard-write %port%'></iframe><iframe src=/copy sandbox=allow-scripts allow='autoplay; clipboard-write'></iframe><iframe src=/self sandbox=allow-scripts allow='autoplay; clipboard-write'></iframe><iframe src=%own%/copy allow=\"autoplay 'none'; clipboard-write 'none'\"></iframe><script>window.results = []; onmessage = (e) => results.push(e.data)</script>";
 const COPY: &str = "<body style='margin:0;height:50px'><p id=p></p><script>p.textContent = location.href; const copy = () => { getSelection().selectAllChildren(p); return document.execCommand('copy'); }; onclick = () => parent.postMessage(copy(), '*'); onmessage = (e) => { if (e.data) navigator.permissions.query({ name: e.data }).then((s) => parent.postMessage(s.state, '*')); else document.createElement('video').play().catch((e) => parent.postMessage(e.name, '*')); };</script>";
 
@@ -88,6 +88,7 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         // スクリプトを止めると、下の iframe と noscript だけが読まれる
         "GET /scripted" => (200, "Content-Type: text/html\r\nSet-Cookie: seen=1", SCRIPTED),
         "GET /noscript-image" => (200, "Content-Type: image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg'/>"),
+        "GET /lazy" => (200, HTML, ""),
         "GET /inside" => (200, HTML, "<style>* { margin: 0 }</style><script>new Image().src = '/ran?inside'</script><a href=/inside-next style='display:block;height:50px' onclick=\"new Image().src='/ran?inside-click'\">x</a>"),
         "GET /next" => (200, HTML, "<style>* { margin: 0 }</style><a href=/copy style='display:block;height:50px'>x</a>"),
         "GET /link" => (200, HTML, "<style>* { margin: 0 }</style><a target=_blank href=/shown style='display:block;height:50px'>x</a>"),
@@ -515,6 +516,7 @@ fn scripts(b: &mut Browser) {
     visit(b);
     // リンク、noscript、@media (scripting)、cookie は動く
     assert_eq!((ran(b).as_str(), b.hits("GET /noscript-image") > 0), ("", true));
+    assert_eq!(b.hits("GET /lazy"), 1); // 読んだ所を伝えない
     assert_eq!(b.eval("[location.hash, document.scripts.length, m.offsetWidth, document.cookie.includes('seen=1')].join()"), "#there,3,7,true");
     // 別のサイトの iframe でも、sandbox の iframe でも、リンクは開ける
     for y in [75, 125] {
@@ -529,6 +531,7 @@ fn scripts(b: &mut Browser) {
     b.click(50, 125);
     b.wait(300);
     assert_eq!((ran(b).as_str(), b.eval("String(m.offsetWidth > 7)")), ("preload inline script module load click srcdoc inside", "true".into()));
+    assert_eq!(b.hits("GET /lazy"), 1);
     write("");
 }
 
