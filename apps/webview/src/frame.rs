@@ -632,9 +632,14 @@ impl Frame {
         let height = pixels.len() / stride.max(1);
         self.scrolled = core::mem::replace(&mut self.drawn_scroll, self.scroll) != self.scroll || core::mem::take(&mut self.full);
         let mut screen = self.screen.borrow_mut();
-        if self.scrolled && (self.lidded || screen.visible_media().is_some() || self.kit.as_ref().is_some_and(Kit::covered)) {
-            // ページをずらすと、上に重ねた絵も一緒に動くので、全部描き直す
-            screen.invalidate();
+        if self.scrolled {
+            // ページをずらすと、上に重ねた絵も一緒に動くので、描き直す
+            if self.lidded || screen.visible_media().is_some() || self.kit.as_ref().is_some_and(Kit::popped) {
+                screen.invalidate();
+            }
+            for rect in self.kit.iter().flat_map(Kit::painted) {
+                screen.overlaid([rect.x, rect.y, rect.w, rect.h]);
+            }
         }
         let changed = if screen.doc().is_some() {
             screen.draw(pixels, stride, area, self.scroll as i32, None)

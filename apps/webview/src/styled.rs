@@ -1541,6 +1541,11 @@ impl Screen {
         self.painter.repaint(pixels, Rect { x: rect[0], y: rect[1], w: rect[2], h: rect[3] });
     }
 
+    // 前の draw のあと、バッファの [x, y, 幅, 高さ] にほかのものを描いた。次の draw で描き直す
+    pub fn overlaid(&mut self, rect: [i32; 4]) {
+        self.painter.overlaid(Rect { x: rect[0], y: rect[1], w: rect[2], h: rect[3] });
+    }
+
     // 画面のバッファをほかのものが書き換えたので、次は全部描き直す
     pub fn invalidate(&mut self) {
         self.painter.invalidate();

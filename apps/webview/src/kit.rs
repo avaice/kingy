@@ -99,7 +99,8 @@ pub struct Kit {
     revealed: Option<(NodeId, u32, usize, [i32; 4])>, // 最後に見える所へ出したカーソル（中身の版, 位置, 欄の範囲）
     options: Vec<NodeId>,        // 出している <select> のメニューの選択肢
     menu: bool,                  // メニューかダイアログを描いた（閉じた跡を消すまで、空にしない）
-    painted: bool,               // 要素の部品を描いた
+    painted: Vec<Rect>,          // 要素の部品を描いた所
+    moved: Vec<Rect>,            // 動いた部品が、前にあった所
 }
 
 fn kind_of(doc: &Document, node: NodeId) -> Option<Kind> {
@@ -219,7 +220,7 @@ impl Kit {
         let mut panel = Panel::new(look, ui::skin::FACE);
         let owner = panel.add(Rect::default(), Label::new(""));
         panel.hide(&fonts, owner, true);
-        Some(Kit { fonts, panel, slots: Vec::new(), owner, dialogs: Vec::new(), showing: false, answers: Vec::new(), ime: kingy::new_ime(), candidate_box: Rect::default(), compose: [0; COMPOSE], bar: None, bar_moved: false, told: None, revealed: None, options: Vec::new(), menu: false, painted: false })
+        Some(Kit { fonts, panel, slots: Vec::new(), owner, dialogs: Vec::new(), showing: false, answers: Vec::new(), ime: kingy::new_ime(), candidate_box: Rect::default(), compose: [0; COMPOSE], bar: None, bar_moved: false, told: None, revealed: None, options: Vec::new(), menu: false, painted: Vec::new(), moved: Vec::new() })
     }
 
     fn slot(&self, id: Id) -> Option<usize> {
@@ -375,13 +376,18 @@ impl Kit {
     }
 
     // 前の paint で、文書の上に描いた（ページのスクロールバーは、文書の外にある）
-    pub fn covered(&self) -> bool {
-        self.painted || self.popped()
+    fn covered(&self) -> bool {
+        !self.painted.is_empty() || self.popped()
     }
 
     // 前の paint で、メニュー・ダイアログ・候補の一覧を描いた
     pub fn popped(&self) -> bool {
         self.menu || self.candidate_box.w != 0
+    }
+
+    // 前の paint で、要素の部品を描いた所
+    pub fn painted(&self) -> &[Rect] {
+        &self.painted
     }
 
     // ページのスクロールバーを rect に出す。total・page・top は同じ単位
@@ -463,9 +469,12 @@ impl Kit {
                 && (changed || rect != slot.rect)
             {
                 // 動く前の場所は、ページを描き直してもらう
-                self.panel.damage(slot.rect);
+                self.moved.push(slot.rect);
                 slot.rect = rect;
                 self.panel.set_rect(slot.id, rect);
+            }
+            if rect.is_none() {
+                slot.rect = Rect::default();
             }
         }
         for (index, slot) in self.slots.iter_mut().enumerate() {
@@ -986,11 +995,15 @@ impl Kit {
     }
 
     // 変わった部品を描いて、描いた範囲を返す（何も描かなければ None）
-    // under は、部品の下のページを描き直す
+    // under は、部品の下のページを描き直す。all なら、部品の動く前の場所は、もうページを描き直してある
     pub fn paint(&mut self, pixels: &mut [u32], width: usize, height: usize, stride: usize, all: bool, mut under: impl FnMut(&mut [u32], [i32; 4])) -> Option<[i32; 4]> {
         let look = self.panel.look;
         let anchor = self.candidate_anchor();
         self.panel.damage(core::mem::take(&mut self.candidate_box));
+        let moved = core::mem::take(&mut self.moved);
+        if !all {
+            moved.into_iter().for_each(|rect| self.panel.damage(rect));
+        }
         let mut canvas = Canvas::with_stride(pixels, width, height, stride, &mut self.fonts, look);
         let bounds = canvas.bounds();
         let mut under = |pixels: &mut [u32], rect: Rect| under(pixels, [rect.x, rect.y, rect.w, rect.h]);
@@ -1024,7 +1037,8 @@ impl Kit {
             rect = rect.union(self.candidate_box);
         }
         self.menu = self.panel.menu_open() || self.panel.dialog_open();
-        self.painted = self.slots.iter().any(|slot| slot.used);
+        let margin = 2 * look.line(); // フォーカスの枠が出る分
+        self.painted = self.slots.iter().filter(|slot| slot.used && slot.rect.w > 0).map(|slot| slot.rect.inset(-margin)).collect();
         (rect.w > 0 && rect.h > 0).then_some([rect.x, rect.y, rect.w, rect.h])
     }
 }
