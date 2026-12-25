@@ -1,5 +1,34 @@
-// us layout
-pub fn to_ascii(code: u8, shift: bool) -> Option<u8> {
+// JIS 配列で、US 配列と違うキー
+fn jis(code: u8) -> Option<(u8, u8)> {
+    Some(match code {
+        0x03 => (b'2', b'"'),
+        0x07 => (b'6', b'&'),
+        0x08 => (b'7', b'\''),
+        0x09 => (b'8', b'('),
+        0x0A => (b'9', b')'),
+        0x0B => (b'0', b'0'),
+        0x0C => (b'-', b'='),
+        0x0D => (b'^', b'~'),
+        0x1A => (b'@', b'`'),
+        0x1B => (b'[', b'{'),
+        0x27 => (b';', b'+'),
+        0x28 => (b':', b'*'),
+        0x2B => (b']', b'}'),
+        0x73 => (b'\\', b'_'), // ろ
+        0x7D => (b'\\', b'|'), // ¥
+        _ => return None,
+    })
+}
+
+pub fn to_ascii(code: u8, shift: bool, is_jis: bool) -> Option<u8> {
+    if let Some((normal, shifted)) = jis(code).filter(|_| is_jis) {
+        return Some(if shift { shifted } else { normal });
+    }
+    us(code, shift)
+}
+
+// US 配列
+fn us(code: u8, shift: bool) -> Option<u8> {
     let (normal, shifted) = match code {
         // 数字
         0x02 => (b'1', b'!'),
