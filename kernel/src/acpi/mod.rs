@@ -786,7 +786,8 @@ fn read() -> Option<Power> {
                 let state = aml.element(v, 0).and_then(|s| aml.int(s))?;
                 let rate = aml.element(v, 1).and_then(|s| aml.int(s)).unwrap_or(UNKNOWN);
                 let left = aml.element(v, 2).and_then(|s| aml.int(s))?;
-                Ok((state, rate, left))
+                // 分からない値を Ones で返す機種では、表が新しいと 64 ビットになる
+                Ok((state, rate & UNKNOWN, left & UNKNOWN))
             })
         });
         aml.reset();
