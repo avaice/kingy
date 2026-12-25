@@ -522,12 +522,13 @@ fn session_limits() {
     assert!(!has(&sessions, top, top) && !has(&sessions, top, other));
 
     // つなげない長さのホスト名と、出どころのない文書の中では、覚えない
-    for (len, kept) in [(253, true), (254, false)] {
-        let long = format!("https://{}.test", "x".repeat(len - 5));
+    let host = |len: usize| format!("{}.test", "x".repeat(len - 5));
+    for (host, kept) in [(host(253), true), (host(253) + ".", true), (host(255), false), (format!("1{}", ".".repeat(1000)), false)] {
+        let long = format!("https://{host}");
         sessions.visit(top);
         sessions.embed(top, top, &long);
         sessions.save(top, &long, &items(10));
-        assert_eq!(has(&sessions, top, &long), kept, "{len}");
+        assert_eq!(has(&sessions, top, &long), kept, "{host}");
     }
     sessions.visit("null");
     sessions.embed("null", "null", top);
