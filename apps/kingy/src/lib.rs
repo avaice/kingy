@@ -1376,7 +1376,7 @@ pub fn set_overlays(areas: &[[u32; 4]], glass: u8) {
     syscall(OVERLAY, [areas.as_ptr() as u64, areas.len() as u64, glass as u64, 0, 0, 0]);
 }
 
-// このアプリのウィンドウが前面にある
+// このアプリのウィンドウが前面にある（子のタスクでは、キーを受けている）
 pub fn focused() -> bool {
     syscall(FOCUSED, [0; 6]) != 0
 }

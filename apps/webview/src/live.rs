@@ -92,6 +92,8 @@ struct Shared {
     view: (f64, f64),          // ビューポートの大きさ（CSS px）
     outer: Option<(f64, f64)>, // ウィンドウの外側の大きさ（CSS px）。なければ view
     resize_to: Option<(f64, f64)>, // JS が頼んだウィンドウの外側の大きさ（CSS px）
+    clipboard: bool, // クリップボードに書いてよい文書
+    focused: bool,   // キーを受けている
     screen_size: (f64, f64),
     ratio: f64,                // 1 CSS px の画素数
     posts: Vec<(u32, Packet)>,     // 別のフレームへの知らせ
@@ -134,6 +136,7 @@ struct Host {
     shared: Rc<RefCell<Shared>>,
     screen: Rc<RefCell<Screen>>,
     fonts: font::Fonts, // canvas の字
+    absent: Vec<&'static str>, // 読めなかったフォント
 }
 
 impl Host {
@@ -148,17 +151,19 @@ impl Host {
         crate::modal::title(&shared.url, shared.context.app.then(app))
     }
 
-    // canvas の font の値に合うフォント
-    fn canvas_font(&mut self, font: &str) -> Option<font::Font> {
+    // canvas の font の値に合うフォント。text の字も描けるようにする
+    fn canvas_font(&mut self, font: &str, text: &str) -> Option<font::Font> {
         let (bold, italic, px) = web::canvas::parse_font(font)?;
         let style = font::Style { mono: font.contains("monospace"), bold, italic };
         let px = (px + 0.5) as u32;
-        loop {
+        let found = loop {
             match self.fonts.font(style, px) {
-                Ok(found) => return Some(found),
+                Ok(found) => break found,
                 Err(missing) => self.fonts.add(crate::styled::read_font(&missing.file())?).ok()?,
             }
-        }
+        };
+        crate::styled::fill_fonts(&mut self.fonts, &mut self.absent, found, text);
+        Some(found)
     }
 }
 
@@ -248,22 +253,28 @@ impl web::Embedder for Host {
         Some(code_cache())
     }
 
+    // 利用者の操作の直後かどうかは、エンジンが確かめている。
+    // スクリプトが動いている間は、ほかへ移った知らせが届かないので、カーネルにも聞く
+    fn clipboard_write(&mut self, text: &str) -> bool {
+        self.shared.try_borrow().is_ok_and(|shared| shared.clipboard && shared.focused) && kingy::focused() && kingy::write_clipboard(text)
+    }
+
     fn text_metrics(&mut self, font: &str, text: &str) -> (f64, f64, f64) {
-        let Some(found) = self.canvas_font(font) else { return (0.0, 0.0, 0.0) };
+        let Some(found) = self.canvas_font(font, text) else { return (0.0, 0.0, 0.0) };
         let metrics = self.fonts.metrics(found);
         let unit = f64::from(font::UNIT);
         (f64::from(self.fonts.width(found, text)) / unit, f64::from(metrics.ascent) / unit, f64::from(metrics.descent) / unit)
     }
 
     fn text_coverage(&mut self, font: &str, text: &str, x: f64, y: f64, coverage: &mut [u8], width: usize) {
-        let Some(found) = self.canvas_font(font) else { return };
+        let Some(found) = self.canvas_font(font, text) else { return };
         let height = coverage.len() / width.max(1);
-        // 黒の上に白で描くと、色がそのまま濃さになる
+        // 黒の上に白で描くと、色がそのまま濃さになる（絵文字は、明るいところほど濃くなる）
         let mut pixels = alloc::vec![0u32; width * height];
         let mut target = font::Target { pixels: &mut pixels, width, height, stride: width, clip: font::Rect::ALL };
         self.fonts.draw(&mut target, found, (x * f64::from(font::UNIT)) as i32, (y + 0.5) as i32, 0xFF_FFFF, text);
         for (cover, pixel) in coverage.iter_mut().zip(&pixels) {
-            *cover = (*pixel & 0xFF) as u8;
+            *cover = pixel.to_le_bytes()[..3].iter().copied().max().unwrap_or(0);
         }
     }
 
@@ -694,6 +705,8 @@ impl Live {
             view: (1024.0, 768.0),
             outer: None,
             resize_to: None,
+            clipboard: false,
+            focused: false,
             screen_size: (1024.0, 768.0),
             ratio: 1.0,
             posts: Vec::new(),
@@ -703,7 +716,7 @@ impl Live {
             console_dirty: false,
             next_frame: None,
         }));
-        let host = Host { shared: shared.clone(), screen: screen.clone(), fonts: font::Fonts::new() };
+        let host = Host { shared: shared.clone(), screen: screen.clone(), fonts: font::Fonts::new(), absent: Vec::new() };
         let mut vm = Vm::new(heap);
         // 空いた JS ヒープのページを OS に返す
         vm.set_discard(|p, n| {
@@ -1128,6 +1141,14 @@ impl Live {
     // (x, y)（CSS px）から、中でスクロールできる要素を (dx, dy)（CSS px）動かす。動けば true
     pub fn take_smooth(&mut self) -> Vec<(Option<NodeId>, i32, i32)> {
         core::mem::take(&mut self.shared.borrow_mut().smooth)
+    }
+
+    pub fn set_clipboard(&mut self, allowed: bool) {
+        self.shared.borrow_mut().clipboard = allowed;
+    }
+
+    pub fn set_focused(&mut self, focused: bool) {
+        self.shared.borrow_mut().focused = focused;
     }
 
     pub fn set_gliding(&mut self, nodes: Vec<Option<NodeId>>) {

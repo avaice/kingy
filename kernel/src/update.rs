@@ -12,6 +12,42 @@ const PUBLIC_KEY: &[u8; 32] = include_bytes!(concat!(env!("OUT_DIR"), "/update-k
 const SIGNATURE_CAPACITY: usize = 2 * SIGNATURE_SIZE;
 static mut UPDATER_SIGNATURES: [u8; SIGNATURE_CAPACITY] = [0; SIGNATURE_CAPACITY];
 
+const VERSION_AT: usize = 16; // kernel.ld の見出しの後ろ
+const VERSION_MAGIC: &[u8; 8] = b"KNGYVER1";
+const VERSION_SIZE: usize = 32;
+
+// カーネルのファイルに入れるバージョン（印と、余りを 0 で埋めた文字列）。署名の対象に含まれる
+#[used]
+#[unsafe(link_section = ".version")]
+static VERSION: [u8; VERSION_SIZE] = {
+    let mut out = [0; VERSION_SIZE];
+    let version = match option_env!("KINGY_VERSION") {
+        Some(version) => version.as_bytes(),
+        None => b"",
+    };
+    assert!(VERSION_MAGIC.len() + version.len() <= VERSION_SIZE, "KINGY_VERSION is too long");
+    let mut i = 0;
+    while i < VERSION_MAGIC.len() {
+        out[i] = VERSION_MAGIC[i];
+        i += 1;
+    }
+    let mut i = 0;
+    while i < version.len() {
+        out[VERSION_MAGIC.len() + i] = version[i];
+        i += 1;
+    }
+    out
+};
+
+// 確認に出すバージョン。リリースではないビルドと、バージョンの入っていない前のカーネルは candidate
+fn version(field: Option<&[u8]>) -> &[u8] {
+    let text = field.and_then(|field| field.strip_prefix(VERSION_MAGIC)).unwrap_or(b"");
+    match text.iter().position(|&b| b == 0).unwrap_or(text.len()) {
+        0 => b"candidate",
+        end => &text[..end],
+    }
+}
+
 fn verify(message: &[u8], signature: &[u8]) -> Option<()> {
     if *PUBLIC_KEY == [0; 32] {
         return None;
@@ -88,9 +124,21 @@ pub fn apply(package: &[u8]) -> u64 {
     let Some([kernel, area]) = verified_payload(package) else {
         return 1;
     };
-    let question = language::text(b"Update Kingy and restart?", "Kingy を更新して再起動しますか？".as_bytes());
+    // 1 行目に質問、2 行目に「今のバージョン → 入れるバージョン」
+    let parts = [
+        language::text(b"Update Kingy and restart?\n", "Kingy を更新して再起動しますか？\n".as_bytes()),
+        version(Some(&VERSION)),
+        " → ".as_bytes(),
+        version(kernel.get(VERSION_AT..VERSION_AT + VERSION_SIZE)),
+    ];
+    let mut question = [0; 128];
+    let mut used = 0;
+    for part in parts {
+        question[used..used + part.len()].copy_from_slice(part);
+        used += part.len();
+    }
     progress::start(area::cost(area) + kernel.len());
-    if !process::confirm_and_hold(question) {
+    if !process::confirm_and_hold(&question[..used]) {
         return 2;
     }
     // 時間のかかるユーザー領域を先に書く。カーネルは最後

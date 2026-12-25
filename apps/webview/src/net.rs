@@ -200,6 +200,17 @@ pub struct Download {
 }
 
 impl Download {
+    // url のファイルを取り始める。大きさは、応答が届くまで分からない
+    pub fn start(mut url: Url) -> Download {
+        hsts::upgrade(&mut url);
+        Download { job: Job::new(Request::new("GET", url), true, None), name: String::new(), size: None }
+    }
+
+    // 応答のステータスと、本文の大きさ
+    pub fn response(&self) -> Option<(u16, Option<u64>)> {
+        self.job.loader.response().map(|response| (response.status, content_length(response)))
+    }
+
     // PDF を見る画面で開くもの（添付と書かれていれば、開かずに保存する）
     pub fn is_pdf(&self) -> bool {
         let Some(response) = self.job.loader.response() else { return false };

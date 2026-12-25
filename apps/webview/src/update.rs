@@ -1,6 +1,6 @@
 // kingy.update: 配信サーバーから Kingy の更新（カーネルとユーザー領域）を取ってきて入れる
 //
-// update(server, onDone, onProgress): 入れられたら再起動するので onDone は呼ばれない。入れられなければ、
+// update(server, onDone, onProgress): server は配信サーバーのアドレスか、gzip で圧縮したパッケージの URL（GitHub のリリース）。入れられたら再起動するので onDone は呼ばれない。入れられなければ、
 //   onDone に理由を渡す: unavailable・address・connection・response・memory・verification・cancelled・write
 //   onProgress には、受け取ったバイト数と全体のバイト数を渡す
 // cancelUpdate(): ダウンロードをやめる
@@ -9,11 +9,14 @@
 // 更新の権限は、カーネルが署名の合う更新アプリ（remote_update::UPDATER）にだけ付ける
 use crate::api::Static;
 use crate::live::now_ms;
+use crate::net;
 use alloc::format;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::net::Ipv4Addr;
+use fetch::inflate::{Format, Inflate};
 use i3engine_js::{R, Value, Vm, builtins};
 use kingy::remote_update::{HEADER_SIZE, Header, PACKAGE_LIMIT, PREFIX_SIZE, UPDATE_PERMISSION};
 use kingy::{TcpRecv, dns_resolve, tcp_close, tcp_connect, tcp_recv, tcp_send, tcp_try_recv};
@@ -39,6 +42,7 @@ enum Step {
     Asked(String),
     Connecting(String),
     Receiving(Download),
+    Fetching(Release),
     Received(Vec<u8>),
     Ready(Vec<u8>),
 }
@@ -122,7 +126,7 @@ pub fn pump(vm: &mut Vm) {
 // 次に pump が要るまでの時間（ms）
 pub fn rest() -> f64 {
     match PENDING.get().as_ref().map(|pending| &pending.step) {
-        Some(Step::Receiving(_)) => crate::net::REST_MS,
+        Some(Step::Receiving(_) | Step::Fetching(_)) => net::REST_MS,
         Some(Step::Asked(_) | Step::Connecting(_) | Step::Received(_)) => 0.0,
         Some(Step::Ready(_)) | None => f64::INFINITY, // 前のウィンドウに戻ったら、カーネルが起こす
     }
@@ -139,6 +143,7 @@ impl Pending {
     fn try_advance(&mut self) -> Result<Report, &'static str> {
         match &mut self.step {
             Step::Asked(server) => self.step = Step::Connecting(core::mem::take(server)),
+            Step::Connecting(server) if server.contains("://") => self.step = Step::Fetching(Release::start(server)?),
             Step::Connecting(server) => {
                 let download = connect(server.trim())?;
                 let report = Report::Progress(download.received, download.package.len());
@@ -149,6 +154,14 @@ impl Pending {
                 let report = download.receive()?;
                 if download.received == download.package.len() {
                     self.step = Step::Received(core::mem::take(&mut download.package));
+                }
+                return Ok(report);
+            }
+            Step::Fetching(release) => {
+                let done = release.receive()?;
+                let report = release.report(done);
+                if done {
+                    self.step = Step::Received(core::mem::take(&mut release.package));
                 }
                 return Ok(report);
             }
@@ -336,6 +349,95 @@ impl Download {
         }
         self.reported = now_ms();
         Ok(Report::Progress(self.received, self.package.len()))
+    }
+}
+
+// GitHub のリリースに付いているパッケージ。受け取りながら展開する
+struct Release {
+    file: net::Download,
+    buf: Vec<u8>,
+    inflate: Inflate,
+    package: Vec<u8>, // 先頭を展開したら、中身の大きさぶんを確保する
+    size: Option<usize>, // 展開した後の大きさ
+    received: usize,
+    total: usize,
+    arrived: f64,
+    reported: f64,
+}
+
+impl Release {
+    fn start(url: &str) -> Result<Self, &'static str> {
+        if kingy::permissions() & UPDATE_PERMISSION == 0 {
+            return Err("unavailable");
+        }
+        let url = net::parse(url).filter(|url| url.scheme() != "file").ok_or("address")?;
+        let now = now_ms();
+        Ok(Self {
+            file: net::Download::start(url),
+            buf: vec![0; 64 << 10],
+            inflate: Inflate::new(Format::Gzip),
+            package: Vec::new(),
+            size: None,
+            received: 0,
+            total: 0,
+            arrived: now,
+            reported: now,
+        })
+    }
+
+    // 届いている分を受け取る。全部そろったら true
+    fn receive(&mut self) -> Result<bool, &'static str> {
+        let start = now_ms();
+        while now_ms() - start < RECEIVE_MS {
+            let result = self.file.poll(&mut self.buf);
+            let data = self.file.take();
+            if !data.is_empty() {
+                if self.received == 0 {
+                    let Some((200, Some(total))) = self.file.response() else { return Err("response") };
+                    self.total = usize::try_from(total).map_err(|_| "response")?;
+                }
+                self.received += data.len();
+                self.arrived = now_ms();
+                self.expand(&data)?;
+            }
+            match result {
+                Some(Ok(())) if self.inflate.is_done() && self.size == Some(self.package.len()) => return Ok(true),
+                Some(Ok(())) => return Err("response"),
+                Some(Err(_)) => return Err("connection"),
+                None if !data.is_empty() => {}
+                None if now_ms() - self.arrived < STALL_MS => break,
+                None => return Err("connection"),
+            }
+        }
+        Ok(false)
+    }
+
+    fn expand(&mut self, mut data: &[u8]) -> Result<(), &'static str> {
+        loop {
+            let (used, out) = self.inflate.step(data).map_err(|_| "response")?;
+            if used == 0 && out.is_empty() {
+                return Ok(());
+            }
+            if self.size.is_some_and(|size| out.len() > size - self.package.len()) {
+                return Err("response");
+            }
+            self.package.extend_from_slice(out);
+            data = &data[used..];
+            if self.size.is_none() && let Some(header) = self.package.get(..HEADER_SIZE) {
+                let size = PREFIX_SIZE + Header::parse(header).ok_or("response")?.size;
+                let rest = size.checked_sub(self.package.len()).ok_or("response")?;
+                self.package.try_reserve_exact(rest).map_err(|_| "memory")?;
+                self.size = Some(size);
+            }
+        }
+    }
+
+    fn report(&mut self, done: bool) -> Report {
+        if self.received == 0 || !done && now_ms() - self.reported < REPORT_MS {
+            return Report::Nothing;
+        }
+        self.reported = now_ms();
+        Report::Progress(self.received, self.total)
     }
 }
 

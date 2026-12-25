@@ -408,7 +408,10 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         BATTERY => crate::acpi::power().map_or(0, |power| {
             (power.ac as u64) << 8 | (power.percent.is_some() as u64) << 9 | power.percent.unwrap_or(0) as u64
         }),
-        FOCUSED => (process::current() == process::foreground()) as u64,
+        FOCUSED => {
+            let (task, foreground) = (process::current(), process::foreground());
+            (task == foreground || task == crate::embed::key_reader(foreground)) as u64
+        }
         MEMORY => {
             let (used, total) = memory::usage();
             ((used as u64) << 32) | total as u64
