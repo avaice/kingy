@@ -163,6 +163,7 @@ impl Frame {
             return false;
         }
         let fresh = self.frames_sync();
+        self.frames_focus();
         if self.context.sandbox.blocks(Sandbox::FORMS) {
             requests.submit = None;
         }
@@ -725,12 +726,22 @@ impl Frame {
 
     // キーを渡す iframe。フォーカスがほかへ移っていたら、やめる
     pub(crate) fn frames_key(&mut self) -> Option<&mut Frame> {
-        let node = self.frames.keyed?;
-        if self.focused() != Some(node) {
-            self.frames_blur();
-            return None;
+        self.frames_focus();
+        self.frames.frame(self.frames.keyed?)
+    }
+
+    // キーを渡す iframe を、文書のフォーカスに合わせる（ページが focus() で移すこともある）
+    fn frames_focus(&mut self) {
+        let node = self.focused().filter(|&node| self.frames.frame(node).is_some());
+        if self.frames.keyed == node {
+            return;
         }
-        self.frames.frame(node)
+        self.frames_blur();
+        self.frames.keyed = node;
+        let asleep = self.asleep;
+        if let Some(frame) = node.and_then(|node| self.frames.frame(node)).filter(|_| !asleep) {
+            frame.refocus();
+        }
     }
 
     pub(crate) fn frames_blur(&mut self) {
