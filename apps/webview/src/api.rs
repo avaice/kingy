@@ -60,6 +60,7 @@
 //! ai.send({ system, messages, tools, image }) → 返事を少しずつ返す async iterator（ai.rs。Read・External がなければ例外）
 //!   messages は API の messages と同じ形。tools は [{ name, description, parameters }]。image はツールの結果に付ける画像（PNG・JPEG・GIF・WebP）のパス
 //!   届くもの: { type: "text", text } / { type: "thinking", on } / { type: "tool", id, name, arguments }。失敗すると例外
+use crate::guard::Visiting;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -942,7 +943,8 @@ fn language(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
 fn argument(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     // test.json を流すときの印は、アプリには見せない
     Ok(match kingy::argument().filter(|_| crate::test::requested().is_none()) {
-        Some(path) => vm.new_str(path.split('\n').next().unwrap_or("")), // 2 行目からは、頼んだページのこと（Visiting::encode）
+        // ほかのウィンドウのページに頼まれたもの（Visiting::encode）なら、URL だけを見せる
+        Some(text) => vm.new_str(Visiting::decode(text).map_or(text, |_| text.split('\n').next().unwrap_or(""))),
         None => Value::NULL,
     })
 }

@@ -346,7 +346,8 @@ impl Page {
     }
 
     pub fn state(&self) -> State {
-        let going = self.going().filter(|go| !go.asked);
+        // 新しいウィンドウで、まだ何も出していなければ、頼まれた行き先も見せる
+        let going = self.going().filter(|go| !go.asked || self.entries.is_empty());
         let url = going.map(|go| &go.to.url).or(self.entries.get(self.index).map(|entry| &entry.url)).map_or(String::new(), |url| shown_url(url, URL_MAX));
         let secure = String::from(if self.secure && going.is_none() { "secure" } else { "none" });
         let link = link_under(self.frame.innermost()).unwrap_or_default();

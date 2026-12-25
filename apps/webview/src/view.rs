@@ -19,6 +19,7 @@ use kingy::{PointerKind, Received, Surface};
 use ui::Point;
 
 const POPUP_APP: &str = "webtraveler"; // ページに頼まれたものを開くアプリ
+const MEMORY_MIN: u64 = 64 << 20; // 新しいウィンドウを開くのに要る空き（byte）
 const WINDOWS: usize = 4; // ページが開けるのは、このウィンドウの数まで（カーネルの子のタスクの数に合わせる）
 
 // 子のタスクで動いているページ
@@ -432,18 +433,24 @@ impl View {
 
     // ページに頼まれたものを、新しいウィンドウで開く。利用者が使っているページの頼みだけを受ける。開けなければ、同じ場所に出す
     fn popup(&mut self, index: usize, text: &str) {
-        if self.focus != Some(index) || self.headless.is_some() {
+        if self.focus != Some(index) {
             return;
         }
         // 子のタスクの文字は、読めた分だけを書き直して渡す
         let Some(to) = Visiting::decode(text) else { return };
         let Some(text) = to.encode(LAUNCH_MAX) else { return };
+        if self.headless.is_some() || !self.launch(&text) {
+            self.pages[index].navigate(to);
+        }
+    }
+
+    // 新しいウィンドウを開く。開けなければ false。足りないと分かっていれば、起動の失敗を画面に出さないように、頼む前にやめる
+    fn launch(&self, text: &str) -> bool {
+        let (used, all) = kingy::memory();
         let mut tasks = [kingy::Process::EMPTY; 16];
         let tasks = kingy::processes(&mut tasks);
         let windows = tasks.iter().filter(|task| task.name() == POPUP_APP && !task.service && task.caller.is_none()).count();
-        if tasks.len() == 16 || windows >= WINDOWS || kingy::launch(POPUP_APP, &text).is_err() {
-            self.pages[index].navigate(to);
-        }
+        all.saturating_sub(used) >= MEMORY_MIN && tasks.len() < 16 && windows < WINDOWS && kingy::launch(POPUP_APP, text).is_ok()
     }
 
     // アプリの文書のフォーカスが <k-webview> に移ったら、キーをそのページに渡す
