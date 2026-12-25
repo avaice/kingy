@@ -364,8 +364,16 @@ impl Page {
         }
     }
 
-    // 今の項目に、離れるときのスクロール位置を覚える
+    // スクロール位置を戻す途中で、scroll がまだ戻しかけの位置か（文書が縮んで切り詰めた分は、動いたとみなさない）
+    fn restoring(&self, scroll: u32) -> bool {
+        self.restore.as_ref().is_some_and(|restore| restore.at.is_none_or(|at| at.min(self.frame.max_scroll()).abs_diff(scroll) <= 1))
+    }
+
+    // 今の項目に、離れるときのスクロール位置を覚える。戻す途中なら、前に覚えた位置を残す
     fn leave(&mut self) {
+        if self.pdf.is_none() && self.restoring(self.frame.scroll) {
+            return;
+        }
         let scroll = self.pdf.as_ref().map_or(Some(self.frame.scroll), |pdf| pdf.place.get());
         if let Some(entry) = self.entries.get_mut(self.index).filter(|_| !self.failed) {
             entry.scroll = scroll;
@@ -485,8 +493,10 @@ impl Page {
 
     fn follow_history(&mut self, changes: Vec<live::HistoryChange>) {
         for live::HistoryChange { step, entry: HistoryEntry { url, state, manual }, scroll } in changes {
+            let scroll = (scroll * self.frame.ratio()) as u32;
+            let restoring = self.restoring(scroll);
             let (Ok(url), Some(now)) = (Url::parse(&url, None), self.entries.get_mut(self.index)) else { continue };
-            let scroll = Some((scroll * self.frame.ratio()) as u32);
+            let scroll = if restoring { now.scroll } else { Some(scroll) };
             match step {
                 HistoryStep::Push => {
                     now.scroll = scroll;
@@ -498,6 +508,7 @@ impl Page {
                         go.place = Place::Push;
                     }
                     self.push(entry);
+                    self.restore = None;
                 }
                 HistoryStep::Replace => (now.url, now.state, now.manual) = (url.clone(), state, manual),
                 HistoryStep::Traverse(delta) => {
@@ -731,15 +742,15 @@ impl Page {
     }
 
     fn restore_scroll(&mut self) {
-        if let Some(Restore { to, at }) = self.restore.take()
-            && at.is_none_or(|at| at == self.frame.scroll)
-        {
+        let restoring = self.restoring(self.frame.scroll);
+        if let Some(Restore { to, at }) = self.restore.take().filter(|_| restoring) {
             let ratio = self.frame.ratio();
             let place = to.or_else(|| self.frame.live.as_mut()?.fragment_position(at.is_none()).map(|y| (y * ratio) as u32));
             if let Some(place) = place {
                 self.frame.scroll_to(place);
             }
-            if to.is_none_or(|to| self.frame.scroll != to) && self.load.is_some() {
+            let loading = self.load.is_some() || self.frame.live.as_ref().is_some_and(|live| live.stats.loaded_ms.is_none());
+            if to.is_none_or(|to| self.frame.scroll != to) && loading {
                 self.restore = Some(Restore { to, at: Some(self.frame.scroll) });
             }
         }
