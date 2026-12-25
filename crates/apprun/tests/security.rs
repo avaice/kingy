@@ -89,6 +89,9 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         "GET /scripted" => (200, "Content-Type: text/html\r\nSet-Cookie: seen=1", SCRIPTED),
         "GET /noscript-image" => (200, "Content-Type: image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg'/>"),
         "GET /lazy" => (200, HTML, ""),
+        // allow-scripts のない sandbox の iframe。送信ボタンと、一番上と新しいウィンドウで開くリンク
+        "GET /caged" => (200, HTML, "<style>* { margin: 0; border: 0 } iframe { display: block; height: 150px }</style><iframe src=/caged-inside sandbox=allow-same-origin></iframe>"),
+        "GET /caged-inside" => (200, HTML, "<style>* { margin: 0 } a, button { display: block; width: 200px; height: 50px }</style><form action=/escaped><button>x</button></form><a target=_top href=/escaped>x</a><a target=_blank href=/escaped>x</a>"),
         "GET /inside" => (200, HTML, "<style>* { margin: 0 }</style><script>new Image().src = '/ran?inside'</script><a href=/inside-next style='display:block;height:50px' onclick=\"new Image().src='/ran?inside-click'\">x</a>"),
         "GET /next" => (200, HTML, "<style>* { margin: 0 }</style><a href=/copy style='display:block;height:50px'>x</a>"),
         "GET /link" => (200, HTML, "<style>* { margin: 0 }</style><a target=_blank href=/shown style='display:block;height:50px'>x</a>"),
@@ -533,6 +536,14 @@ fn scripts(b: &mut Browser) {
     assert_eq!((ran(b).as_str(), b.eval("String(m.offsetWidth > 7)")), ("preload inline script module load click srcdoc inside", "true".into()));
     assert_eq!(b.hits("GET /lazy"), 1);
     write("");
+    b.open("/caged");
+    b.until("load", |b| b.hits("GET /caged-inside") > 0 && !b.page.state().loading);
+    b.wait(300);
+    for y in [25, 75, 125] {
+        b.click(50, y);
+        b.wait(300);
+        assert_eq!((b.hits("GET /escaped") + b.hits("GET /escaped?"), b.page.popups.len(), b.eval("location.pathname")), (0, 0, "/caged".into()), "{y}");
+    }
 }
 
 fn autoplay(b: &mut Browser) {
