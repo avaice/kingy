@@ -408,11 +408,11 @@ impl web::Embedder for Host {
             text.push('\n');
         }
         let framed = self.framed(origin);
-        if framed && text.len() > files::FRAME_MAX {
-            self.shared.borrow_mut().log(1, "localStorage was not saved: too large for a cross-site iframe");
-            return;
+        if !files::save_storage(origin, if items.is_empty() { &[] } else { text.as_bytes() }, framed)
+            && let Ok(mut shared) = self.shared.try_borrow_mut()
+        {
+            shared.log(1, "localStorage could not be saved");
         }
-        files::save_storage(origin, if items.is_empty() { &[] } else { text.as_bytes() }, framed);
     }
 
     fn handle_link(&mut self, url: &web::url::Url) -> bool {

@@ -710,8 +710,9 @@ fn storage_limits(b: &Browser) {
     let lines = std::fs::read_to_string(&index).unwrap();
     assert!(lines.lines().rev().take(2).any(|line| line.ends_with(" 0 https://old.test")), "{lines}");
     // iframe は、数と 1 つの大きさが決まっていて、開いたページのものを消さない
-    files::save_storage("https://big.frame.example", &data(""), true);
-    assert!(!kept("https://big.frame.example"));
+    assert!(!files::save_storage("https://big.frame.example", &data(""), true) && !kept("https://big.frame.example"));
+    // 直に開いて書いたものは、iframe の中でも、開いたページのものとして書ける
+    assert!(files::save_storage("https://old.test", &data("https://old.test"), true));
     for n in 0..210 {
         files::save_storage(&format!("https://frame{n}.test"), b"x", true);
     }

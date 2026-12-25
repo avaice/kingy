@@ -24,7 +24,7 @@ const SITE_MAX: usize = 16 << 20; // 1 つのサイト
 const STORAGE_MAX: usize = 256 << 20; // 全体（iframe の分を除く）
 const STORED_MAX: usize = 1000; // ファイルの数
 const SITE_FILES: usize = 50; // 1 つのサイトの、ファイルの数
-pub const FRAME_MAX: usize = 1 << 20; // 別のサイトの中の iframe だけが使ったサイト 1 つ
+const FRAME_MAX: usize = 1 << 20; // 別のサイトの中の iframe だけが使ったサイト 1 つ
 const FRAMES_MAX: usize = 200; // そのサイトの数
 // 小さいファイルも、これだけ使うとみなす（iframe なら、ファイルの数も抑える）
 const FILE_MIN: usize = 4 << 10;
@@ -35,7 +35,7 @@ const PLAYER: &str = "player";
 
 // 子のタスクの用
 const LOAD: u64 = 0; // 出どころ → 中身
-const SAVE: u64 = 1; // 出どころ、中身
+const SAVE: u64 = 1; // 出どころ、中身（、返事が要るか → 書いたか）
 const LOG: u64 = 2; // 中身
 const SPACE: u64 = 3; // → 空き
 const CREATE: u64 = 4; // 番号、名前 → 道すじ
@@ -136,17 +136,25 @@ pub fn load_storage(origin: &str, frame: bool) -> Vec<u8> {
     data
 }
 
-// data が空なら消す
-pub fn save_storage(origin: &str, data: &[u8], frame: bool) {
+// data が空なら消す。大きすぎて書かなかったら false
+pub fn save_storage(origin: &str, data: &[u8], frame: bool) -> bool {
     if !own() {
-        return tell(order(SAVE).text(origin).bytes(data).number(frame.into()));
+        // 断られることがあるときだけ、返事を待つ
+        let wait = frame && data.len() > FRAME_MAX;
+        let mut fields = order(SAVE);
+        let order = fields.text(origin).bytes(data).number(frame.into()).number(wait.into());
+        if wait {
+            return !ask(order).is_empty();
+        }
+        tell(order);
+        return true;
     }
     if !allowed(Permission::Read) || !allowed(Permission::Write) {
-        return;
+        return true;
     }
     let name = storage_name(origin);
     if !make_room(origin, &name, data.len(), frame) {
-        return;
+        return false;
     }
     let path = storage_path(&name);
     if data.is_empty() {
@@ -154,6 +162,7 @@ pub fn save_storage(origin: &str, data: &[u8], frame: bool) {
     } else {
         kingy::write_file(&path, data);
     }
+    true
 }
 
 // localStorage のファイル 1 つ
@@ -413,7 +422,10 @@ impl Desk {
         let kind = order.number()?;
         match kind {
             LOAD => return Some(order.text().zip(order.number()).map_or(Vec::new(), |(origin, frame)| load_storage(&origin, frame != 0))),
-            SAVE => save_storage(&order.text()?, order.bytes()?, order.number()? != 0),
+            SAVE => {
+                let saved = save_storage(&order.text()?, order.bytes()?, order.number()? != 0);
+                return (order.number()? != 0).then(|| if saved { vec![1] } else { Vec::new() });
+            }
             LOG => save_console(&order.text()?),
             SPACE => {
                 let mut out = Fields::default();

@@ -136,6 +136,7 @@ pub struct Handover {
     entries: Vec<Entry>,
     index: usize,
     documents: u32,
+    declined: bool,
     go: Go,
 }
 
@@ -182,7 +183,7 @@ impl Handover {
             Place::Traverse(to) => (2, to),
             Place::Reload => (3, 0),
         };
-        out.number(place).number(to as u64).number(self.go.asked.into());
+        out.number(place).number(to as u64).number(self.go.asked.into()).number(self.go.active.into()).number(self.declined.into());
         self.go.to.pack(&mut out);
         (out.0.len() <= wire::LIMIT).then_some(out.0)
     }
@@ -210,9 +211,9 @@ impl Handover {
             (3, _) if !entries.is_empty() => Place::Reload,
             _ => return None,
         };
-        let asked = from.number()? != 0;
+        let (asked, active, declined) = (from.number()? != 0, from.number()? != 0, from.number()? != 0);
         let to = Visiting::unpack(&mut from)?;
-        (index < entries.len().max(1)).then_some(Handover { entries, index, documents, go: Go { to, place, asked, active: false } })
+        (index < entries.len().max(1)).then_some(Handover { entries, index, documents, declined, go: Go { to, place, asked, active } })
     }
 
     pub fn to(&self) -> &Url {
@@ -619,7 +620,7 @@ impl Page {
         self.catch_up();
         self.leave();
         self.stop_document();
-        self.handover = Some(Handover { entries: self.entries.clone(), index: self.index, documents: self.documents, go });
+        self.handover = Some(Handover { entries: self.entries.clone(), index: self.index, documents: self.documents, declined: self.declined, go });
     }
 
     // ほかのタスクに引き継ぐ移動があれば返す。引き継いだ先が文書を出すまで、今の文書は残しておく
@@ -642,11 +643,14 @@ impl Page {
     }
 
     // 引き継いだ移動をする
-    fn take_over(&mut self, Handover { entries, index, documents, go }: Handover) {
+    fn take_over(&mut self, Handover { entries, index, documents, declined, go }: Handover) {
         self.vacant = !entries.is_empty();
         (self.entries, self.index, self.documents) = (entries, index, documents);
-        self.failed = true;
+        (self.failed, self.declined) = (true, declined);
         self.go(go.to, go.place, go.asked);
+        if let Some(Load::Waiting(started)) = &mut self.load {
+            started.active = go.active;
+        }
     }
 
     // 新しいウィンドウで開けなかったものを、ここで開く。操作の記録は頼んだときに消えているので、利用者の操作による移動とする
@@ -1185,7 +1189,7 @@ pub mod message {
     pub const BLUR: u8 = b'B';
     pub const TAKE_OVER: u8 = b't'; // ほかのタスクから引き継ぐ移動（Handover::encode）
     pub const LEAVE: u8 = b'l';     // 引き継いだ先が文書を出した。残していた文書を片付ける
-    pub const RESUME: u8 = b'u';    // 引き継いだ先が何も出さずに終わった。残していた文書に戻る
+    pub const RESUME: u8 = b'u';    // 引き継いだ先が何も出さずに終わった。残していた文書に戻る（HAND_BACK の中身）
     pub const CLOSE: u8 = b'c';     // ウィンドウを閉じる。書き終えたら CLOSED を返す
     // 両方
     pub const SAVE_FAILED: u8 = b'!'; // 出していない方の子のダウンロードの失敗。出している方の子がダイアログにする
@@ -1197,7 +1201,7 @@ pub mod message {
     pub const POPUP: u8 = b'W';    // 新しいウィンドウで開くもの（Visiting::encode）
     pub const HAND_OVER: u8 = b'O'; // このタスクでは開けない移動（Handover::encode）
     pub const ARRIVED: u8 = b'A';   // 引き継いだ移動で、文書を出した
-    pub const HAND_BACK: u8 = b'R'; // 引き継いだ移動は、文書を出さずに終わった
+    pub const HAND_BACK: u8 = b'R'; // 引き継いだ移動は、文書を出さずに終わった（Page::declined）
     pub const CLOSED: u8 = b'C';
     pub const PRESSED: u8 = b'P';  // ページの中でボタンを押した（フォーカスを移す）
 }
@@ -1314,6 +1318,7 @@ pub fn run() -> ! {
                     (away, arriving, told) = (true, false, None);
                 }
                 message::RESUME => {
+                    page.declined = body == [1];
                     page.frame.invalidate();
                     (away, told, told_history) = (false, None, None);
                 }
@@ -1458,7 +1463,7 @@ pub fn run() -> ! {
             wire::tell(message::ARRIVED, &[]);
             arriving = false;
         } else if arriving && page.load.is_none() && page.frame.dialog_rect().is_none() {
-            wire::tell(message::HAND_BACK, &[]);
+            wire::tell(message::HAND_BACK, &[page.declined.into()]);
             arriving = false;
         }
         for popup in page.popups.drain(..) {

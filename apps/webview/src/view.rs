@@ -188,6 +188,7 @@ impl Remote {
     fn open(&mut self, url: &Url, kind: u8, body: &[u8]) {
         if self.task.is_none() {
             self.task = self.other.take_if(|other| other.local == Some(files::is_local(url))).or_else(Task::spawn);
+            self.download = State::default();
             self.reset();
         }
         self.opened.add(url);
@@ -249,12 +250,12 @@ impl Remote {
     }
 
     // 引き継いだ子が、文書を出さずに終わった。残しておいた文書に戻る
-    fn hand_back(&mut self) {
+    fn hand_back(&mut self, body: &[u8]) {
         let Some(mut next) = self.other.take_if(|other| other.parked) else { return };
         next.parked = false;
         self.send(message::LEAVE, &[]);
         self.swap(Some(next));
-        self.send(message::RESUME, &[]);
+        self.send(message::RESUME, body);
     }
 
     fn op(&mut self, op: WebviewOp) {
@@ -633,7 +634,7 @@ impl View {
                             }
                         }
                         message::HAND_BACK => {
-                            remote.hand_back();
+                            remote.hand_back(body);
                             if self.focus == Some(index) {
                                 modal::focus_child(remote.child().unwrap_or(0));
                                 self.tell_page(self.focused);
