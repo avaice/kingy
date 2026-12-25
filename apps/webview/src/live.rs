@@ -39,7 +39,7 @@ pub fn now_ms() -> f64 {
 
 // することがなければ、ms 経つまで眠る。その前に入力や通信があれば起きる
 pub(crate) fn sleep(ms: f64) {
-    if ms > 0.0 {
+    if ms > 0.0 && !crate::wire::take_paused() {
         kingy::wait(ms.min(kingy::IDLE_MS as f64).max(1.0) as u64);
     }
 }
@@ -355,7 +355,12 @@ impl web::Embedder for Host {
             escape(&mut text, v);
             text.push('\n');
         }
-        files::save_storage(origin, if items.is_empty() { &[] } else { text.as_bytes() }, self.framed(origin));
+        let framed = self.framed(origin);
+        if framed && text.len() > files::FRAME_MAX {
+            self.shared.borrow_mut().log(1, "localStorage was not saved: too large for a cross-site iframe");
+            return;
+        }
+        files::save_storage(origin, if items.is_empty() { &[] } else { text.as_bytes() }, framed);
     }
 
     fn handle_link(&mut self, url: &web::url::Url) -> bool {

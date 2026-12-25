@@ -3,7 +3,7 @@
 use crate::api::{self, Find, WebviewOp};
 use crate::frame::{Frame, Viewport, inside, union};
 use crate::guard::Visiting;
-use crate::files::{self, Desk};
+use crate::files::{self, Desk, Opened};
 use crate::live::HEAP_LIMIT;
 use crate::modal;
 use crate::net::{self, Url};
@@ -30,35 +30,36 @@ struct Task {
     outbox: VecDeque<Vec<u8>>, // まだ送れていない知らせ
     joiner: Joiner,
     desk: Desk,
+    heard: u64,   // 最後に知らせが届いた時刻
+    parked: bool, // 移動をもう 1 つの子に引き継いで、文書を残している
 }
 
 enum Told {
     Message(u8, Vec<u8>),
     Gone, // 子が終わった
+    Busy, // まだ届いているかもしれないが、時間を使い切った
 }
 
-const OPENED: usize = 256;
+const BUDGET: u64 = 100; // 1 回に子 1 つの知らせを受け取り続ける時間（1 秒をこれで割る）
+const CLOSING: u64 = 3; // 閉じるときに、子が書き終えるのを待つ時間（秒）。1 秒の間何も届かなければ、待たずに閉じる
 
 // 子のタスクで動いているページ
 struct Remote {
     task: Option<Task>,    // None = 落ちた
     other: Option<Task>,   // Web のページと手元のファイルは、別の子で開く。今は出していない方（cookie とダウンロードを残す）
-    opened: VecDeque<String>, // 開いてよい手元のファイル
+    opened: Opened,
+    busy: bool,            // 子からの知らせが、まだ残っているかもしれない
     lost: bool,            // 子がなくなったことを、まだアプリに伝えていない
     placed: Vec<[u32; 4]>, // 最後に伝えた場所と、手前に出すもの
     size: (i32, i32, u32), // 最後に伝えた大きさと倍率
     state: State,          // 子から届いた状態
+    download: State,       // 出していない方の子から届いた、ダウンロードの状態
     history: String,
 }
 
 enum Kind {
     Local(Page),
     Remote(Remote),
-}
-
-// url の # より前
-fn document(url: &Url) -> String {
-    String::from(url.as_str().split('#').next().unwrap_or(""))
 }
 
 // <k-webview> 1 つ
@@ -98,7 +99,7 @@ pub struct Headless {
 impl Task {
     fn spawn() -> Option<Task> {
         let id = kingy::spawn_child("")?;
-        Some(Task { id, local: None, outbox: VecDeque::new(), joiner: Joiner::default(), desk: Desk::default() })
+        Some(Task { id, local: None, outbox: VecDeque::new(), joiner: Joiner::default(), desk: Desk::default(), heard: 0, parked: false })
     }
 
     // 送る。子の受け取りが追いつかない分は、ためておく
@@ -113,14 +114,18 @@ impl Task {
         }
     }
 
-    // 子からの知らせを 1 つ受け取る。ファイルの頼みは、ここで済ませる
-    fn receive(&mut self, buf: &mut [u8]) -> Option<Told> {
+    // until までに、子からの知らせを 1 つ受け取る。ファイルの頼みは、ここで済ませる
+    fn receive(&mut self, buf: &mut [u8], until: u64) -> Option<Told> {
         self.flush();
         loop {
+            if kingy::ticks() >= until {
+                return Some(Told::Busy);
+            }
             let n = match kingy::receive(self.id, buf)? {
                 Received::Gone => return Some(Told::Gone),
                 Received::Message(n) => n.min(buf.len()),
             };
+            self.heard = kingy::ticks();
             match self.joiner.push(&buf[..n]) {
                 Some((message::FILE, order)) => {
                     if let Some(answer) = self.desk.serve(&order, self.local == Some(true)) {
@@ -136,7 +141,17 @@ impl Task {
 
 impl Remote {
     fn new() -> Remote {
-        Remote { task: Task::spawn(), other: None, opened: VecDeque::new(), lost: false, placed: Vec::new(), size: (0, 0, 0), state: State::default(), history: String::from("[]") }
+        Remote { task: Task::spawn(), other: None, opened: Opened::default(), busy: false, lost: false, placed: Vec::new(), size: (0, 0, 0), state: State::default(), download: State::default(), history: String::from("[]") }
+    }
+
+    // 出していない方の子のダウンロードも見せる
+    fn state(&self) -> State {
+        let state = self.state.clone();
+        if !state.download.is_empty() {
+            return state;
+        }
+        let State { download, downloaded, download_size, download_rate, .. } = self.download.clone();
+        State { download, downloaded, download_size, download_rate, ..state }
     }
 
     fn sending(&self) -> bool {
@@ -159,6 +174,7 @@ impl Remote {
         }
         self.reset();
         self.state.loading = false;
+        self.state.download.clear();
         self.lost = true;
     }
 
@@ -171,11 +187,12 @@ impl Remote {
     // 子に url を開かせる。落ちていたら起こし直す
     fn open(&mut self, url: &Url, kind: u8, body: &[u8]) {
         if self.task.is_none() {
-            self.task = self.other.take().filter(|other| other.local == Some(files::is_local(url))).or_else(Task::spawn);
+            self.task = self.other.take_if(|other| other.local == Some(files::is_local(url))).or_else(Task::spawn);
             self.reset();
         }
-        self.remember(url);
+        self.opened.add(url);
         if let Some(task) = &mut self.task {
+            task.parked = false;
             task.local.get_or_insert(files::is_local(url));
             task.send(kind, body);
         } else {
@@ -184,40 +201,60 @@ impl Remote {
         }
     }
 
-    // 利用者が開いた手元のファイルと、そこからたどったものを覚える
-    fn remember(&mut self, url: &Url) {
-        if files::is_local(url) && !self.knows(url) {
-            self.opened.push_back(document(url));
-            if self.opened.len() > OPENED {
-                self.opened.pop_front();
-            }
+    // 子が決まりを守っていない。終わらせる
+    fn expel(&mut self) {
+        if let Some(task) = &self.task {
+            kingy::kill(task.id as u8);
         }
+        self.lose();
     }
 
-    fn knows(&self, url: &Url) -> bool {
-        self.opened.contains(&document(url))
+    fn show_state(&mut self, state: State) {
+        let local = self.task.as_ref().is_some_and(|task| task.local == Some(true));
+        if net::parse(&state.url).is_some_and(|url| !self.opened.shows(local, &url)) {
+            return self.expel();
+        }
+        self.state = state;
+    }
+
+    // 出す子を入れ替える
+    fn swap(&mut self, next: Option<Task>) {
+        if let Some(before) = &self.task {
+            modal::remove_child(before.id);
+            kingy::place_child(before.id, &[]);
+        }
+        self.other = core::mem::replace(&mut self.task, next);
+        self.download = State::default();
+        self.reset();
     }
 
     // 今の子では開けない移動を、もう 1 つの子に引き継ぐ。子が勝手に手元のファイルを開くことはできない
     fn hand_over(&mut self, body: &[u8]) {
-        let Some(from) = self.task.take() else { return };
-        modal::remove_child(from.id);
-        let ok = |handover: &Handover| from.local == Some(true) || handover.urls().all(|url| !files::is_local(url) || self.knows(url));
-        let Some(handover) = Handover::decode(body).filter(ok) else {
-            kingy::kill(from.id as u8);
-            return self.lose();
+        let Some(from) = &mut self.task else { return };
+        let Some(handover) = Handover::decode(body).filter(|handover| self.opened.hands_over(from.local, handover.to(), &handover.history())) else {
+            return self.expel();
         };
+        from.parked = true;
         let local = files::is_local(handover.to());
-        kingy::place_child(from.id, &[]);
-        self.task = self.other.replace(from).or_else(Task::spawn);
-        self.reset();
+        let next = self.other.take().or_else(Task::spawn);
+        self.swap(next);
         if let Some(task) = &mut self.task {
-            task.local = Some(local);
+            task.local.get_or_insert(local);
+            task.parked = false;
             task.send(message::TAKE_OVER, body);
         } else {
             self.state.url = String::from(handover.to().as_str());
             self.lose();
         }
+    }
+
+    // 引き継いだ子が、文書を出さずに終わった。残しておいた文書に戻る
+    fn hand_back(&mut self) {
+        let Some(mut next) = self.other.take_if(|other| other.parked) else { return };
+        next.parked = false;
+        self.send(message::LEAVE, &[]);
+        self.swap(Some(next));
+        self.send(message::RESUME, &[]);
     }
 
     fn op(&mut self, op: WebviewOp) {
@@ -238,6 +275,11 @@ impl Remote {
             }
             WebviewOp::Reload => self.send(message::RELOAD, &[]),
             WebviewOp::Stop => self.send(message::STOP, &[]),
+            WebviewOp::CancelDownload if self.state.download.is_empty() => {
+                if let Some(other) = &mut self.other {
+                    other.send(message::CANCEL_DOWNLOAD, &[]);
+                }
+            }
             WebviewOp::CancelDownload => self.send(message::CANCEL_DOWNLOAD, &[]),
             WebviewOp::Edit(command) => self.send(message::EDIT, command.as_bytes()),
             WebviewOp::Find(to, text) => self.send(
@@ -263,7 +305,7 @@ impl Embed {
     fn state(&self) -> State {
         match &self.kind {
             Kind::Local(page) => page.state(),
-            Kind::Remote(remote) => remote.state.clone(),
+            Kind::Remote(remote) => remote.state(),
         }
     }
 
@@ -485,6 +527,9 @@ impl View {
         let pages = pages.fold(self.app.rest(), f64::min);
         // 子が受け取りきれていない分は、すぐ続きを送る
         let sending = self.pages.iter().any(|embed| matches!(&embed.kind, Kind::Remote(remote) if remote.sending()));
+        if api::exiting() || self.pages.iter().any(|embed| matches!(&embed.kind, Kind::Remote(remote) if remote.busy)) {
+            return 0.0;
+        }
         pumps.into_iter().fold(if sending { pages.min(1.0) } else { pages }, f64::min)
     }
 
@@ -517,15 +562,28 @@ impl View {
 
     // 子のタスクからの知らせを受け取る
     fn receive(&mut self, index: usize) {
+        // 知らせが続いても、入力を受け付けられるように、時間を区切る
+        let budget = kingy::ticks_per_second() / BUDGET;
+        let Kind::Remote(remote) = &mut self.pages[index].kind else { return };
+        remote.busy = false;
+        let until = kingy::ticks() + budget;
+        // 出していない方の子からは、ファイルの頼みと、ダウンロードの様子だけを聞く
+        while let Some(told) = remote.other.as_mut().and_then(|other| other.receive(&mut self.buf, until)) {
+            match told {
+                Told::Gone => (remote.other, remote.download) = (None, State::default()),
+                Told::Busy => {
+                    remote.busy = true;
+                    break;
+                }
+                Told::Message(message::STATE, body) => remote.download = State::decode(&body).unwrap_or_default(),
+                Told::Message(message::SAVE_FAILED, body) => remote.send(message::SAVE_FAILED, &body[..body.len().min(200)]),
+                Told::Message(..) => {}
+            }
+        }
+        let until = kingy::ticks() + budget;
         loop {
             let Kind::Remote(remote) = &mut self.pages[index].kind else { return };
-            // 出していない方の子は、ファイルの頼みだけを聞く
-            while let Some(told) = remote.other.as_mut().and_then(|other| other.receive(&mut self.buf)) {
-                if matches!(told, Told::Gone) {
-                    remote.other = None;
-                }
-            }
-            let told = remote.task.as_mut().and_then(|task| task.receive(&mut self.buf));
+            let told = remote.task.as_mut().and_then(|task| task.receive(&mut self.buf, until));
             if matches!(told, Some(Told::Gone)) {
                 remote.lose();
             }
@@ -542,18 +600,18 @@ impl View {
                     }
                     return;
                 }
+                Some(Told::Busy) => {
+                    remote.busy = true;
+                    return;
+                }
                 None | Some(Told::Gone) => return,
                 Some(Told::Message(kind, body)) => {
                     self.app.stirred = true;
-                    let local = remote.task.as_ref().is_some_and(|task| task.local == Some(true));
                     let body = &body[..];
                     match kind {
                         message::STATE => {
                             if let Some(state) = State::decode(body) {
-                                if let Some(url) = net::parse(&state.url).filter(|_| local) {
-                                    remote.remember(&url);
-                                }
-                                remote.state = state;
+                                remote.show_state(state);
                             }
                         }
                         message::HISTORY => remote.history = String::from_utf8_lossy(body).into_owned(),
@@ -566,6 +624,19 @@ impl View {
                             remote.hand_over(body);
                             if self.focus == Some(index) {
                                 modal::focus_child(remote.child().unwrap_or(0));
+                            }
+                        }
+                        message::ARRIVED => {
+                            if let Some(other) = remote.other.as_mut().filter(|other| other.parked) {
+                                other.parked = false;
+                                other.send(message::LEAVE, &[]);
+                            }
+                        }
+                        message::HAND_BACK => {
+                            remote.hand_back();
+                            if self.focus == Some(index) {
+                                modal::focus_child(remote.child().unwrap_or(0));
+                                self.tell_page(self.focused);
                             }
                         }
                         message::PRESSED => self.set_focus(Some(index)),
@@ -658,7 +729,12 @@ impl View {
             let index = match self.pages.iter().position(|embed| embed.node == node) {
                 Some(index) => index,
                 None => {
-                    let kind = if self.headless.is_some() || kingy::HOST { Kind::Local(Page::new(scale)) } else { Kind::Remote(Remote::new()) };
+                    let kind = if self.headless.is_some() || kingy::HOST {
+                        Kind::Local(Page::new(scale))
+                    } else {
+                        api::exit_later();
+                        Kind::Remote(Remote::new())
+                    };
                     self.pages.push(Embed { node, src: None, rect: [0, 0, 0, 0], covers: Vec::new(), told: State::default(), kind });
                     self.pages.len() - 1
                 }
@@ -959,13 +1035,34 @@ impl View {
         self.app.live.as_ref().map_or_else(String::new, crate::live::Live::console_text)
     }
 
+    // 子がまだ書いていないものを、少しだけ待って書く
+    fn close(&mut self) {
+        let (start, second) = (kingy::ticks(), kingy::ticks_per_second());
+        let until = start + second * CLOSING;
+        let remotes = self.pages.iter_mut().filter_map(|embed| if let Kind::Remote(remote) = &mut embed.kind { Some(remote) } else { None });
+        let mut tasks: Vec<&mut Task> = remotes.flat_map(|remote| [&mut remote.task, &mut remote.other]).flatten().collect();
+        tasks.iter_mut().for_each(|task| task.send(message::CLOSE, &[]));
+        while !tasks.is_empty() && kingy::ticks() < until {
+            tasks.retain_mut(|task| {
+                loop {
+                    match task.receive(&mut self.buf, until) {
+                        Some(Told::Message(message::CLOSED, _) | Told::Gone) => return false,
+                        Some(Told::Message(..)) => {}
+                        Some(Told::Busy) | None => return kingy::ticks() < task.heard.max(start) + second,
+                    }
+                }
+            });
+            if !tasks.is_empty() {
+                kingy::wait(1);
+            }
+        }
+    }
+
     // 閉じられるまで動かす
     pub fn run(mut self) -> ! {
         loop {
-            if modal::close_requested() && self.app.live.as_mut().is_none_or(crate::live::Live::before_unload) {
-                for i in 0..self.pages.len() {
-                    self.receive(i); // まだ書いていないものを書く
-                }
+            if api::exiting() || modal::close_requested() && self.app.live.as_mut().is_none_or(crate::live::Live::before_unload) {
+                self.close();
                 drop(self);
                 kingy::exit(0);
             }

@@ -22,7 +22,8 @@ const INDEX: &str = "index.txt"; // STORAGE_DIR の一覧
 const SITE_MAX: usize = 16 << 20; // 1 つのサイト
 const STORAGE_MAX: usize = 256 << 20; // 全体（iframe の分を除く）
 const STORED_MAX: usize = 1000; // ファイルの数
-const FRAME_MAX: usize = 1 << 20; // 別のサイトの中の iframe だけが使ったサイト 1 つ
+const SITE_FILES: usize = 50; // 1 つのサイトの、ファイルの数
+pub const FRAME_MAX: usize = 1 << 20; // 別のサイトの中の iframe だけが使ったサイト 1 つ
 const FRAMES_MAX: usize = 200; // そのサイトの数
 // 小さいファイルも、これだけ使うとみなす（iframe なら、ファイルの数も抑える）
 const FILE_MIN: usize = 4 << 10;
@@ -42,6 +43,9 @@ const FINISH: u64 = 6; // 番号 → 書けたか
 const DISCARD: u64 = 7; // 番号
 const PLAY: u64 = 8; // 道すじ → 開けたか
 const SITE: u64 = 9; // サイトの名前 → 変えた権限
+const CHECK: u64 = 10; // 番号 → ここまで書けたか
+const CHECK_EVERY: usize = 1 << 20; // 書けたかを確かめる間隔（byte）
+const OPENED: usize = 256;
 
 // 誰がファイルを扱うか
 #[derive(Clone, Copy, PartialEq)]
@@ -159,7 +163,7 @@ struct Stored {
     site: String,
 }
 
-// 使った順に並べた一覧（1 行に「名前 大きさ frame サイト」）。一覧にないファイルは、一番古いものとする
+// 使った順に並べた一覧（1 行に「名前 大きさ frame サイト」）。ほかのウィンドウと同時に書くと行が消えるので、一覧にないファイルは、今書かれたものとする
 fn stored() -> Vec<Stored> {
     let index = read(&storage_path(INDEX));
     let mut list: Vec<Stored> = String::from_utf8_lossy(&index)
@@ -170,15 +174,21 @@ fn stored() -> Vec<Stored> {
         })
         .collect();
     let mut buf = vec![0u8; 256 << 10];
-    let names: Vec<&str> = kingy::read_dir(STORAGE_DIR, &mut buf).into_iter().flatten().filter(|entry| !entry.dir && entry.name != INDEX).map(|entry| entry.name).collect();
-    list.retain(|stored| names.contains(&stored.name.as_str()));
-    let missing: Vec<Stored> = names
-        .iter()
-        .filter(|name| !list.iter().any(|stored| stored.name == **name))
-        .map(|name| Stored { name: (*name).into(), size: kingy::read_file(&storage_path(name), &mut []).unwrap_or(0), frame: false, site: String::new() })
-        .collect();
-    list.splice(0..0, missing);
+    let mut missing: BTreeSet<&str> = kingy::read_dir(STORAGE_DIR, &mut buf).into_iter().flatten().filter(|entry| !entry.dir && entry.name != INDEX).map(|entry| entry.name).collect();
+    list.retain(|stored| missing.remove(stored.name.as_str()));
+    list.extend(missing.into_iter().map(|name| {
+        let path = storage_path(name);
+        Stored { name: name.into(), size: kingy::read_file(&path, &mut []).unwrap_or(0), frame: false, site: written_site(&path) }
+    }));
     list
+}
+
+// localStorage のファイルの 1 行目（出どころ）のサイト
+fn written_site(path: &str) -> String {
+    let mut head = [0u8; 512];
+    let len = kingy::read_file_at(path, 0, &mut head).unwrap_or(0).min(head.len());
+    let line = head[..len].split(|&b| b == b'\n').next().unwrap_or(&[]);
+    core::str::from_utf8(line).ok().and_then(session::site).unwrap_or_default()
 }
 
 fn keep_list(list: &[Stored]) {
@@ -220,7 +230,8 @@ fn make_room(origin: &str, name: &str, size: usize, frame: bool) -> bool {
         let class = || list.iter().filter(|stored| stored.frame == frame);
         let total = |site: Option<&str>| -> usize { class().filter(|stored| site.is_none_or(|site| stored.site == site)).map(|stored| stored.size.max(if frame { FRAME_MIN } else { FILE_MIN })).sum() };
         let sites = class().map(|stored| stored.site.as_str()).collect::<BTreeSet<_>>().len();
-        let victim = if total(Some(&site)) > if frame { FRAME_MAX } else { SITE_MAX } {
+        let files = class().filter(|stored| stored.site == site).count();
+        let victim = if total(Some(&site)) > if frame { FRAME_MAX } else { SITE_MAX } || files > SITE_FILES {
             list.iter().position(|stored| stored.frame == frame && stored.site == site)
         } else if if frame { sites > FRAMES_MAX } else { total(None) > STORAGE_MAX || class().count() > STORED_MAX } {
             list.iter().position(|stored| stored.frame == frame)
@@ -271,6 +282,7 @@ pub struct Output {
     pub path: String,
     failed: bool,
     done: bool,
+    unchecked: usize, // 書けたかを、まだ親に確かめていない分
 }
 
 static NEXT: Static<u64> = Static(UnsafeCell::new(0));
@@ -285,13 +297,20 @@ impl Output {
             let path = String::from_utf8(ask(order(CREATE).number(id).text(name))).ok().filter(|path| !path.is_empty())?;
             (Some(id), path)
         };
-        Some(Output { id, path, failed: false, done: false })
+        Some(Output { id, path, failed: false, done: false, unchecked: 0 })
     }
 
-    // 書き足す。親に頼むときは、書けなかったことは finish で分かる
+    // 書き足す。親に頼むときは、書けなかったことは CHECK_EVERY ごとと finish で分かる
     pub fn append(&mut self, data: &[u8]) -> Option<()> {
         match self.id {
-            Some(id) => tell(order(APPEND).number(id).bytes(data)),
+            Some(id) => {
+                tell(order(APPEND).number(id).bytes(data));
+                self.unchecked += data.len();
+                if self.unchecked >= CHECK_EVERY {
+                    self.unchecked = 0;
+                    self.failed = ask(order(CHECK).number(id)).is_empty();
+                }
+            }
             None => self.failed |= kingy::append_file(&self.path, data).is_none(),
         }
         (!self.failed).then_some(())
@@ -327,6 +346,53 @@ pub fn play(path: &str) -> Option<()> {
     (!ask(order(PLAY).text(path)).is_empty()).then_some(())
 }
 
+// 親の側。開いてよい手元のファイル（利用者が開いたものと、そこからたどったもの）
+#[derive(Default)]
+pub struct Opened(VecDeque<String>);
+
+// url の # より前
+fn document(url: &Url) -> String {
+    String::from(url.as_str().split('#').next().unwrap_or(""))
+}
+
+impl Opened {
+    pub fn add(&mut self, url: &Url) {
+        self.add_all(&[url]);
+    }
+
+    // urls は、数が多くても全部覚える（戻るときに要る）
+    fn add_all(&mut self, urls: &[&Url]) {
+        let new: BTreeSet<String> = urls.iter().filter(|url| is_local(url)).map(|url| document(url)).collect();
+        if new.is_empty() {
+            return;
+        }
+        let max = OPENED.max(new.len());
+        self.0.retain(|old| !new.contains(old));
+        self.0.extend(new);
+        self.0.drain(..self.0.len().saturating_sub(max));
+    }
+
+    // 子が出していると言う url を受け取ってよいか。local は、手元のファイルを見せている子か
+    pub fn shows(&mut self, local: bool, url: &Url) -> bool {
+        if local {
+            self.add(url);
+        }
+        local || !is_local(url) || self.0.contains(&document(url))
+    }
+
+    // 子が、to への移動と履歴を引き継いでよいか。引き継ぐのは、種類の違う子へだけ
+    pub fn hands_over(&mut self, local: Option<bool>, to: &Url, history: &[&Url]) -> bool {
+        if local != Some(!is_local(to)) {
+            return false;
+        }
+        if local == Some(true) {
+            self.add_all(history);
+        }
+        let known: BTreeSet<&String> = self.0.iter().collect();
+        history.iter().chain([&to]).all(|url| !is_local(url) || known.contains(&document(url)))
+    }
+}
+
 // 親の側。子のタスク 1 つの頼みを受ける
 #[derive(Default)]
 pub struct Desk {
@@ -354,6 +420,10 @@ impl Desk {
             APPEND => {
                 let (id, data) = (order.number()?, order.bytes()?);
                 self.output(id)?.append(data);
+            }
+            CHECK => {
+                let ok = order.number().and_then(|id| self.output(id)).is_some_and(|output| !output.failed);
+                return Some(if ok { vec![1] } else { Vec::new() });
             }
             FINISH => return Some(self.finish(&mut order).map_or(Vec::new(), |()| vec![1])),
             DISCARD => {

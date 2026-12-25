@@ -54,6 +54,7 @@ struct Inbox {
 }
 
 static INBOX: Static<Option<Inbox>> = Static(UnsafeCell::new(None));
+static PAUSED: Static<bool> = Static(UnsafeCell::new(false));
 
 fn inbox() -> &'static mut Inbox {
     INBOX.get().get_or_insert_with(|| Inbox { joiner: Joiner::default(), kept: VecDeque::new(), buf: vec![0; PART + 1] })
@@ -68,15 +69,18 @@ pub fn tell(kind: u8, body: &[u8]) {
     }
 }
 
-// 1ms 待つ。親が終わっていたら、終わる
+// 1ms まで眠って、親に順番を渡す。親が終わっていたら、終わる
 fn pause() {
     if kingy::parent().is_none() {
         kingy::exit(0);
     }
-    let until = kingy::ticks() + kingy::ticks_per_second() / 1000;
-    while kingy::ticks() < until {
-        core::hint::spin_loop();
-    }
+    kingy::wait(1);
+    *PAUSED.get() = true;
+}
+
+// 前に聞いてから、pause で眠ったか。その間に届いた入力では、もう起きない
+pub fn take_paused() -> bool {
+    core::mem::take(PAUSED.get())
 }
 
 // 新しく届いた知らせ

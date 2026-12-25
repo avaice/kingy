@@ -18,7 +18,7 @@ use webview::hsts;
 use webview::guard::{self, Guard, Initiator, Visiting};
 use webview::net::{Batch, Url};
 use webview::wire::Fields;
-use webview::files::{self, Desk};
+use webview::files::{self, Desk, Opened};
 use webview::page::Page;
 use webview::session::{FRAME_SIZE, FRAMES_MAX, LEFT_TOP_SIZE, ORIGINS_MAX, Sessions, TOP_SIZE, TOPS_MAX};
 
@@ -240,6 +240,7 @@ fn security() {
     session_limits();
     storage_limits(&b);
     desk();
+    opened();
     suffixes();
     cookies();
     cookie_dates();
@@ -548,7 +549,7 @@ fn session_limits() {
     assert!(!has(&sessions, "null", top));
 }
 
-// localStorage の上限。1 つのサイトは 32MB、全体は 128MB
+// localStorage の上限。1 つのサイトは 16MB と 50 個、全体は 256MB
 fn storage_limits(b: &Browser) {
     let data = |origin: &str| format!("{origin}\n{}", "x".repeat(5 << 20)).into_bytes();
     let files = || std::fs::read_dir(b.disk.join("system/storage")).unwrap().count() - 1; // index.txt を除く
@@ -559,6 +560,19 @@ fn storage_limits(b: &Browser) {
         files::save_storage(&origin, &data(&origin), false);
     }
     assert!(kept("https://old.test") && !kept("https://5.noisy.example") && kept("https://6.noisy.example"));
+    // 数だけ多くても、同じサイトの古いものから消す
+    for n in 0..60 {
+        let origin = format!("https://{n}.many.example");
+        files::save_storage(&origin, format!("{origin}\na\tb\n").as_bytes(), false);
+    }
+    assert!(kept("https://old.test") && !kept("https://9.many.example") && kept("https://10.many.example"));
+    // 一覧から消えたものは、サイトをファイルから読んで、新しいものとする
+    let index = b.disk.join("system/storage/index.txt");
+    let lines = std::fs::read_to_string(&index).unwrap();
+    std::fs::write(&index, lines.lines().filter(|line| !line.ends_with("//old.test")).map(|line| format!("{line}\n")).collect::<String>()).unwrap();
+    files::save_storage("https://60.many.example", b"https://60.many.example\n", false);
+    let lines = std::fs::read_to_string(&index).unwrap();
+    assert!(lines.lines().rev().take(2).any(|line| line.ends_with(" 0 https://old.test")), "{lines}");
     // iframe は、数と 1 つの大きさが決まっていて、開いたページのものを消さない
     files::save_storage("https://big.frame.example", &data(""), true);
     assert!(!kept("https://big.frame.example"));
@@ -594,12 +608,14 @@ fn desk() {
         fields.text(text);
         fields.0
     };
-    let (create, append, finish, play) = (4, 5, 6, 8);
+    let (create, append, finish, play, check) = (4, 5, 6, 8, 10);
     // 名前に入れた道すじでは、downloads/ の外に書けない
     let path = String::from_utf8(desk.serve(&ask(create, Some(1), "../../system/evil.txt"), false).unwrap()).unwrap();
     assert!(path.starts_with("downloads/") && !path.contains(".."), "{path}");
     assert!(desk.serve(&ask(create, Some(1), "again.txt"), false).unwrap().is_empty());
     desk.serve(&ask(append, Some(1), "body"), false);
+    assert_eq!(desk.serve(&ask(check, Some(1), ""), false).unwrap(), [1]);
+    assert!(desk.serve(&ask(check, Some(2), ""), false).unwrap().is_empty());
     // 書き終えたもの以外は開けない
     assert!(desk.serve(&ask(play, None, "secret.txt"), false).unwrap().is_empty());
     assert!(desk.serve(&ask(play, None, &path), false).unwrap().is_empty());
@@ -621,6 +637,27 @@ fn desk() {
     for order in [&b""[..], &[1, 0, 0], &[0xFF; 40], &ask(create, None, "x")[..9]] {
         assert!(Desk::default().serve(order, false).is_none_or(|answer| answer.is_empty()));
     }
+}
+
+// ページのタスクが、開いてよい手元のファイルを増やせない
+fn opened() {
+    let url = |text: &str| Url::parse(text, None).unwrap();
+    let (web, secret) = (url("https://a.example/"), url("file:///secret.txt"));
+    let (first, second) = (url("file:///a.html"), url("file:///b.html"));
+    let mut opened = Opened::default();
+    opened.add(&first);
+    // Web のページのタスク
+    assert!(opened.shows(false, &web) && opened.shows(false, &url("file:///a.html#x")) && !opened.shows(false, &secret));
+    assert!(opened.hands_over(Some(false), &first, &[&web]));
+    assert!(!opened.hands_over(Some(false), &secret, &[&web]) && !opened.hands_over(Some(false), &first, &[&secret]));
+    // 種類の同じ子や、まだ何も開いていない子は引き継げない
+    assert!(!opened.hands_over(Some(false), &web, &[]) && !opened.hands_over(Some(true), &first, &[]) && !opened.hands_over(None, &web, &[]));
+    assert!(!opened.shows(false, &second));
+    // 手元のファイルのタスクがたどったものには、数が多くても戻れる
+    let many: Vec<Url> = (0..300).map(|n| url(&format!("file:///{n}.html"))).collect();
+    let history: Vec<&Url> = many.iter().chain([&second]).collect();
+    assert!(opened.hands_over(Some(true), &web, &history));
+    assert!(opened.hands_over(Some(false), &second, &history) && !opened.shows(false, &secret));
 }
 
 // https://github.com/publicsuffix/list の tests/test_psl.txt から

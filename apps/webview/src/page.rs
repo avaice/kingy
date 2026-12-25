@@ -32,6 +32,7 @@ const HISTORY_MAX: usize = 50;
 pub const LAUNCH_MAX: usize = 1024; // 起動するときの引数の上限（byte。カーネルが決めている）
 
 // 戻る・進むの 1 つ分
+#[derive(Clone)]
 struct Entry {
     document: u32, // 同じ文書の項目は同じ番号
     url: Url,
@@ -139,7 +140,36 @@ pub struct Handover {
 }
 
 impl Handover {
-    fn encode(self) -> Vec<u8> {
+    // 大きすぎて送れなければ、history.state、離れた履歴の順に捨てる。それでも送れなければ None
+    fn encode(mut self) -> Option<Vec<u8>> {
+        let limits = |entry: &Entry| encode_limit(entry.limit.as_ref()).len();
+        let size = |entry: &Entry| entry.url.as_str().len() + entry.title.len() + entry.state.len() + limits(entry) + 64;
+        let mut sizes: Vec<usize> = self.entries.iter().map(size).collect();
+        let mut total: usize = sizes.iter().sum();
+        if total > wire::LIMIT / 2 {
+            self.entries.iter_mut().for_each(|entry| entry.state = String::new());
+            sizes = self.entries.iter().map(size).collect();
+            total = sizes.iter().sum();
+        }
+        let to = if let Place::Traverse(to) = self.go.place { to } else { self.index };
+        let (mut first, mut last) = (0, self.entries.len());
+        while total > wire::LIMIT / 2 {
+            if first < self.index.min(to) {
+                total -= sizes[first];
+                first += 1;
+            } else if last > self.index.max(to) + 1 {
+                last -= 1;
+                total -= sizes[last];
+            } else {
+                break;
+            }
+        }
+        self.entries.truncate(last);
+        self.entries.drain(..first);
+        self.index -= first;
+        if let Place::Traverse(to) = &mut self.go.place {
+            *to -= first;
+        }
         let mut out = Fields::default();
         out.number(self.documents.into()).number(self.index as u64).number(self.entries.len() as u64);
         for entry in &self.entries {
@@ -154,7 +184,7 @@ impl Handover {
         };
         out.number(place).number(to as u64).number(self.go.asked.into());
         self.go.to.pack(&mut out);
-        out.0
+        (out.0.len() <= wire::LIMIT).then_some(out.0)
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Handover> {
@@ -189,8 +219,8 @@ impl Handover {
         &self.go.to.url
     }
 
-    pub fn urls(&self) -> impl Iterator<Item = &Url> {
-        self.entries.iter().map(|entry| &entry.url).chain([self.to()])
+    pub fn history(&self) -> Vec<&Url> {
+        self.entries.iter().map(|entry| &entry.url).collect()
     }
 }
 
@@ -248,6 +278,7 @@ pub struct Page {
     blocked: bool,           // 出している文書で、サイトの設定により新しいウィンドウを開かなかった
     pub popups: Vec<String>, // 新しいウィンドウで開くもの（Visiting::encode）
     handover: Option<Handover>, // このタスクでは開けない移動
+    vacant: bool, // 移動を引き継いで、まだ文書を出していない
 }
 
 pub(crate) fn title(doc: &Document) -> String {
@@ -426,9 +457,13 @@ fn open_dialog(blocked: &mut net::Blocked, answer: Rc<Cell<Option<bool>>>) -> Di
 
 fn save_failed(message: String) -> DialogRequest {
     let text = kingy::tr("Could not save the file.", "保存できませんでした");
+    notice(if message.is_empty() { text.into() } else { format!("{text} ({message})") })
+}
+
+fn notice(text: String) -> DialogRequest {
     DialogRequest {
         title: "WebTraveler".into(),
-        text: if message.is_empty() { text.into() } else { format!("{text} ({message})") },
+        text,
         warning: true, buttons: vec!["OK".into()], default: 0, cancel: 0, field: None,
         callback: Box::new(|_, _, _| {}),
     }
@@ -466,6 +501,7 @@ impl Page {
             blocked: false,
             popups: Vec::new(),
             handover: None,
+            vacant: false,
         }
     }
 
@@ -525,12 +561,19 @@ impl Page {
 
     // 受け取っているファイルを、待たずに少し進める
     pub fn pump_download(&mut self) {
-        let Some(saving) = self.saving.borrow_mut().take() else { return };
+        if let Some(message) = self.receive_download() {
+            self.frame.dialogs(vec![save_failed(message)]);
+        }
+    }
+
+    // 失敗したら、その理由を返す
+    fn receive_download(&mut self) -> Option<String> {
+        let saving = self.saving.borrow_mut().take()?;
         match saving.pump() {
             Ok(saving) => *self.saving.borrow_mut() = Some(saving),
-            Err(Ok(())) => {}
-            Err(Err(message)) => self.frame.dialogs(vec![save_failed(message)]),
+            Err(result) => return result.err(),
         }
+        None
     }
 
     // アプリに見せる履歴（新しい方から HISTORY_MAX 個）
@@ -576,25 +619,33 @@ impl Page {
         self.catch_up();
         self.leave();
         self.stop_document();
-        self.handover = Some(Handover { entries: core::mem::take(&mut self.entries), index: self.index, documents: self.documents, go });
+        self.handover = Some(Handover { entries: self.entries.clone(), index: self.index, documents: self.documents, go });
     }
 
-    // ほかのタスクに引き継ぐ移動があれば、文書を片付けて返す。ダウンロードは続ける
-    fn hand_over(&mut self, scale: u32) -> Option<Vec<u8>> {
-        let mut handover = self.handover.take()?;
+    // ほかのタスクに引き継ぐ移動があれば返す。引き継いだ先が文書を出すまで、今の文書は残しておく
+    fn hand_over(&mut self) -> Option<Vec<u8>> {
+        let handover = self.handover.take()?.encode();
+        if handover.is_none() {
+            let text = kingy::tr("The data to send is too large.", "送るデータが大きすぎます");
+            self.frame.dialogs(vec![notice(text.into())]);
+        }
+        handover
+    }
+
+    // 文書を片付ける。ダウンロードと、戻ってきたときに使う sessionStorage は残す
+    fn clear(&mut self, view: &Viewport) {
+        let (rect, scale) = (self.frame.rect, self.frame.scale);
         let sessions = self.frame.sessions.clone();
         *self = Page { saving: self.saving.clone(), ..Page::new(scale) };
-        self.frame.sessions = sessions; // 戻ってきたときに使う
-        if handover.entries.iter().map(|entry| entry.state.len()).sum::<usize>() > wire::LIMIT / 2 {
-            handover.entries.iter_mut().for_each(|entry| entry.state = String::new()); // 送れない
-        }
-        Some(handover.encode())
+        self.frame.sessions = sessions;
+        self.frame.place(rect, scale, view);
     }
 
     // 引き継いだ移動をする
     fn take_over(&mut self, Handover { entries, index, documents, go }: Handover) {
+        self.vacant = !entries.is_empty();
         (self.entries, self.index, self.documents) = (entries, index, documents);
-        self.failed = true; // まだ何も出していない
+        self.failed = true;
         self.go(go.to, go.place, go.asked);
     }
 
@@ -622,7 +673,7 @@ impl Page {
     fn traverse(&mut self, delta: i32, asked: bool) {
         self.catch_up();
         let Some(to) = self.position().checked_add_signed(delta as isize).filter(|&to| to < self.entries.len()) else { return };
-        if to == self.index && self.frame.live.is_some() {
+        if to == self.index && !self.vacant {
             return self.stop_document();
         }
         if !self.failed && self.entries[to].document == self.entries[self.index].document {
@@ -886,6 +937,8 @@ impl Page {
         if self.entries.is_empty() {
             // ダイアログは文書の上に出す
             self.show(view, source, &[], b"", Place::Push);
+        } else if self.vacant {
+            let _ = self.frame.show(source.url, &[], b"", HEAP_LIMIT, view);
         }
         let dialog = if self.saving.borrow().is_some() {
             save_failed(String::from(kingy::tr("Another file is being downloaded.", "ほかのファイルをダウンロードしています")))
@@ -902,7 +955,7 @@ impl Page {
 
     // LAN などへ移ってよいか聞く。やめたあとに、操作なしで繰り返すものは聞かない
     fn ask_to_open(&mut self, view: &Viewport, go: Go, blocked: net::Blocked) {
-        if self.entries.is_empty() {
+        if self.entries.is_empty() || self.vacant {
             // ダイアログは文書の上に出す
             let _ = self.frame.show(go.to.url.clone(), &[], b"", HEAP_LIMIT, view);
         }
@@ -1020,6 +1073,7 @@ impl Page {
         self.frame.history = Some(self.document_history());
         self.pdf = None;
         self.failed = false;
+        self.vacant = false;
         self.blocked = false;
         self.secure = shown_url.scheme() == "https";
         if let Err(message) = self.frame.show(shown_url.clone(), headers, html, HEAP_LIMIT, view) {
@@ -1100,7 +1154,7 @@ impl Page {
         }
         self.restore_scroll();
         let title = self.frame.screen.borrow().doc().map(title);
-        if let (Some(entry), Some(title)) = (self.entries.get_mut(self.index), title) {
+        if let (Some(entry), Some(title)) = (self.entries.get_mut(self.index).filter(|_| !self.vacant), title) {
             entry.title = title;
         }
     }
@@ -1130,7 +1184,11 @@ pub mod message {
     pub const FOCUS: u8 = b'F';
     pub const BLUR: u8 = b'B';
     pub const TAKE_OVER: u8 = b't'; // ほかのタスクから引き継ぐ移動（Handover::encode）
+    pub const LEAVE: u8 = b'l';     // 引き継いだ先が文書を出した。残していた文書を片付ける
+    pub const RESUME: u8 = b'u';    // 引き継いだ先が何も出さずに終わった。残していた文書に戻る
+    pub const CLOSE: u8 = b'c';     // ウィンドウを閉じる。書き終えたら CLOSED を返す
     // 両方
+    pub const SAVE_FAILED: u8 = b'!'; // 出していない方の子のダウンロードの失敗。出している方の子がダイアログにする
     pub const FILE: u8 = b'D';     // ファイルの頼みと返事（files.rs）
     // 子から親へ
     pub const STATE: u8 = b'S';    // State::encode
@@ -1138,6 +1196,9 @@ pub mod message {
     pub const KEY: u8 = b'K';      // ページが使わなかったキー
     pub const POPUP: u8 = b'W';    // 新しいウィンドウで開くもの（Visiting::encode）
     pub const HAND_OVER: u8 = b'O'; // このタスクでは開けない移動（Handover::encode）
+    pub const ARRIVED: u8 = b'A';   // 引き継いだ移動で、文書を出した
+    pub const HAND_BACK: u8 = b'R'; // 引き継いだ移動は、文書を出さずに終わった
+    pub const CLOSED: u8 = b'C';
     pub const PRESSED: u8 = b'P';  // ページの中でボタンを押した（フォーカスを移す）
 }
 
@@ -1225,7 +1286,8 @@ pub fn run() -> ! {
     let mut size = (0usize, 0usize);
     let mut told = None;
     let mut told_history = None;
-    let mut away = false; // 移動をほかのタスクに引き継いだ
+    let mut away = false; // 移動をほかのタスクに引き継いだ。ダウンロードだけを続ける
+    let mut arriving = false; // 移動を引き継いだことを、まだ終わらせていない
     files::start_child();
     let mut moved: Option<(Point, i32)> = None;
     let mut leaving = false; // 利用者に頼まれて、ほかのページを読み込んでいる
@@ -1234,14 +1296,33 @@ pub fn run() -> ! {
         while let Some((kind, body)) = wire::next() {
             let text = core::str::from_utf8(&body).unwrap_or("");
             leaving |= message::leaves(kind);
+            let view = Viewport { screen: (surface.width as u64, surface.height as u64), outer: None };
+            // 出しているページのタスクが落ちて、開き直すときも、出す方になる
+            if kind == message::TAKE_OVER || away && matches!(kind, message::NAVIGATE | message::VISIT | message::REOPEN) {
+                page.clear(&view);
+                (away, told, told_history) = (false, None, None);
+            }
             match kind {
                 message::TAKE_OVER => {
                     if let Some(handover) = Handover::decode(&body) {
                         page.take_over(handover);
                     }
+                    arriving = true;
+                }
+                message::LEAVE => {
+                    page.clear(&view);
+                    (away, arriving, told) = (true, false, None);
+                }
+                message::RESUME => {
+                    page.frame.invalidate();
                     (away, told, told_history) = (false, None, None);
                 }
-                _ if away && kind != message::SIZE => {}
+                message::CLOSE => {
+                    page = Page::new(surface.scale as u32);
+                    wire::tell(message::CLOSED, &[]);
+                    (away, arriving) = (true, false);
+                }
+                _ if away && !matches!(kind, message::SIZE | message::CANCEL_DOWNLOAD) => {}
                 message::SIZE => {
                     if let Some((w, h, scale)) = decode_size(&body) {
                         if surface.scale != scale {
@@ -1251,7 +1332,6 @@ pub fn run() -> ! {
                         }
                         size = (w.min(surface.width), h.min(surface.height));
                         modal::set_size(size);
-                        let view = Viewport { screen: (surface.width as u64, surface.height as u64), outer: None };
                         page.frame.place([0, 0, size.0 as i32, size.1 as i32], scale as u32, &view);
                         page.frame.invalidate();
                     }
@@ -1278,10 +1358,23 @@ pub fn run() -> ! {
                 message::FIND => page.op(WebviewOp::Find(Find::Here, String::from(text))),
                 message::FIND_NEXT => page.op(WebviewOp::Find(Find::Next, String::from(text))),
                 message::FIND_PREVIOUS => page.op(WebviewOp::Find(Find::Previous, String::from(text))),
+                message::SAVE_FAILED => page.frame.dialogs(vec![save_failed(String::from(text))]),
                 message::BLUR => page.frame.blur(),
                 message::FOCUS => page.frame.refocus(),
                 _ => {}
             }
+        }
+        if away {
+            if let Some(reason) = page.receive_download() {
+                wire::tell(message::SAVE_FAILED, reason.as_bytes());
+            }
+            let state = page.download_state();
+            if told.as_ref() != Some(&state) {
+                wire::tell(message::STATE, &state.encode());
+                told = Some(state);
+            }
+            live::sleep(if page.saving.borrow().is_some() { net::REST_MS } else { f64::INFINITY });
+            continue;
         }
         // 前のページがダイアログを出し続けると、読み込みが進まない
         leaving &= page.loading_document();
@@ -1356,13 +1449,17 @@ pub fn run() -> ! {
         if modal::take_shown() {
             page.frame.invalidate();
         }
-        if let Some(handover) = page.hand_over(surface.scale as u32) {
+        if let Some(handover) = page.hand_over() {
             wire::tell(message::HAND_OVER, &handover);
-            away = true;
-        }
-        if away {
-            live::sleep(page.rest());
+            (away, arriving, told) = (true, false, None);
             continue;
+        }
+        if arriving && !page.vacant {
+            wire::tell(message::ARRIVED, &[]);
+            arriving = false;
+        } else if arriving && page.load.is_none() && page.frame.dialog_rect().is_none() {
+            wire::tell(message::HAND_BACK, &[]);
+            arriving = false;
         }
         for popup in page.popups.drain(..) {
             wire::tell(message::POPUP, popup.as_bytes());
