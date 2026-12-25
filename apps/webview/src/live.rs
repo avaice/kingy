@@ -771,7 +771,6 @@ impl Live {
     pub fn use_sessions(&mut self, sessions: Rc<RefCell<Sessions>>, top: Option<&str>) {
         let mut shared = self.shared.borrow_mut();
         if let Some(top) = top {
-            sessions.borrow_mut().embed(top, &shared.top);
             shared.top = top.into();
         } else {
             sessions.borrow_mut().visit(&shared.top);

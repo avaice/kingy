@@ -353,7 +353,11 @@ impl Frame {
                     let same = |other: &str| bare(other) == bare(&url);
                     let inside = same(self.url.as_str()) || self.frames.outside.as_ref().is_some_and(|outside| outside.urls.iter().any(|other| same(other)));
                     match Url::parse(&url, None) {
-                        Ok(url) if !inside => self.frame_load(node, Visiting::user(url)),
+                        Ok(url) if !inside => {
+                            let origins = self.frame_origins();
+                            self.sessions.borrow_mut().embed(&origins[origins.len() - 1], &origins[0], url.as_str());
+                            self.frame_load(node, Visiting::user(url));
+                        }
                         _ => self.frame_told(node),
                     }
                 }

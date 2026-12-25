@@ -52,6 +52,8 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         "GET /denied" => (200, "Content-Type: text/html\r\nX-Frame-Options: DENY", "<script>parent.postMessage('denied shown', '*')</script>"),
         "GET /focus" => (200, HTML, "<a href=/focused>x</a><script>document.links[0].focus()</script>"),
         "GET /embed" => (200, HTML, "<script>window.results = []; onmessage = e => results.push(e.data)</script><iframe src='%other%/stored'></iframe><iframe src='/shared'></iframe><iframe sandbox=allow-scripts src='/stored'></iframe>"),
+        "GET /embed-moved" => (200, HTML, "<script>window.results = []; onmessage = e => results.push(e.data)</script><iframe src='/moves'></iframe>"),
+        "GET /moves" => (302, "Location: %other%/stored", ""),
         "GET /stored" => (200, HTML, "<script>let had; try { had = sessionStorage.n; sessionStorage.n = 'inner' } catch (e) { had = e.name } parent.postMessage(origin + ' ' + had, '*')</script>"),
         "GET /shared" => (200, HTML, "<script>const had = sessionStorage.n; sessionStorage.n = 'shared'; parent.postMessage('own ' + had, '*')</script>"),
         "GET /empty" => (200, HTML, "<script></script>"),
@@ -374,6 +376,12 @@ fn sessions(b: &mut Browser) {
     b.page.frame.place([0, 0, 600, 400], 100, &b.view);
     b.open("/empty");
     assert_eq!(b.eval(read), "undefined");
+    // リダイレクトで着いた別のサイトの iframe は、使えるが覚えない
+    for _ in 0..2 {
+        b.open("/embed-moved");
+        b.until("frames", |b| b.eval("String(results.length)") == "1");
+        assert_eq!(b.eval("results.join()"), format!("{other} undefined"));
+    }
 }
 
 fn session_limits() {
@@ -386,7 +394,7 @@ fn session_limits() {
     let left = |sessions: &Sessions| (0..ORIGINS_MAX + 5).filter(|&n| has(sessions, top, &sub(n))).collect::<Vec<_>>();
     let mut sessions = Sessions::default();
     sessions.visit(top);
-    sessions.embed(top, other);
+    sessions.embed(top, top, other);
     sessions.save(top, other, &items(1000));
     // 1 つのサイトの、数と大きさ
     for n in 0..ORIGINS_MAX + 5 {
@@ -408,7 +416,7 @@ fn session_limits() {
 
     // iframe のサイトが多すぎれば、後から開いたものを覚えない。書いたかどうかは関係ない
     for n in 1..FRAMES_MAX + 5 {
-        sessions.embed(top, &frame(n));
+        sessions.embed(top, top, &frame(n));
     }
     for n in 1..FRAMES_MAX + 5 {
         sessions.save(top, &frame(n), &items(FRAME_SIZE / 2));
@@ -416,6 +424,16 @@ fn session_limits() {
     assert_eq!((1..FRAMES_MAX + 5).filter(|&n| has(&sessions, top, &frame(n))).collect::<Vec<_>>(), (1..FRAMES_MAX).collect::<Vec<_>>());
     sessions.save(top, &frame(1), &items(FRAME_SIZE));
     assert!(!has(&sessions, top, &frame(1)) && has(&sessions, top, &frame(2)) && has(&sessions, top, other));
+
+    // iframe が中で開いたものは、その iframe のサイトごとに数える。開かずに着いたサイトは覚えず、数にも入れない
+    for (by, inner) in [(2, "https://x1.test"), (2, "https://x2.test"), (2, "https://x3.test"), (3, "https://y1.test")] {
+        sessions.save(top, "https://moved.test", &items(10));
+        sessions.embed(top, &frame(by), inner);
+        sessions.embed(top, inner, "https://deep.test");
+        sessions.save(top, inner, &items(10));
+    }
+    let inner = ["https://x1.test", "https://x2.test", "https://x3.test", "https://y1.test", "https://moved.test", "https://deep.test"].map(|name| has(&sessions, top, name));
+    assert_eq!(inner, [true, true, false, true, false, false]);
 
     // ほかのサイトへ移ると、小さいものだけを残す
     sessions.save(top, &sub(0), &items(LEFT_TOP_SIZE));
@@ -436,7 +454,7 @@ fn session_limits() {
 
     // 出どころのない文書の中では、覚えない
     sessions.visit("null");
-    sessions.embed("null", top);
+    sessions.embed("null", "null", top);
     sessions.save("null", top, &items(10));
     assert!(!has(&sessions, "null", top));
 }

@@ -9,14 +9,15 @@ use fetch::Url;
 use crate::guard;
 
 pub const TOPS_MAX: usize = 50; // 一番上の文書のサイトの数
-pub const FRAMES_MAX: usize = 32; // 1 つの一番上のサイトの中の、iframe のサイトの数
+pub const FRAMES_MAX: usize = 24; // 一番上の文書のサイトが開く、iframe のサイトの数
+pub const INNER_MAX: usize = 2; // その iframe のサイト 1 つが、中で開くサイトの数
 pub const ORIGINS_MAX: usize = 100; // 1 つのサイトの、出どころの数
 
 // 1 つのサイトの大きさ（使うメモリ。byte）。離れると小さくする
 pub const TOP_SIZE: usize = 16 << 20;
-pub const FRAME_SIZE: usize = 512 << 10;
-pub const LEFT_TOP_SIZE: usize = 1 << 20;
-pub const LEFT_FRAME_SIZE: usize = 32 << 10;
+pub const FRAME_SIZE: usize = 256 << 10;
+pub const LEFT_TOP_SIZE: usize = 256 << 10;
+pub const LEFT_FRAME_SIZE: usize = 4 << 10;
 
 type Items = Vec<(String, String)>;
 
@@ -30,6 +31,7 @@ struct Area {
 struct Site {
     name: String,
     areas: Vec<Area>,
+    opened: Vec<String>, // iframe で開いたサイト
 }
 
 // 一番上の文書の 1 つのサイト
@@ -58,7 +60,7 @@ fn size(items: &[(String, String)]) -> usize {
 
 impl Site {
     fn new(name: String) -> Site {
-        Site { name, areas: Vec::new() }
+        Site { name, areas: Vec::new(), opened: Vec::new() }
     }
 
     // 古いものから消して、max に収める
@@ -93,13 +95,23 @@ impl Sessions {
         }
     }
 
-    // top の中の iframe に、出どころが origin の文書を開いた。サイトが多すぎれば、その分は覚えない
-    pub fn embed(&mut self, top: &str, origin: &str) {
-        let (Some(top), Some(name)) = (site(top), site(origin)) else { return };
-        if let Some(top) = self.tops.iter_mut().find(|found| found.name == top)
-            && top.sites.len() <= FRAMES_MAX
-            && top.sites.iter().all(|site| site.name != name)
-        {
+    // top の中の、出どころが by の文書が、iframe で url を読み始める。
+    // 開いたサイトごとに数え、多すぎれば覚えない。リダイレクトなどで着いただけのサイトも、着いたかどうかを知られないように、覚えない
+    pub fn embed(&mut self, top: &str, by: &str, url: &str) {
+        let (Some(top), Some(by), Some(name)) = (site(top), site(by), site(url)) else { return };
+        let Some(top) = self.tops.iter_mut().find(|found| found.name == top) else { return };
+        let Some(at) = top.sites.iter().position(|site| site.name == by) else { return };
+        let max = match at {
+            0 => FRAMES_MAX,
+            _ if top.sites[0].opened.contains(&by) => INNER_MAX,
+            _ => 0,
+        };
+        let opened = &mut top.sites[at].opened;
+        if by == name || opened.contains(&name) || opened.len() >= max {
+            return;
+        }
+        opened.push(name.clone());
+        if top.sites.iter().all(|site| site.name != name) {
             top.sites.push(Site::new(name));
         }
     }
