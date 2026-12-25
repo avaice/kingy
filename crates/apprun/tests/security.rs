@@ -37,6 +37,7 @@ const JS: &str = "Content-Type: text/javascript";
 const HTML: &str = "Content-Type: text/html";
 
 // 押すと、URL をクリップボードに書いてみる。message が来たら、音の出る再生をしてみるか、クリップボードに書けるかを聞く
+const DELEGATED: &str = "<style>* { margin: 0; border: 0 } iframe { display: block; height: 50px }</style><iframe src=%other%/copy allow='autoplay; clipboard-write'></iframe><iframe src=%other%/tocopy allow='autoplay; clipboard-write'></iframe><iframe src=%other%/copy allow='autoplay %port%; clipboard-write %port%'></iframe><iframe src=/copy sandbox=allow-scripts allow='autoplay; clipboard-write'></iframe><iframe src=/self sandbox=allow-scripts allow='autoplay; clipboard-write'></iframe><iframe src=%own%/copy allow=\"autoplay 'none'; clipboard-write 'none'\"></iframe><script>window.results = []; onmessage = (e) => results.push(e.data)</script>";
 const COPY: &str = "<body style='margin:0;height:50px'><p id=p></p><script>p.textContent = location.href; const copy = () => { getSelection().selectAllChildren(p); return document.execCommand('copy'); }; onclick = () => parent.postMessage(copy(), '*'); onmessage = (e) => { if (e.data) navigator.permissions.query({ name: e.data }).then((s) => parent.postMessage(s.state, '*')); else document.createElement('video').play().catch((e) => parent.postMessage(e.name, '*')); };</script>";
 
 // 応答（状態、ヘッダー、本文）。%own%、%other%、%port% は、悪いサイト、相手のサイト、悪いサイトの別のポートになる
@@ -77,6 +78,12 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         // 新しいウィンドウで開くリンク。下の 2 つは別のサイトの iframe で、一番上のページを移せるのは、あとの方だけ
         "GET /links" => (200, HTML, "<style>* { margin: 0; border: 0 } a, iframe { display: block; height: 50px }</style><a id=a target=_blank href=/shown>x</a><a target=_blank rel=noreferrer href=/shown>x</a><iframe sandbox='allow-scripts allow-popups allow-popups-to-escape-sandbox' src=%other%/link></iframe><iframe sandbox='allow-scripts allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation' src=%other%/link></iframe>"),
         "GET /embeds" => (200, HTML, "<style>* { margin: 0; border: 0 } iframe { display: block; height: 50px }</style><iframe src=%other%/next></iframe><script>window.results = []; onmessage = (e) => results.push(e.data)</script>"),
+        // 機能を使わせる iframe。src のとおりの別のサイト、別の所へ移すもの、src と違う所を許すもの、sandbox、その中で移ったもの、許さないもの
+        "GET /delegated" => (200, HTML, DELEGATED),
+        "GET /undelegated" => (200, "Content-Type: text/html\r\nPermissions-Policy: autoplay=(self), clipboard-write=self", DELEGATED),
+        "GET /refuses" => (200, "Content-Type: text/html\r\nPermissions-Policy: autoplay=(), clipboard-write=()", COPY),
+        "GET /tocopy" => (302, "Location: %own%/copy", ""),
+        "GET /self" => (200, HTML, "<script>location.href = '/copy'</script>"),
         "GET /next" => (200, HTML, "<style>* { margin: 0 }</style><a href=/copy style='display:block;height:50px'>x</a>"),
         "GET /link" => (200, HTML, "<style>* { margin: 0 }</style><a target=_blank href=/shown style='display:block;height:50px'>x</a>"),
         "GET /copy" => (200, HTML, COPY),
@@ -381,12 +388,28 @@ fn clipboard(b: &mut Browser) {
     assert_eq!(b.eval("String(copy())"), "true");
     b.wait(5100);
     assert_eq!(b.eval("String(copy())"), "false");
-    // 出どころのないトップの文書
-    kingy::write_clipboard("before");
-    b.open("/sandboxed");
-    b.click(50, 25);
-    b.step();
-    assert_eq!((b.eval("String(copy())"), clip()), ("false".into(), "before".into()));
+    // 一番上の文書は、出どころがなくても書ける。ヘッダーで断れば書けない
+    for (path, wrote) in [("/sandboxed", true), ("/refuses", false)] {
+        kingy::write_clipboard("before");
+        b.open(path);
+        b.click(50, 25);
+        b.step();
+        let want = if wrote { format!("{own}{path}") } else { "before".into() };
+        assert_eq!((b.eval("String(copy())"), clip()), (wrote.to_string(), want));
+    }
+    // allow 属性で使わせた iframe
+    for (path, wrote) in [("/delegated", [true, false, false, true, false, false]), ("/undelegated", [false; 6])] {
+        b.open(path);
+        b.until("load", |b| b.eval("document.readyState") == "complete" && !b.page.state().loading);
+        b.wait(300);
+        for (i, wrote) in wrote.into_iter().enumerate() {
+            kingy::write_clipboard("before");
+            b.eval("results.length = 0");
+            b.click(50, 25 + 50 * i as i32);
+            b.until("copy", |b| b.eval("String(results.length)") == "1");
+            assert_eq!((b.eval("String(results[0])"), clip() != "before"), (wrote.to_string(), wrote), "{path} {i}");
+        }
+    }
 }
 
 // 利用者がサイトごとに断った権限
@@ -481,7 +504,7 @@ fn autoplay(b: &mut Browser) {
         b.until("play", |b| b.eval("played") != "");
         b.eval("played")
     };
-    // iframe: 別のサイト、別のポート、sandbox、同じ出どころ
+    // 上の 4 つの iframe。/copies では、別のサイト、別のポート、sandbox、同じ出どころ
     let inside = |b: &mut Browser| {
         b.eval("results.length = 0");
         (0..4).map(|i| {
@@ -494,10 +517,13 @@ fn autoplay(b: &mut Browser) {
         b.open(path);
         b.until("load", |b| b.eval("document.readyState") == "complete");
     };
+    let leave = |b: &mut Browser| {
+        let other = Url::parse(&own.replace("127.0.0.1", "localhost"), None).unwrap();
+        b.page.navigate(Visiting::user(other), false);
+        b.until("other", |b| !b.page.loading_document());
+    };
     b.open("/ok"); // 前の試験の操作を、残さない
-    let other = Url::parse(&own.replace("127.0.0.1", "localhost"), None).unwrap();
-    b.page.navigate(Visiting::user(other), false);
-    b.until("other", |b| !b.page.loading_document());
+    leave(b);
     load(b, "/copies");
     assert_eq!((play(b).as_str(), inside(b)), (NO, vec![NO.to_string(); 4]));
     // 別のサイトの iframe への操作は、外の文書にも効く。ほかの別の出どころには効かない
@@ -507,9 +533,7 @@ fn autoplay(b: &mut Browser) {
     // 同じサイトの中では引き継ぎ、別のサイトへ移ると消える
     load(b, "/copies");
     assert_eq!((play(b).as_str(), inside(b)), (YES, [NO, NO, NO, YES].map(String::from).to_vec()));
-    let other = Url::parse(&own.replace("127.0.0.1", "localhost"), None).unwrap();
-    b.page.navigate(Visiting::user(other), false);
-    b.until("other", |b| !b.page.loading_document());
+    leave(b);
     load(b, "/copies");
     assert_eq!(play(b), NO);
     // 押した処理の中でも、出どころの同じ iframe に効く
@@ -525,13 +549,35 @@ fn autoplay(b: &mut Browser) {
     b.eval("frames[0].postMessage('', '*')");
     b.until("play after next", |b| b.eval("String(results.length)") == "1");
     assert_eq!(b.eval("results[0]"), YES);
-    let other = Url::parse(&own.replace("127.0.0.1", "localhost"), None).unwrap();
-    b.page.navigate(Visiting::user(other), false);
-    b.until("other", |b| !b.page.loading_document());
+    leave(b);
     load(b, "/copies");
     // 許可は、出どころの同じ文書だけに効く
     write(&format!("{own}\tautoplay=allow\n"));
     assert_eq!((play(b).as_str(), inside(b)), (YES, [NO, NO, NO, YES].map(String::from).to_vec()));
+    // 使わせた iframe は、外の文書への操作でも、許可でも、鳴らせる
+    write("");
+    let delegated = [YES, NO, NO, YES].map(String::from).to_vec();
+    for (path, want) in [("/delegated", delegated), ("/undelegated", vec![NO.to_string(); 4])] {
+        leave(b);
+        load(b, path);
+        assert_eq!(inside(b), vec![NO.to_string(); 4], "{path}");
+        write(&format!("{own}\tautoplay=allow\n"));
+        assert_eq!(inside(b), want, "{path}");
+        write("");
+        b.click(50, 330);
+        b.wait(100);
+        assert_eq!(inside(b), want, "{path}");
+    }
+    // ヘッダーで断った文書は、操作を受けてからだけ
+    leave(b);
+    write(&format!("{own}\tautoplay=allow\n"));
+    load(b, "/refuses");
+    assert_eq!(play(b), NO);
+    b.click(50, 25);
+    b.wait(100);
+    assert_eq!(play(b), YES);
+    leave(b);
+    load(b, "/copies");
     // 断ると、操作の直後だけ
     write(&format!("{own}\tautoplay=block\n{own}\tautoplay=allow\n"));
     b.click(50, 25);
