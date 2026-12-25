@@ -57,6 +57,8 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         "GET /copy" => (200, HTML, COPY),
         "GET /sandboxed" => (200, "Content-Type: text/html\r\nContent-Security-Policy: sandbox allow-scripts", COPY),
         "GET /home" | "GET /home?q=1" | "POST /home" => (200, HTML, "<title>home</title>home"),
+        "GET /asks" => (200, HTML, "<title>asks</title><script>location.href = '%other%/home'</script>"),
+        "GET /busy" => (200, HTML, "<script>setInterval(() => { window.moved ??= location.href = '%other%/home'; for (const end = Date.now() + 700; Date.now() < end;); }, 0)</script>"),
         "GET /plain-page" => (200, HTML, "page"),
         // 2 回目からは移す
         "GET /turn" if TURNS.fetch_add(1, Ordering::Relaxed) == 0 => (200, HTML, "turn"),
@@ -100,6 +102,7 @@ fn serve(stream: TcpStream, own: &str, other: &str, port: &str, log: &Log) -> st
 struct Browser {
     page: Page,
     view: Viewport,
+    pixels: Vec<u32>,
     own: String,
     log: Log,
 }
@@ -134,7 +137,7 @@ impl Browser {
         let mut page = Page::new(100);
         page.frame.use_host_scrollbar();
         page.frame.place([0, 0, size.0 as i32, size.1 as i32], 100, &view);
-        Browser { page, view, own, log }
+        Browser { page, view, pixels: vec![0; size.0 * size.1], own, log }
     }
 
     fn step(&mut self) {
@@ -145,6 +148,9 @@ impl Browser {
             self.page.requests(requests);
         }
         self.page.follow();
+        if self.page.frame.needs_draw() {
+            self.page.frame.draw(&mut self.pixels, 600, 400, 600);
+        }
         std::thread::sleep(Duration::from_millis(1));
     }
 
@@ -647,6 +653,56 @@ fn history(b: &mut Browser, outside: &str, home: &str) {
     assert!(limited(b));
     open(b, WebviewOp::Forward, false);
     assert!(b.page.state().url.ends_with("/pushed") && limited(b));
+
+    // LAN などの文書から移った公開サイトが決めた URL にも、公開サイトの制限が付く
+    let own = b.own.clone();
+    open(b, WebviewOp::Navigate(format!("{own}/frames")), false);
+    b.eval(&format!("location.href = '{page}'"));
+    b.until("page", |b| b.page.state().url == page);
+    settle(b);
+    assert!(b.page.state().limit.contains(&own));
+    b.eval("history.pushState(1, '', '/pushed')");
+    b.until("push", |b| b.page.state().url.ends_with("/pushed"));
+    assert!(limited(b));
+
+    // ページが戻るときは、利用者が開いた項目でも聞く
+    open(b, WebviewOp::Navigate(home.into()), false);
+    open(b, WebviewOp::Navigate(page.clone()), false);
+    let before = b.hits("GET /home");
+    b.eval("history.back()");
+    b.until("dialog", |b| b.page.frame.dialog_rect().is_some());
+    b.page.op(WebviewOp::Stop);
+    b.wait(100);
+    assert_eq!((b.page.state().url, b.hits("GET /home")), (page.clone(), before));
+    open(b, WebviewOp::Back, false);
+
+    // やめたあと、操作なしで読み直しても聞かない
+    b.page.op(WebviewOp::Navigate(format!("{outside}/asks")));
+    b.until("dialog", |b| b.page.frame.dialog_rect().is_some());
+    b.page.frame.key(Key::Enter, (false, false, false), false);
+    settle(b);
+    let count = b.hits("GET /asks");
+    b.eval("location.reload()");
+    b.until("reload", |b| b.hits("GET /asks") == count + 1);
+    b.wait(500);
+    assert!(b.page.frame.dialog_rect().is_none() && b.eval("document.title") == "asks");
+
+    // 描く前と、JS が動いていて描き直せない間の操作は、答えにならない
+    let before = b.hits("GET /home");
+    b.page.op(WebviewOp::Navigate(format!("{outside}/busy")));
+    for drawn in [false, true] {
+        b.until("dialog", |b| b.page.frame.dialog_rect().is_some());
+        if drawn {
+            b.step();
+        }
+        b.page.frame.key(Key::BackTab, (true, false, false), false);
+        b.page.frame.key(Key::Enter, (false, false, false), false);
+        b.step();
+        assert!(b.page.frame.dialog_rect().is_some());
+    }
+    b.page.op(WebviewOp::Stop);
+    b.wait(100);
+    assert_eq!(b.hits("GET /home"), before);
 
     // 戻った先で転送される
     open(b, WebviewOp::Navigate(format!("{outside}/turn")), false);
