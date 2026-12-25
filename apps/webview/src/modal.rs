@@ -42,6 +42,7 @@ struct Stage {
     quiet: bool,             // ページを離れるところ（beforeunload）なので、出さない
     leaving: bool,           // 利用者がほかのページへ移るところ。今のページには出させない
     shown: bool,             // 出した。画面を描き直す
+    closed: u64,             // 最後に閉じた時刻
     steps: VecDeque<Step>,
     shots: Vec<Shot>,
     unanswered: u32,         // 出せずに、取り消したことにした回数
@@ -59,6 +60,7 @@ static STAGE: Static<Stage> = Static(UnsafeCell::new(Stage {
     quiet: false,
     leaving: false,
     shown: false,
+    closed: 0,
     steps: VecDeque::new(),
     shots: Vec::new(),
     unanswered: 0,
@@ -129,6 +131,10 @@ pub fn receive(buf: &mut [u8]) -> Option<usize> {
 pub fn close_requested() -> bool {
     STAGE.get().unanswered = 0;
     core::mem::take(&mut STAGE.get().closing) || kingy::poll_close_request()
+}
+
+pub fn closed() -> u64 {
+    STAGE.get().closed
 }
 
 pub fn take_shown() -> bool {
@@ -316,6 +322,7 @@ pub fn ask(title: &str, text: &str, field: Option<&str>, cancel: bool) -> Result
         kingy::focus_child(stage.focus);
     }
     stage.shown = true;
+    stage.closed = kingy::ticks();
     answer
 }
 
