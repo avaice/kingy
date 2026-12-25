@@ -73,7 +73,7 @@ struct Shared {
     link_dialog: Option<crate::api::DialogRequest>,
     reload: bool,
     history: i32,
-    pushed: Option<String>,
+    pushed: Option<(String, f64)>, // 新しい URL と、変える前のスクロール位置（CSS px）
     submit: Option<(NodeId, Option<NodeId>)>,
     scroll: (f64, f64),        // CSS px
     scroll_to: Option<f64>,    // JS が頼んだスクロール位置（CSS px）
@@ -347,7 +347,8 @@ impl web::Embedder for Host {
     fn history_update(&mut self, url: &str, _kind: u8) {
         if let Ok(mut shared) = self.shared.try_borrow_mut() {
             shared.url = String::from(url);
-            shared.pushed = Some(String::from(url));
+            let scroll = shared.scroll.1;
+            shared.pushed = Some((String::from(url), scroll));
         }
     }
 
@@ -442,6 +443,12 @@ impl web::Embedder for Host {
         let Ok(mut screen) = self.screen.try_borrow_mut() else { return String::new() };
         screen.refresh();
         screen.computed(node, pseudo, name)
+    }
+
+    fn css_zoom(&mut self, _doc: &Document, node: NodeId) -> f64 {
+        let Ok(mut screen) = self.screen.try_borrow_mut() else { return 1.0 };
+        screen.refresh();
+        screen.zoom(node)
     }
 
     fn scroll_position(&mut self, _doc: &Document, node: Option<NodeId>) -> (f64, f64) {
@@ -556,7 +563,7 @@ pub struct Requests {
     pub link_dialog: Option<crate::api::DialogRequest>,
     pub reload: bool,
     pub history: i32,
-    pub pushed: Option<String>,
+    pub pushed: Option<(String, f64)>,
     pub submit: Option<(NodeId, Option<NodeId>)>,
     pub scroll_to: Option<f64>,
     pub resize_to: Option<(f64, f64)>, // ウィンドウの外側の大きさ（CSS px）

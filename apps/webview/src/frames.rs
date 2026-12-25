@@ -484,7 +484,7 @@ impl Frame {
             if let Some(open) = asked.open {
                 requests.open = Some(open);
             }
-            if let Some(url) = asked.pushed.and_then(|url| Url::parse(&url, None).ok()) {
+            if let Some(url) = asked.pushed.and_then(|(url, _)| Url::parse(&url, None).ok()) {
                 frame.url = url;
             }
             if let Some((form, submitter)) = asked.submit {
