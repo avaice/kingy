@@ -675,6 +675,12 @@ int 0x80
       <td>署名を検証して、カーネルとユーザー領域を更新する。検証に通ったら、ユーザーに確認してから書き込み、再起動する</td>
     </tr>
     <tr>
+      <td>114</td><td>RESTART_INSTALLER</td><td>UPDATE</td>
+      <td>-</td>
+      <td>1 = インストーラーがない、2 = 書き込み失敗。成功したら戻らない</td>
+      <td>次の起動をインストーラーにして、再起動する</td>
+    </tr>
+    <tr>
       <td>102</td><td>INSTALL_APP</td><td>WRITE</td>
       <td>name, name_len, data, data_len</td>
       <td>0</td>

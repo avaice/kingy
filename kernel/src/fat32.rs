@@ -4,7 +4,7 @@
 //   予約領域 : 先頭にBPB（このファイルシステムの形）
 //   FAT      : 「このクラスタの次はどのクラスタか」の表。ファイルはクラスタ（数セクタのまとまり）をつないで保存される
 //   データ   : クラスタが並ぶ。ディレクトリも「32バイトのエントリが並んだファイル」
-use crate::{disk, memory, rtc, usb_storage::SECTOR};
+use crate::{disk, gpt, memory, rtc, usb_storage::SECTOR};
 
 const END_OF_CHAIN: u32 = 0x0FFF_FFF8; // これ以上なら、つながりの終わり
 const LAST: u32 = 0x0FFF_FFFF;         // つながりの終わりに書く値
@@ -32,6 +32,12 @@ pub struct Entry {
 
 impl Entry {
     pub const EMPTY: Entry = Entry { cluster: 0, size: 0, dir: false, parent: 0, slot: 0, long_slots: 0 };
+
+    // 同じディレクトリで、このエントリの次の番号
+    #[cfg(feature = "installer")]
+    pub fn next_slot(&self) -> u32 {
+        self.slot + 1
+    }
 }
 
 // ファイルの名前（UTF-8）
@@ -113,7 +119,7 @@ struct Cursor {
 }
 
 const FRESH: Volume = Volume { next_free: 2, free_count_reset: false, free_clusters: None, tail: None, cursor: None };
-static mut VOLUMES: [Volume; disk::EXTERNALS + 1] = [FRESH; disk::EXTERNALS + 1];
+static mut VOLUMES: [Volume; disk::EXTERNALS + 2] = [FRESH; disk::EXTERNALS + 2]; // 最後はインストーラーの書き込み先
 
 fn volume(dev: usize) -> &'static mut Volume {
     unsafe { &mut (*(&raw mut VOLUMES))[dev] }
@@ -126,19 +132,39 @@ fn u32_at(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
 }
 
-// dev 番の USB メモリの FAT32 をつなぐ。MBR のパーティションから探す（パーティションがなく、先頭から FAT32 のものも読む）
+// dev 番のディスクの FAT32 をつなぐ。起動したパーティションか、MBR・GPT のパーティションから探す
+// （パーティションがなく、先頭から FAT32 のものも読む）
 pub fn mount(dev: usize) -> Option<Fat32> {
     let mut sector = [0u8; SECTOR];
     disk::read_on(dev, 0, &mut sector)?;
-    let start = if &sector[0x52..0x5A] == b"FAT32   " {
-        0
-    } else {
-        (0..4)
-            .map(|i| 0x1BE + i * 16)
+    let entries = || (0..4).map(|i| 0x1BE + i * 16);
+    let start = match disk::boot_partition() {
+        Some((start, _)) if dev == 0 => start,
+        _ if &sector[0x52..0x5A] == b"FAT32   " => 0,
+        // GPT（MBR には、ディスク全体を覆う 0xEE の行だけがある）: FAT32 の最初のパーティション。
+        // macOS で初期化すると先頭に EFI システムパーティションができるので、それはほかになければ使う
+        _ if entries().any(|entry| sector[entry + 4] == 0xEE) => {
+            let mut find = |esp: bool| {
+                gpt::find(|lba, buf| disk::read_on(dev, lba, buf), |p| {
+                    let fat32 = (p.kind == gpt::ESP) == esp && disk::read_on(dev, p.start, &mut sector).is_some() && &sector[0x52..0x5A] == b"FAT32   ";
+                    fat32.then_some(p.start)
+                })
+            };
+            match find(false)? {
+                Some(start) => start,
+                None => find(true)??,
+            }
+        }
+        _ => entries()
             .find(|&entry| matches!(sector[entry + 4], 0x0B | 0x0C)) // FAT32 の種類
-            .map(|entry| u32_at(&sector, entry + 8) as u64)?
+            .map(|entry| u32_at(&sector, entry + 8) as u64)?,
     };
+    mount_at(dev, start)
+}
 
+// dev 番のディスクの start から始まる FAT32 をつなぐ
+pub fn mount_at(dev: usize, start: u64) -> Option<Fat32> {
+    let mut sector = [0u8; SECTOR];
     disk::read_on(dev, start, &mut sector)?;
     if u16_at(&sector, 0x0B) as usize != SECTOR || sector[510..512] != [0x55, 0xAA] {
         return None;
@@ -302,15 +328,29 @@ impl Fat32 {
 
     // ディレクトリのエントリ（32バイト）を、番号と一緒に先頭から順に f に渡す
     // 途中で止めたら Some(true)、最後まで見たら Some(false)
-    fn each_slot(&self, dir: u32, mut f: impl FnMut(u32, &mut [u8]) -> Step) -> Option<bool> {
+    fn each_slot(&self, dir: u32, f: impl FnMut(u32, &mut [u8]) -> Step) -> Option<bool> {
+        self.each_slot_from(dir, 0, f)
+    }
+
+    // first 番目のエントリから始める（それより前のセクタは読まない）
+    fn each_slot_from(&self, dir: u32, first: u32, mut f: impl FnMut(u32, &mut [u8]) -> Step) -> Option<bool> {
         let mut sector = [0u8; SECTOR];
         let mut index = 0;
         let mut stopped = false;
         self.each_run(&Entry { cluster: dir, ..Entry::EMPTY }, |lba, sectors| {
             for i in 0..sectors {
+                const SLOTS: u32 = (SECTOR / SLOT) as u32;
+                if index + SLOTS <= first {
+                    index += SLOTS;
+                    continue;
+                }
                 disk::read_on(self.dev, lba + i, &mut sector)?;
                 let mut dirty = false;
                 for slot in sector.chunks_mut(SLOT) {
+                    if index < first {
+                        index += 1;
+                        continue;
+                    }
                     let step = f(index, slot);
                     index += 1;
                     dirty |= matches!(step, Step::Write | Step::WriteStop);
@@ -332,18 +372,23 @@ impl Fat32 {
     }
 
     // ディレクトリの中身を、名前とエントリで f に渡す。f が false を返したら終わる
-    pub fn read_dir(&self, dir: &Entry, mut f: impl FnMut(&[u8], &Entry) -> bool) -> Option<()> {
-        self.read_entries(dir, &mut f)
+    pub fn read_dir(&self, dir: &Entry, f: impl FnMut(&[u8], &Entry) -> bool) -> Option<()> {
+        self.read_dir_from(dir, 0, f)
+    }
+
+    // read_dir を途中から続ける。first は、前に受け取ったエントリの next_slot
+    pub fn read_dir_from(&self, dir: &Entry, first: u32, mut f: impl FnMut(&[u8], &Entry) -> bool) -> Option<()> {
+        self.read_entries(dir, first, &mut f)
     }
 
     // read_dir の中身。呼ぶところごとに同じコードが作られないように、分けてある
-    fn read_entries(&self, dir: &Entry, f: &mut dyn FnMut(&[u8], &Entry) -> bool) -> Option<()> {
+    fn read_entries(&self, dir: &Entry, first: u32, f: &mut dyn FnMut(&[u8], &Entry) -> bool) -> Option<()> {
         let mut name = Name { bytes: [0; NAME_BYTES], len: 0 };
         let mut long_name = [0u16; NAME_LEN];
         let mut long_len = 0;
         let mut long_start = 0;
         let mut checksum = 0;
-        self.each_slot(dir.cluster, |index, raw| {
+        self.each_slot_from(dir.cluster, first, |index, raw| {
             match raw[0] {
                 0x00 => return Step::Stop, // ここから先は空
                 DELETED => {
@@ -476,18 +521,20 @@ impl Fat32 {
         false
     }
 
-    // 更新用のファイルは、実際に解決した親ディレクトリで保護する。
+    // 更新用のファイルと、起動に使うファイルは、実際に解決した親ディレクトリで保護する。
     pub fn allow_user_write(&self, path: &[u8]) -> Option<()> {
-        use crate::remote_update::APP_SIGNATURE;
+        use crate::remote_update::{APP_SIGNATURE, KERNEL_FILE, LOADER_FILE};
         let (dir, name) = self.split(path)?;
         if self.dev != 0 {
             return Some(()); // 外部の USB メモリには、守るファイルはない
         }
-        let split = APP_SIGNATURE.iter().rposition(|&byte| byte == b'/')?;
-        if name.eq_ignore_ascii_case(&APP_SIGNATURE[split + 1..])
-            && self.open(&APP_SIGNATURE[..split]).is_some_and(|parent| parent.cluster == dir.cluster)
-        {
-            return None;
+        for file in [APP_SIGNATURE, KERNEL_FILE, LOADER_FILE] {
+            let split = file.iter().rposition(|&byte| byte == b'/')?;
+            if name.eq_ignore_ascii_case(&file[split + 1..])
+                && self.open(&file[..split]).is_some_and(|parent| parent.cluster == dir.cluster)
+            {
+                return None;
+            }
         }
         Some(())
     }

@@ -1,5 +1,5 @@
 {
   "size": [420, 476],
-  "steps": ["shot system", "click .tab[data-tab=\"update\"]", "shot update"],
-  "expect": [{"text": ".tab.on[data-tab=\"update\"]", "is": "Update"}, {"text": ".panel.on[data-panel=\"update\"] #update", "is": "Update"}]
+  "steps": ["shot system", "click .tab[data-tab=\"update\"]", "shot update", {"step": "click #install", "only": "apprun"}, {"step": "key Enter", "only": "apprun"}, {"step": "key Enter", "only": "apprun"}],
+  "expect": [{"text": ".tab.on[data-tab=\"update\"]", "is": "Update"}, {"text": ".panel.on[data-panel=\"update\"] #update", "is": "Update"}, {"text": ".panel.on[data-panel=\"update\"] #install", "is": "Install"}]
 }

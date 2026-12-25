@@ -197,6 +197,10 @@ extern "C" fn keyboard_handler() {
     let code = unsafe { io::inb(0x60) }; // キーボードから1バイト読む
     crate::entropy::add(crate::entropy::rdtsc() ^ code as u64); // キーを押したタイミングは予測できない
     pic::end_of_interrupt();
+    // インストーラーにはアプリもホームもないので、すべてそのまま受け取る
+    if cfg!(feature = "installer") {
+        return push(code);
+    }
     let extended = unsafe { EXTENDED };
     let hotkey = hotkey(code);
     let fresh_y = if !extended && matches!(code, 0x15 | 0x95) {

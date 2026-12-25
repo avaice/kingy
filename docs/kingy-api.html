@@ -74,6 +74,7 @@
 <tr><td><code>unpack(path, onProgress?)</code></td><td><code>Promise</code>。進捗は <code>onProgress(bytes, total)</code>。成功で <code>null</code>、失敗で <code>package</code>・<code>space</code>・<code>cancelled</code>・<code>memory</code>・<code>read</code>・<code>write</code>。インストールを二重に開始するとエラー。空き容量を確認し、アプリを <code>apps/</code>、データを <code>appdata/&lt;識別名&gt;/</code> に配置。再インストール時は以前のパッケージ由来の旧ファイルを整理する。</td><td>画面、Read + Write、OS の確認</td></tr>
 <tr><td><code>update(server, onProgress?)</code></td><td>OS の配信サーバーから更新。進捗は <code>onProgress(bytes, total)</code>。成功時は再起動し、Promise の値は返らない。失敗時は <code>unavailable</code>・<code>address</code>・<code>connection</code>・<code>response</code>・<code>memory</code>・<code>verification</code>・<code>cancelled</code>・<code>write</code>。同時に二重起動するとエラー。</td><td>画面、OS が認めた更新アプリのみ適用可</td></tr>
 <tr><td><code>cancelUpdate()</code></td><td>実行中の OS 更新のダウンロードに中止を要求する。</td><td>画面</td></tr>
+<tr><td><code>restartInstaller()</code></td><td>インストーラーで再起動する。できなければ <code>unavailable</code>（更新の権限がない）・<code>missing</code>（インストーラーがない）・<code>write</code> を返す。</td><td>画面、更新</td></tr>
 <tr><td><code>updateServer()</code></td><td>保存済みの配信サーバー名。設定なしは空文字。</td><td>画面</td></tr>
 </tbody>
 </table>

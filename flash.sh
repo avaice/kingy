@@ -4,10 +4,28 @@ set -e
 
 cd "$(dirname "$0")"
 
-case "$*" in
-    ""|"--arch x86_64") arch=x86_64 out=build ;;
-    "--arch x86") arch=x86 out=build/x86 ;;
-    *) echo "usage: ./flash.sh [--arch x86|x86_64]" >&2; exit 1 ;;
+usage() {
+    echo "usage: ./flash.sh [--arch x86|x86_64] [--installer] [--overwrite]" >&2
+    exit 1
+}
+# --installer: 次の起動をインストーラーにする
+# --overwrite: docs・default_user_space・custom_user_space のファイルを、USB にあっても上書きする
+arch=x86_64
+installer=
+clash=s
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --arch) arch="${2:-}"; shift ;;
+        --installer) installer=1 ;;
+        --overwrite) clash=o ;;
+        *) usage ;;
+    esac
+    shift
+done
+case "$arch" in
+    x86_64) out=build ;;
+    x86) out=build/x86 ;;
+    *) usage ;;
 esac
 
 # 外付けのディスクを一覧にする
@@ -51,7 +69,7 @@ fi
 sudo -v
 while kill -0 "$$" 2> /dev/null; do sudo -n true 2> /dev/null; sleep 50; done &
 
-./dev.sh build --release "$@"
+./dev.sh build --release --arch "$arch"
 
 raw="${disk/disk/rdisk}"
 tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/kingy-flash.XXXXXXXX")"
@@ -115,10 +133,10 @@ diskutil unmountDisk "$disk"
 echo "ブート領域を書き込んでいます…"
 sudo dd if="$raw" of="$tmpdir/mbr" bs=512 count=1 2>/dev/null
 
-# ブート領域だけを更新し、既存のパーティション表を維持する。
+# ブート領域だけを更新し、ユーザー領域（パーティション2）の大きさは今のものを残す。
 # 初期化する場合は、パーティション2をディスク末尾まで広げる。
 start=$(od -An -t u4 -j 470 -N 4 "$out/disk.img" | tr -d ' ') # ユーザー領域の位置（MBR のパーティション2）
-sectors=$(python3 - "$tmpdir" "$initialize" "$out" "$start" <<'PY'
+sectors=$(python3 - "$tmpdir" "$initialize" "$out" "$start" "$installer" <<'PY'
 import os, plistlib, struct, sys
 from pathlib import Path
 
@@ -145,8 +163,11 @@ else:
             or struct.unpack_from('<I', old, 0x1ce + 8)[0] != start
             or sum(struct.unpack_from('<II', old, 0x1ce + 8)) > sectors):
         sys.exit('error: 既存のKingyユーザー領域が見つかりません。初期化してから書き込んでください')
-    boot[0x1b8:512] = old[0x1b8:512]
+    # パーティション表は新しい形（boot.asm）にして、パーティション2の大きさだけ引き継ぐ
+    struct.pack_into('<I', boot, 0x1ce + 12, struct.unpack_from('<I', old, 0x1ce + 12)[0])
 boot[-512:-488] = b'KNGYUP1!' + os.urandom(16)
+if sys.argv[5]:
+    boot[-1024:-1016] = b'KNGYINST'  # shared/remote_update.rs の INSTALL_FLAG_LBA（ブート領域の終わりから2セクタ目）
 (tmp / 'boot').write_bytes(boot)
 print(sectors - start)
 PY
@@ -171,6 +192,11 @@ cp build/font16.bin build/font18.bin build/font24.bin build/fonts/*.ttf "$tmpdir
 cp build/dict.txt build/sentdict.bin build/lm.bin build/ime-licenses.txt "$out/KNGYUPD.SIG" "$tmpdir/system/"
 cp assets/kingygm/KingyGM.kgm assets/kingygm/KingyGM-LICENSE.txt "$tmpdir/system/media/"
 run_mtools mcopy -s -o -D o -i "$fat" "$tmpdir/system" ::/
+if [ "$arch" = x86_64 ]; then
+    mkdir -p "$tmpdir/EFI/BOOT"
+    cp "$out/BOOTX64.EFI" "$tmpdir/EFI/BOOT/BOOTX64.EFI"
+    run_mtools mcopy -s -o -D o -i "$fat" "$tmpdir/EFI" ::/
+fi
 mkdir "$tmpdir/apps"
 for main in apps/*/src/main.rs; do
     name="$(basename "$(dirname "$(dirname "$main")")")"
@@ -194,10 +220,10 @@ if run_mtools mdir -b -i "$fat" ::/apps > /dev/null 2>&1; then
     run_mtools mdeltree -i "$fat" ::/apps
 fi
 run_mtools mcopy -s -i "$fat" "$tmpdir/apps" ::/
-# はじめから入れておくファイルを入れる（すでにあるファイルは残す）
-run_mtools mcopy -s -D s -i "$fat" docs default_user_space/* ::/ || true
+# はじめから入れておくファイルを入れる（--overwrite がなければ、すでにあるファイルは残す）
+run_mtools mcopy -s -D "$clash" -i "$fat" docs default_user_space/* ::/ || true
 if [ -n "$(ls -A custom_user_space 2>/dev/null)" ]; then
-    run_mtools mcopy -s -D s -i "$fat" custom_user_space/* ::/ || true
+    run_mtools mcopy -s -D "$clash" -i "$fat" custom_user_space/* ::/ || true
 fi
 echo "USBメモリを取り出しています…"
 diskutil eject "$disk"

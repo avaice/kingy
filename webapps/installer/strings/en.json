@@ -10,5 +10,5 @@
   "space": "Not enough free space. {size} more is needed.",
   "read": "Could not read the package.",
   "memory": "Not enough memory.",
-  "write": "Could not write to the USB drive."
+  "write": "Could not write to the disk."
 }

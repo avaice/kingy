@@ -168,6 +168,7 @@ const SET_TIMEZONE: u64 = 82;
 const WIFI_STATUS: u64 = 83;
 const WIFI_SCAN: u64 = 84;
 const SET_WIFI: u64 = 85;
+const RESTART_INSTALLER: u64 = 114;
 const EXIT: u64 = u64::MAX - 1;
 const ERROR: u64 = u64::MAX;
 
@@ -185,7 +186,7 @@ fn needs(number: u64) -> u8 {
         READ_FILE | READ_FILE_AT | READ_DIR | DISK_USAGE | READ_SYSTEM_LOG | READ_SYSCALL_LOG | DRIVES | WIFI_STATUS | WIFI_SCAN => user::READ,
         WRITE_FILE | APPEND_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE | SET_DISPLAY | SET_LANGUAGE | SET_IME | SET_VOLUME | APPLY_WALLPAPER | SET_TIMEZONE | SET_WIFI | RESTART_SHELL => user::WRITE,
         DNS_RESOLVE | TCP_CONNECT | TCP_SEND | TCP_RECV | TCP_CLOSE => user::EXTERNAL,
-        APPLY_UPDATE => user::UPDATE,
+        APPLY_UPDATE | RESTART_INSTALLER => user::UPDATE,
         PROFILE_STOP => user::WRITE,
         LAUNCH | RUN_FOLDER | AUDIO_WRITE | AUDIO_STOP | KILL | CLIPBOARD_WRITE | CLIPBOARD_READ => user::INTERACTIVE,
         POWER => user::SYSTEM,
@@ -220,7 +221,7 @@ pub fn name(number: u64) -> &'static [u8] {
         RESERVE => b"RESERVE", RELEASE => b"RELEASE", DISCARD => b"DISCARD", RESIDENT => b"RESIDENT",
         SPAWN_CHILD => b"SPAWN_CHILD", PLACE_CHILD => b"PLACE_CHILD", SEND => b"SEND", RECEIVE => b"RECEIVE",
         CHILD_FOCUS => b"CHILD_FOCUS", PARENT => b"PARENT", TIMEZONE => b"TIMEZONE", SET_TIMEZONE => b"SET_TIMEZONE",
-        WIFI_STATUS => b"WIFI_STATUS", WIFI_SCAN => b"WIFI_SCAN", SET_WIFI => b"SET_WIFI",
+        WIFI_STATUS => b"WIFI_STATUS", WIFI_SCAN => b"WIFI_SCAN", SET_WIFI => b"SET_WIFI", RESTART_INSTALLER => b"RESTART_INSTALLER",
         INSTALL_APP => b"INSTALL_APP", REMOVE_APP => b"REMOVE_APP", RESTART_SHELL => b"RESTART_SHELL", RUN_FOLDER => b"RUN_FOLDER", DROP_PERMISSIONS => b"DROP_PERMISSIONS", LOG => b"LOG", OPENERS => b"OPENERS", FORMAT_DRIVE => b"FORMAT_DRIVE", RENAME_FILE => b"RENAME_FILE",
         EXIT => b"EXIT",
         _ => b"?",
@@ -446,6 +447,7 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         READ_SELF => read_self(args[0], args[1]),
         READ_SYSTEM_LOG | READ_SYSCALL_LOG => read_log(number, args[0], args[1]),
         APPLY_UPDATE => apply_update(args[0], args[1]),
+        RESTART_INSTALLER => crate::update::restart_installer(),
         INSTALL_APP => install_app(args[0], args[1], args[2], args[3]),
         REMOVE_APP => remove_app(args[0], args[1]),
         RESTART_SHELL => process::restart_shell(),

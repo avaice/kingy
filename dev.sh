@@ -10,11 +10,23 @@ profile=fast
 check_apps=()
 check_all=
 expects=()
+uefi=
+ahci=
+gpt=
+installer=
+dual=
+replace=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --arch) arch="${2:-}"; shift ;;
         --release) profile=release ;;
         --expect) expects+=(--expect "${2:-}"); shift ;;
+        --uefi) uefi=1 ;;
+        --ahci) ahci=1 ;;
+        --gpt) gpt=1 ;;
+        --installer) installer=1 ;;
+        --dual) dual=1 ;;
+        --replace) dual=1; replace=1 ;;
         build|artifacts|ehci) mode="$1" ;;
         check)
             mode=check
@@ -40,8 +52,21 @@ case "$arch" in
         qemu=(qemu-system-i386 -cpu pentium3)
         stage2_options=(-D KINGY_X86=1)
         ;;
-    *) echo "usage: ./dev.sh [build|artifacts|ehci|check [アプリ名... | --all] [--expect 行]] [--arch x86|x86_64] [--release]" >&2; exit 1 ;;
+    *) echo "usage: ./dev.sh [build|artifacts|ehci|check [アプリ名... | --all] [--expect 行]] [--arch x86|x86_64] [--release] [--uefi [--gpt]] [--ahci] [--installer [--dual | --replace]]" >&2; exit 1 ;;
 esac
+if [ -n "$uefi" ] && [ "$arch" != x86_64 ]; then
+    echo "error: --uefi は x86_64 だけです" >&2
+    exit 1
+fi
+if [ -n "$gpt" ] && [ -z "$uefi" ]; then
+    echo "error: --gpt は --uefi と一緒に使います" >&2
+    exit 1
+fi
+# QEMU で動かすときの解像度（stage2.asm と UEFI のローダーに渡す）
+qemu_size=()
+if [ "$mode" != "artifacts" ] && [ "$mode" != "build" ]; then
+    qemu_size=(1400 1050)
+fi
 export KINGY_ARCH="$arch"
 mkdir -p "$out"
 
@@ -97,6 +122,19 @@ pids="$pids $!"
 (cd drivers && cargo build --profile "$profile" --target "$kernel_target") &
 pids="$pids $!"
 
+# UEFI で起動するときのローダー（64bit のみ）
+if [ "$arch" = x86_64 ]; then
+    (
+        size=()
+        if [ ${#qemu_size[@]} -gt 0 ]; then
+            size=(KINGY_QEMU_WIDTH="${qemu_size[0]}" KINGY_QEMU_HEIGHT="${qemu_size[1]}")
+        fi
+        (cd bootloader/uefi && env "${size[@]}" cargo build --profile "$profile" --target x86_64-unknown-uefi)
+        cp bootloader/uefi/target/x86_64-unknown-uefi/$profile/uefi.efi $out/BOOTX64.EFI
+    ) &
+    pids="$pids $!"
+fi
+
 # フォントを焼く
 tools/prepare_fonts.sh &
 pids="$pids $!"
@@ -122,6 +160,9 @@ fi
 (
     (cd kernel && env "${stamp[@]}" KINGY_UPDATE_PUBLIC_KEY="$PWD/../$out/update-public.bin" cargo build --profile "$profile" --target "$kernel_target")
     "$OBJCOPY" -O binary kernel/target/$kernel_target/$profile/kernel $out/kernel.bin
+    # インストーラー（同じカーネルを feature installer でビルドしたもの）
+    (cd kernel && env "${stamp[@]}" KINGY_UPDATE_PUBLIC_KEY="$PWD/../$out/update-public.bin" cargo build --profile "$profile" --target "$kernel_target" --features installer --target-dir target/installer)
+    "$OBJCOPY" -O binary kernel/target/installer/$kernel_target/$profile/kernel $out/installer.bin
 ) &
 pids="$pids $!"
 
@@ -137,7 +178,9 @@ KINGY_PROFILE="$profile" python3 tools/remote_update.py prepare
 layout() { sed -n "s/^pub const $1: usize = \([0-9]*\);\$/\1/p" shared/remote_update.rs; }
 BOOT_SECTORS=$(layout BOOT_SECTORS)
 KERNEL_LBA=$(layout KERNEL_LBA)
-KERNEL_SECTORS=$((BOOT_SECTORS - 1 - KERNEL_LBA)) # kernel を置ける大きさ
+INSTALLER_LBA=$((BOOT_SECTORS / 2))       # shared/remote_update.rs の INSTALLER_LBA
+INSTALL_FLAG_LBA=$((BOOT_SECTORS - 2))    # shared/remote_update.rs の INSTALL_FLAG_LBA
+KERNEL_SECTORS=$((INSTALLER_LBA - KERNEL_LBA)) # kernel を置ける大きさ
 FAT_SECTORS=524288    # ユーザー領域（FAT32）のセクタ数（256MiB）
 
 kernel_size=$(wc -c < $out/kernel.bin)
@@ -145,12 +188,17 @@ if [ "$kernel_size" -gt $((KERNEL_SECTORS * 512)) ]; then
     echo "error: $out/kernel.bin が ${kernel_size} バイトあり、ブート領域に入る $((KERNEL_SECTORS * 512)) バイトを超えています" >&2
     exit 1
 fi
+installer_size=$(wc -c < $out/installer.bin)
+if [ "$installer_size" -gt $(((INSTALL_FLAG_LBA - INSTALLER_LBA) * 512)) ]; then
+    echo "error: $out/installer.bin が ${installer_size} バイトあり、ブート領域に入る $(((INSTALL_FLAG_LBA - INSTALLER_LBA) * 512)) バイトを超えています" >&2
+    exit 1
+fi
 
 nasm -f bin -D KERNEL_LBA=$KERNEL_LBA -D BOOT_SECTORS=$BOOT_SECTORS -D FAT_SECTORS=$FAT_SECTORS bootloader/boot.asm -o $out/boot.bin
 
-if [ "$mode" != "artifacts" ] && [ "$mode" != "build" ]; then
+if [ ${#qemu_size[@]} -gt 0 ]; then
     # ゲストは 1400×1050 で起動し、QEMU で縦横比を維持して全画面表示する
-    stage2_options+=(-D QEMU_WIDTH=1400 -D QEMU_HEIGHT=1050)
+    stage2_options+=(-D QEMU_WIDTH="${qemu_size[0]}" -D QEMU_HEIGHT="${qemu_size[1]}")
 fi
 stage2_options+=(-D KERNEL_LBA=$KERNEL_LBA -D BOOT_SECTORS=$BOOT_SECTORS)
 nasm -f bin "${stage2_options[@]}" bootloader/stage2.asm -o $out/stage2.bin
@@ -187,15 +235,20 @@ if [ -f "$disk" ]; then
     clone "$disk" "$image"
 fi
 fat="$image@@$((BOOT_SECTORS * 512))"
-disk_size=$(((BOOT_SECTORS + FAT_SECTORS) * 512))
+# --gpt なら、最後に GPT の控え（33セクタ）を置く
+gpt_sectors=0
+[ -z "$gpt" ] || gpt_sectors=33
+disk_size=$(((BOOT_SECTORS + FAT_SECTORS + gpt_sectors) * 512))
 if [ "$(wc -c < "$image")" -ne $disk_size ]; then
     if [ -f "$disk" ]; then
         # UTF-8 でないと、mtools が名前を壊す
-        old_fat="$image@@$(($(od -An -t u4 -j 470 -N 4 "$image") * 512))" # 位置は MBR のパーティション2から
+        old_start=$(od -An -t u4 -j 470 -N 4 "$image" | tr -d ' ') # 位置は MBR のパーティション2から
+        [ "$old_start" != 0 ] || old_start=$(od -An -t u4 -j 1056 -N 4 "$image" | tr -d ' ') # --gpt で作ったなら、GPT の最初のパーティション
+        old_fat="$image@@$((old_start * 512))"
         LC_ALL=en_US.UTF-8 mcopy -s -m -i "$old_fat" '::*' "$files/"
     fi
     : > "$image"
-    dd if=/dev/zero of=$image bs=512 count=0 seek=$((BOOT_SECTORS + FAT_SECTORS)) 2>/dev/null
+    dd if=/dev/zero of=$image bs=512 count=0 seek=$((BOOT_SECTORS + FAT_SECTORS + gpt_sectors)) 2>/dev/null
     mformat -i "$fat" -F -T $FAT_SECTORS -H $BOOT_SECTORS -c 1 -v KINGY ::
     if [ -f "$disk" ]; then
         (shopt -s dotglob && LC_ALL=en_US.UTF-8 mcopy -s -m -i "$fat" "$files"/* ::/)
@@ -224,8 +277,24 @@ PYBOOT
 dd if=$out/boot.bin of=$image bs=512 seek=0 conv=notrunc 2>/dev/null   # LBA 0
 dd if=$out/stage2.bin of=$image bs=512 seek=1 conv=notrunc 2>/dev/null # LBA 1~
 dd if=$out/kernel.bin of=$image bs=512 seek=$KERNEL_LBA conv=notrunc 2>/dev/null
+dd if=$out/installer.bin of=$image bs=512 seek=$INSTALLER_LBA conv=notrunc 2>/dev/null
+# --installer: 次の起動をインストーラーにする印を書く
+if [ -n "$installer" ]; then
+    printf 'KNGYINST' | dd of=$image bs=512 seek=$INSTALL_FLAG_LBA conv=notrunc 2>/dev/null
+fi
 
 python3 tools/remote_update.py install-area "$fat"
+if [ "$arch" = x86_64 ]; then
+    mmd -D s -i "$fat" ::/EFI ::/EFI/BOOT 2>/dev/null || true
+    mcopy -o -i "$fat" $out/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
+fi
+
+# --gpt: 内蔵 SSD に入れたときの並び。先頭を GPT にして、ユーザー領域をそのまま GPT のパーティションにする。
+# カーネルは、UEFI のローダーがパーティションのファイルから読む
+if [ -n "$gpt" ]; then
+    mcopy -o -i "$fat" $out/kernel.bin ::/system/kernel.bin
+    python3 tools/make_gpt.py "$image" "basic:$BOOT_SECTORS:$FAT_SECTORS:KINGY"
+fi
 
 mv "$image" "$disk"
 trap - EXIT
@@ -236,10 +305,62 @@ if [ "$mode" = "build" ]; then  # ./dev.sh build ならイメージを作るだ�
     exit 0
 fi
 
+# --uefi なら、QEMU に入っている UEFI（OVMF）で起動する
+if [ -n "$uefi" ]; then
+    firmware="$(dirname "$(readlink -f "$(command -v qemu-system-x86_64)")")/../share/qemu/edk2-x86_64-code.fd"
+    if [ ! -f "$firmware" ]; then
+        echo "error: $firmware がありません" >&2
+        exit 1
+    fi
+    qemu+=(-drive "if=pflash,format=raw,readonly=on,file=$firmware")
+fi
+
+# 起動ディスクをつなぐ先。--ahci なら SATA（AHCI）
+boot_disk=(-device usb-storage,bus=usb.0,drive=bootdisk,bootindex=0)
+if [ -n "$ahci" ]; then
+    boot_disk=(-device ahci,id=ahci -device ide-hd,bus=ahci.0,drive=bootdisk,bootindex=0)
+fi
+
 # QEMU を画面なしで起動し、COM1 に出るログで合否を決める（tools/check.py）。app が空なら起動だけを確かめる
 check_app() {
     local app="$1" disk="$2" result=0 fat="$2@@$((BOOT_SECTORS * 512))" test=
     local check=(--timeout "$CHECK_TIMEOUT" --hold "$CHECK_HOLD") autorun=() usb=()
+    # QEMU につなぐ、ディスク以外のもの
+    local devices=(
+        -netdev user,id=net0 -device e1000,netdev=net0
+        -audiodev none,id=snd -device intel-hda -device hda-output,audiodev=snd
+        -vga none -device VGA,vgamem_mb=128
+        -display none -monitor none -rtc base=2026-01-01T00:00:00
+        -fw_cfg name=opt/kingy/serial,string=1
+    )
+    # --installer: 空の SATA のディスク（2GiB）に入れてから、そのディスクだけで起動する
+    local target_disk=() target installed_at partitions last replaced keys
+    if [ -n "$installer" ]; then
+        target="$disk.target"
+        rm -f "$target"
+        dd if=/dev/zero of="$target" bs=1048576 count=0 seek=2048 2>/dev/null
+        installed_at=2048
+        # --dual: macOS が入ったディスクに似せる（EFI システムパーティションと、もう1つのパーティションのあとが空いている）
+        # --replace: そのあとを、ディスクユーティリティで作った FAT のパーティションが埋めている（Kingy はそこに上書きする）
+        if [ -n "$dual" ]; then
+            installed_at=1050624
+            partitions=(efi:2048:204800:EFI apfs:206848:843776:Macintosh)
+            if [ -n "$replace" ]; then
+                last=$(( $(wc -c < "$target") / 512 - 1 ))
+                replaced=$(( (last - 33) / 2048 * 2048 - installed_at ))
+                partitions+=("basic:$installed_at:$replaced:UNTITLED")
+            fi
+            python3 tools/make_gpt.py "$target" "${partitions[@]}"
+            mformat -i "$target@@$((2048 * 512))" -F -T 204800 -v EFI ::
+            [ -z "$replace" ] || mformat -i "$target@@$((installed_at * 512))" -F -T "$replaced" -v UNTITLED ::
+        fi
+        target_disk=(-drive if=none,id=target,file="$target",format=raw -device ahci,id=sata)
+        # はじめ → インストール先 → 方法。--dual なら未割り当て領域が選ばれている。
+        # ほかは ↓ で選び（空のディスクなら「消去」、--replace なら上書き）、確認で Tab を押して進む
+        keys=ret,ret,down,ret,tab,ret
+        [ -z "$dual" ] || [ -n "$replace" ] || keys=ret,ret,ret
+        check+=(--ready "installer: ready" --keys "installer: ready" "$keys" --expect "installer: done")
+    fi
     if [ -n "$app" ]; then
         check+=(--app "$app")
         # HTML アプリに test.json があれば、その中身を引数にして --test で開く（webview の test.rs が流す）。test/ は tests/<名前>/ に置く
@@ -264,13 +385,32 @@ check_app() {
     python3 tools/check.py "${check[@]}" "${expects[@]}" -- "${qemu[@]}" \
         -m 512M \
         -device qemu-xhci,id=usb \
-        -drive if=none,id=usbstick,file="$disk",format=raw \
-        -device usb-storage,bus=usb.0,drive=usbstick,bootindex=0 "${usb[@]}" \
-        -netdev user,id=net0 -device e1000,netdev=net0 \
-        -audiodev none,id=snd -device intel-hda -device hda-output,audiodev=snd \
-        -vga none -device VGA,vgamem_mb=128 \
-        -display none -monitor none -rtc base=2026-01-01T00:00:00 \
-        -fw_cfg name=opt/kingy/serial,string=1 "${autorun[@]}" || result=$?
+        -drive if=none,id=bootdisk,file="$disk",format=raw \
+        "${boot_disk[@]}" "${usb[@]}" \
+        ${target_disk[@]+"${target_disk[@]}" -device ide-hd,bus=sata.0,drive=target} \
+        "${devices[@]}" "${autorun[@]}" || result=$?
+    if [ -n "$installer" ] && [ "$result" = 0 ]; then
+        local installed=(--expect "ahci: boot disk on port 0")
+        [ -z "$uefi" ] || installed+=(--expect "disk: boot partition at LBA $installed_at")
+        # UEFI なら、USB メモリのローダーが起動項目を登録して、入れた Kingy で起動し直す。
+        # bootindex を付けると、QEMU の UEFI が登録した項目を消すので、付けない（USB が先に起動する）
+        if [ -n "$uefi" ]; then
+            cp "$(dirname "$firmware")/edk2-i386-vars.fd" "$disk.vars" || return 1 # UEFI の変数を、起動し直しても残す
+            chmod u+w "$disk.vars"
+            python3 tools/check.py --timeout "$CHECK_TIMEOUT" --hold "$CHECK_HOLD" "${installed[@]}" --expect '"Kingy" from HD(' -- "${qemu[@]}" \
+                -m 512M \
+                -drive if=pflash,format=raw,file="$disk.vars" \
+                -device qemu-xhci,id=usb \
+                -drive if=none,id=bootdisk,file="$disk",format=raw -device usb-storage,bus=usb.0,drive=bootdisk \
+                "${target_disk[@]}" -device ide-hd,bus=sata.0,drive=target \
+                "${devices[@]}" || return $?
+        fi
+        python3 tools/check.py --timeout "$CHECK_TIMEOUT" --hold "$CHECK_HOLD" "${installed[@]}" -- "${qemu[@]}" \
+            -m 512M \
+            -device qemu-xhci,id=usb \
+            "${target_disk[@]}" -device ide-hd,bus=sata.0,drive=target,bootindex=0 \
+            "${devices[@]}" || result=$?
+    fi
     # test.json で撮った画面を取り出す
     if [ -n "$test" ]; then
         rm -rf "$out/check/$app"
@@ -341,8 +481,8 @@ fi
 DYLD_INSERT_LIBRARIES="$fullscreen_helper${DYLD_INSERT_LIBRARIES:+:$DYLD_INSERT_LIBRARIES}" "${qemu[@]}" \
     -m 512M \
     -device $usb_host,id=usb \
-    -drive if=none,id=usbstick,file=$out/disk.img,format=raw \
-    -device usb-storage,bus=usb.0,drive=usbstick,bootindex=0 \
+    -drive if=none,id=bootdisk,file=$out/disk.img,format=raw \
+    "${boot_disk[@]}" \
     -netdev user,id=net0 -device e1000,netdev=net0 \
     -audiodev coreaudio,id=snd -device intel-hda -device hda-output,audiodev=snd \
     -vga none -device VGA,vgamem_mb=128 \

@@ -903,6 +903,7 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 kingy_host_syscall(60, a)
             }
             53 => unsupported(String::from("apply_update")),
+            114 => unsupported(String::from("restart_installer")),
             // INSTALL_APP・REMOVE_APP は、ユーザーが許したものとして <out>/disk/apps/ に書く
             102 => {
                 let (name, data) = (String::from_utf8_lossy(bytes(a[0], a[1])), bytes(a[2], a[3]));

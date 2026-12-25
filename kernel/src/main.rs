@@ -1,5 +1,7 @@
 #![no_std]
 #![no_main]
+// インストーラーとしてビルドすると、デスクトップとアプリの部分は使わない
+#![cfg_attr(feature = "installer", allow(dead_code, unused_imports))]
 
 #[cfg(target_arch = "x86")]
 #[path = "../../shared/mem32.rs"]
@@ -56,7 +58,9 @@ mod uhci;
 mod hid;
 mod usb_mouse;
 mod usb_storage;
+mod ahci;
 mod disk;
+mod gpt;
 mod drives;
 mod fat32;
 mod format;
@@ -76,6 +80,8 @@ mod update;
 mod power;
 mod acpi;
 mod qemu;
+#[cfg(feature = "installer")]
+mod installer;
 #[allow(dead_code)]
 #[path = "../../shared/remote_update.rs"]
 mod remote_update;
@@ -151,6 +157,14 @@ extern "C" fn run() -> ! {
     unsafe { core::arch::asm!("sti") }; // 割り込みを受け付ける
     timer::sleep(200); // 残りの演出はデスクトップの準備ができてから
 
+    #[cfg(feature = "installer")]
+    installer::run();
+    #[cfg(not(feature = "installer"))]
+    desktop();
+}
+
+#[cfg(not(feature = "installer"))]
+fn desktop() -> ! {
     let boot_fs = launcher::init();
     if let Some(fs) = boot_fs.as_ref() {
         system_ui::boot_status(b"Loading drivers");

@@ -3,6 +3,9 @@ name = "kernel"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+installer = [] # インストーラー（kernel/src/installer/mod.rs）としてビルドする
+
 [dependencies]
 ed25519-dalek = { version = "3.0.0", default-features = false }
 sha2 = { version = "0.11", default-features = false }

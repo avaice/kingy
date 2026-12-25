@@ -11,7 +11,8 @@ declare const kingy: {
   update(server: string, onProgress: (received: number, total: number) => void): Promise<string>;
   cancelUpdate(): void;
   updateServer(): string;
-  dialog(options: { title?: string; text: string; icon?: string; buttons: Button[] }): Promise<unknown>;
+  restartInstaller(): string;
+  dialog(options: { title?: string; text: string; icon?: string; buttons: Button[] }): Promise<{ button: number }>;
   exit(): void;
 };
 
@@ -28,6 +29,7 @@ for (const e of Array.from(document.querySelectorAll("[data-t]")) as HTMLElement
 for (const tab of tabs) tab.textContent = t(tab.dataset.tab as string);
 $("ok").textContent = t("ok");
 $("update").textContent = t("run");
+$("install").textContent = t("install");
 
 // KB を読みやすい単位にする
 function size(kb: number): string {
@@ -57,6 +59,7 @@ else $("build").remove();
 // ---- アップデート ----
 const server = $("server") as HTMLElement & { value: string; disabled: boolean };
 const update = $("update");
+const installer = $("install") as HTMLElement & { disabled: boolean };
 const progress = $("progress") as HTMLElement & { value: number; max: number };
 let running = false;
 server.value = kingy.updateServer();
@@ -66,6 +69,7 @@ async function run(): Promise<void> {
   if (running) return;
   running = true;
   server.disabled = true;
+  installer.disabled = true;
   update.textContent = t("cancel");
   progress.value = 0;
   $("received").textContent = t("connecting");
@@ -77,6 +81,7 @@ async function run(): Promise<void> {
   });
   running = false;
   server.disabled = false;
+  installer.disabled = false;
   update.textContent = t("run");
   $("download").className = "row";
   if (reason === "cancelled") return;
@@ -90,6 +95,17 @@ update.addEventListener("click", () => {
 server.addEventListener("keydown", (e: KeyboardEvent) => {
   if (e.key === "Enter") void run();
 });
+
+// ---- インストール ----
+// 再起動できたら戻らない
+async function install(): Promise<void> {
+  const { button } = await kingy.dialog({ text: t("install_confirm"), buttons: [{ label: t("restart"), value: 1 }, { label: t("cancel"), value: 0 }] });
+  if (button !== 1) return;
+  const reason = kingy.restartInstaller();
+  await kingy.dialog({ text: t(`install_${reason}`), icon: "warning", buttons: [{ label: t("ok"), value: 0 }] });
+}
+
+installer.addEventListener("click", () => void install());
 
 // ---- タブ ----
 function select(tab: HTMLElement): void {
