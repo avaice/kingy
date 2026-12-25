@@ -10,6 +10,7 @@ interface Choice { label: string; value: string }
 interface Entry { name: string; dir: boolean }
 interface Zone { id: string; offset: number }
 interface Network { ssid: string; signal: number; security: string }
+interface Touchpad { speed: number; max: number; tap: boolean }
 interface Wifi { state: string; error: string; ssid: string; scanning: boolean; scanError: string; networks: Network[] }
 
 declare const kingy: {
@@ -26,6 +27,7 @@ declare const kingy: {
   timeZone: string;
   timeZones(): Zone[];
   setTimeZone(id: string): boolean;
+  touchpad: { settings(): Touchpad | null; set(changes: { speed?: number; tap?: boolean }): boolean };
   wifi: { status(): Wifi; scan(): boolean; connect(ssid: string, password: string): boolean; disconnect(): boolean };
   wallpaper(): string | null;
   applyWallpaper(path: string | null): boolean;
@@ -64,6 +66,7 @@ function save(path: string, text: string): boolean {
 
 // ---- 部品 ----
 if (kingy.wifi.status().state === "none") $("tabs").querySelector("[data-tab=wifi]")?.remove();
+if (kingy.touchpad.settings() === null) $("tabs").querySelector("[data-tab=trackpad]")?.remove();
 const tabs = all<HTMLElement>(".tab");
 const resolution = $("resolution") as List;
 const scale = $("scale") as Value;
@@ -304,6 +307,28 @@ volume.addEventListener("input", () => {
   kingy.audio.setVolume(volume.value);
   $("volume-value").textContent = String(volume.value);
 });
+
+// ---- トラックパッド（変えるとすぐ効く） ----
+const pointerSpeed = $("pointer-speed") as Slider;
+const tap = $("tap") as HTMLElement & { checked: boolean };
+
+function showTouchpad(): void {
+  const pad = kingy.touchpad.settings();
+  if (pad === null) return;
+  pointerSpeed.max = pad.max;
+  pointerSpeed.value = pad.speed;
+  $("pointer-speed-value").textContent = String(pad.speed);
+  tap.checked = pad.tap;
+}
+
+async function setTouchpad(changes: { speed?: number; tap?: boolean }): Promise<void> {
+  const done = kingy.touchpad.set(changes);
+  showTouchpad();
+  if (!done && !answering) await message(t("saveFailed"));
+}
+
+pointerSpeed.addEventListener("input", () => void setTouchpad({ speed: pointerSpeed.value }));
+tap.addEventListener("change", () => void setTouchpad({ tap: tap.checked }));
 
 // ---- Wi-Fi ----
 const OFF: Network = { ssid: "", signal: 0, security: "open" }; // 一覧の先頭。つながない
@@ -584,11 +609,13 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
   }
 });
 
-// ウィンドウの中身を width × height にする
-window.resizeTo(480 + window.outerWidth - window.innerWidth, 476 + window.outerHeight - window.innerHeight);
+// ウィンドウの中身を width × height にする。幅はタブがすべて入るだけ
+const width = kingy.touchpad.settings() === null ? 480 : 528;
+window.resizeTo(width + window.outerWidth - window.innerWidth, 476 + window.outerHeight - window.innerHeight);
 saved = load();
 show();
 showVolume();
+showTouchpad();
 // 引数があれば、そのタブを開く
 const first = tabs.find((tab: HTMLElement): boolean => tab.dataset.tab === kingy.argument) ?? tabs[0];
 select(first);

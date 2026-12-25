@@ -64,6 +64,7 @@
 <tr><td><code>move &lt;x&gt; &lt;y&gt;</code></td><td>左ボタンを押した状態で指定座標へ移動します。ドラッグは <code>down</code> → <code>move</code> → <code>up</code>。</td></tr>
 <tr><td><code>up &lt;x&gt; &lt;y&gt;</code></td><td>指定座標で左ボタンを離します。</td></tr>
 <tr><td><code>wheel &lt;x&gt; &lt;y&gt; &lt;n&gt;</code></td><td><code>wheel 100 200 -3</code>。指定座標で符号付きのホイールイベントを送ります。</td></tr>
+<tr><td><code>scroll &lt;x&gt; &lt;y&gt; &lt;dx&gt; &lt;dy&gt;</code></td><td><code>scroll 100 200 0 7</code>。指定座標で、トラックパッドのスクロール（論理座標の量。右・下の中身を見る向きが正）を送ります。</td></tr>
 <tr><td><code>wait &lt;ms&gt;</code></td><td><code>wait 500</code>。テスト内の時計を 500 ms 進めます。実時間の待機でも、通信完了の保証でもありません。</td></tr>
 <tr><td><code>shot &lt;名前&gt;</code></td><td><code>shot saved</code>。確認用の <code>saved.png</code> を出力します。合否には使いません。名前は英数字・<code>-</code>・<code>_</code> で 32 文字までにします。</td></tr>
 </tbody>

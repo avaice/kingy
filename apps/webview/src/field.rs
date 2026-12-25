@@ -184,7 +184,8 @@ pub struct PageField {
     version: u32,
     action: (&'static str, Option<String>), // 最後の書き換え（InputEvent の inputType と data）
     column: Option<i32>, // 上下に動くときの x
-    wheel: i32,          // 頼まれたスクロール（画素）
+    wheel: i32,          // 頼まれたスクロール（ホイールの目盛り）
+    pixels: i32,         // 同じく、画素の分
     focus: bool,
     drag: bool,
     now: u32,
@@ -222,6 +223,7 @@ impl PageField {
             action: ("insertText", None),
             column: None,
             wheel: 0,
+            pixels: 0,
             focus: false,
             drag: false,
             now: 0,
@@ -272,8 +274,13 @@ impl PageField {
         &self.action
     }
 
-    pub fn take_wheel(&mut self) -> i32 {
-        core::mem::take(&mut self.wheel)
+    // 頼まれたスクロール（目盛り, 画素）
+    pub fn take_wheel(&mut self) -> (i32, i32) {
+        (core::mem::take(&mut self.wheel), core::mem::take(&mut self.pixels))
+    }
+
+    pub fn scroll_pixels(&mut self, by: i32) {
+        self.pixels += by;
     }
 
     fn clean(&self, text: &str) -> String {

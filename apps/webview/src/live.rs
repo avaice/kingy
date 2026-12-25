@@ -981,11 +981,11 @@ impl Live {
         web::host::select_start(&mut self.vm, node)
     }
 
-    // ホイールを回した（delta は CSS px。下へ回すと正）。キャンセルされなければ true
-    pub fn wheel(&mut self, x: f64, y: f64, delta: f64) -> bool {
+    // ホイールを回した（dx・dy は CSS px。右・下へ回すと正）。キャンセルされなければ true
+    pub fn wheel(&mut self, x: f64, y: f64, dx: f64, dy: f64) -> bool {
         let target = self.hit(x, y);
         let m = self.input_mods();
-        web::host::wheel(&mut self.vm, target, x, y, 0.0, delta, &m)
+        web::host::wheel(&mut self.vm, target, x, y, dx, dy, &m)
     }
 
     // (x, y)（CSS px）から、中でスクロールできる要素を (dx, dy)（CSS px）動かす。動けば true
@@ -996,9 +996,18 @@ impl Live {
 
     // target から外へ、中でスクロールできるいちばん近い要素を動かす
     pub fn scroll_from(&mut self, target: NodeId, dx: f64, dy: f64) -> bool {
+        let ratio = self.screen.borrow().scale64() as f64 / 64.0;
+        self.scroll_pixels((dx * ratio) as i32, (dy * ratio) as i32, target)
+    }
+
+    // 同じく (x, y)（CSS px）から、画素の数で動かす
+    pub fn scroll_inner_pixels(&mut self, x: f64, y: f64, dx: i32, dy: i32) -> bool {
+        let target = self.hit(x, y);
+        self.scroll_pixels(dx, dy, target)
+    }
+
+    fn scroll_pixels(&mut self, dx: i32, dy: i32, target: NodeId) -> bool {
         let mut screen = self.screen.borrow_mut();
-        let ratio = screen.scale64() as f64 / 64.0;
-        let (dx, dy) = ((dx * ratio) as i32, (dy * ratio) as i32);
         let Some(node) = screen.scroller_from(target, dx, dy) else { return false };
         let Some(s) = screen.scroller(node) else { return false };
         let moved = screen.scroll_node(node, s.at.0.saturating_add(dx), s.at.1.saturating_add(dy));

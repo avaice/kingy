@@ -668,6 +668,12 @@ impl Frame {
         frame.scroll != before
     }
 
+    // トラックパッドのスクロール。iframe の中で使ったら true
+    pub(crate) fn frames_scroll(&mut self, at: Point, by: (i32, i32), mods: (bool, bool)) -> bool {
+        let Some((node, to)) = self.frame_at(at) else { return false };
+        self.frames.frame(node).is_some_and(|frame| frame.scroll_fine(to, by, mods))
+    }
+
     // キーを渡す iframe。フォーカスがほかへ移っていたら、やめる
     pub(crate) fn frames_key(&mut self) -> Option<&mut Frame> {
         let node = self.frames.keyed?;

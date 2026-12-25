@@ -107,6 +107,8 @@
 <table border="1">
 <thead><tr><th scope="col">API</th><th scope="col">結果と動作</th><th scope="col">条件</th></tr></thead>
 <tbody>
+<tr><td><code>touchpad.settings()</code></td><td><code>{speed, max, tap}</code>。<code>speed</code> は 1〜<code>max</code>。トラックパッドがなければ <code>null</code>。</td><td>—</td></tr>
+<tr><td><code>touchpad.set({speed, tap})</code></td><td>省いた項目はそのままにして設定し、<code>system/config/touchpad.ini</code> に保存。成功なら <code>true</code>。</td><td>Write</td></tr>
 <tr><td><code>wifi.status()</code></td><td><code>{state, error, ssid, scanning, scanError, networks: [{ssid, signal, security}]}</code>。</td><td>Read</td></tr>
 <tr><td><code>wifi.scan()</code></td><td>スキャン開始を要求。受理されれば <code>true</code>。</td><td>Read</td></tr>
 <tr><td><code>wifi.connect(ssid, password = &quot;&quot;)</code></td><td>設定を保存し接続開始を要求。改行を含む入力は不可。</td><td>Write</td></tr>
