@@ -18,7 +18,7 @@ use webview::hsts;
 use webview::guard::{self, Guard, Initiator, Visiting};
 use webview::net::{Batch, Url};
 use webview::page::Page;
-use webview::session::{ORIGINS_MAX, SIZE_MAX, Sessions};
+use webview::session::{FRAME_MAX, ORIGINS_MAX, SITES_MAX, SIZE_MAX, Sessions};
 
 struct Hit {
     line: String, // "GET /path"
@@ -377,26 +377,52 @@ fn sessions(b: &mut Browser) {
 }
 
 fn session_limits() {
+    let items = |size: usize| vec![("k".to_string(), "x".repeat(size))];
+    let has = |sessions: &Sessions, top: &str, origin: &str| !sessions.load(top, origin).is_empty();
     let mut sessions = Sessions::default();
-    let top = "https://a.test";
-    let items = |size: usize| vec![("k".to_string(), "x".repeat(size - 1))];
-    let left = |sessions: &Sessions, count: usize| (0..count).filter(|n| !sessions.load(top, &format!("https://{n}.test")).is_empty()).count();
+    let (top, other) = ("https://www.a.test", "https://b.test");
+    let sub = |n: usize| format!("https://{n}.a.test");
+    let left = |sessions: &Sessions| (0..ORIGINS_MAX + 5).filter(|&n| has(sessions, top, &sub(n))).collect::<Vec<_>>();
+    sessions.save(top, other, &items(FRAME_MAX + 1));
+    assert!(!has(&sessions, top, other));
+    sessions.save(top, other, &items(FRAME_MAX / 2));
+    // 数と大きさ
     for n in 0..ORIGINS_MAX + 5 {
-        sessions.save(top, &format!("https://{n}.test"), &items(10));
+        sessions.save(top, &sub(n), &items(10));
     }
-    assert_eq!(left(&sessions, ORIGINS_MAX + 5), ORIGINS_MAX);
-    assert!(sessions.load(top, "https://0.test").is_empty());
+    assert_eq!(left(&sessions), (5..ORIGINS_MAX + 5).collect::<Vec<_>>());
     for n in 0..5 {
-        sessions.save(top, &format!("https://{n}.test"), &items(SIZE_MAX / 4));
+        sessions.save(top, &sub(n), &items(SIZE_MAX / 4));
     }
-    assert_eq!(left(&sessions, ORIGINS_MAX + 5), 4);
-    sessions.save(top, "https://4.test", &[]);
-    assert_eq!(left(&sessions, 5), 3);
-    sessions.save(top, "https://4.test", &items(SIZE_MAX + 1));
-    assert_eq!(left(&sessions, 5), 3);
+    assert_eq!(left(&sessions), [2, 3, 4]);
+    sessions.save(top, &sub(4), &[]);
+    assert_eq!(left(&sessions), [2, 3]);
+    sessions.save(top, &sub(3), &items(SIZE_MAX));
+    assert_eq!(left(&sessions), [2]);
+    // 短いキーは、使うメモリで数える
+    let short: Vec<_> = (0..SIZE_MAX / 40).map(|n| (n.to_string(), String::new())).collect();
+    sessions.save(top, &sub(2), &short);
+    assert!(left(&sessions).is_empty());
+    // ほかのサイトの分は残る
+    assert!(has(&sessions, top, other));
+
+    // サイトの数。開いたページのものと iframe のものは、互いに消さない
+    let (page, frame) = (|n: usize| format!("https://page{n}.test"), |n: usize| format!("https://ad{n}.test"));
+    let pages = |sessions: &Sessions| (0..SITES_MAX + 5).filter(|&n| has(sessions, &page(n), &page(n))).collect::<Vec<_>>();
+    let frames = |sessions: &Sessions| (0..SITES_MAX + 5).filter(|&n| has(sessions, top, &frame(n))).collect::<Vec<_>>();
+    for n in 0..SITES_MAX {
+        sessions.save(&page(n), &page(n), &items(10));
+    }
+    for n in 0..SITES_MAX + 5 {
+        sessions.save(top, &frame(n), &items(10));
+    }
+    assert_eq!((pages(&sessions), frames(&sessions)), ((0..SITES_MAX).collect(), (5..SITES_MAX + 5).collect()));
+    sessions.save(&page(0), &page(0), &items(20));
+    sessions.save(&page(SITES_MAX), &page(SITES_MAX), &items(10));
+    assert_eq!((pages(&sessions), frames(&sessions)), ([0].into_iter().chain(2..SITES_MAX + 1).collect(), (5..SITES_MAX + 5).collect()));
     // 出どころのない文書の中では、覚えない
     sessions.save("null", top, &items(10));
-    assert!(sessions.load("null", top).is_empty());
+    assert!(!has(&sessions, "null", top));
 }
 
 // https://github.com/publicsuffix/list の tests/test_psl.txt から
