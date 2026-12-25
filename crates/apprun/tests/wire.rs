@@ -1,5 +1,6 @@
 //! ページのタスクからの知らせを、親が受け取るところ
-use webview::page::State;
+use fetch::Url;
+use webview::page::{State, shown_url};
 use webview::wire::{Fields, Joiner, LIMIT, Reader, parts};
 
 // 分けて送った知らせのうち、そろったもの
@@ -44,4 +45,18 @@ fn state() {
     assert!(State::decode(&bytes[..bytes.len() - 1]).is_none());
     bytes.push(0);
     assert!(State::decode(&bytes).is_none());
+}
+
+// 長い URL を切っても、本当のホストが見える
+#[test]
+fn long_urls() {
+    let long = "bank.test".repeat(100);
+    for user in [long.clone(), format!(":{long}"), format!("bank.test:{long}")] {
+        let url = Url::parse(&format!("https://{user}@evil.test/{long}"), None).unwrap();
+        let shown = shown_url(&url, 100);
+        assert!(shown.starts_with("https://evil.test/bank.test") && shown.len() == 100, "{shown}");
+    }
+    let url = |text| Url::parse(text, None).unwrap();
+    assert_eq!(shown_url(&url("https://evil.test/abc"), 20), "https://evil.test/ab");
+    assert_eq!(shown_url(&url("https://a@evil.test/"), 100), "https://a@evil.test/");
 }

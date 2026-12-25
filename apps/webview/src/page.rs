@@ -173,6 +173,22 @@ fn cut(text: &str, max: usize) -> &str {
     &text[..text.floor_char_boundary(max)]
 }
 
+// 見せる URL。長ければ、ホストが残るように、ユーザー名とパスワードを除いてから切る
+pub fn shown_url(url: &Url, max: usize) -> String {
+    let text = url.as_str();
+    if text.len() <= max {
+        return text.into();
+    }
+    let (name, password) = (url.username().len(), url.password().len());
+    let user = name + if password > 0 { password + 1 } else { 0 };
+    if user == 0 {
+        return cut(text, max).into();
+    }
+    let start = url.scheme().len() + 3; // ://
+    let rest = &text[start + user + 1..]; // @
+    format!("{}{}", &text[..start], cut(rest, max - start))
+}
+
 // ポインタの下の要素から、いちばん近いリンクの URL（見せる分だけ）
 fn link_under(frame: &Frame) -> Option<String> {
     let screen = frame.screen.borrow();
@@ -181,7 +197,7 @@ fn link_under(frame: &Frame) -> Option<String> {
     while let Some(n) = at {
         if doc.kind(n) == NodeKind::Element && (doc.is_html(n, names::A) || doc.is_html(n, names::AREA)) {
             let href = doc.attr(n, names::HREF)?;
-            return net::join(&frame.url, href).map(|url| cut(url.as_str(), LINK_MAX).into());
+            return net::join(&frame.url, href).map(|url| shown_url(&url, LINK_MAX));
         }
         at = doc.flat_parent(n);
     }
@@ -328,7 +344,7 @@ impl Page {
 
     pub fn state(&self) -> State {
         let going = self.going().filter(|go| !go.asked);
-        let url = going.map(|go| &go.to.url).or(self.entries.get(self.index).map(|entry| &entry.url)).map_or(String::new(), |url| cut(url.as_str(), URL_MAX).into());
+        let url = going.map(|go| &go.to.url).or(self.entries.get(self.index).map(|entry| &entry.url)).map_or(String::new(), |url| shown_url(url, URL_MAX));
         let secure = String::from(if self.secure && going.is_none() { "secure" } else { "none" });
         let link = link_under(self.frame.innermost()).unwrap_or_default();
         let position = self.position();
