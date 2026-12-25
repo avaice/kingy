@@ -691,19 +691,19 @@ impl View {
         let found: Vec<(NodeId, Option<[i32; 4]>, Option<String>, Vec<[i32; 4]>)> = {
             let screen = self.app.screen.borrow();
             let Some(doc) = screen.doc() else { return };
-            let scroll = self.app.scroll as i32;
+            let (across, scroll) = (self.app.scroll_x, self.app.scroll as i32);
             let layers = screen.layers();
             doc.descendants(doc.root())
                 .filter(|&n| doc.kind(n) == NodeKind::Element && doc.atoms().name(doc.tag(n)) == "k-webview")
                 .map(|n| {
-                    let rect = screen.rect(n).map(|r| [r.x, r.y - scroll, r.w, r.h]).filter(|r| r[2] > 0 && r[3] > 0);
+                    let rect = screen.rect(n).map(|r| [r.x - across, r.y - scroll, r.w, r.h]).filter(|r| r[2] > 0 && r[3] > 0);
                     let src = doc.attr(n, names::SRC).map(String::from);
                     // 祖先でない、z-index が正の要素は手前に出る
                     let ancestor = |root: NodeId| core::iter::successors(doc.parent(n), |&a| doc.parent(a)).any(|a| a == root);
                     let covers = layers
                         .iter()
                         .filter(|(root, ..)| !ancestor(*root))
-                        .flat_map(|(_, _, rects)| rects.iter().map(|r| [r.x, r.y - scroll, r.w, r.h]))
+                        .flat_map(|(_, _, rects)| rects.iter().map(|r| [r.x - across, r.y - scroll, r.w, r.h]))
                         .collect();
                     (n, rect, src, covers)
                 })

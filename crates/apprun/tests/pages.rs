@@ -1,4 +1,4 @@
-//! ページの操作（iframe へのフォーカス）
+//! ページの操作（横のスクロール、iframe へのフォーカス）
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -14,7 +14,14 @@ use webview::net::Url;
 use webview::page::Page;
 
 const SIZE: (usize, usize) = (400, 300);
-const PAGES: [(&str, &str); 6] = [
+const PAGES: [(&str, &str); 13] = [
+    ("/wide", "<body style='margin:0'><div id=a style='width:1000px;height:900px;background:linear-gradient(90deg, red 500px, blue 500px)'></div>"),
+    ("/vertical", "<html style='writing-mode:vertical-rl'><body style='margin:0'><div style='width:400px;background:red'></div><div id=a style='width:600px;background:blue'></div>"),
+    ("/rtl", "<html dir=rtl><body style='margin:0'><div id=a style='width:1000px;height:10px'></div>"),
+    ("/hidden", "<html style='overflow-x:hidden'><body style='margin:0'><div id=a style='width:1000px;height:900px'></div>"),
+    ("/narrow", "<body style='margin:0'><div id=a style='height:900px'></div>"),
+    ("/inner", "<body style='margin:0'><iframe style='border:0;width:300px;height:200px' srcdoc=\"<body style='margin:0;writing-mode:vertical-rl'><div style='width:900px'></div>\"></iframe>"),
+    ("/columns", "<body style='margin:0'><div style='columns:2;column-gap:0;height:100px;width:200px'><div id=a style='height:150px'></div></div>"),
     ("/focus", "<body style='margin:0'><input id=o><br><iframe src=/field></iframe><iframe sandbox=allow-scripts src=/field></iframe>"),
     ("/field", "<input id=i><script>onmessage = () => i.focus(); i.oninput = () => parent.postMessage(i.value, '*')</script>"),
     ("/tab", "<input id=a><video controls id=v></video><iframe id=f src=/two></iframe><iframe id=g src=/deep></iframe><input id=z>"),
@@ -100,6 +107,81 @@ impl Browser {
     fn eval(&mut self, js: &str) -> String {
         self.page.frame.live.as_mut().map_or(String::new(), |live| live.evaluate(js).unwrap_or_else(|e| e))
     }
+
+    fn at(&mut self) -> String {
+        self.eval("scrollX + ',' + scrollY")
+    }
+
+    fn swipe(&mut self, dx: i32, dy: i32) {
+        self.page.frame.scroll_fine(Point { x: 200, y: 100 }, (dx, dy), (false, false));
+        self.step();
+        self.step();
+    }
+}
+
+fn sideways(b: &mut Browser) {
+    b.open("/wide");
+    b.eval("window.n = 0; onscroll = () => n++; onclick = (e) => window.hit = [e.pageX, e.clientX]");
+    b.swipe(350, 20);
+    assert_eq!(b.at(), "350,20");
+    assert_eq!(b.eval("a.getBoundingClientRect().x + ',' + (n > 0)"), "-350,true");
+    assert_eq!((b.pixels[149], b.pixels[150]), (0xFF0000, 0x0000FF));
+    b.page.frame.pointer(PointerKind::Down(MouseButton::Left), Point { x: 30, y: 40 }, (false, false));
+    b.page.frame.pointer(PointerKind::Up(MouseButton::Left), Point { x: 30, y: 40 }, (false, false));
+    assert_eq!(b.eval("String(hit)"), "380,30");
+    b.swipe(5000, 0);
+    assert_eq!(b.at(), "600,20");
+    // Shift を押したホイールと、左右のキー
+    b.page.frame.pointer(PointerKind::Wheel(-2), Point { x: 30, y: 40 }, (true, false));
+    b.wait();
+    assert_eq!(b.at(), "480,20");
+    assert!(b.page.frame.key(Key::Right, (false, false, false), false));
+    b.until("scrollX", "540");
+    // 戻ると、横の位置も戻る
+    b.eval("scrollTo(120, 30)");
+    b.wait();
+    b.open("/narrow");
+    assert_eq!(b.at(), "0,0");
+    b.swipe(100, 0);
+    assert_eq!(b.at(), "0,0");
+    assert!(!b.page.frame.key(Key::Right, (false, false, false), false));
+    b.eval("history.back()");
+    b.until("location.pathname + ' ' + scrollX + ' ' + scrollY", "/wide 120 30");
+
+    b.open("/vertical");
+    assert_eq!(b.at(), "0,0");
+    assert_eq!(b.pixels[0], 0xFF0000);
+    b.swipe(-450, 0);
+    assert_eq!(b.at(), "-450,0");
+    assert_eq!((b.pixels[0], b.pixels[399]), (0x0000FF, 0x0000FF));
+    assert_eq!(b.eval("a.getBoundingClientRect().right + ',' + document.documentElement.scrollWidth"), "450,1000");
+    b.swipe(-5000, 0);
+    assert_eq!(b.at(), "-600,0");
+    b.eval("scrollTo(100, 0)");
+    assert_eq!(b.at(), "0,0");
+    b.eval("a.scrollIntoView()");
+    assert_eq!(b.at(), "-400,0");
+
+    b.open("/rtl");
+    b.swipe(-5000, 0);
+    assert_eq!(b.at(), "-600,0");
+
+    // 利用者には動かせないが、ページからは動かせる
+    b.open("/hidden");
+    b.swipe(50, 40);
+    assert_eq!(b.at(), "0,40");
+    b.eval("scrollTo(50, 0)");
+    assert_eq!(b.at(), "50,0");
+
+    b.open("/inner");
+    b.until("String(frames[0].document.readyState)", "complete");
+    b.wait();
+    b.swipe(-120, 0);
+    assert_eq!(b.eval("frames[0].scrollX + ',' + scrollX"), "-120,0");
+
+    // 段に分かれた箱の中の大きさは、つないだもの
+    b.open("/columns");
+    assert_eq!(b.eval("[a.clientWidth, a.clientHeight, a.scrollHeight].join()"), "100,150,150");
 }
 
 // ページが iframe の中の欄に focus() すると、打った字はそこへ届く
@@ -199,6 +281,7 @@ fn focus_returns(b: &mut Browser) {
 #[test]
 fn pages() {
     let mut b = Browser::new();
+    sideways(&mut b);
     focus(&mut b);
     tab(&mut b);
     focus_returns(&mut b);

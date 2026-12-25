@@ -79,7 +79,7 @@ impl Frame {
         let Some((point, collapsed)) = self.caret_point() else { return };
         let composition = self.live.as_mut().and_then(|live| host::composition(live.vm()));
         let segment = self.kit.as_ref().and_then(|kit| kit.segment());
-        let (dx, dy) = (self.rect[0], self.rect[1] - self.scroll as i32);
+        let (dx, dy) = (self.rect[0] - self.scroll_x, self.rect[1] - self.scroll as i32);
         let mut marks = Vec::new();
         let mut anchor = None;
         {
@@ -139,6 +139,12 @@ impl Frame {
                 }
             }
             at = next;
+        }
+        let (left, width) = (self.scroll_x, self.content()[2]);
+        let (from, to) = (caret.x, caret.x + caret.w);
+        if from < left || to > left + width {
+            // 幅に収まらないものは、始まりを出す
+            self.scroll_across(if from < left || caret.w > width { from } else { to - width });
         }
         let (top, height) = (self.scroll as i32, self.rect[3]);
         let hidden = caret.y < top || caret.y + caret.h > top + height;
