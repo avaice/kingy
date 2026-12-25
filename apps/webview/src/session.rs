@@ -49,8 +49,8 @@ pub struct Sessions {
     staying: bool, // 最後のものが、今開いている
 }
 
-// 出どころを持たない文書のものか、つなげない長さのホスト名なら None
-fn site(origin: &str) -> Option<String> {
+// 出どころのサイト。出どころを持たない文書のものか、つなげない長さのホスト名なら None
+pub fn site(origin: &str) -> Option<String> {
     let url = Url::parse(origin, None).ok().filter(|url| matches!(url.scheme(), "http" | "https"))?;
     let host = url.host().unwrap_or("");
     (host.len() <= HOST_MAX).then(|| format!("{}://{}", url.scheme(), guard::site(host)))

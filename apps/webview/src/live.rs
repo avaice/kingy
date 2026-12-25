@@ -4,7 +4,7 @@ use crate::cookie::{self, Scope};
 use crate::files;
 use crate::guard::{Guard, Visiting};
 use crate::net::{Delivery, Streams, Url};
-use crate::session::Sessions;
+use crate::session::{self, Sessions};
 use crate::styled::Screen;
 use alloc::boxed::Box;
 use alloc::format;
@@ -150,6 +150,11 @@ impl Host {
     // document.cookie で扱うもの
     fn scope(&self) -> Scope {
         if self.shared.try_borrow().is_ok_and(|shared| !shared.context.third_party) { Scope::ALL } else { Scope::CROSS }
+    }
+
+    // origin の文書が、別のサイトの中の iframe か
+    fn framed(&self, origin: &str) -> bool {
+        self.shared.try_borrow().is_ok_and(|shared| session::site(&shared.top) != session::site(origin))
     }
 
     fn dialog_title(&self) -> String {
@@ -332,7 +337,7 @@ impl web::Embedder for Host {
     }
 
     fn storage_load(&mut self, origin: &str) -> Vec<(String, String)> {
-        let data = files::load_storage(origin);
+        let data = files::load_storage(origin, self.framed(origin));
         let text = String::from_utf8_lossy(&data);
         let mut lines = text.lines();
         if lines.next() != Some(origin) {
@@ -350,7 +355,7 @@ impl web::Embedder for Host {
             escape(&mut text, v);
             text.push('\n');
         }
-        files::save_storage(origin, text.as_bytes());
+        files::save_storage(origin, if items.is_empty() { &[] } else { text.as_bytes() }, self.framed(origin));
     }
 
     fn handle_link(&mut self, url: &web::url::Url) -> bool {

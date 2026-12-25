@@ -1,6 +1,6 @@
 // ページのためのファイルの読み書き。
 // 子のタスクは、最初のページを開く前にファイルの権限を手放し（confine）、決まった用だけを親に頼む。親は Desk で受ける
-use alloc::collections::VecDeque;
+use alloc::collections::{BTreeSet, VecDeque};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -12,10 +12,21 @@ use crate::api::{self, Static, allowed};
 use crate::download;
 use crate::net::{self, Url};
 use crate::page::message;
+use crate::session;
 use crate::sites::{self, Site};
 use crate::wire::{self, Fields, Reader};
 
 const STORAGE_DIR: &str = "system/storage";
+const INDEX: &str = "index.txt"; // STORAGE_DIR の一覧
+// localStorage の上限。1 つの出どころの上限は、エンジンが見る
+const SITE_MAX: usize = 16 << 20; // 1 つのサイト
+const STORAGE_MAX: usize = 256 << 20; // 全体（iframe の分を除く）
+const STORED_MAX: usize = 1000; // ファイルの数
+const FRAME_MAX: usize = 1 << 20; // 別のサイトの中の iframe だけが使ったサイト 1 つ
+const FRAMES_MAX: usize = 200; // そのサイトの数
+// 小さいファイルも、これだけ使うとみなす（iframe なら、ファイルの数も抑える）
+const FILE_MIN: usize = 4 << 10;
+const FRAME_MIN: usize = 64 << 10;
 const CONSOLE: &str = "console.txt";
 const OUTPUTS: usize = 4; // 1 つのページが同時に書けるファイルの数
 const PLAYER: &str = "player";
@@ -85,42 +96,145 @@ fn ask(fields: &Fields) -> Vec<u8> {
     wire::ask(message::FILE, &fields.0)
 }
 
-fn storage_path(origin: &str) -> String {
-    // 名前に使えない文字があるので、ハッシュにする
+// 出どころのファイルの名前。使えない文字があるので、ハッシュにする
+fn storage_name(origin: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in origin.bytes() {
         h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
     }
-    format!("{STORAGE_DIR}/{h:016x}.txt")
+    format!("{h:016x}.txt")
+}
+
+fn storage_path(name: &str) -> String {
+    format!("{STORAGE_DIR}/{name}")
 }
 
 fn read(path: &str) -> Vec<u8> {
     let Some(size) = allowed(Permission::Read).then(|| kingy::read_file(path, &mut [])).flatten() else { return Vec::new() };
+    if size > wire::LIMIT {
+        return Vec::new(); // 子のタスクに送れない
+    }
     let mut data = vec![0u8; size];
     kingy::read_file(path, &mut data).map_or(Vec::new(), |_| data)
 }
 
-// localStorage のファイル（なければ空）
-pub fn load_storage(origin: &str) -> Vec<u8> {
+// localStorage のファイル（なければ空）。frame は、別のサイトの中の iframe か
+pub fn load_storage(origin: &str, frame: bool) -> Vec<u8> {
     if !own() {
-        return ask(order(LOAD).text(origin));
+        return ask(order(LOAD).text(origin).number(frame.into()));
     }
-    read(&storage_path(origin))
+    let name = storage_name(origin);
+    let data = read(&storage_path(&name));
+    if !frame && !data.is_empty() && allowed(Permission::Write) {
+        touch(&name);
+    }
+    data
 }
 
-pub fn save_storage(origin: &str, data: &[u8]) {
+// data が空なら消す
+pub fn save_storage(origin: &str, data: &[u8], frame: bool) {
     if !own() {
-        return tell(order(SAVE).text(origin).bytes(data));
+        return tell(order(SAVE).text(origin).bytes(data).number(frame.into()));
     }
-    if !allowed(Permission::Write) {
+    if !allowed(Permission::Read) || !allowed(Permission::Write) {
         return;
     }
-    let path = storage_path(origin);
-    if kingy::write_file(&path, data).is_none() {
-        kingy::create_dir("system");
-        kingy::create_dir(STORAGE_DIR);
+    let name = storage_name(origin);
+    if !make_room(origin, &name, data.len(), frame) {
+        return;
+    }
+    let path = storage_path(&name);
+    if data.is_empty() {
+        kingy::delete(&path);
+    } else {
         kingy::write_file(&path, data);
     }
+}
+
+// localStorage のファイル 1 つ
+struct Stored {
+    name: String,
+    size: usize,
+    frame: bool, // 別のサイトの中の iframe だけが使った
+    site: String,
+}
+
+// 使った順に並べた一覧（1 行に「名前 大きさ frame サイト」）。一覧にないファイルは、一番古いものとする
+fn stored() -> Vec<Stored> {
+    let index = read(&storage_path(INDEX));
+    let mut list: Vec<Stored> = String::from_utf8_lossy(&index)
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.splitn(4, ' ');
+            Some(Stored { name: words.next()?.into(), size: words.next()?.parse().ok()?, frame: words.next()? == "1", site: words.next()?.into() })
+        })
+        .collect();
+    let mut buf = vec![0u8; 256 << 10];
+    let names: Vec<&str> = kingy::read_dir(STORAGE_DIR, &mut buf).into_iter().flatten().filter(|entry| !entry.dir && entry.name != INDEX).map(|entry| entry.name).collect();
+    list.retain(|stored| names.contains(&stored.name.as_str()));
+    let missing: Vec<Stored> = names
+        .iter()
+        .filter(|name| !list.iter().any(|stored| stored.name == **name))
+        .map(|name| Stored { name: (*name).into(), size: kingy::read_file(&storage_path(name), &mut []).unwrap_or(0), frame: false, site: String::new() })
+        .collect();
+    list.splice(0..0, missing);
+    list
+}
+
+fn keep_list(list: &[Stored]) {
+    let text: String = list.iter().map(|stored| format!("{} {} {} {}\n", stored.name, stored.size, stored.frame as u8, stored.site)).collect();
+    if kingy::write_file(&storage_path(INDEX), text.as_bytes()).is_none() {
+        kingy::create_dir("system");
+        kingy::create_dir(STORAGE_DIR);
+        kingy::write_file(&storage_path(INDEX), text.as_bytes());
+    }
+}
+
+// 開いたページが読んだものを、古いものとして消さないようにする。毎回は書かず、一覧の前の半分にあれば後ろへ移す
+fn touch(name: &str) {
+    let mut list = stored();
+    if let Some(at) = list.iter().position(|stored| stored.name == name).filter(|&at| list[at].frame || at < list.len() / 2) {
+        let found = list.remove(at);
+        list.push(Stored { frame: false, ..found });
+        keep_list(&list);
+    }
+}
+
+// name に size byte を書く前に、一覧に入れて、上限を超える分を古いものから消す。書けなければ false。
+// iframe が書いたものは、数と 1 つの大きさを別に決めておき、開いたページのものを消さないようにする
+fn make_room(origin: &str, name: &str, size: usize, frame: bool) -> bool {
+    let site = session::site(origin).unwrap_or_default();
+    let mut list = stored();
+    let old = list.iter().position(|stored| stored.name == name);
+    let frame = frame && old.is_none_or(|at| list[at].frame);
+    if size > if frame { FRAME_MAX } else { SITE_MAX } {
+        return false;
+    }
+    let same = old.is_some_and(|at| at + 1 == list.len() && list[at].size == size && list[at].frame == frame);
+    list.retain(|stored| stored.name != name);
+    if size > 0 {
+        list.push(Stored { name: name.into(), size, frame, site: site.clone() });
+    }
+    let mut removed = false;
+    loop {
+        let class = || list.iter().filter(|stored| stored.frame == frame);
+        let total = |site: Option<&str>| -> usize { class().filter(|stored| site.is_none_or(|site| stored.site == site)).map(|stored| stored.size.max(if frame { FRAME_MIN } else { FILE_MIN })).sum() };
+        let sites = class().map(|stored| stored.site.as_str()).collect::<BTreeSet<_>>().len();
+        let victim = if total(Some(&site)) > if frame { FRAME_MAX } else { SITE_MAX } {
+            list.iter().position(|stored| stored.frame == frame && stored.site == site)
+        } else if if frame { sites > FRAMES_MAX } else { total(None) > STORAGE_MAX || class().count() > STORED_MAX } {
+            list.iter().position(|stored| stored.frame == frame)
+        } else {
+            None
+        };
+        let Some(victim) = victim.filter(|&at| list[at].name != name) else { break };
+        kingy::delete(&storage_path(&list.remove(victim).name));
+        removed = true;
+    }
+    if !same || removed {
+        keep_list(&list);
+    }
+    true
 }
 
 // name のサイトの設定。親に聞けなければ、すべて断る
@@ -226,8 +340,8 @@ impl Desk {
         let mut order = Reader(order);
         let kind = order.number()?;
         match kind {
-            LOAD => return Some(order.text().map_or(Vec::new(), |origin| load_storage(&origin))),
-            SAVE => save_storage(&order.text()?, order.bytes()?),
+            LOAD => return Some(order.text().zip(order.number()).map_or(Vec::new(), |(origin, frame)| load_storage(&origin, frame != 0))),
+            SAVE => save_storage(&order.text()?, order.bytes()?, order.number()? != 0),
             LOG => save_console(&order.text()?),
             SPACE => {
                 let mut out = Fields::default();

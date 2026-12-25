@@ -18,7 +18,7 @@ use webview::hsts;
 use webview::guard::{self, Guard, Initiator, Visiting};
 use webview::net::{Batch, Url};
 use webview::wire::Fields;
-use webview::files::Desk;
+use webview::files::{self, Desk};
 use webview::page::Page;
 use webview::session::{FRAME_SIZE, FRAMES_MAX, LEFT_TOP_SIZE, ORIGINS_MAX, Sessions, TOP_SIZE, TOPS_MAX};
 
@@ -57,7 +57,7 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         "GET /embed-moved" => (200, HTML, "<script>window.results = []; onmessage = e => results.push(e.data)</script><iframe src='/moves'></iframe>"),
         "GET /embed-form" => (200, HTML, "<script>window.results = []; onmessage = e => results.push(e.data)</script><iframe name=f></iframe><form method=post target=f action='%other%/stored'></form><script>onload = () => document.forms[0].submit()</script>"),
         "GET /moves" => (302, "Location: %other%/stored", ""),
-        "GET /stored" | "POST /stored" => (200, HTML, "<script>let had; try { had = sessionStorage.n; sessionStorage.n = 'inner' } catch (e) { had = e.name } parent.postMessage(origin + ' ' + had, '*')</script>"),
+        "GET /stored" | "POST /stored" => (200, HTML, "<script>let had; try { had = sessionStorage.n; sessionStorage.n = 'inner'; localStorage.n = 1 } catch (e) { had = e.name } parent.postMessage(origin + ' ' + had, '*')</script>"),
         "GET /shared" => (200, HTML, "<script>const had = sessionStorage.n; sessionStorage.n = 'shared'; parent.postMessage('own ' + had, '*')</script>"),
         "GET /empty" => (200, HTML, "<script></script>"),
         "GET /csp" => (200, "Content-Type: text/html\r\nContent-Security-Policy: script-src 'nonce-a'; connect-src 'none'", "<script>window.bad = 1</script><script nonce=a>window.results = ['inline ' + window.bad]; fetch('/ok').then(() => results.push('sent'), () => results.push('blocked')).then(() => window.done = 1)</script>"),
@@ -119,6 +119,7 @@ fn serve(stream: TcpStream, own: &str, other: &str, port: &str, log: &Log) -> st
 }
 
 struct Browser {
+    disk: PathBuf,
     page: Page,
     view: Viewport,
     pixels: Vec<u32>,
@@ -145,6 +146,7 @@ impl Browser {
         }
         let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("security");
         let disk = out.join("disk");
+        let keep = disk.clone();
         let _ = std::fs::remove_dir_all(&disk);
         std::fs::create_dir_all(disk.join("system/storage")).unwrap();
         std::fs::create_dir_all(disk.join("system/config")).unwrap();
@@ -157,7 +159,7 @@ impl Browser {
         let mut page = Page::new(100);
         page.frame.use_host_scrollbar();
         page.frame.place([0, 0, size.0 as i32, size.1 as i32], 100, &view);
-        Browser { page, view, pixels: vec![0; size.0 * size.1], own, log }
+        Browser { disk: keep, page, view, pixels: vec![0; size.0 * size.1], own, log }
     }
 
     fn step(&mut self) {
@@ -236,6 +238,7 @@ fn security() {
     address(&mut b);
     sessions(&mut b);
     session_limits();
+    storage_limits(&b);
     desk();
     suffixes();
     cookies();
@@ -433,7 +436,13 @@ fn sessions(b: &mut Browser) {
         b.page.navigate(Visiting::user(Url::parse(&url, None).unwrap()), false);
         b.until(&url, |b| !b.page.loading_document());
     };
+    // 別のサイトの中の iframe だけが使った localStorage は、分けて数える。開いたページが読めば、そのページのものになる
+    let index = b.disk.join("system/storage/index.txt");
+    let listed = |b: &mut Browser, end: &str| b.until(end, |_| std::fs::read_to_string(&index).is_ok_and(|text| text.lines().any(|line| line.ends_with(end))));
+    listed(b, " 1 http://localhost");
     go(b, format!("{other}/empty"));
+    assert_eq!(b.eval("String(localStorage.n)"), "1");
+    listed(b, " 0 http://localhost");
     assert_eq!(b.eval(read), "undefined");
     b.eval("sessionStorage.n = 'top'");
     b.open("/empty");
@@ -537,6 +546,40 @@ fn session_limits() {
     sessions.embed("null", "null", top);
     sessions.save("null", top, &items(10));
     assert!(!has(&sessions, "null", top));
+}
+
+// localStorage の上限。1 つのサイトは 32MB、全体は 128MB
+fn storage_limits(b: &Browser) {
+    let data = |origin: &str| format!("{origin}\n{}", "x".repeat(5 << 20)).into_bytes();
+    let files = || std::fs::read_dir(b.disk.join("system/storage")).unwrap().count() - 1; // index.txt を除く
+    let kept = |origin: &str| !files::load_storage(origin, true).is_empty();
+    files::save_storage("https://old.test", &data("https://old.test"), false);
+    for n in 0..9 {
+        let origin = format!("https://{n}.noisy.example");
+        files::save_storage(&origin, &data(&origin), false);
+    }
+    assert!(kept("https://old.test") && !kept("https://5.noisy.example") && kept("https://6.noisy.example"));
+    // iframe は、数と 1 つの大きさが決まっていて、開いたページのものを消さない
+    files::save_storage("https://big.frame.example", &data(""), true);
+    assert!(!kept("https://big.frame.example"));
+    for n in 0..210 {
+        files::save_storage(&format!("https://frame{n}.test"), b"x", true);
+    }
+    assert!(kept("https://old.test") && !kept("https://frame9.test") && kept("https://frame10.test") && kept("https://frame209.test"));
+    // 開いたページが読んだものは、新しいものとする
+    for n in 0..30 {
+        let origin = format!("https://site{n}.test");
+        files::save_storage(&origin, &data(&origin), false);
+    }
+    assert!(!files::load_storage("https://old.test", false).is_empty());
+    for n in 30..60 {
+        let origin = format!("https://site{n}.test");
+        files::save_storage(&origin, &data(&origin), false);
+    }
+    assert!(kept("https://old.test") && !kept("https://site9.test") && kept("https://site10.test") && kept("https://site59.test") && kept("https://frame10.test"));
+    let count = files();
+    files::save_storage("https://site59.test", &[], false);
+    assert_eq!(files(), count - 1);
 }
 
 // 子のタスクが頼めるのは、決まった用だけ
