@@ -1,6 +1,6 @@
 use crate::{gdt, language, memory, paging};
 
-pub const APP_SIZE: usize = 0xC0_0000;                  // アプリの大きさの上限 12MB（crates/sdk/app.ld と同じにする）
+pub const APP_SIZE: usize = 0x100_0000;                 // アプリの大きさの上限 16MB（crates/sdk/app.ld と同じにする）
 const STACK_BOTTOM: usize = paging::USER_BASE + APP_SIZE + memory::PAGE_SIZE; // 間を開けると、スタックオーバーフローした時にページフォルトにできる
 const STACK_SIZE: usize = 0x10_0000;                    // スタックの大きさ（1MB。ブラウザの JS は入れ子が深い）
 

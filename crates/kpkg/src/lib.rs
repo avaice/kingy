@@ -19,7 +19,7 @@ pub const VERSION: u8 = 1;
 pub const HEAD_SIZE: usize = 18;
 /// 名前の長さの上限（カーネルの INSTALL_APP と同じ）
 pub const NAME_MAX: usize = 32;
-/// アプリの大きさの上限（カーネルの user::APP_SIZE と同じ）
+/// アプリの大きさの上限（前のカーネルでも読み込める大きさ。今のカーネルの user::APP_SIZE は 16MB）
 pub const APP_MAX: u32 = 12 << 20;
 /// パスの長さの上限。"appdata/" + 名前 + "/" + パスが、カーネルのパスの上限 256 バイトに収まる
 pub const PATH_MAX: usize = 256 - "appdata/".len() - NAME_MAX - 1;

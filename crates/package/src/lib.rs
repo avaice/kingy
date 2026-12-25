@@ -35,7 +35,7 @@ const ICON: usize = 96;
 const SIZE_LIMITS: usize = 104;
 /// ヘッダの種類（0 app、1 service、2 web）
 pub const KIND_WEB: u8 = 2;
-/// カーネルが読み込める大きさ（kernel の user::APP_SIZE）
+/// どのカーネルでも読み込める大きさ（新しいカーネルの user::APP_SIZE は 16MB）
 pub const MAX_SIZE: usize = 12 << 20;
 pub const MANIFEST: &str = "app.json";
 const ARCHIVE: &[u8; 4] = b"KWEB";

@@ -11,7 +11,8 @@ use web::net::Credentials;
 use web::security::Context;
 use webview::cookie::{self, Scope};
 use webview::frame::Viewport;
-use webview::guard::{Guard, Initiator, Visiting};
+use webview::hsts;
+use webview::guard::{self, Guard, Initiator, Visiting};
 use webview::net::Url;
 use webview::page::Page;
 
@@ -174,8 +175,12 @@ fn security() {
     b.open("/csp");
     assert_eq!(b.results(), ["inline undefined", "blocked"]);
     address(&mut b);
+    suffixes();
     cookies();
+    cookie_dates();
+    cookie_limits();
     mixed();
+    strict_transport();
 }
 
 fn attack(b: &mut Browser) {
@@ -231,12 +236,77 @@ fn address(b: &mut Browser) {
     assert_eq!(b.page.state().url, slow);
 }
 
+// https://github.com/publicsuffix/list の tests/test_psl.txt から
+fn suffixes() {
+    for shared in ["com", "biz", "uk.com", "mm", "c.mm", "jp", "ac.jp", "kyoto.jp", "ide.kyoto.jp", "c.kobe.jp", "ck", "test.ck", "k12.ak.us", "xn--55qx5d.cn", "xn--fiqs8s", "example", "github.io", "com."] {
+        assert!(guard::public_suffix(shared), "{shared}");
+        assert_eq!(guard::site(shared), shared);
+    }
+    for (host, site) in [
+        ("a.b.example.com", "example.com"), ("a.b.example.uk.com", "example.uk.com"), ("test.ac", "test.ac"), ("a.b.c.mm", "b.c.mm"), ("www.test.jp", "test.jp"),
+        ("www.test.ac.jp", "test.ac.jp"), ("a.b.ide.kyoto.jp", "b.ide.kyoto.jp"), ("a.b.c.kobe.jp", "b.c.kobe.jp"), ("www.city.kobe.jp", "city.kobe.jp"),
+        ("a.b.test.ck", "b.test.ck"), ("www.www.ck", "www.ck"), ("www.test.k12.ak.us", "test.k12.ak.us"), ("www.xn--85x722f.xn--55qx5d.cn", "xn--85x722f.xn--55qx5d.cn"),
+        ("a.b.example.example", "example.example"), ("a.b.github.io", "b.github.io"), ("www.example.com.", "example.com."), ("192.168.0.1", "192.168.0.1"),
+    ] {
+        assert_eq!(guard::site(host), site);
+        assert!(!guard::public_suffix(site), "{site}");
+    }
+}
+
+fn cookie_dates() {
+    let url = Url::parse("https://dates.example.org/", None).unwrap();
+    let kept = |attributes: &str| {
+        cookie::set(&url, &format!("a=1; {attributes}"), true, Scope::ALL);
+        let kept = !cookie::get(&url, true, Scope::ALL).is_empty();
+        cookie::set(&url, "a=1; Max-Age=0", true, Scope::ALL);
+        kept
+    };
+    for alive in [
+        "Expires=Wed, 21 Oct 2099 07:28:00 GMT", "Expires=Wednesday, 21-Oct-2099 07:28:00 GMT", "Expires=Wed Oct 21 07:28:00 2099", "Max-Age=60", "Max-Age=99999999999999999999999",
+        "Max-Age=60; Expires=Thu, 01 Jan 1970 00:00:00 GMT", "Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=60", "Max-Age=+0", "Max-Age=x",
+        // 日付として読めないものは、ないのと同じ
+        "Expires=0", "Expires=aあい 1 1 1", "Expires=0 Jan 1970 00:00:00", "Expires=30 Feb 1980 00:00:00", "Expires=1 Jan 1980 24:00:00", "Expires=1 Jan 1980",
+        "Expires=1 Jan 18446744073709551615 00:00:00", "Expires=1 Jan 1980 18446744073709551615:00:00", "Expires=1 Jan 1600 00:00:00",
+    ] {
+        assert!(kept(alive), "{alive}");
+    }
+    for gone in ["Expires=Thu, 01 Jan 1970 00:00:00 GMT", "Expires=Mon, 01 Jan 1601 00:00:00 GMT", "Expires=Sun, 06-Nov-94 08:49:37 GMT", "Expires=29 Feb 2000 00:00:00", "Max-Age=0", "Max-Age=-1", "Max-Age=-99999999999999999999999"] {
+        assert!(!kept(gone), "{gone}");
+    }
+}
+
+fn cookie_limits() {
+    let url = |text: &str| Url::parse(text, None).unwrap();
+    let count = |url: &Url| cookie::get(url, true, Scope::ALL).split("; ").filter(|pair| !pair.is_empty()).count();
+    let (quiet, noisy) = (url("https://quiet.example.net/"), url("https://a.noisy.example/"));
+    let login = url("https://login.noisy.example/");
+    cookie::set(&quiet, "keep=1", true, Scope::ALL);
+    cookie::set(&login, "id=1", true, Scope::ALL);
+    for n in 0..4000 {
+        cookie::set(&noisy, &format!("n{n}=1"), true, Scope::ALL);
+        cookie::get(&login, true, Scope::ALL);
+    }
+    // 使い続けているものは残る
+    assert_eq!(count(&login), 1);
+    assert_eq!((count(&noisy), count(&quiet)), (179, 1));
+    let long = url("https://long.example.net/dir/page");
+    cookie::set(&long, &format!("big={}", "x".repeat(4094)), true, Scope::ALL);
+    assert_eq!(count(&long), 0);
+    cookie::set(&long, "a=1; Path=/", true, Scope::ALL);
+    cookie::set(&long, "b=1; Path=/dir", true, Scope::ALL);
+    cookie::set(&long, "c=1; Path=/", true, Scope::ALL);
+    cookie::set(&long, "a=2; Path=/", true, Scope::ALL);
+    assert_eq!(cookie::get(&long, true, Scope::ALL), "b=1; a=2; c=1");
+}
+
 fn cookies() {
     let url = |text: &str| Url::parse(text, None).unwrap();
     let get = |text: &str| cookie::get(&url(text), true, Scope::ALL);
     let set = |text: &str, header: &str| cookie::set(&url(text), header, true, Scope::ALL);
     set("https://a.example.co.jp/", "wide=1; Domain=co.jp");
     set("https://a.example.co.jp/", "wide=1; Domain=jp");
+    set("https://a.city.shibuya.tokyo.jp/", "wide=1; Domain=shibuya.tokyo.jp");
+    assert_eq!(get("https://b.shibuya.tokyo.jp/"), "");
     set("https://a.example.co.jp/", "__Host-a=1; Secure; Path=/; Domain=example.co.jp");
     set("https://a.example.co.jp/", "__Secure-a=1");
     set("http://a.example.co.jp/", "plain=1; Secure");
@@ -247,6 +317,48 @@ fn cookies() {
     assert_eq!(get("https://a.example.co.jp/"), "site=1; __Host-b=1");
     assert_eq!(get("https://b.example.co.jp/"), "site=1");
     assert_eq!(get("http://a.example.co.jp/"), "");
+}
+
+fn strict_transport() {
+    let url = |text: &str| Url::parse(text, None).unwrap();
+    let answer = |at: &str, values: &[&str]| {
+        let mut headers = fetch::http::Headers::new();
+        for value in values {
+            headers.append("Strict-Transport-Security", value.as_bytes());
+        }
+        hsts::store(&url(at), &headers);
+    };
+    let to = |text: &str| {
+        let mut url = url(text);
+        hsts::upgrade(&mut url);
+        url.as_str().to_string()
+    };
+    // 受け取らないもの
+    for (at, values) in [
+        ("http://strict.example/", ["max-age=60"].as_slice()), ("https://192.0.2.1/", &["max-age=60"]), ("https://strict.example/", &["includeSubDomains"]), ("https://strict.example/", &["max-age=x"]),
+        ("https://strict.example/", &["max-age=60; max-age=60"]), ("https://strict.example/", &["x", "max-age=60"]),
+    ] {
+        answer(at, values);
+    }
+    assert_eq!(to("http://strict.example/"), "http://strict.example/");
+    assert_eq!(to("http://192.0.2.1/"), "http://192.0.2.1/");
+    answer("https://strict.example/", &["Max-Age=\"60\"; future"]);
+    assert_eq!(to("http://strict.example/a?b#c"), "https://strict.example/a?b#c");
+    assert_eq!(to("http://strict.example:8080/"), "https://strict.example:8080/");
+    assert_eq!(to("http://strict.example:80/"), "https://strict.example/");
+    assert_eq!(to("http://a.strict.example/"), "http://a.strict.example/");
+    answer("https://strict.example/", &["max-age=60; includeSubDomains"]);
+    assert_eq!(to("http://a.b.strict.example/"), "https://a.b.strict.example/");
+    assert_eq!(to("http://unstrict.example/"), "http://unstrict.example/");
+    // ページが頼んだ通信も変わり、行き先は変えた後の URL で見分ける
+    let from = Initiator::new(Context::default().client("http://strict.example/"), "");
+    let mut request = fetch::http::Request::get(url("http://strict.example/a"));
+    let mut guard = Guard::new(from, "", "cors", Credentials::SameOrigin);
+    guard.admit(&mut request).unwrap();
+    assert_eq!(request.url.as_str(), "https://strict.example/a");
+    assert_eq!(guard.tainting, web::net::Tainting::Cors);
+    answer("https://strict.example/", &["max-age=0"]);
+    assert_eq!(to("http://strict.example/"), "http://strict.example/");
 }
 
 fn mixed() {

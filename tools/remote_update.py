@@ -37,6 +37,7 @@ DRIVER_NAMES = sorted(
 DRIVER_TARGET = "i586-unknown-linux-musl" if X86 else "x86_64-unknown-none"
 DRIVER_PROFILE = os.environ.get("KINGY_PROFILE", "release")  # dev.sh が渡す（release か fast）
 AREA_LIMIT = 224 * 1024 * 1024  # shared/remote_update.rs と同じ
+APP_LIMIT = 12 << 20  # 前のカーネルが受け付けるアプリの大きさ（今のカーネルは user::APP_SIZE）
 
 
 def openssl():
@@ -192,6 +193,8 @@ def area_payload():
     for action, path, source in area_entries():
         name = path.encode()
         data = source.read_bytes() if source else b""
+        if DRIVER_PROFILE == "release" and path.startswith("apps/") and len(data) > APP_LIMIT:
+            raise SystemExit(f"{path} exceeds {APP_LIMIT >> 20} MiB, the limit of earlier kernels")
         payload.extend(struct.pack("<BHI", action, len(name), len(data)))
         payload.extend(name)
         payload.extend(data)
