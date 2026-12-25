@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 use apprun::host;
 use kingy::ui::Key;
+use kingy::{MouseButton, PointerKind};
+use ui::Point;
 use webview::frame::Viewport;
 use webview::guard::Visiting;
 use webview::net::Url;
@@ -172,6 +174,18 @@ fn focus_returns(b: &mut Browser) {
     b.eval("f.focus()");
     b.step();
     assert_eq!(b.eval(AT), "f>p");
+    // 中のほかの所を押したときは、戻さない
+    b.eval("a.focus()");
+    b.step();
+    b.eval("window.said = 0; f.contentWindow.p.onfocus = () => said++");
+    let mut at = |js: &str| b.eval(js).parse::<f64>().unwrap() as i32;
+    let to = Point { x: at("f.getBoundingClientRect().right - 20"), y: at("f.getBoundingClientRect().bottom - 20") };
+    b.page.frame.pointer(PointerKind::Down(MouseButton::Left), to, (false, false));
+    b.page.frame.pointer(PointerKind::Up(MouseButton::Left), to, (false, false));
+    b.step();
+    assert_eq!(b.eval(&format!("{AT} + said")), "f>0");
+    b.eval("f.contentWindow.p.focus()");
+    b.step();
     // 中の blur のリスナーが動かした先に従う
     b.eval("f.contentWindow.p.onblur = () => z.focus(); a.focus()");
     b.step();

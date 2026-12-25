@@ -685,6 +685,8 @@ impl Frame {
         }
         self.frames.grab = Some(node);
         if let Some(frame) = self.frames.frame(node) {
+            // フォーカスは、押した所で決まる
+            frame.left = None;
             frame.pointer(kind, to, mods);
         }
         true
