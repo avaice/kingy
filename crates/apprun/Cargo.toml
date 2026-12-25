@@ -26,3 +26,10 @@ opt-level = 2
 lto = false
 codegen-units = 256
 incremental = true
+
+# 最適化しないと JS のスタックを 1 回の呼び出しで数十 KB 使い、浅い入れ子で尽きる
+[profile.dev.package.i3engine-js]
+opt-level = 1
+
+[profile.dev.package.web]
+opt-level = 1

@@ -66,6 +66,9 @@ pub fn run_idle<State>(
         if redraw {
             draw_frame(|| draw(state));
         }
+        if key.is_none() && !redraw {
+            crate::wait(crate::IDLE_MS);
+        }
     }
 }
 

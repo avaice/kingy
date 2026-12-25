@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 
-use kingy::{write, exit, rect, get_key_code, draw_kbmp, print, pause, poll_click, screen_size};
+use kingy::{write, exit, rect, get_key_code, draw_kbmp, print, pause, poll_click, screen_size, wait, IDLE_MS};
 
 kingy::app! {
     type: app,
@@ -90,6 +90,7 @@ fn main() {
                 pause();
             }
         }
+        wait(IDLE_MS);
     }
 
 }

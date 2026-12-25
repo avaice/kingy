@@ -7,12 +7,31 @@ use engine::Document;
 use fetch::Url;
 use fetch::http::{Request, Response};
 use web::net::{Credentials, NetRequest, Redirect, Tainting};
-use web::security::{self, Client, Context, Kind, Policies, ScriptMeta};
+use web::security::{self, Client, Context, Kind, Policies, ScriptMeta, Space};
 
 use crate::cookie::Scope;
 use crate::hsts;
 
 pub const FAILED: &str = "net::ERR_FAILED";
+
+// 2 つの文書のうち、より外側のネットワークから来たもの
+pub fn outer(one: Client, other: &Client) -> Client {
+    if other.space > one.space { other.clone() } else { one }
+}
+
+// space にある url の文書
+fn document(space: Space, url: &str) -> Client {
+    Context { space, ..Context::default() }.client(url)
+}
+
+// url の応答に移されたあとで、つなぐ相手を制限する文書
+pub fn moved(limit: Option<Client>, url: &Url, space: Space) -> Client {
+    let server = document(space, url.as_str());
+    match limit {
+        Some(limit) => outer(limit, &server),
+        None => server,
+    }
+}
 
 // 通信を頼んだ文書
 #[derive(Clone, Default)]
@@ -179,6 +198,7 @@ pub struct Visiting {
     pub body: Option<String>, // POST の中身
     pub form: bool,
     pub from: Option<Initiator>,
+    pub limit: Option<Client>, // 前にページが移した所へ戻るとき、つなぐ相手を制限する文書
 }
 
 impl Visiting {
@@ -189,25 +209,43 @@ impl Visiting {
         })
     }
 
-    pub fn user(url: Url) -> Visiting {
-        Visiting { url, body: None, form: false, from: None }
+    // つなぐ相手を制限する文書
+    pub fn limit(&self) -> Option<Client> {
+        self.from.as_ref().map(|from| from.client.clone()).or_else(|| self.limit.clone())
     }
 
-    // 新しいウィンドウの引数にする: URL、頼んだ文書の出どころ、Referrer Policy、Referer を 1 行ずつ。max byte に収まらなければ None
+    pub fn user(url: Url) -> Visiting {
+        Visiting::again(url, None)
+    }
+
+    // 履歴の url をもう一度開く
+    pub fn again(url: Url, limit: Option<Client>) -> Visiting {
+        Visiting { url, body: None, form: false, from: None, limit }
+    }
+
+    pub fn asked(from: Initiator, url: Url) -> Visiting {
+        Visiting { from: Some(from), ..Visiting::user(url) }
+    }
+
+    pub fn form(from: Initiator, url: Url, body: Option<String>) -> Visiting {
+        Visiting { body, form: true, ..Visiting::asked(from, url) }
+    }
+
+    // 新しいウィンドウの引数にする: URL、頼んだ文書の場所と出どころ（encode_limit）、Referrer Policy、Referer を 1 行ずつ。max byte に収まらなければ None
     pub fn encode(&self, max: usize) -> Option<String> {
         let from = self.from.as_ref()?;
         let referrer = from.referrer(&self.url).unwrap_or_default();
         let short = Url::parse(&referrer, None).map_or(String::new(), |url| format!("{}/", origin_of(&url)));
-        let text = |referrer: &str| format!("{}\n{}\n{}\n{referrer}", self.url.as_str(), from.client.origin, from.policy);
+        let text = |referrer: &str| format!("{}\n{}\n{}\n{referrer}", self.url.as_str(), encode_limit(Some(&from.client)), from.policy);
         [text(&referrer), text(&short)].into_iter().find(|text| text.len() <= max)
     }
 
     pub fn decode(text: &str) -> Option<Visiting> {
         let mut lines = text.split('\n');
-        let (url, origin, policy, referrer) = (lines.next()?, lines.next()?, lines.next()?, lines.next()?);
+        let (url, client, policy, referrer) = (lines.next()?, lines.next()?, lines.next()?, lines.next()?);
         let url = Url::parse(url, None).ok().filter(|url| matches!(url.scheme(), "http" | "https"))?;
-        let client = Client { url: referrer.into(), origin: origin.into(), ..Client::default() };
-        Some(Visiting { url, body: None, form: false, from: Some(Initiator::new(client, policy)) })
+        let client = Client { url: referrer.into(), ..decode_limit(client)? };
+        Some(Visiting::asked(Initiator::new(client, policy), url))
     }
 }
 
@@ -236,6 +274,17 @@ impl Sheet {
         let url = self.url.as_str().split('#').next().unwrap_or("");
         if self.cors.is_none() && self.integrity.is_empty() { String::from(url) } else { format!("{url} {:?} {}", self.cors, self.integrity) }
     }
+}
+
+// 制限する文書を、別のタスクへ渡す形（なければ空）
+pub fn encode_limit(limit: Option<&Client>) -> String {
+    limit.map_or(String::new(), |client| format!("{} {}", client.space as u8, client.origin))
+}
+
+pub fn decode_limit(text: &str) -> Option<Client> {
+    let (space, url) = text.split_once(' ')?;
+    let space = [Space::Loopback, Space::Local].into_iter().find(|&known| space == format!("{}", known as u8)).unwrap_or_default();
+    Some(document(space, url))
 }
 
 pub struct Guard {
@@ -303,8 +352,13 @@ impl Guard {
         self.script = Some(ScriptMeta { nonce: nonce.into(), integrity: integrity.into(), parser_inserted: true });
     }
 
-    fn navigates(&self) -> bool {
+    pub fn navigates(&self) -> bool {
         self.mode == "navigate"
+    }
+
+    // つなぐ相手を制限する文書（Local Network Access）。トップのページの移動では、断る代わりに利用者へ確認する
+    pub fn connector(&self) -> Client {
+        self.embedder.iter().fold(self.from.client.clone(), outer)
     }
 
     pub fn cors(&self) -> bool {

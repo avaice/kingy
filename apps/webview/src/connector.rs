@@ -190,7 +190,8 @@ fn run(name: &str, bytes: &[u8], connector: &str, request: &[u8]) -> Result<Stri
         if kingy::ticks() >= deadline {
             return Err(format!("the connector '{connector}' did not finish in {TIME_LIMIT_SECS} s"));
         }
-        let _ = kingy::get_key_code(); // 他のタスクに順番を譲る
+        let _ = kingy::get_key_code();
+        crate::live::sleep(rest(&vm, &shared));
     }
     if let Some(s) = unsafe { (*DONE.0.get()).take() } {
         return Ok(s);
@@ -199,13 +200,20 @@ fn run(name: &str, bytes: &[u8], connector: &str, request: &[u8]) -> Result<Stri
     Err(e.unwrap_or_else(|| format!("the connector '{connector}' did not finish")))
 }
 
+// 次に pump が要るまでの時間（ms）
+fn rest(vm: &Vm, shared: &Rc<RefCell<Shared>>) -> f64 {
+    let net = shared.borrow().streams.as_ref().map_or(f64::INFINITY, Streams::rest);
+    let timer = web::Page::next_deadline(vm).map_or(f64::INFINITY, |due| due - now_ms());
+    net.min(timer).min(crate::ai::rest())
+}
+
 // 届いたものを JS に渡し、時刻が来たタイマーを動かす。まだ待つものがあれば true
 fn pump(vm: &mut Vm, shared: &Rc<RefCell<Shared>>) -> bool {
     let ai = crate::ai::pump(vm);
     let deliveries = shared.borrow_mut().streams.as_mut().map(|s| s.poll()).unwrap_or_default();
     for (id, delivery) in deliveries {
         match delivery {
-            Delivery::Head { status, text, headers, url, tainting } => web::net::net_response(vm, id, status, &text, &headers, &url, tainting),
+            Delivery::Head { status, text, headers, url, tainting, .. } => web::net::net_response(vm, id, status, &text, &headers, &url, tainting),
             Delivery::Data(bytes) => web::net::net_data(vm, id, &bytes),
             Delivery::Done(error) => web::net::net_done(vm, id, error.as_deref()),
         }

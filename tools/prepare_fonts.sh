@@ -34,3 +34,8 @@ if [ "$(cat build/sans.src 2>/dev/null)" != "$FONT" ] || [ "$FONT" -nt build/fon
     echo "$FONT" > build/sans.src
 fi
 cmp -s "$LATIN" build/fonts/mono.ttf || cp "$LATIN" build/fonts/mono.ttf
+
+# 絵文字と記号のフォントと、入れるフォントのライセンス
+for name in emoji.ttf symbols.ttf LICENSE-Twemoji.txt OFL-NotoSansSymbols2.txt OFL-NotoSansJP.txt OFL-NotoSansMono.txt; do
+    cmp -s i3engine/fonts/$name build/fonts/$name || cp i3engine/fonts/$name build/fonts/$name
+done

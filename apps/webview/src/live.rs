@@ -27,6 +27,7 @@ use web::security::{Context, Kind};
 pub const HEAP_LIMIT: usize = 256 << 20;
 pub const FRAME_MS: f64 = 16.0;        // requestAnimationFrame の間隔
 const MEDIA_MS: f64 = 8.0;         // 動画を進める間隔
+const PCM_MS: f64 = 10.0;          // 音の機器が空くのを待つ間隔
 const CONSOLE_MAX: usize = 64 << 10;
 const CONSOLE_FILE: &str = "console.txt";
 const STORAGE_DIR: &str = "system/storage";
@@ -34,6 +35,13 @@ const STORAGE_DIR: &str = "system/storage";
 // 起動してからのミリ秒
 pub fn now_ms() -> f64 {
     kingy::ticks() as f64 * 1000.0 / kingy::ticks_per_second().max(1) as f64
+}
+
+// することがなければ、ms 経つまで眠る。その前に入力や通信があれば起きる
+pub(crate) fn sleep(ms: f64) {
+    if ms > 0.0 {
+        kingy::wait(ms.min(kingy::IDLE_MS as f64).max(1.0) as u64);
+    }
 }
 
 // Date.now()（1970 年からのミリ秒）
@@ -97,6 +105,7 @@ struct Shared {
     worker_ops: Vec<crate::workers::Op>, // Worker への頼み
     console: String,
     console_dirty: bool,
+    next_frame: Option<f64>, // deadline が調べる間だけの、次に requestAnimationFrame を呼ぶ時刻
 }
 
 impl Shared {
@@ -113,6 +122,13 @@ impl Shared {
         self.console_dirty = true;
     }
 
+    // 次の tick で受け取る頼みがある
+    fn asked(&self) -> bool {
+        self.navigate.is_some() || self.link_dialog.is_some() || self.reload || self.submit.is_some() || self.scroll_to.is_some() || self.resize_to.is_some()
+            || !(self.traverse.is_empty() && self.changes.is_empty() && self.scrolled.is_empty() && self.smooth.is_empty())
+            || !(self.posts.is_empty() && self.opens.is_empty() && self.worker_ops.is_empty())
+    }
+
     fn note_scroll(&mut self, node: NodeId) {
         if !self.scrolled.contains(&node) {
             self.scrolled.push(node);
@@ -124,6 +140,7 @@ struct Host {
     shared: Rc<RefCell<Shared>>,
     screen: Rc<RefCell<Screen>>,
     fonts: font::Fonts, // canvas の字
+    absent: Vec<&'static str>, // 読めなかったフォント
 }
 
 impl Host {
@@ -138,17 +155,19 @@ impl Host {
         crate::modal::title(&shared.url, shared.context.app.then(app))
     }
 
-    // canvas の font の値に合うフォント
-    fn canvas_font(&mut self, font: &str) -> Option<font::Font> {
+    // canvas の font の値に合うフォント。text の字も描けるようにする
+    fn canvas_font(&mut self, font: &str, text: &str) -> Option<font::Font> {
         let (bold, italic, px) = web::canvas::parse_font(font)?;
         let style = font::Style { mono: font.contains("monospace"), bold, italic };
         let px = (px + 0.5) as u32;
-        loop {
+        let found = loop {
             match self.fonts.font(style, px) {
-                Ok(found) => return Some(found),
+                Ok(found) => break found,
                 Err(missing) => self.fonts.add(crate::styled::read_font(&missing.file())?).ok()?,
             }
-        }
+        };
+        crate::styled::fill_fonts(&mut self.fonts, &mut self.absent, found, text);
+        Some(found)
     }
 }
 
@@ -245,21 +264,21 @@ impl web::Embedder for Host {
     }
 
     fn text_metrics(&mut self, font: &str, text: &str) -> (f64, f64, f64) {
-        let Some(found) = self.canvas_font(font) else { return (0.0, 0.0, 0.0) };
+        let Some(found) = self.canvas_font(font, text) else { return (0.0, 0.0, 0.0) };
         let metrics = self.fonts.metrics(found);
         let unit = f64::from(font::UNIT);
         (f64::from(self.fonts.width(found, text)) / unit, f64::from(metrics.ascent) / unit, f64::from(metrics.descent) / unit)
     }
 
     fn text_coverage(&mut self, font: &str, text: &str, x: f64, y: f64, coverage: &mut [u8], width: usize) {
-        let Some(found) = self.canvas_font(font) else { return };
+        let Some(found) = self.canvas_font(font, text) else { return };
         let height = coverage.len() / width.max(1);
-        // 黒の上に白で描くと、色がそのまま濃さになる
+        // 黒の上に白で描くと、色がそのまま濃さになる（絵文字は、明るいところほど濃くなる）
         let mut pixels = alloc::vec![0u32; width * height];
         let mut target = font::Target { pixels: &mut pixels, width, height, stride: width, clip: font::Rect::ALL };
         self.fonts.draw(&mut target, found, (x * f64::from(font::UNIT)) as i32, (y + 0.5) as i32, 0xFF_FFFF, text);
         for (cover, pixel) in coverage.iter_mut().zip(&pixels) {
-            *cover = (*pixel & 0xFF) as u8;
+            *cover = pixel.to_le_bytes()[..3].iter().copied().max().unwrap_or(0);
         }
     }
 
@@ -269,7 +288,7 @@ impl web::Embedder for Host {
     }
 
     fn now(&mut self) -> f64 {
-        now_ms()
+        self.shared.try_borrow().ok().and_then(|shared| shared.next_frame).unwrap_or_else(now_ms)
     }
 
     fn read_media_file(&mut self, url: &str) -> Option<Vec<u8>> {
@@ -348,7 +367,7 @@ impl web::Embedder for Host {
 
     fn handle_link(&mut self, url: &web::url::Url) -> bool {
         let Ok(mut shared) = self.shared.try_borrow_mut() else { return false };
-        let Some(dialog) = crate::midi_link::confirm(&shared.url, url) else { return false };
+        let Some(dialog) = crate::midi_link::confirm(shared.context.client(&shared.url), url) else { return false };
         shared.link_dialog = Some(dialog);
         true
     }
@@ -672,6 +691,7 @@ pub struct Live {
     last_media: f64,
     last_flush: f64,
     started: f64,
+    stirred: bool, // この tick で JS を動かした
     parsing: bool,         // opening を前に呼んだとき、文書を解析中だった
     scrolled: f64,         // JS に伝えたスクロール位置
     pub mods: (bool, bool), // Shift・Ctrl が押されている（イベントに載せる）
@@ -722,8 +742,9 @@ impl Live {
             worker_ops: Vec::new(),
             console: String::new(),
             console_dirty: false,
+            next_frame: None,
         }));
-        let host = Host { shared: shared.clone(), screen: screen.clone(), fonts: font::Fonts::new() };
+        let host = Host { shared: shared.clone(), screen: screen.clone(), fonts: font::Fonts::new(), absent: Vec::new() };
         let mut vm = Vm::new(heap);
         // 空いた JS ヒープのページを OS に返す
         vm.set_discard(|p, n| {
@@ -736,7 +757,7 @@ impl Live {
         // Core2 Duo の 1 コアで間に合う大きさまで
         web::media::set_limits(&vm, web::media::Limits { max_long: 640, max_short: 360, max_fps: 30, max_level: 40 });
         let now = now_ms();
-        Ok(Live { vm, page, shared, screen, pcm: Vec::new(), workers: Default::default(), last_frame: 0.0, last_media: 0.0, last_flush: now, started: now, parsing: true, scrolled: 0.0, mods: (false, false), alt: false, numpad: false, stats: Stats { heap, ..Stats::default() } })
+        Ok(Live { vm, page, shared, screen, pcm: Vec::new(), workers: Default::default(), last_frame: 0.0, last_media: 0.0, last_flush: now, started: now, stirred: false, parsing: true, scrolled: 0.0, mods: (false, false), alt: false, numpad: false, stats: Stats { heap, ..Stats::default() } })
     }
 
     // 文書を出す前に始めた通信（先読み）を、このページの通信にする
@@ -820,11 +841,12 @@ impl Live {
 
     // 時間を進める: 通信の結果を渡し、タイマー・requestAnimationFrame・動画を動かす
     pub fn tick(&mut self) -> Requests {
-        let vm = &mut *self.vm;
         let deliveries = self.shared.borrow_mut().streams.poll();
+        self.stirred = !deliveries.is_empty() || self.deadline() <= now_ms();
+        let vm = &mut *self.vm;
         for (id, delivery) in deliveries {
             match delivery {
-                Delivery::Head { status, text, headers, url, tainting } => web::net::net_response(vm, id, status, &text, &headers, &url, tainting),
+                Delivery::Head { status, text, headers, url, tainting, .. } => web::net::net_response(vm, id, status, &text, &headers, &url, tainting),
                 Delivery::Data(bytes) => web::net::net_data(vm, id, &bytes),
                 Delivery::Done(error) => web::net::net_done(vm, id, error.as_deref()),
             }
@@ -916,6 +938,28 @@ impl Live {
             popups: Vec::new(),
             blocked: core::mem::take(&mut shared.blocked),
         }
+    }
+
+    // 次のタイマーか requestAnimationFrame の時刻
+    fn deadline(&self) -> f64 {
+        // requestAnimationFrame を待っているとき、next_deadline は Embedder の now を返す
+        self.shared.borrow_mut().next_frame = Some(self.last_frame + FRAME_MS);
+        let due = web::Page::next_deadline(&self.vm);
+        self.shared.borrow_mut().next_frame = None;
+        due.unwrap_or(f64::INFINITY)
+    }
+
+    // 次に tick が要るまでの時間（ms）。JS を動かした後は、頼まれたことをするためにもう一度動かす
+    pub fn rest(&self) -> f64 {
+        let due = self.deadline();
+        let shared = self.shared.borrow();
+        if self.stirred || shared.asked() {
+            return 0.0;
+        }
+        let now = now_ms();
+        let media = if web::media::active(&self.vm) { self.last_media + MEDIA_MS - now } else { f64::INFINITY };
+        let pcm = if self.pcm.is_empty() { f64::INFINITY } else { PCM_MS };
+        [due - now, media, pcm, shared.streams.rest(), self.workers.rest()].into_iter().fold(f64::INFINITY, f64::min)
     }
 
     // 動画を進めて、フレームを Screen に、音を音の機器に渡す

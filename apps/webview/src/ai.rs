@@ -85,6 +85,11 @@ fn event(kind: &str, pairs: &[(&str, &str)]) -> String {
     out
 }
 
+// 次に pump が要るまでの時間（ms）
+pub fn rest() -> f64 {
+    if SENDING.get().is_empty() { f64::INFINITY } else { crate::net::REST_MS }
+}
+
 // 届いた分を読み、JS に渡す。送っている途中のものがあれば true
 pub fn pump(vm: &mut Vm) -> bool {
     let list = SENDING.get();
