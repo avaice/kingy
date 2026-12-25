@@ -917,7 +917,7 @@ fn storage_limits(b: &Browser) {
 
 // 子のタスクが頼めるのは、決まった用だけ
 fn desk() {
-    let mut desk = Desk::default();
+    let mut desk = Desk::new(Default::default());
     let ask = |kind: u64, id: Option<u64>, text: &str| {
         let mut fields = Fields::default();
         fields.number(kind);
@@ -947,7 +947,7 @@ fn desk() {
     assert_eq!(kingy::read_file(std::str::from_utf8(&paths[0]).unwrap(), &mut []), None);
     // サイトの設定は、変えた権限だけを答える
     kingy::write_file("system/config/sites.txt", b"https://a.example\tpopups=block\tautoplay=allow\tstorage=first-party\nhttps://c.example\tautoplay=block\tstorage=block\n").unwrap();
-    let mut desk = Desk::default();
+    let mut desk = Desk::new(Default::default());
     for (name, site) in [("https://a.example", [1, 0, 2, 1]), ("https://b.example", [1, 1, 1, 2]), ("https://c.example", [1, 1, 0, 0])] {
         assert_eq!(desk.serve(&ask(9, None, name), false).unwrap(), site);
     }
@@ -965,9 +965,38 @@ fn desk() {
     desk.forget(Url::parse("http://b.example/", None).unwrap());
     drop(desk);
     assert!(!kept("https://b.example") && kept("https://c.example"));
+    // cookie、sessionStorage、HSTS は親が持ち、別の子にも見える。サイトのデータを消すと、cookie と sessionStorage も消える
+    let sessions = std::rc::Rc::<std::cell::RefCell<webview::session::Sessions>>::default();
+    let (mut desk, mut other) = (Desk::new(sessions.clone()), Desk::new(sessions));
+    let order = |kind: u64, texts: &[&str], numbers: &[u64]| {
+        let mut fields = Fields::default();
+        fields.number(kind);
+        for text in texts {
+            fields.text(text);
+        }
+        for &number in numbers {
+            fields.number(number);
+        }
+        fields.0
+    };
+    let origin = "https://desk.example";
+    desk.serve(&order(13, &[origin, "a=1; Secure"], &[0, 7]), false);
+    desk.serve(&order(13, &[origin, "b=2; Secure; HttpOnly"], &[1, 7]), false);
+    let session = order(18, &[origin, origin], &[]);
+    desk.serve(&order(16, &[origin], &[]), false);
+    desk.serve(&order(19, &[origin, origin, "key", "value"], &[]), false);
+    assert_eq!(other.serve(&order(12, &[origin], &[0, 7]), false).unwrap(), b"a=1");
+    assert_eq!(other.serve(&order(12, &[origin], &[1, 7]), false).unwrap(), b"a=1; b=2");
+    assert_eq!(other.serve(&session, false).unwrap(), order(0, &["key", "value"], &[])[8..]);
+    desk.serve(&order(15, &["https://sub.desk.example/", "max-age=1000"], &[]), false);
+    assert_eq!(other.serve(&order(14, &["sub.desk.example"], &[]), false).unwrap(), [1]);
+    assert!(other.serve(&order(14, &["desk.example"], &[]), false).unwrap().is_empty());
+    other.forget(Url::parse(origin, None).unwrap());
+    other.serve(&ask(11, None, ""), false);
+    assert!(desk.serve(&order(12, &[origin], &[1, 7]), false).unwrap().is_empty() && desk.serve(&session, false).unwrap().is_empty());
     // 壊れた頼み
     for order in [&b""[..], &[1, 0, 0], &[0xFF; 40], &ask(create, None, "x")[..9]] {
-        assert!(Desk::default().serve(order, false).is_none_or(|answer| answer.is_empty()));
+        assert!(Desk::new(Default::default()).serve(order, false).is_none_or(|answer| answer.is_empty()));
     }
 }
 

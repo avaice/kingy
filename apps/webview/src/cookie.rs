@@ -1,4 +1,4 @@
-// cookie。アプリが動いている間だけ覚えておく（ファイルには書かない）
+// cookie。ウィンドウが開いている間だけ覚えておく（ファイルには書かない）
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
@@ -6,7 +6,7 @@ use core::cmp::Reverse;
 use fetch::Url;
 use fetch::http::Request;
 
-use crate::guard;
+use crate::{files, guard};
 
 // 上限（RFC 6265bis）
 const MAX: usize = 3000; // 覚えておく数（超えたら、最後に使ったのが古いものから捨てる）
@@ -83,6 +83,9 @@ fn default_path(url: &Url) -> String {
 pub fn set(url: &Url, header: &str, http: bool, scope: Scope) {
     if !matches!(url.scheme(), "http" | "https") || header.bytes().any(|b| b < 0x20 && b != b'\t' || b == 0x7f) {
         return;
+    }
+    if !files::own() {
+        return files::set_cookie(url, header, http, scope);
     }
     let safe = guard::trustworthy(url);
     let mut parts = header.split(';');
@@ -209,6 +212,9 @@ fn trim(jar: &mut Vec<Cookie>, now: u64, site: &str) {
 
 // url に送る cookie（"a=1; b=2"）。http でなければ HttpOnly のものは入れない
 pub fn get(url: &Url, http: bool, scope: Scope) -> String {
+    if !files::own() {
+        return files::cookie(url, http, scope);
+    }
     let host = host_of(url);
     let path = url.path();
     let secure = guard::trustworthy(url);

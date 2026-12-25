@@ -1,20 +1,23 @@
-// ページのためのファイルの読み書き。
+// ページのためのファイルの読み書きと、ウィンドウごとに覚えておくもの（cookie、HSTS、sessionStorage）。
 // 子のタスクは、最初のページを開く前にファイルの権限を手放し（confine）、決まった用だけを親に頼む。親は Desk で受ける
 use alloc::collections::{BTreeSet, VecDeque};
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::cell::UnsafeCell;
+use core::cell::{RefCell, UnsafeCell};
 use kingy::Permission;
 use web::media::Autoplay;
 use web::security::Storage;
 
 use crate::api::{self, Static, allowed};
+use crate::cookie::{self, Scope};
 use crate::download;
+use crate::hsts;
 use crate::net::{self, Url};
 use crate::page::message;
-use crate::session;
+use crate::session::{self, Items, Sessions};
 use crate::sites::{self, Site};
 use crate::wire::{self, Fields, Reader};
 
@@ -46,7 +49,15 @@ const DISCARD: u64 = 7; // 番号
 const PLAY: u64 = 8; // 道すじ → 開けたか
 const SITE: u64 = 9; // サイトの名前 → 変えた権限
 const CHECK: u64 = 10; // 番号 → ここまで書けたか
-const FORGET: u64 = 11; // 親が forget で渡した URL の localStorage を消す
+const FORGET: u64 = 11; // 親が forget で渡した URL のサイトのデータを消す
+const COOKIE: u64 = 12; // URL、HttpOnly も要るか、範囲 → 送る cookie
+const SET_COOKIE: u64 = 13; // URL、値、応答のものか、範囲
+const SECURE: u64 = 14; // ホスト名 → https でつなぐか
+const SET_SECURE: u64 = 15; // URL、ヘッダーの値
+const SESSION_VISIT: u64 = 16; // 一番上の文書の出どころ
+const SESSION_EMBED: u64 = 17; // 一番上の文書の出どころ、読み込む文書の出どころ、URL
+const SESSION_LOAD: u64 = 18; // 一番上の文書の出どころ、使う文書の出どころ → 名前と値
+const SESSION_SAVE: u64 = 19; // 一番上の文書の出どころ、使う文書の出どころ、名前と値
 const CHECK_EVERY: usize = 1 << 20; // 書けたかを確かめる間隔（byte）
 const OPENED: usize = 256;
 
@@ -85,7 +96,8 @@ pub fn confine(url: &Url) -> bool {
     }
 }
 
-fn own() -> bool {
+// このタスクが自分で覚えておくか。子のタスクは、親に頼む
+pub fn own() -> bool {
     *ROLE.get() == Role::Own
 }
 
@@ -167,11 +179,13 @@ pub fn save_storage(origin: &str, data: &[u8], frame: bool) -> bool {
     true
 }
 
-// url と同じサイト（http と https を分けない）の localStorage を消す
-pub fn forget_storage(url: &Url) {
+// url と同じサイト（http と https を分けない）のデータを消す
+pub fn forget(url: &Url, sessions: &RefCell<Sessions>) {
     if !own() {
         return tell(&order(FORGET)); // 消すサイトは、親が覚えている
     }
+    cookie::forget(url);
+    sessions.borrow_mut().forget(url.as_str());
     let Some(site) = session::site(url.as_str()).filter(|_| allowed(Permission::Read) && allowed(Permission::Write)) else { return };
     let mut list = stored();
     let all = list.len();
@@ -179,6 +193,74 @@ pub fn forget_storage(url: &Url) {
     if list.len() < all {
         keep_list(&list);
     }
+}
+
+fn scope_bits(scope: Scope) -> u64 {
+    u64::from(scope.strict) | u64::from(scope.lax) << 1 | u64::from(scope.keep) << 2
+}
+
+fn scope_of(bits: u64) -> Scope {
+    Scope { strict: bits & 1 != 0, lax: bits & 2 != 0, keep: bits & 4 != 0 }
+}
+
+// ここから session_save までは、cookie.rs、hsts.rs、session.rs が、子のタスクで親に頼むときに使う
+pub fn cookie(url: &Url, http: bool, scope: Scope) -> String {
+    let mut fields = order(COOKIE);
+    let order = fields.text(url.as_str()).number(http.into()).number(scope_bits(scope));
+    if let Some((_, cookies)) = COOKIES.get().as_ref().filter(|(asked, _)| *asked == order.0) {
+        return cookies.clone();
+    }
+    let cookies = String::from_utf8(ask(order)).unwrap_or_default();
+    *COOKIES.get() = Some((fields.0, cookies.clone()));
+    cookies
+}
+
+// 最後に頼んだことと、その返事。スクリプトが続けて読んでも、親を待たせない
+static COOKIES: Static<Option<(Vec<u8>, String)>> = Static(UnsafeCell::new(None));
+
+// ループの 1 周ごとに呼ぶ。ほかの子が変えた cookie も見えるようにする
+pub fn refresh() {
+    *COOKIES.get() = None;
+}
+
+pub fn set_cookie(url: &Url, value: &str, http: bool, scope: Scope) {
+    refresh();
+    tell(order(SET_COOKIE).text(url.as_str()).text(value).number(http.into()).number(scope_bits(scope)));
+}
+
+pub fn secure(host: &str) -> bool {
+    !ask(order(SECURE).text(host)).is_empty()
+}
+
+pub fn set_secure(url: &Url, value: &str) {
+    tell(order(SET_SECURE).text(url.as_str()).text(value));
+}
+
+pub fn session_visit(top: &str) {
+    tell(order(SESSION_VISIT).text(top));
+}
+
+pub fn session_embed(top: &str, by: &str, url: &str) {
+    tell(order(SESSION_EMBED).text(top).text(by).text(url));
+}
+
+pub fn session_load(top: &str, origin: &str) -> Items {
+    read_items(&mut Reader(&ask(order(SESSION_LOAD).text(top).text(origin))))
+}
+
+pub fn session_save(top: &str, origin: &str, items: &[(String, String)]) {
+    tell(write_items(order(SESSION_SAVE).text(top).text(origin), items));
+}
+
+fn write_items<'a>(out: &'a mut Fields, items: &[(String, String)]) -> &'a mut Fields {
+    for (key, value) in items {
+        out.text(key).text(value);
+    }
+    out
+}
+
+fn read_items(from: &mut Reader) -> Items {
+    core::iter::from_fn(|| Some((from.text()?, from.text()?))).collect()
 }
 
 // localStorage のファイル 1 つ
@@ -429,22 +511,30 @@ impl Opened {
     }
 }
 
+fn address(order: &mut Reader) -> Option<Url> {
+    Url::parse(&order.text()?, None).ok()
+}
+
 // 親の側。子のタスク 1 つの頼みを受ける
-#[derive(Default)]
 pub struct Desk {
     outputs: Vec<(u64, Output)>,
     saved: VecDeque<String>, // 書き終えたファイル
-    forgetting: VecDeque<Url>, // 子が前の文書を止めたら、localStorage を消すサイト
+    forgetting: VecDeque<Url>, // 子が前の文書を止めたら、データを消すサイト
+    sessions: Rc<RefCell<Sessions>>, // ウィンドウで 1 つ
 }
 
 // 子が消すように頼まずに終わっても、消す
 impl Drop for Desk {
     fn drop(&mut self) {
-        self.forgetting.iter().for_each(forget_storage);
+        self.forgetting.iter().for_each(|url| forget(url, &self.sessions));
     }
 }
 
 impl Desk {
+    pub fn new(sessions: Rc<RefCell<Sessions>>) -> Desk {
+        Desk { outputs: Vec::new(), saved: VecDeque::new(), forgetting: VecDeque::new(), sessions }
+    }
+
     pub fn forget(&mut self, url: Url) {
         self.forgetting.push_back(url);
     }
@@ -499,7 +589,24 @@ impl Desk {
                 };
                 return Some(vec![site.clipboard.into(), site.popups.into(), autoplay, storage]);
             }
-            FORGET => forget_storage(&self.forgetting.pop_front()?),
+            FORGET => forget(&self.forgetting.pop_front()?, &self.sessions),
+            COOKIE => {
+                let cookies = address(&mut order).and_then(|url| Some(cookie::get(&url, order.number()? != 0, scope_of(order.number()?))));
+                return Some(cookies.unwrap_or_default().into_bytes());
+            }
+            SET_COOKIE => cookie::set(&address(&mut order)?, &order.text()?, order.number()? != 0, scope_of(order.number()?)),
+            SECURE => return Some(if order.text().is_some_and(|host| hsts::known(&host)) { vec![1] } else { Vec::new() }),
+            SET_SECURE => hsts::keep(&address(&mut order)?, &order.text()?),
+            SESSION_VISIT => self.sessions.borrow_mut().visit(&order.text()?),
+            SESSION_EMBED => self.sessions.borrow_mut().embed(&order.text()?, &order.text()?, &order.text()?),
+            SESSION_LOAD => {
+                let items = order.text().zip(order.text()).map(|(top, origin)| self.sessions.borrow().load(&top, &origin)).unwrap_or_default();
+                return Some(core::mem::take(&mut write_items(&mut Fields::default(), &items).0));
+            }
+            SESSION_SAVE => {
+                let (top, origin) = (order.text()?, order.text()?);
+                self.sessions.borrow_mut().save(&top, &origin, &read_items(&mut order));
+            }
             _ => {}
         }
         None
