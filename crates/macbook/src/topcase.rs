@@ -31,7 +31,6 @@ const TIMEOUT: u64 = 1000; // 命令の返事を待つ時間（ms）
 const IDLE: u64 = 10; // 通知が来ない機器を待機中に確認する間隔（ms）
 const ACTIVE: u64 = 2; // 入力中と命令の返事を待つ間の間隔（ms）
 const ACTIVE_MS: u64 = 100;
-const BROKEN: u64 = 1000; // コントローラが動いていないときの間隔（ms）
 const TRIES: usize = 5;
 
 // 指の位置の範囲（y は奥が大きい）と、パッドの大きさ（実測ではなく、ほかの MacBook の 1mm あたりの数から求めた）
@@ -50,7 +49,7 @@ const TOUCH: usize = 16; // 触れている所の長いほうの径。0 なら�
 
 pub trait Bus {
     fn pending(&mut self) -> bool; // 機器に用がある
-    fn read(&mut self) -> Option<Packet>; // コントローラが動かなければ None
+    fn read(&mut self) -> Option<Packet>;
     fn write(&mut self, packet: &Packet);
 }
 
@@ -80,7 +79,6 @@ pub struct TopCase {
     tries: usize,
     read_at: u64,      // 通知がなくても次に読みに行く時刻
     active_until: u64,
-    failures: usize, // コントローラが続けて動かなかった回数
     light: Option<u8>, // これから変えるキーボードバックライトの明るさ
 }
 
@@ -96,7 +94,6 @@ impl TopCase {
             tries: 0,
             read_at: u64::MAX,
             active_until: 0,
-            failures: 0,
             light: None,
         }
     }
@@ -109,20 +106,13 @@ impl TopCase {
     // 1ms ごとに呼ぶ。届いたものを読み、送るものがあれば送る
     pub fn poll(&mut self, now: u64, bus: &mut impl Bus, event: &mut impl FnMut(Event)) {
         // GPE が最初の一度しか届かない機器もある。入力中はキューに溜まる前に読む。
-        let broken = self.failures >= TRIES;
-        if now >= self.read_at || !broken && bus.pending() {
-            let packet = bus.read();
-            self.failures = if packet.is_some() { 0 } else { self.failures + 1 };
-            if let Some(packet) = packet.filter(|packet| crc(packet) == 0) {
+        if bus.pending() || now >= self.read_at {
+            if let Some(packet) = bus.read().filter(|packet| crc(packet) == 0) {
                 self.active_until = now + ACTIVE_MS;
                 self.read_at = now + ACTIVE;
                 return self.receive(&packet, event);
             }
-            self.read_at = now + match () {
-                _ if self.failures >= TRIES => BROKEN,
-                _ if now < self.active_until => ACTIVE,
-                _ => IDLE,
-            };
+            self.read_at = now + if now < self.active_until { ACTIVE } else { IDLE };
         }
         if let Some((command, at)) = self.sent {
             if now - at >= TIMEOUT {
@@ -323,8 +313,6 @@ mod tests {
         written: Vec<Packet>,
         silent: bool,
         no_event: bool,
-        broken: bool, // コントローラが動かない
-        reads: usize,
     }
 
     impl Bus for Device {
@@ -333,9 +321,7 @@ mod tests {
         }
 
         fn read(&mut self) -> Option<Packet> {
-            self.reads += 1;
-            // 用がないのに読むと、意味のないものが届く
-            (!self.broken).then(|| self.queue.pop_front().unwrap_or([0xFF; PACKET]))
+            self.queue.pop_front()
         }
 
         fn write(&mut self, packet: &Packet) {
@@ -416,18 +402,6 @@ mod tests {
         assert!(matches!(run(&mut case, &mut device, 126..128)[..], [Event::Keys(_)]));
         run(&mut case, &mut device, 128..130);
         assert_eq!(case.read_at, 131);
-    }
-
-    #[test]
-    fn reads_rarely_while_the_controller_is_broken() {
-        let (mut case, mut device) = ready();
-        device.broken = true;
-        device.queue.extend(packets(READ, KEYBOARD, 0x0110, &[0, 0, 0, 4, 0, 0, 0, 0, 0, 0])); // 知らせは届いたまま
-        device.reads = 0;
-        assert_eq!(run(&mut case, &mut device, 10..5010), []);
-        assert!(device.reads <= TRIES + 5, "{}", device.reads);
-        device.broken = false;
-        assert_eq!(run(&mut case, &mut device, 5010..6010), [Event::Keys([0, 0, 4, 0, 0, 0, 0, 0])]);
     }
 
     #[test]
