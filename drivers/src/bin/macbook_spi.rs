@@ -47,6 +47,7 @@ impl Bus for Spi {
     fn read(&mut self) -> Option<Packet> {
         let mut packet = [0; topcase::PACKET];
         lpss::select(&mut self.registers, true);
+        api::delay_us(10);
         let done = lpss::transfer(&mut self.registers, &[], &mut packet);
         lpss::select(&mut self.registers, false);
         api::clear_acpi_event(self.event);
@@ -55,8 +56,13 @@ impl Bus for Spi {
 
     fn write(&mut self, packet: &Packet) {
         let mut answer = [0; topcase::ACCEPTED.len()];
-        api::delay_us(TURNAROUND);
+        // 命令の前に、クロックを送らずに CS を一度下げて戻す。
         lpss::select(&mut self.registers, true);
+        api::delay_us(TURNAROUND);
+        lpss::select(&mut self.registers, false);
+        api::delay_us(20);
+        lpss::select(&mut self.registers, true);
+        api::delay_us(10);
         let done = lpss::transfer(&mut self.registers, packet, &mut [0; topcase::PACKET]).and_then(|()| {
             api::delay_us(TURNAROUND);
             lpss::transfer(&mut self.registers, &[], &mut answer)

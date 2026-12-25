@@ -14,6 +14,7 @@ uefi=
 ahci=
 nvme=
 no_pit=
+arat=
 gpt=
 installer=
 dual=
@@ -27,6 +28,7 @@ while [ "$#" -gt 0 ]; do
         --ahci) ahci=1 ;;
         --nvme) nvme=1 ;;
         --no-pit) no_pit=1 ;;
+        --arat) arat=1 ;;
         --gpt) gpt=1 ;;
         --installer) installer=1 ;;
         --dual) dual=1 ;;
@@ -49,14 +51,15 @@ kernel_target=x86_64-unknown-none
 qemu=(qemu-system-x86_64)
 stage2_options=()
 case "$arch" in
-    x86_64) ;;
+    x86_64) [ -z "$arat" ] || qemu+=(-cpu max,+arat) ;;
     x86)
         out=build/x86
         kernel_target=i586-unknown-linux-musl
         qemu=(qemu-system-i386 -cpu pentium3)
+        [ -z "$arat" ] || qemu=(qemu-system-i386 -cpu max,+arat)
         stage2_options=(-D KINGY_X86=1)
         ;;
-    *) echo "usage: ./dev.sh [build|artifacts|ehci|check [アプリ名... | --all] [--expect 行]] [--arch x86|x86_64] [--release] [--uefi [--gpt]] [--ahci | --nvme] [--no-pit] [--installer [--dual | --replace]]" >&2; exit 1 ;;
+    *) echo "usage: ./dev.sh [build|artifacts|ehci|check [アプリ名... | --all] [--expect 行]] [--arch x86|x86_64] [--release] [--uefi [--gpt]] [--ahci | --nvme] [--no-pit] [--arat] [--installer [--dual | --replace]]" >&2; exit 1 ;;
 esac
 if [ -n "$uefi" ] && [ "$arch" != x86_64 ]; then
     echo "error: --uefi は x86_64 だけです" >&2
@@ -319,7 +322,7 @@ if [ -n "$uefi" ]; then
     qemu+=(-drive "if=pflash,format=raw,readonly=on,file=$firmware")
 fi
 
-# --no-pit: PIT のない機種に似せる
+# --no-pit: PIT のない機種に似せる。--arat も付けると省電力時も動く APIC タイマーを使える
 [ -z "$no_pit" ] || qemu+=(-machine pc,pit=off)
 
 # 起動ディスクをつなぐ先。--ahci なら SATA（AHCI）、--nvme なら NVMe（--installer のときは、インストール先が NVMe になる）

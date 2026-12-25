@@ -28,7 +28,9 @@ const SET_FINGERS: u16 = 0x0252;
 const SET_LIGHT: u16 = 0xB051;
 
 const TIMEOUT: u64 = 1000; // 命令の返事を待つ時間（ms）
-const REST: u64 = 10;      // 読めないものが届いたあと、次に読むまでの時間（ms）
+const IDLE: u64 = 10; // 通知が来ない機器を待機中に確認する間隔（ms）
+const ACTIVE: u64 = 2; // 入力中と命令の返事を待つ間の間隔（ms）
+const ACTIVE_MS: u64 = 100;
 const TRIES: usize = 5;
 
 // 指の位置の範囲（y は奥が大きい）と、パッドの大きさ（実測ではなく、ほかの MacBook の 1mm あたりの数から求めた）
@@ -75,7 +77,8 @@ pub struct TopCase {
     sent: Option<(Command, u64)>, // 返事を待っている命令と、送った時刻
     started: Option<Command>,     // 始めるときの命令のうち、次に送るもの
     tries: usize,
-    read_at: u64,      // 次に読んでよい時刻
+    read_at: u64,      // 通知がなくても次に読みに行く時刻
+    active_until: u64,
     light: Option<u8>, // これから変えるキーボードバックライトの明るさ
 }
 
@@ -89,7 +92,8 @@ impl TopCase {
             sent: None,
             started: Some(Command::Info),
             tries: 0,
-            read_at: 0,
+            read_at: u64::MAX,
+            active_until: 0,
             light: None,
         }
     }
@@ -101,11 +105,14 @@ impl TopCase {
 
     // 1ms ごとに呼ぶ。届いたものを読み、送るものがあれば送る
     pub fn poll(&mut self, now: u64, bus: &mut impl Bus, event: &mut impl FnMut(Event)) {
-        if now >= self.read_at && bus.pending() {
-            match bus.read().filter(|packet| crc(packet) == 0) {
-                Some(packet) => return self.receive(&packet, event),
-                None => self.read_at = now + REST, // 用がないのに読むと、意味のないものが届く
+        // GPE が最初の一度しか届かない機器もある。入力中はキューに溜まる前に読む。
+        if bus.pending() || now >= self.read_at {
+            if let Some(packet) = bus.read().filter(|packet| crc(packet) == 0) {
+                self.active_until = now + ACTIVE_MS;
+                self.read_at = now + ACTIVE;
+                return self.receive(&packet, event);
             }
+            self.read_at = now + if now < self.active_until { ACTIVE } else { IDLE };
         }
         if let Some((command, at)) = self.sent {
             if now - at >= TIMEOUT {
@@ -120,6 +127,7 @@ impl TopCase {
         let packet = self.command(command);
         self.sent = Some((command, now));
         bus.write(&packet);
+        self.read_at = now + ACTIVE;
     }
 
     // 命令が終わった。始めるときの命令は、だめなら試し直す
@@ -304,11 +312,12 @@ mod tests {
         queue: VecDeque<Packet>,
         written: Vec<Packet>,
         silent: bool,
+        no_event: bool,
     }
 
     impl Bus for Device {
         fn pending(&mut self) -> bool {
-            !self.queue.is_empty()
+            !self.no_event && !self.queue.is_empty()
         }
 
         fn read(&mut self) -> Option<Packet> {
@@ -378,6 +387,21 @@ mod tests {
         let fingers = &device.written[1];
         assert_eq!((fingers[1], &fingers[2..18]), (2, &[0, 0, 0, 0, 12, 0, 0x52, 0x02, 0, 1, 2, 0, 2, 0, 0x02, 0x01][..]));
         assert_eq!(crc(&fingers[8..20]), 0);
+    }
+
+    #[test]
+    fn polls_faster_while_typing_or_moving_without_events() {
+        let mut case = TopCase::new();
+        let mut device = Device { no_event: true, ..Device::default() };
+        assert_eq!(run(&mut case, &mut device, 0..6), [Event::Model(4), Event::Ready]);
+        run(&mut case, &mut device, 6..120);
+        assert_eq!(case.read_at, 125);
+        device.queue.extend(touch(false, &[finger(0, 0, 100)]));
+        device.queue.extend(packets(READ, KEYBOARD, 0x0110, &[0, 0, 0, 4, 0, 0, 0, 0, 0, 0]));
+        assert!(matches!(run(&mut case, &mut device, 120..126)[..], [Event::Touch(_)]));
+        assert!(matches!(run(&mut case, &mut device, 126..128)[..], [Event::Keys(_)]));
+        run(&mut case, &mut device, 128..130);
+        assert_eq!(case.read_at, 131);
     }
 
     #[test]

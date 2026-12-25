@@ -256,6 +256,12 @@ fn tables(mut f: impl FnMut(&'static [u8])) -> bool {
     true
 }
 
+// PM タイマーの I/O ポート。24bit の機器でも 32bit で読む。
+pub fn pm_timer() -> Option<u16> {
+    let table = fadt()?;
+    (table.get(91) == Some(&4)).then(|| port(table, 76, 208)).flatten()
+}
+
 // HPET のレジスタの物理番地
 pub fn hpet() -> Option<u64> {
     let mut addr = None;

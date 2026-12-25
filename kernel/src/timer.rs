@@ -1,9 +1,12 @@
+mod local;
+
 use crate::{entropy, hpet::Hpet, io::{inb, outb}, log, pic, process, profile};
 
 const PIT_FREQ: u32 = 1_193_182; // PITは1秒に 1,193,182 回振動する
 const HZ: u32 = 1000; // 1秒に1000回タイマー発生
 static mut TICKS: u64 = 0;
 static mut TSC_HZ: u64 = 0; // CPU のクロック（TSC）が1秒に進む数
+static mut LOCAL: Option<local::Local> = None;
 static mut HPET: Option<Hpet> = None; // PIT が動かないときに使う
 
 pub fn init() {
@@ -12,6 +15,13 @@ pub fn init() {
         outb(0x43, 0x36); // 一定間隔で鳴らし続ける
         outb(0x40, divisor as u8);        // 下位8bit
         outb(0x40, (divisor >> 8) as u8); // 上位8bit
+        // ACPI 初期化後に PIT の割り込みが止まる機器もあるため、ARAT を優先する。
+        if let Some((timer, freq)) = local::Local::start(HZ) {
+            TSC_HZ = freq;
+            LOCAL = Some(timer);
+            log::text(b"timer: local APIC");
+            return;
+        }
         if !pit_running() {
             HPET = Hpet::start(HZ);
             log::text(if (*(&raw const HPET)).is_some() { b"timer: HPET" } else { b"timer: not running" });
@@ -87,7 +97,11 @@ extern "C" fn timer_handler(frame: &Frame) {
     profile::sample(process::current(), frame.rip as u64);
     crate::audio::tick(ticks);
     crate::system_ui::tick(ticks);
-    pic::end_of_interrupt();
+    if let Some(timer) = unsafe { (*(&raw const LOCAL)).as_ref() } {
+        timer.end_of_interrupt();
+    } else {
+        pic::end_of_interrupt();
+    }
     if frame.cs & 3 == 3 {
         process::finish_close_request();
     }
@@ -121,10 +135,18 @@ pub fn sleep(ms: u64) {
     }
 }
 
-// us マイクロ秒待つ。割り込みが止まっていても使えるよう、PIT のチャンネル2を一回だけ数えさせる。
+// us マイクロ秒待つ。割り込みが止まっていても使えるよう、TSC、HPET または PIT のチャンネル2で測る。
 // 1ms ずつ、割り込みを止めて数えさせる（割り込みの中の delay_us が途中で設定し直さないように）。
 // PIT が数え終わらなくても、TSC（測る前は読む回数）で区切って戻る
 pub fn delay_us(us: u64) {
+    if unsafe { (*(&raw const LOCAL)).is_some() } {
+        let cycles = us.saturating_mul(tsc_hz()).div_ceil(1_000_000);
+        let start = entropy::rdtsc();
+        while entropy::rdtsc().wrapping_sub(start) < cycles {
+            core::hint::spin_loop();
+        }
+        return;
+    }
     wait(us, 1000);
 }
 
