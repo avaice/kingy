@@ -267,7 +267,11 @@ function closePanel(): void {
   panelSite = "";
 }
 
-const togglePanel = (): void => panelSite ? closePanel() : openPanel();
+function togglePanel(): void {
+  if (!panelSite) return openPanel();
+  closePanel();
+  page.focus();
+}
 
 // ほかのウィンドウが書いたものを消さないように、読み直してから書く
 function changeSite(change: (rules: Map<string, string>) => void): void {
