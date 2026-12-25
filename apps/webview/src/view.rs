@@ -6,7 +6,7 @@ use crate::guard::Visiting;
 use crate::live::HEAP_LIMIT;
 use crate::modal;
 use crate::net::{self, Url};
-use crate::page::{self, Page, State, message};
+use crate::page::{self, LAUNCH_MAX, Page, State, message};
 use crate::wire::Joiner;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -17,6 +17,10 @@ use engine::{NodeId, NodeKind, names};
 use kingy::ui::Key;
 use kingy::{PointerKind, Received, Surface};
 use ui::Point;
+
+const POPUP_APP: &str = "webtraveler"; // ページに頼まれたものを開くアプリ
+const MEMORY_MIN: u64 = 64 << 20; // 新しいウィンドウを開くのに要る空き（byte）
+const WINDOWS: usize = 4; // ページが開けるのは、このウィンドウの数まで（カーネルの子のタスクの数に合わせる）
 
 // 子のタスクで動いているページ
 struct Remote {
@@ -49,6 +53,7 @@ pub struct View {
     outer: Option<(u64, u64)>,
     app: Frame,
     pages: Vec<Embed>,
+    asked: Option<Visiting>,     // ほかのウィンドウのページに頼まれて起動したときの、最初の行き先
     focus: Option<usize>,        // キーを渡すページ（None ならアプリ）
     app_focus: Option<NodeId>,   // 最後に見た、アプリの文書のフォーカス
     hover: Option<usize>,        // ポインタの下のページ（同じプロセスのもの）
@@ -153,12 +158,15 @@ impl Embed {
         }
     }
 
-    fn navigate(&mut self, url: Url) {
+    fn navigate(&mut self, to: Visiting) {
         match &mut self.kind {
-            Kind::Local(page) => page.navigate(Visiting::user(url), false),
+            Kind::Local(page) => page.open_here(to),
             Kind::Remote(remote) => {
                 remote.revive();
-                remote.send(message::NAVIGATE, url.as_str().as_bytes());
+                match to.encode(usize::MAX) {
+                    Some(text) => remote.send(message::VISIT, text.as_bytes()),
+                    None => remote.send(message::NAVIGATE, to.url.as_str().as_bytes()),
+                }
             }
         }
     }
@@ -223,6 +231,7 @@ impl View {
             surface,
             app,
             pages: Vec::new(),
+            asked: kingy::argument().and_then(Visiting::decode).filter(|_| headless.is_none()),
             focus: None,
             app_focus: None,
             hover: None,
@@ -329,6 +338,9 @@ impl View {
                 page.requests(requests);
             }
             page.follow();
+            for popup in core::mem::take(&mut page.popups) {
+                self.popup(i, &popup);
+            }
             self.tell(i);
         }
         if modal::take_shown() {
@@ -344,6 +356,13 @@ impl View {
             self.draw();
         }
         self.sync_overlays(false);
+    }
+
+    // 次に tick が要るまでの時間（ms）
+    fn rest(&mut self) -> f64 {
+        let pumps = [crate::audio::rest(), crate::ai::rest(), crate::update::rest(), crate::unpack::rest()];
+        let pages = self.pages.iter_mut().filter_map(Embed::local).map(|page| page.rest());
+        pages.chain(pumps).fold(self.app.rest(), f64::min)
     }
 
     // ダイアログと kingy.overlay の矩形をカーネルに伝える。画面に出した後で呼ぶ。
@@ -386,6 +405,7 @@ impl View {
                     remote.placed.clear();
                     remote.size = (0, 0, 0);
                     remote.state.loading = false;
+                    self.app.stirred = true;
                     let node = self.pages[index].node;
                     if self.focus == Some(index) {
                         self.focus = None;
@@ -397,6 +417,7 @@ impl View {
                     return;
                 }
                 Some(Received::Message(n)) => {
+                    self.app.stirred = true;
                     let Some((kind, body)) = remote.joiner.push(&self.buf[..n.min(self.buf.len())]) else { continue };
                     let body = &body[..];
                     match kind {
@@ -412,11 +433,34 @@ impl View {
                             }
                         }
                         message::PRESSED => self.set_focus(Some(index)),
+                        message::POPUP => self.popup(index, &String::from_utf8_lossy(body)),
                         _ => {}
                     }
                 }
             }
         }
+    }
+
+    // ページに頼まれたものを、新しいウィンドウで開く。利用者が使っているページの頼みだけを受ける。開けなければ、同じ場所に出す
+    fn popup(&mut self, index: usize, text: &str) {
+        if self.focus != Some(index) {
+            return;
+        }
+        // 子のタスクの文字は、読めた分だけを書き直して渡す
+        let Some(to) = Visiting::decode(text) else { return };
+        let Some(text) = to.encode(LAUNCH_MAX) else { return };
+        if self.headless.is_some() || !self.launch(&text) {
+            self.pages[index].navigate(to);
+        }
+    }
+
+    // 新しいウィンドウを開く。開けなければ false。足りないと分かっていれば、起動の失敗を画面に出さないように、頼む前にやめる
+    fn launch(&self, text: &str) -> bool {
+        let (used, all) = kingy::memory();
+        let mut tasks = [kingy::Process::EMPTY; 16];
+        let tasks = kingy::processes(&mut tasks);
+        let windows = tasks.iter().filter(|task| task.name() == POPUP_APP && !task.service && task.caller.is_none()).count();
+        all.saturating_sub(used) >= MEMORY_MIN && tasks.len() < 16 && windows < WINDOWS && kingy::launch(POPUP_APP, text).is_ok()
     }
 
     // アプリの文書のフォーカスが <k-webview> に移ったら、キーをそのページに渡す
@@ -498,7 +542,11 @@ impl View {
             if src != embed.src {
                 embed.src = src.clone();
                 if let Some(url) = src.as_deref().filter(|s| !s.is_empty()).and_then(net::parse) {
-                    embed.navigate(url);
+                    // 頼まれて起動したなら、URL が書き直されていても、利用者が開いたことにはしない
+                    embed.navigate(match self.asked.take() {
+                        Some(asked) => Visiting { url, ..asked },
+                        None => Visiting::user(url),
+                    });
                 }
             }
         }
@@ -516,6 +564,7 @@ impl View {
         let link_changed = state.link != page.told.link;
         let changed = State { link: String::new(), ..state.clone() } != State { link: String::new(), ..page.told.clone() };
         page.told = state.clone();
+        self.app.stirred = true;
         let progress = state.progress.to_string();
         let downloading = !state.download.is_empty();
         let (downloaded, size, rate) = (state.downloaded.to_string(), state.download_size.to_string(), state.download_rate.to_string());
@@ -782,6 +831,7 @@ impl View {
             }
             self.input();
             self.tick();
+            crate::live::sleep(self.rest());
         }
     }
 }

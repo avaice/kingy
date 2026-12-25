@@ -78,6 +78,13 @@ impl Frames {
         Frames { list: Vec::new(), streams: Streams::new(), next: 1, version: None, outside: None, up: Vec::new(), over: None, grab: None, keyed: None }
     }
 
+    // 次に進めるまでの時間（ms）
+    pub fn rest(&self) -> f64 {
+        // pixels が空なのは、見えている所から離れていて描かないもの
+        let rest = |child: &Child| child.frame.as_deref().map(|frame| if child.pixels.is_empty() { frame.rest_unseen() } else { frame.rest() });
+        self.list.iter().filter_map(rest).fold(self.streams.rest(), f64::min)
+    }
+
     // 文書を替えるときに、中のものを捨てる
     pub fn clear(&mut self) {
         for child in &self.list {
@@ -163,6 +170,12 @@ impl Frame {
             } else if self.may_leave(to == POPUP) {
                 requests.open = Some(go);
             }
+        }
+        for (url, referrer) in core::mem::take(&mut requests.windows) {
+            let Ok(url) = Url::parse(&url, None) else { continue };
+            let from = self.initiator();
+            let from = if referrer { from } else { from.without_referrer() };
+            requests.popups.push(Visiting::asked(from, url));
         }
         if let Some((node, submitter)) = requests.submit {
             self.frames_submit(requests, node, submitter);
@@ -457,6 +470,7 @@ impl Frame {
             }
         }
         if let Some(live) = self.live.as_mut() {
+            self.stirred = true;
             frames::loaded(live.vm(), node);
         }
     }
@@ -488,6 +502,7 @@ impl Frame {
             if let Some(open) = asked.open {
                 requests.open = Some(open);
             }
+            requests.popups.extend(asked.popups);
             if let Some(url) = asked.changes.last().and_then(|change| Url::parse(&change.entry.url, None).ok()) {
                 frame.url = url;
             }
@@ -535,6 +550,7 @@ impl Frame {
             if to == TOP && outer {
                 self.frames.up.push(Outgoing { to, packet, direct: false });
             } else if let Some(live) = self.live.as_mut() {
+                self.stirred = true;
                 frames::message(live.vm(), Some(Some(node).filter(|_| direct)), &packet);
             }
         }

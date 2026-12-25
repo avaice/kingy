@@ -447,6 +447,9 @@ fn run(kit: &mut Kit, canvas: &mut Canvas, cancel: bool) -> Result<Option<String
             cover_children(&front);
             overlay = front;
         }
+        if !headless {
+            kingy::wait(TICK_MS as u64);
+        }
     }
 }
 

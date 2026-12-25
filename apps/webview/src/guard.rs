@@ -42,11 +42,18 @@ pub struct Initiator {
 
 impl Initiator {
     pub fn new(client: Client, policy: &str) -> Initiator {
-        Initiator { client, policy: policy.trim().to_ascii_lowercase() }
+        // ページの書いた文字なので、別のタスクへ渡すときの区切り（改行）が入ったものは、知らない値と同じに扱う
+        let policy = Some(policy.trim()).filter(|policy| !policy.contains(char::is_control)).unwrap_or("");
+        Initiator { client, policy: policy.to_ascii_lowercase() }
     }
 
     pub fn of(doc: &Document, url: &Url, context: &Context) -> Initiator {
         Initiator::new(context.client(url.as_str()), web::net::referrer_policy(doc).unwrap_or(""))
+    }
+
+    // Referer を送らないことにする
+    pub fn without_referrer(self) -> Initiator {
+        Initiator { policy: "no-referrer".into(), ..self }
     }
 
     // この文書から url へ移ってよいか（file: は file: の文書からだけ）
@@ -191,7 +198,7 @@ pub struct Visiting {
     pub body: Option<String>, // POST の中身
     pub form: bool,
     pub from: Option<Initiator>,
-    limit: Option<Client>, // 前にページが移した所へ戻るとき、つなぐ相手を制限する文書
+    pub limit: Option<Client>, // 前にページが移した所へ戻るとき、つなぐ相手を制限する文書
 }
 
 impl Visiting {
@@ -222,6 +229,23 @@ impl Visiting {
 
     pub fn form(from: Initiator, url: Url, body: Option<String>) -> Visiting {
         Visiting { body, form: true, ..Visiting::asked(from, url) }
+    }
+
+    // 新しいウィンドウの引数にする: URL、頼んだ文書の場所と出どころ（encode_limit）、Referrer Policy、Referer を 1 行ずつ。max byte に収まらなければ None
+    pub fn encode(&self, max: usize) -> Option<String> {
+        let from = self.from.as_ref()?;
+        let referrer = from.referrer(&self.url).unwrap_or_default();
+        let short = Url::parse(&referrer, None).map_or(String::new(), |url| format!("{}/", origin_of(&url)));
+        let text = |referrer: &str| format!("{}\n{}\n{}\n{referrer}", self.url.as_str(), encode_limit(Some(&from.client)), from.policy);
+        [text(&referrer), text(&short)].into_iter().find(|text| text.len() <= max)
+    }
+
+    pub fn decode(text: &str) -> Option<Visiting> {
+        let mut lines = text.split('\n');
+        let (url, client, policy, referrer) = (lines.next()?, lines.next()?, lines.next()?, lines.next()?);
+        let url = Url::parse(url, None).ok().filter(|url| matches!(url.scheme(), "http" | "https"))?;
+        let client = Client { url: referrer.into(), ..decode_limit(client)? };
+        Some(Visiting::asked(Initiator::new(client, policy), url))
     }
 }
 

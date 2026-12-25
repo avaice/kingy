@@ -363,6 +363,7 @@ pub fn poll() {
         };
         let buttons = buttons & (desktop::LEFT | desktop::RIGHT);
         if unsafe { LOCK } != 0 {
+            process::wake(unsafe { LOCK });
             unsafe {
                 MOTION = (MOTION.0.saturating_add(dx), MOTION.1.saturating_add(dy));
                 PRESSED |= buttons & !BUTTONS;

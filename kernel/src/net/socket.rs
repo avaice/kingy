@@ -132,6 +132,7 @@ extern "C" fn run_join() {
             JOIN_FAILED = result.err().map(|error| (error, timer::ticks() + KEEP_FAILED));
         }
         JOINING = false;
+        process::wake_all();
     }
 }
 
@@ -149,6 +150,13 @@ pub fn joining() -> bool {
 
 fn link() -> Result<(), ResolveError> {
     if super::link_up().ok_or(ResolveError::NoDevice)? { Ok(()) } else { Err(ResolveError::LinkDown) }
+}
+
+// id の接続に動きがあった（割り込みを止めた状態で呼ぶ）
+pub fn wake(id: usize) {
+    if let Some(task) = owners()[id] {
+        process::wake(task);
+    }
 }
 
 fn owns(task: usize, id: usize) -> bool {

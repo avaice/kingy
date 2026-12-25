@@ -190,13 +190,21 @@ fn run(name: &str, bytes: &[u8], connector: &str, request: &[u8]) -> Result<Stri
         if kingy::ticks() >= deadline {
             return Err(format!("the connector '{connector}' did not finish in {TIME_LIMIT_SECS} s"));
         }
-        let _ = kingy::get_key_code(); // 他のタスクに順番を譲る
+        let _ = kingy::get_key_code();
+        crate::live::sleep(rest(&vm, &shared));
     }
     if let Some(s) = unsafe { (*DONE.0.get()).take() } {
         return Ok(s);
     }
     let e = shared.borrow().errors.first().cloned();
     Err(e.unwrap_or_else(|| format!("the connector '{connector}' did not finish")))
+}
+
+// 次に pump が要るまでの時間（ms）
+fn rest(vm: &Vm, shared: &Rc<RefCell<Shared>>) -> f64 {
+    let net = shared.borrow().streams.as_ref().map_or(f64::INFINITY, Streams::rest);
+    let timer = web::Page::next_deadline(vm).map_or(f64::INFINITY, |due| due - now_ms());
+    net.min(timer).min(crate::ai::rest())
 }
 
 // 届いたものを JS に渡し、時刻が来たタイマーを動かす。まだ待つものがあれば true

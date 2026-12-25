@@ -123,6 +123,15 @@ pub fn pump(vm: &mut Vm) {
     }
 }
 
+// 次に pump が要るまでの時間（ms）
+pub fn rest() -> f64 {
+    match PENDING.get().as_ref().map(|pending| &pending.step) {
+        Some(Step::Receiving(_) | Step::Fetching(_)) => net::REST_MS,
+        Some(Step::Asked(_) | Step::Connecting(_) | Step::Received(_)) => 0.0,
+        Some(Step::Ready(_)) | None => f64::INFINITY, // 前のウィンドウに戻ったら、カーネルが起こす
+    }
+}
+
 impl Pending {
     fn advance(&mut self) -> Report {
         match self.try_advance() {

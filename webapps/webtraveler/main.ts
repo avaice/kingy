@@ -60,6 +60,7 @@ function toUrl(text: string): string {
 
 // 引数はエクスプローラーから渡されたファイルの道すじ（"docs/a.html"・"usb1:/a.html"）か、URL
 function argumentUrl(text: string): string {
+  if (/^https?:/i.test(text)) return text.split("\n")[0]; // 2 行目からは、頼んだページのこと（webview の Visiting::encode）
   const path = text.replace(/^\/+/, "");
   if (path !== "" && kingy.size(path) !== null) {
     return `file:///${path.split("/").map(encodeURIComponent).join("/")}`;
