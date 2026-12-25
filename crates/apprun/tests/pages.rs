@@ -12,9 +12,13 @@ use webview::net::Url;
 use webview::page::Page;
 
 const SIZE: (usize, usize) = (400, 300);
-const PAGES: [(&str, &str); 2] = [
+const PAGES: [(&str, &str); 6] = [
     ("/focus", "<body style='margin:0'><input id=o><br><iframe src=/field></iframe><iframe sandbox=allow-scripts src=/field></iframe>"),
     ("/field", "<input id=i><script>onmessage = () => i.focus(); i.oninput = () => parent.postMessage(i.value, '*')</script>"),
+    ("/tab", "<input id=a><video controls id=v></video><iframe id=f src=/two></iframe><iframe id=g src=/deep></iframe><input id=z>"),
+    ("/plain", "<input id=a><iframe id=f src=/two></iframe><input id=z>"),
+    ("/deep", "<iframe id=d src=/two></iframe>"),
+    ("/two", "<input id=p value=pp><a id=q href=#>q</a>"),
 ];
 
 struct Browser {
@@ -97,9 +101,7 @@ impl Browser {
 }
 
 // ページが iframe の中の欄に focus() すると、打った字はそこへ届く
-#[test]
-fn focus() {
-    let mut b = Browser::new();
+fn focus(b: &mut Browser) {
     b.open("/focus");
     b.eval("window.said = []; onmessage = (e) => said.push(e.data); frames[1].postMessage(0, '*')");
     b.wait();
@@ -127,4 +129,63 @@ fn focus() {
     b.page.frame.key(Key::Character(b'f'), (false, false, false), false);
     b.wait();
     assert_eq!(b.eval("[o.value, said].join()"), "ade,b,bc,f");
+}
+
+const AT: &str = "(function at(d) { const e = d.activeElement; return e.id + (e.contentDocument ? '>' + at(e.contentDocument) : ''); })(document)";
+
+// Tab は、iframe の中の端を越えたら外の文書へ戻る
+fn tab(b: &mut Browser) {
+    b.open("/tab");
+    b.wait();
+    b.eval("a.focus()");
+    let order = ["a", "v", "f>", "f>p", "f>q", "g>", "g>d>", "g>d>p", "g>d>q", "z"];
+    for (key, order) in [(Key::Tab, order.to_vec()), (Key::BackTab, vec!["z", "g>", "g>d>", "g>d>q", "g>d>p", "f>", "f>q", "f>p", "v", "a"])] {
+        for (i, at) in order.iter().enumerate() {
+            if i > 0 {
+                b.page.frame.key(key, (key == Key::BackTab, false, false), false);
+                b.step();
+            }
+            assert_eq!(b.eval(AT), *at, "{key:?} {i}");
+        }
+    }
+    // 動画のないページでも戻る。入った欄の字は、全部選んである
+    b.open("/plain");
+    b.wait();
+    b.eval("f.focus()");
+    for (key, at) in [(Key::Tab, "f>p"), (Key::Character(b'x'), "f>p"), (Key::Tab, "f>q"), (Key::Tab, "z")] {
+        b.page.frame.key(key, (false, false, false), false);
+        b.step();
+        assert_eq!(b.eval(AT), at);
+    }
+    assert_eq!(b.eval("f.contentWindow.p.value"), "x");
+}
+
+// 外の欄へ移ってから iframe に戻ると、中の欄のフォーカスも戻る
+fn focus_returns(b: &mut Browser) {
+    b.open("/plain");
+    b.wait();
+    b.eval("f.contentWindow.p.focus()");
+    b.step();
+    b.eval("a.focus()");
+    b.step();
+    assert_eq!(b.eval(AT), "a");
+    b.eval("f.focus()");
+    b.step();
+    assert_eq!(b.eval(AT), "f>p");
+    // 中の blur のリスナーが動かした先に従う
+    b.eval("f.contentWindow.p.onblur = () => z.focus(); a.focus()");
+    b.step();
+    b.page.frame.key(Key::Character(b'k'), (false, false, false), false);
+    b.step();
+    assert_eq!(b.eval(AT), "z");
+    assert_eq!(b.eval("a.value + ',' + z.value"), ",k");
+}
+
+// ページを動かす部分は、プロセスに 1 つ
+#[test]
+fn pages() {
+    let mut b = Browser::new();
+    focus(&mut b);
+    tab(&mut b);
+    focus_returns(&mut b);
 }

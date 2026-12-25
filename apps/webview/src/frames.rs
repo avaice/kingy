@@ -731,12 +731,13 @@ impl Frame {
     }
 
     // キーを渡す iframe を、文書のフォーカスに合わせる（ページが focus() で移すこともある）
-    fn frames_focus(&mut self) {
-        let node = self.focused().filter(|&node| self.frames.frame(node).is_some());
-        if self.frames.keyed == node {
+    pub(crate) fn frames_focus(&mut self) {
+        if self.frame_focused() == self.frames.keyed {
             return;
         }
         self.frames_blur();
+        // 中の blur や change のリスナーが、フォーカスを動かしていることがある
+        let node = self.frame_focused();
         self.frames.keyed = node;
         let asleep = self.asleep;
         if let Some(frame) = node.and_then(|node| self.frames.frame(node)).filter(|_| !asleep) {
@@ -747,8 +748,15 @@ impl Frame {
     pub(crate) fn frames_blur(&mut self) {
         if let Some(frame) = self.frames.keyed.take().and_then(|node| self.frames.frame(node)) {
             frame.blur();
+            let left = frame.focused();
             frame.focus_node(None);
+            frame.left = left;
         }
+    }
+
+    // 文書のフォーカスがある iframe
+    fn frame_focused(&mut self) -> Option<NodeId> {
+        self.focused().filter(|&node| self.frames.frame(node).is_some())
     }
 
     // ポインタの下の、いちばん内側のフレーム
