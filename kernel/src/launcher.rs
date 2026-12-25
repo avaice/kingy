@@ -73,6 +73,7 @@ pub fn init() -> Option<Fat32> {
     let fs = match disk::init().and_then(|()| fat32::mount(0).ok_or(b"FAT32 not found".as_slice())) {
         Ok(fs) => fs,
         Err(error) => {
+            log_error(error);
             unsafe {
                 ERROR = error;
                 BOOT_FAILED = true;
@@ -251,10 +252,10 @@ fn text_y(height: usize) -> usize {
 pub fn draw() {
     let error = unsafe { ERROR };
     if !error.is_empty() {
-        draw_dialog(error);
         if unsafe { BOOT_FAILED } {
             draw_log();
         }
+        draw_dialog(error);
     }
 }
 
@@ -293,8 +294,12 @@ pub fn out_of_memory() {
     fail(language::text(b"Out of memory", "メモリ不足です".as_bytes()));
 }
 
-fn fail(error: &'static [u8]) {
+fn log_error(error: &[u8]) {
     crate::log::line(&[crate::log::Part::Text(b"home: "), crate::log::Part::Text(error)]);
+}
+
+fn fail(error: &'static [u8]) {
+    log_error(error);
     unsafe { ERROR = error };
     if !process::at_home() {
         process::show_home(); // ホームを描き直すときに、ダイアログも描く
