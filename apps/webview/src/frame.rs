@@ -77,6 +77,7 @@ pub struct Frame {
     pub(crate) outer: Context,  // 外から決められている、文書がしてよいこと（iframe の sandbox など）
     pub(crate) context: Context, // 出している文書がしてよいこと
     pub(crate) pdf: Option<Rc<Viewer>>, // 次の show で、PDF を見る画面に渡す
+    pub(crate) history: Option<live::History>, // 次の show で、文書に渡す
     pub(crate) early: Option<net::Streams>, // 次の show で、ページの通信に使う（先読みしたスクリプトと画像）
 }
 
@@ -138,6 +139,7 @@ impl Frame {
             outer: Context { app: is_app, ..Context::default() },
             context: Context::default(),
             pdf: None,
+            history: None,
             early: None,
         }
     }
@@ -221,6 +223,9 @@ impl Frame {
             Ok(mut live) => {
                 if let Some(outside) = &self.frames.outside {
                     web::frames::set_parent(live.vm(), &outside.referrer, &outside.name, &outside.origins);
+                }
+                if let Some(history) = self.history.take() {
+                    live.set_history(&history);
                 }
                 if let Some(base) = self.app.as_ref() {
                     api::install(live.vm(), base, true);

@@ -17,7 +17,7 @@ use web::frames::Packet;
 use web::events::{self, KeyInit, MouseInit, Target};
 use web::geometry::LayoutBox;
 use web::host::Point;
-use web::location::Environment;
+use web::location::{Environment, HistoryEntry, HistoryStep};
 use web::net::NetRequest;
 use web::security::{Context, Kind};
 
@@ -72,8 +72,8 @@ struct Shared {
     navigate: Option<(String, bool)>,
     link_dialog: Option<crate::api::DialogRequest>,
     reload: bool,
-    history: i32,
-    pushed: Option<String>,
+    traverse: Vec<i32>,
+    changes: Vec<HistoryChange>,
     submit: Option<(NodeId, Option<NodeId>)>,
     scroll: (f64, f64),        // CSS px
     scroll_to: Option<f64>,    // JS が頼んだスクロール位置（CSS px）
@@ -344,16 +344,17 @@ impl web::Embedder for Host {
         }
     }
 
-    fn history_update(&mut self, url: &str, _kind: u8) {
+    fn history_change(&mut self, step: HistoryStep, entry: &HistoryEntry) {
         if let Ok(mut shared) = self.shared.try_borrow_mut() {
-            shared.url = String::from(url);
-            shared.pushed = Some(String::from(url));
+            shared.url = entry.url.clone();
+            let scroll = shared.scroll.1;
+            shared.changes.push(HistoryChange { step, entry: entry.clone(), scroll });
         }
     }
 
     fn history_go(&mut self, delta: i32) {
         if let Ok(mut shared) = self.shared.try_borrow_mut() {
-            shared.history += delta;
+            shared.traverse.push(delta);
         }
     }
 
@@ -549,14 +550,29 @@ impl web::Embedder for Host {
     }
 }
 
+// ページが、同じ文書の中で履歴を変えた
+pub struct HistoryChange {
+    pub step: HistoryStep,
+    pub entry: HistoryEntry,
+    pub scroll: f64, // 変える前のスクロール位置（CSS px）
+}
+
+// 文書を開くときに渡す履歴。entries はこの文書の項目で、at が今のもの。before と after は、その前後の項目の数
+pub struct History {
+    pub before: usize,
+    pub entries: Vec<HistoryEntry>,
+    pub at: usize,
+    pub after: usize,
+}
+
 // 1 回の tick で、アプリにしてほしいこと
 #[derive(Default)]
 pub struct Requests {
     pub navigate: Option<(String, bool)>,
     pub link_dialog: Option<crate::api::DialogRequest>,
     pub reload: bool,
-    pub history: i32,
-    pub pushed: Option<String>,
+    pub traverse: Vec<i32>, // 別の文書まで履歴をたどる
+    pub changes: Vec<HistoryChange>,
     pub submit: Option<(NodeId, Option<NodeId>)>,
     pub scroll_to: Option<f64>,
     pub resize_to: Option<(f64, f64)>, // ウィンドウの外側の大きさ（CSS px）
@@ -610,8 +626,8 @@ impl Live {
             navigate: None,
             link_dialog: None,
             reload: false,
-            history: 0,
-            pushed: None,
+            traverse: Vec::new(),
+            changes: Vec::new(),
             submit: None,
             scroll: (0.0, 0.0),
             scroll_to: None,
@@ -646,6 +662,20 @@ impl Live {
     // 文書を出す前に始めた通信（先読み）を、このページの通信にする
     pub fn use_streams(&mut self, streams: Streams) {
         self.shared.borrow_mut().streams = streams;
+    }
+
+    // スクリプトを動かす前に、前からある履歴を渡す
+    pub fn set_history(&mut self, history: &History) {
+        web::Page::set_history(&mut self.vm, history.before, &history.entries, history.at, history.after);
+    }
+
+    // 同じ文書の中で、履歴をたどる。行き先が別の文書なら false
+    pub fn traverse(&mut self, delta: i32) -> bool {
+        web::Page::traverse_history(&mut self.vm, delta)
+    }
+
+    pub fn take_history(&mut self) -> Vec<HistoryChange> {
+        core::mem::take(&mut self.shared.borrow_mut().changes)
     }
 
     // スクリプトを動かす前に、アプリがグローバルを足すのに使う
@@ -770,8 +800,8 @@ impl Live {
             navigate: shared.navigate.take(),
             link_dialog: shared.link_dialog.take(),
             reload: core::mem::take(&mut shared.reload),
-            history: core::mem::take(&mut shared.history),
-            pushed: shared.pushed.take(),
+            traverse: core::mem::take(&mut shared.traverse),
+            changes: core::mem::take(&mut shared.changes),
             submit: shared.submit.take(),
             scroll_to: shared.scroll_to.take(),
             resize_to: shared.resize_to.take(),
