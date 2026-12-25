@@ -1,7 +1,8 @@
 // 機器の窓口。ドライバが実装して、api::register_* で届け出る。
 // カーネルには、届け出た機器を呼ぶ関数表（abi の *Ops）を渡す。届け出られるのは、1つのドライバにつき種類ごとに1つ
-use crate::abi::{AudioOps, Bytes, NetOps, WifiOps, WifiResult};
+use crate::abi::{AudioOps, Bytes, Control, NetOps, UsbKeyboardOps, UsbTouchpadOps, WifiOps, WifiResult};
 use crate::{FrameCounts, WifiError};
+use touchpad::{Frame, Size};
 
 pub trait NetDevice {
     fn mac(&self) -> [u8; 6];
@@ -25,9 +26,27 @@ pub trait AudioDevice {
     fn set_volume(&mut self, level: usize, max: usize); // 音量を max 段階の level にする（0 = 無音）。割り込みの中から呼ばれる
 }
 
+// 独自の形式を持つ、USB のキーボード。読めなければ、カーネルは決まった形式のキーボードとして使う
+pub trait UsbKeyboard {
+    fn supports(&self, vendor: u16, product: u16) -> bool;
+    fn open(&mut self, descriptor: &[u8]) -> bool; // レポートディスクリプタを見て、読めるか
+    fn keys(&mut self, report: &[u8]) -> Option<[u8; 8]>; // ブートプロトコルの形に直す。割り込みの中から呼ばれる
+}
+
+// 指の位置を送れる、USB のトラックパッド。切り替えられなければ、カーネルはマウスとして使う
+pub trait UsbTouchpad {
+    fn supports(&self, vendor: u16, product: u16) -> bool;
+    fn pad(&self) -> (u8, Size); // 指の位置が届くエンドポイントと、パッドの大きさ
+    fn wait(&self, tries: usize) -> Option<u64>; // tries 回失敗したあと、次に切り替えるまで待つ時間（ms）。もう試さないなら None
+    fn switch(&mut self, control: &mut Control) -> bool; // 指の位置が届く形式に切り替える
+    fn fingers(&self, report: &[u8]) -> Option<Frame>; // 指の位置を読む。割り込みの中から呼ばれる
+}
+
 pub(crate) static mut NET: Option<&'static mut dyn NetDevice> = None;
 pub(crate) static mut WIFI: Option<&'static mut dyn WifiDevice> = None;
 pub(crate) static mut AUDIO: Option<&'static mut dyn AudioDevice> = None;
+pub(crate) static mut KEYBOARD: Option<&'static mut dyn UsbKeyboard> = None;
+pub(crate) static mut TOUCHPAD: Option<&'static mut dyn UsbTouchpad> = None;
 
 fn net() -> &'static mut dyn NetDevice {
     unsafe {
@@ -46,10 +65,20 @@ fn audio() -> &'static mut dyn AudioDevice {
     unsafe { (*(&raw mut AUDIO)).as_deref_mut().unwrap() }
 }
 
+fn keyboard() -> &'static mut dyn UsbKeyboard {
+    unsafe { (*(&raw mut KEYBOARD)).as_deref_mut().unwrap() }
+}
+
+fn touchpad() -> &'static mut dyn UsbTouchpad {
+    unsafe { (*(&raw mut TOUCHPAD)).as_deref_mut().unwrap() }
+}
+
 const NET_FUNCTIONS: NetOps = NetOps { mac, link_up, take_frame_counts, send, recv };
 pub(crate) static NET_OPS: NetOps = NET_FUNCTIONS;
 pub(crate) static WIFI_OPS: WifiOps = WifiOps { net: NET_FUNCTIONS, scan, connect, disconnect };
 pub(crate) static AUDIO_OPS: AudioOps = AudioOps { buffer, position, set_volume };
+pub(crate) static KEYBOARD_OPS: UsbKeyboardOps = UsbKeyboardOps { supports: supports_keyboard, open, keys };
+pub(crate) static TOUCHPAD_OPS: UsbTouchpadOps = UsbTouchpadOps { supports: supports_touchpad, pad, wait, switch, fingers };
 
 extern "C" fn mac(out: &mut [u8; 6]) {
     *out = net().mac();
@@ -96,4 +125,38 @@ extern "C" fn position() -> usize {
 
 extern "C" fn set_volume(level: usize, max: usize) {
     audio().set_volume(level, max);
+}
+
+extern "C" fn supports_keyboard(vendor: u16, product: u16) -> bool {
+    keyboard().supports(vendor, product)
+}
+
+extern "C" fn supports_touchpad(vendor: u16, product: u16) -> bool {
+    touchpad().supports(vendor, product)
+}
+
+extern "C" fn open(descriptor: Bytes) -> bool {
+    keyboard().open(unsafe { descriptor.get() })
+}
+
+extern "C" fn keys(report: Bytes, out: &mut [u8; 8]) -> bool {
+    keyboard().keys(unsafe { report.get() }).map(|keys| *out = keys).is_some()
+}
+
+extern "C" fn pad(size: &mut Size) -> u8 {
+    let (endpoint, pad) = touchpad().pad();
+    *size = pad;
+    endpoint
+}
+
+extern "C" fn wait(tries: usize) -> i64 {
+    touchpad().wait(tries).map_or(-1, |ms| ms as i64)
+}
+
+extern "C" fn switch(control: &mut Control) -> bool {
+    touchpad().switch(control)
+}
+
+extern "C" fn fingers(report: Bytes, out: &mut Frame) -> bool {
+    touchpad().fingers(unsafe { report.get() }).map(|frame| *out = frame).is_some()
 }

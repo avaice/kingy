@@ -87,4 +87,23 @@ impl Pci {
     pub fn disable_bus_master(self) {
         self.write(0x04, (self.read(0x04) & 0xFFFF) & !(1 << 2));
     }
+
+    // 機能の一覧（Capabilities）から、番号が id のものを探して、その位置を返す
+    pub fn capability(self, id: u8) -> Option<u8> {
+        if self.read(0x04) & 1 << 20 == 0 {
+            return None; // 一覧がない
+        }
+        let mut at = self.read(0x34) as u8 & 0xFC;
+        for _ in 0..48 {
+            if at == 0 {
+                return None;
+            }
+            let head = self.read(at);
+            if head as u8 == id {
+                return Some(at);
+            }
+            at = (head >> 8) as u8 & 0xFC;
+        }
+        None
+    }
 }

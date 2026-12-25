@@ -2,7 +2,7 @@
 use crate::{
     desktop, graphics,
     io::{inb, outb, without_interrupts},
-    log, pic, process, timer,
+    log, pic, process, timer, touchpad,
 };
 
 const DATA: u16 = 0x60;
@@ -18,6 +18,7 @@ struct Packet {
     dx: i32,   // 右が正
     dy: i32,   // 下が正
     wheel: i8, // 手前に回すと正
+    scroll: (i32, i32), // トラックパッドのスクロール（論理画素）
 }
 
 static mut ENABLED: bool = false;
@@ -29,6 +30,7 @@ static mut QUEUE: [Packet; QUEUE_SIZE] = [Packet {
     dx: 0,
     dy: 0,
     wheel: 0,
+    scroll: (0, 0),
 }; QUEUE_SIZE];
 static mut HEAD: usize = 0;
 static mut TAIL: usize = 0;
@@ -48,6 +50,8 @@ static mut LOCK: usize = 0; // ポインターを隠して、動いた量だけ�
 static mut MOTION: (i32, i32) = (0, 0); // LOCK のタスクがまだ受け取っていない動き
 static mut PRESSED: u8 = 0;             // 同じく、押されたボタン
 static mut WHEEL: i32 = 0;              // 同じく、ホイールを回した量
+static mut SCROLLED: i32 = 0;           // 1 目盛りに満たないスクロール
+const NOTCH: i32 = 60; // ホイール 1 目盛りにするスクロールの量（論理画素）
 
 // 状態の mask のビットが value になるまで待つ。ms ミリ秒たったらあきらめる
 fn wait_status(mask: u8, value: u8, ms: u32) -> Option<u8> {
@@ -230,7 +234,7 @@ extern "C" fn handle_irq() {
                     let [flags, dx, dy, wheel] = PACKET;
                     let wheel = if PACKET_SIZE == 4 { wheel as i8 } else { 0 };
                     let (dx, dy) = (delta(dx, flags & 0x10 != 0, flags & 0x40 != 0), -delta(dy, flags & 0x20 != 0, flags & 0x80 != 0));
-                    enqueue(0, flags & 7, dx, dy, wheel);
+                    enqueue(0, flags & 7, dx, dy, wheel, (0, 0));
                 }
             }
         }
@@ -242,7 +246,8 @@ extern "C" fn handle_irq() {
 }
 
 // 割り込みを止めた状態で呼ぶ
-fn enqueue(source: usize, buttons: u8, dx: i32, dy: i32, wheel: i8) {
+fn enqueue(source: usize, buttons: u8, dx: i32, dy: i32, wheel: i8, scroll: (i32, i32)) {
+    touchpad::mouse_used(source);
     unsafe {
         if let Some(held) = HELD[source].as_mut() {
             *held = buttons;
@@ -252,7 +257,7 @@ fn enqueue(source: usize, buttons: u8, dx: i32, dy: i32, wheel: i8) {
         if next == TAIL {
             TAIL = (TAIL + 1) % QUEUE_SIZE;
         }
-        QUEUE[HEAD] = Packet { buttons, dx, dy, wheel };
+        QUEUE[HEAD] = Packet { buttons, dx, dy, wheel, scroll };
         HEAD = next;
     }
 }
@@ -269,7 +274,7 @@ pub fn connect() -> usize {
 pub fn disconnect(source: usize) {
     without_interrupts(|| unsafe {
         if HELD[source].is_some_and(|held| held != 0) {
-            enqueue(source, 0, 0, 0, 0);
+            enqueue(source, 0, 0, 0, 0, (0, 0));
             ARRIVED = true;
         }
         HELD[source] = None;
@@ -279,13 +284,22 @@ pub fn disconnect(source: usize) {
 // USB マウスが動いた。右・下・手前が正
 pub fn push(source: usize, buttons: u8, dx: i32, dy: i32, wheel: i8) {
     without_interrupts(|| unsafe {
-        enqueue(source, buttons, dx, dy, wheel);
+        enqueue(source, buttons, dx, dy, wheel, (0, 0));
+        ARRIVED = true;
+    })
+}
+
+// トラックパッドでスクロールした（論理画素。右・下の中身を見る向きが正）
+pub fn scroll(source: usize, buttons: u8, dx: i32, dy: i32) {
+    without_interrupts(|| unsafe {
+        enqueue(source, buttons, 0, 0, 0, (dx, dy));
         ARRIVED = true;
     })
 }
 
 // タイマー割り込みの最後に呼ぶ。USB マウスが動いていたら、すぐ処理する
 pub fn tick() {
+    touchpad::tick();
     if unsafe { core::mem::take(&mut *(&raw mut ARRIVED)) } {
         process::run_home();
     }
@@ -309,7 +323,7 @@ fn pop() -> Option<Packet> {
 // ポインターを隠し、動いた量とボタンを task だけに渡す。task は前面のアプリ
 pub fn lock(task: usize) {
     desktop::clear_clicks(); // 押しかけの操作と、前の固定を終わらせる
-    unsafe { (LOCK, MOTION, PRESSED, WHEEL, SHOWN) = (task, (0, 0), 0, 0, None) };
+    unsafe { (LOCK, MOTION, PRESSED, WHEEL, SCROLLED, SHOWN) = (task, (0, 0), 0, 0, 0, None) };
     graphics::move_cursor(None);
 }
 
@@ -318,6 +332,10 @@ pub fn unlock() {
         unsafe { SHOWN = POSITION };
         graphics::move_cursor(unsafe { POSITION });
     }
+}
+
+pub fn is_locked() -> bool {
+    unsafe { LOCK != 0 }
 }
 
 pub fn locked(task: usize) -> bool {
@@ -338,8 +356,9 @@ fn delta(value: u8, negative: bool, overflow: bool) -> i32 {
 
 // ホームのタスクから処理する。ランチャーをクリックしたらディスクへアクセスすることがある。
 pub fn poll() {
+    let mut scrolled = (0, 0); // まだ伝えていないスクロール
     for _ in 0..QUEUE_SIZE {
-        let Some(Packet { buttons, dx, dy, wheel }) = pop() else {
+        let Some(Packet { buttons, dx, dy, wheel, scroll }) = pop() else {
             return;
         };
         let buttons = buttons & (desktop::LEFT | desktop::RIGHT);
@@ -348,7 +367,9 @@ pub fn poll() {
                 MOTION = (MOTION.0.saturating_add(dx), MOTION.1.saturating_add(dy));
                 PRESSED |= buttons & !BUTTONS;
                 BUTTONS = buttons;
-                WHEEL = WHEEL.saturating_add(wheel as i32);
+                SCROLLED += scroll.1;
+                WHEEL = WHEEL.saturating_add(wheel as i32 + SCROLLED / NOTCH);
+                SCROLLED %= NOTCH;
             }
             continue;
         }
@@ -362,15 +383,23 @@ pub fn poll() {
             .min(graphics::pixel_height() - 1);
         let before = unsafe { BUTTONS };
         unsafe { (POSITION, BUTTONS) = (Some((x, y)), buttons) };
+        scrolled = (scrolled.0 + scroll.0, scrolled.1 + scroll.1);
         // 溜まった動きは、ボタンが変わらない間は最後の位置だけを描く
         if buttons == before && wheel == 0 && peek().is_some_and(|next| next.buttons & (desktop::LEFT | desktop::RIGHT) == buttons) {
             continue;
         }
         let position = Some((x, y));
-        if unsafe { SHOWN } != position {
+        let moved = unsafe { SHOWN } != position;
+        if moved {
             graphics::move_cursor(position);
             unsafe { SHOWN = position };
         }
-        desktop::pointer(x, y, buttons, before, wheel);
+        if moved || scroll == (0, 0) || buttons != before {
+            desktop::pointer(x, y, buttons, before, wheel);
+        }
+        let (dx, dy) = core::mem::take(&mut scrolled);
+        if (dx, dy) != (0, 0) {
+            desktop::scroll(x, y, dx, dy);
+        }
     }
 }

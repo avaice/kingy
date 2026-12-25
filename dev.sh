@@ -327,6 +327,7 @@ check_app() {
     local check=(--timeout "$CHECK_TIMEOUT" --hold "$CHECK_HOLD") autorun=() usb=()
     # QEMU につなぐ、ディスク以外のもの
     local devices=(
+        -device usb-hub,bus=usb.0,port=2 -device usb-kbd,bus=usb.0,port=2.1
         -netdev user,id=net0 -device e1000,netdev=net0
         -audiodev none,id=snd -device intel-hda -device hda-output,audiodev=snd
         -vga none -device VGA,vgamem_mb=128

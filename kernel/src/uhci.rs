@@ -4,7 +4,7 @@
 //   QH : 仕事の列の先頭
 //   TD : パケット1つの送受信
 // どのフレームからも、マウス用の QH（ポートごとに1つ）→ 制御・Bulk 用の QH の順につなぐ
-use crate::{hid::{Attached, Mouse}, io::{inw, outl, outw}, memory, pci::{self, Pci}, timer, usb::{self, read32, wait_until, write32, Endpoint, Host, GET_DESCRIPTOR, SET_ADDRESS, SET_CONFIGURATION}};
+use crate::{hid::{Attached, Inputs}, io::{inw, outl, outw}, memory, pci::{self, Pci}, timer, usb::{self, read32, wait_until, write32, Endpoint, Host, GET_DESCRIPTOR, SET_ADDRESS, SET_CONFIGURATION}};
 use core::sync::atomic::{fence, Ordering};
 
 pub const PCI_CLASS: u32 = 0x0C0300; // シリアルバス・USB・UHCI
@@ -58,9 +58,9 @@ const TDS: usize = TD_PAGES * memory::PAGE_SIZE / TD_SIZE; // 制御・Bulk 用�
 const BULK_PACKET: usize = 64; // フルスピードの Bulk で一度に送れる最大
 
 // Uhci.page の中の場所
-const CONTROL_QH: usize = PORTS * 16; // その前は、マウス用の QH
+const CONTROL_QH: usize = PORTS * 16; // その前は、マウス・キーボード用の QH
 const SETUP_OFFSET: usize = 64;
-const MOUSE_TD: usize = 128;
+const INPUT_TD: usize = 128;
 
 pub struct Device {
     buffer: usize,
@@ -80,9 +80,9 @@ struct Bulk {
 pub struct Uhci {
     io: u16,
     frames: usize, // フレームリスト
-    page: usize,   // QH・SETUP パケット・マウス用の TD を置く1ページ
+    page: usize,   // QH・SETUP パケット・マウスとキーボード用の TD を置く1ページ
     tds: usize,    // 制御・Bulk 用の TD を置く場所
-    mice: [Option<Attached<Device>>; PORTS],
+    inputs: [Option<Attached<Device>>; PORTS], // 機器の先頭の入力だけを使う
     toggles: [u32; PORTS],
 }
 
@@ -120,7 +120,7 @@ impl Uhci {
             frames: memory::alloc()?,
             page: memory::alloc()?,
             tds: memory::alloc_contiguous(TD_PAGES)?,
-            mice: [const { None }; PORTS],
+            inputs: [const { None }; PORTS],
             toggles: [0; PORTS],
         };
         for i in 0..PORTS {
@@ -142,12 +142,12 @@ impl Uhci {
         Some(uhci)
     }
 
-    // マウスに聞く間隔（2 の累乗 ms）に合わせて、フレームリストを書く
+    // マウス・キーボードに聞く間隔（2 の累乗 ms）に合わせて、フレームリストを書く
     fn schedule(&self) {
-        let interval = self.mice.iter().flatten().map(|m| 1 << m.mouse.endpoint.interval.clamp(1, 8).ilog2()).min();
+        let interval = self.inputs.iter().flatten().filter_map(|m| m.inputs[0]).map(|i| 1 << i.endpoint.interval.clamp(1, 8).ilog2()).min();
         for i in 0..FRAMES {
-            let mouse = interval.is_some_and(|interval: usize| i % interval == 0);
-            let qh = self.page + if mouse { 0 } else { CONTROL_QH };
+            let input = interval.is_some_and(|interval: usize| i % interval == 0);
+            let qh = self.page + if input { 0 } else { CONTROL_QH };
             write32(self.frames + i * 4, qh as u32 | QH_TYPE);
         }
     }
@@ -219,7 +219,7 @@ impl Uhci {
                     failure = Some(b"USB timeout".as_slice());
                     break;
                 }
-                self.poll_mice(); // 待っている間は、タイマー割り込みからは受け取れない
+                self.poll_inputs(); // 待っている間は、タイマー割り込みからは受け取れない
                 core::hint::spin_loop();
                 continue;
             }
@@ -247,12 +247,12 @@ impl Uhci {
         Some(finished)
     }
 
-    // マウスのレポートを1つ待ち始める
+    // マウス・キーボードのレポートを1つ待ち始める
     fn arm(&self, index: usize) {
-        let Some(attached) = &self.mice[index] else { return };
-        let td = self.page + MOUSE_TD + index * TD_SIZE;
-        let endpoint = attached.mouse.endpoint.address;
-        self.write_td(td, TERMINATE, &attached.device, PID_IN, endpoint, self.toggles[index], attached.device.buffer, attached.mouse.report_size(), 0);
+        let Some(attached) = &self.inputs[index] else { return };
+        let Some(input) = attached.inputs[0] else { return };
+        let td = self.page + INPUT_TD + index * TD_SIZE;
+        self.write_td(td, TERMINATE, &attached.device, PID_IN, input.endpoint.address, self.toggles[index], attached.device.buffer, input.report_size(), 0);
         fence(Ordering::SeqCst);
         write32(self.page + index * 16 + 4, td as u32);
     }
@@ -381,40 +381,41 @@ impl Host for Uhci {
         Some(moved)
     }
 
-    fn attach_mouse(&mut self, port: usize, device: Device, mouse: Mouse) {
-        self.mice[port - 1] = Some(Attached::new(port, device, mouse));
+    fn attach_input(&mut self, port: usize, device: Device, inputs: Inputs) {
+        self.inputs[port - 1] = Some(Attached::new(port, device, inputs));
         self.toggles[port - 1] = 0;
         self.arm(port - 1);
         self.schedule();
     }
 
-    fn has_mouse(&self, port: usize) -> bool {
-        self.mice[port - 1].is_some()
+    fn has_input(&self, port: usize) -> bool {
+        self.inputs[port - 1].is_some()
     }
 
-    fn mouse_gone(&self) -> bool {
-        self.mice.iter().flatten().any(|m| m.dead || !self.connected(m.port) || self.status(m.port) & CONNECT_CHANGE != 0)
+    fn input_gone(&self) -> bool {
+        self.inputs.iter().flatten().any(|m| m.dead || !self.connected(m.port) || self.status(m.port) & CONNECT_CHANGE != 0)
     }
 
-    fn drop_mice(&mut self) {
+    fn drop_inputs(&mut self) {
         for index in 0..PORTS {
-            let gone = self.mice[index].as_ref().is_some_and(|m| m.dead || !self.connected(m.port) || self.status(m.port) & CONNECT_CHANGE != 0);
+            let gone = self.inputs[index].as_ref().is_some_and(|m| m.dead || !self.connected(m.port) || self.status(m.port) & CONNECT_CHANGE != 0);
             if !gone {
                 continue;
             }
             write32(self.page + index * 16 + 4, TERMINATE);
             timer::sleep(2); // コントローラが TD を読まなくなるまで待つ
-            if let Some(attached) = self.mice[index].take() {
+            if let Some(attached) = self.inputs[index].take() {
                 self.close(attached.detach());
             }
             self.schedule();
         }
     }
 
-    fn poll_mice(&mut self) {
+    fn poll_inputs(&mut self) {
         for index in 0..PORTS {
-            let Some(attached) = self.mice[index].as_mut().filter(|m| !m.dead) else { continue };
-            let status = read32(self.page + MOUSE_TD + index * TD_SIZE + 4);
+            let Some(attached) = self.inputs[index].as_mut().filter(|m| !m.dead) else { continue };
+            let Some(input) = attached.inputs[0] else { continue };
+            let status = read32(self.page + INPUT_TD + index * TD_SIZE + 4);
             if status & ACTIVE != 0 {
                 continue;
             }
@@ -427,7 +428,7 @@ impl Host for Uhci {
                 continue;
             }
             fence(Ordering::SeqCst);
-            attached.report(attached.device.buffer, actual_length(status).min(attached.mouse.report_size()));
+            attached.report(0, attached.device.buffer, actual_length(status).min(input.report_size()));
             self.toggles[index] ^= 1;
             self.arm(index);
         }

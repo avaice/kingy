@@ -1,0 +1,8 @@
+[package]
+name = "macbook"
+version = "0.1.0"
+edition = "2024"
+
+# MacBook に固有の、キーボード・トラックパッド・明るさの処理。ドライバ（drivers/src/bin/macbook.rs）が使う。機器に触る部分を持たないので Mac でテストできる
+[dependencies]
+touchpad = { path = "../touchpad" }

@@ -1,5 +1,5 @@
 // USB のホストコントローラ（xHCI / EHCI / UHCI）に共通のもの
-use crate::{hid::Mouse, log, memory, timer};
+use crate::{hid::Inputs, log, memory, timer};
 
 pub const SET_ADDRESS: u8 = 5;
 pub const GET_DESCRIPTOR: u8 = 6;
@@ -141,7 +141,8 @@ pub trait Host {
     type Device;
 
     const MAX_TRANSFER: usize; // 1回の transfer で送れる最大
-    const MICE: bool = true;   // マウスを扱える
+    const INPUTS: bool = true; // マウス・キーボードを扱える
+    const LONG_REPORTS: bool = false; // いくつものパケットに分かれたレポートを受け取れる
 
     fn ports(&self) -> usize;
 
@@ -170,24 +171,35 @@ pub trait Host {
     // Bulk のエンドポイントで、addr から length バイトを送る（受け取る）。実際の量を返す
     fn transfer(&mut self, device: &mut Self::Device, endpoint: u8, addr: usize, length: usize) -> Option<usize>;
 
-    // USB メモリでもマウスでもない機器を手放す
+    // USB メモリでもマウス・キーボードでもない機器を手放す
     fn reject(&mut self, _port: usize) {}
 
-    // configure したマウスの動きを受け取り始める
-    fn attach_mouse(&mut self, port: usize, device: Self::Device, mouse: Mouse);
+    // configure したマウス・キーボードのレポートを受け取り始める
+    fn attach_input(&mut self, port: usize, device: Self::Device, inputs: Inputs);
 
-    fn has_mouse(&self, _port: usize) -> bool {
+    fn has_input(&self, _port: usize) -> bool {
         false
     }
 
-    // 抜かれたか、返事をしなくなったマウスがある
-    fn mouse_gone(&self) -> bool {
+    // ハブの下のポートで、何かがつながったか抜かれた
+    fn hub_changed(&self) -> bool {
         false
     }
 
-    // 抜かれたか、返事をしなくなったマウスを外す
-    fn drop_mice(&mut self) {}
+    // 抜かれたハブを外し、ハブの下のポートの状態を読み直す（つながっているものを探す前に呼ぶ）。
+    // 外したハブがつながっていたポートを返す（bit = 番号 % 64）
+    fn refresh_hubs(&mut self) -> u64 {
+        0
+    }
 
-    // 届いているマウスの動きを受け取る（タイマー割り込みから呼ぶ）
-    fn poll_mice(&mut self) {}
+    // 抜かれたか、返事をしなくなったマウス・キーボードがある
+    fn input_gone(&self) -> bool {
+        false
+    }
+
+    // 抜かれたか、返事をしなくなったマウス・キーボードを外す
+    fn drop_inputs(&mut self) {}
+
+    // 届いているマウス・キーボードのレポートを受け取る（タイマー割り込みから呼ぶ）
+    fn poll_inputs(&mut self) {}
 }

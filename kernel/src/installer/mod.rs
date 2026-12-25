@@ -8,7 +8,7 @@ use crate::fat32::{self, Fat32};
 use crate::keyboard::{self, Key, Keyboard};
 use crate::language::{self, Language};
 use crate::remote_update::{INSTALL_FLAG_LBA, SECTOR};
-use crate::{desktop, disk, display, font, graphics, log, mouse, pci, power, process, usb_mouse};
+use crate::{desktop, disk, display, font, graphics, log, mouse, pci, power, process, usb_input};
 use graphics::{color, Rect};
 use layout::{DiskMap, Kind, Layout, Part, Step};
 
@@ -381,7 +381,7 @@ fn with_disk<T>(f: impl FnOnce() -> T) -> T {
 // キーかクリックを1つ受け取る。なければ、USB の機器を探す仕事に順番を譲る
 fn next_input(keyboard: &mut Keyboard) -> Option<Input> {
     unsafe { core::arch::asm!("cli") };
-    usb_mouse::poll();
+    usb_input::poll();
     mouse::poll();
     let click = unsafe { (*(&raw mut CLICK)).take() };
     let code = if click.is_none() { keyboard::pop() } else { None };

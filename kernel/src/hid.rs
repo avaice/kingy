@@ -1,6 +1,8 @@
-// USB マウス（HID）。機器がマウスかを調べて、届いたレポートを動き・ボタン・ホイールに分ける
-use crate::{log, memory, mouse, usb::{self, Endpoint, Host, GET_DESCRIPTOR}};
+// USB のマウスとキーボード（HID）。機器がどちらを持つかを調べて、届いたレポートを mouse・usb_keyboard に渡す
+use crate::{log, memory, mouse, touchpad, usb::{self, Endpoint, Host, GET_DESCRIPTOR}, usb_keyboard::{self, Keys}, usb_touchpad::{self, Received}};
+use driver::abi::{UsbKeyboardOps, UsbTouchpadOps};
 
+const SET_IDLE: u8 = 10;
 const SET_PROTOCOL: u8 = 11;
 
 const INTERFACE: u8 = 4;
@@ -18,7 +20,24 @@ const Y: u32 = 0x0001_0031;
 const WHEEL: u32 = 0x0001_0038;
 const BUTTON: u32 = 0x0009_0000; // 下位16bit = ボタンの番号（1 から）
 
-pub const MAX_REPORT: usize = 64; // 1回に受け取る最大
+pub const MAX_DRIVERS: usize = 8;
+// 独自の形式を持つキーボードのドライバ（合うものがなければ、決まった形式で使う）
+static mut KEYBOARDS: [Option<&'static UsbKeyboardOps>; MAX_DRIVERS] = [None; MAX_DRIVERS];
+
+pub fn register(ops: &'static UsbKeyboardOps) {
+    match unsafe { (*(&raw mut KEYBOARDS)).iter_mut().find(|slot| slot.is_none()) } {
+        Some(slot) => *slot = Some(ops),
+        None => log::text(b"usb: too many keyboard drivers"),
+    }
+}
+
+fn keyboard_driver(vendor: u16, product: u16) -> Option<&'static UsbKeyboardOps> {
+    unsafe { KEYBOARDS }.into_iter().flatten().find(|ops| ops.supports(vendor, product))
+}
+
+pub const MAX_REPORT: usize = 512; // 1回に受け取る最大（トラックパッドは 16 本の指で 478 バイト）
+const SHORT_REPORT: usize = 64;   // トラックパッドのほかは、ここまで
+pub const MAX_INPUTS: usize = 3;  // 1つの機器で使う入力（マウスとキーボードを1つずつと、トラックパッドのマウスの口）
 
 // レポートの中の、値の場所（bit 単位）
 #[derive(Clone, Copy)]
@@ -153,7 +172,7 @@ fn parse(desc: &[u8]) -> Option<Layout> {
                 lengths[index].1 = start.checked_add(globals.size.checked_mul(globals.count)?)?;
                 let (constant, variable, relative) = (value & 1 != 0, value & 2 != 0, value & 4 != 0);
                 if !constant && variable && layout.id == globals.id {
-                    for i in 0..globals.count.min(MAX_REPORT * 8) {
+                    for i in 0..globals.count.min(SHORT_REPORT * 8) {
                         let usage = if usage_count > 0 {
                             usages[i.min(usage_count - 1)]
                         } else {
@@ -183,41 +202,106 @@ fn parse(desc: &[u8]) -> Option<Layout> {
     layout.complete().then_some(layout)
 }
 
-pub struct Mouse {
-    pub endpoint: Endpoint,
-    pub layout: Layout,
+#[derive(Clone, Copy)]
+enum Kind {
+    // source は mouse::connect の番号。pad は、指の位置が届く形式にしたトラックパッド
+    Mouse { layout: Layout, source: usize, pad: Option<&'static UsbTouchpadOps> },
+    Keyboard { keys: Keys, special: Option<&'static UsbKeyboardOps> }, // special は、ドライバが読む独自の形式のもの
 }
 
-impl Mouse {
+// 機器の中の、レポートを送ってくる口1つ
+#[derive(Clone, Copy)]
+pub struct Input {
+    pub endpoint: Endpoint,
+    kind: Kind,
+}
+
+impl Input {
     pub fn report_size(&self) -> usize {
-        (self.endpoint.max_packet as usize).min(MAX_REPORT)
+        if matches!(self.kind, Kind::Mouse { pad: Some(_), .. }) {
+            return MAX_REPORT; // いくつものパケットに分かれて届く
+        }
+        (self.endpoint.max_packet as usize).min(SHORT_REPORT)
     }
 }
 
-// つないで使っているマウス
+// 機器が持つ入力。前に詰めて、マウスを先に置く（UHCI は先頭だけを使う）
+pub type Inputs = [Option<Input>; MAX_INPUTS];
+
+// index 番の入力のレポートを受け取る場所（機器のやりとり用のページの中）
+pub fn report_buffer(buffer: usize, index: usize) -> usize {
+    buffer + index * MAX_REPORT
+}
+
+// つないで使っているマウス・キーボード
 pub struct Attached<D> {
     pub port: usize,
     pub device: D,
-    pub mouse: Mouse,
-    pub source: usize,
+    pub inputs: Inputs,
     pub dead: bool, // 返事がなくなった
 }
 
 impl<D> Attached<D> {
-    pub fn new(port: usize, device: D, mouse: Mouse) -> Attached<D> {
-        Attached { port, device, mouse, source: mouse::connect(), dead: false }
+    pub fn new(port: usize, device: D, mut inputs: Inputs) -> Attached<D> {
+        for input in inputs.iter_mut().flatten() {
+            if let Kind::Mouse { source, pad, .. } = &mut input.kind {
+                *source = mouse::connect();
+                if let Some(ops) = pad {
+                    usb_touchpad::start(*source, ops);
+                }
+            }
+        }
+        Attached { port, device, inputs, dead: false }
     }
 
-    pub fn report(&self, buffer: usize, length: usize) {
+    // index 番の入力に届いたレポートを渡す
+    pub fn report(&mut self, index: usize, buffer: usize, length: usize) {
+        let Some(input) = self.inputs.get_mut(index).and_then(Option::as_mut) else { return };
         let data = unsafe { core::slice::from_raw_parts(buffer as *const u8, length) };
-        self.mouse.layout.report(self.source, data);
+        match &mut input.kind {
+            Kind::Mouse { layout, source, pad } => match pad.map_or(Received::Mouse, |_| usb_touchpad::report(data)) {
+                Received::Done => {}
+                Received::Mouse => layout.report(*source, data),
+                Received::Retry => self.dead = true,
+            },
+            Kind::Keyboard { keys, special } => {
+                let converted = special.map(|ops| ops.keys(data));
+                let report = match &converted {
+                    None => data,
+                    Some(Some(report)) => report,
+                    Some(None) => return,
+                };
+                usb_keyboard::report(keys, report);
+                // 修飾キーのほかのキーが押された
+                if report.iter().skip(2).any(|&key| key != 0) {
+                    touchpad::typed();
+                }
+            }
+        }
     }
 
-    // 機器を返して、押されたままのボタンを離す
+    // 機器を返して、押されたままのボタン・キーを離す
     pub fn detach(self) -> D {
-        mouse::disconnect(self.source);
+        for input in self.inputs.iter().flatten() {
+            match &input.kind {
+                Kind::Mouse { source, pad, .. } => {
+                    if pad.is_some() {
+                        usb_touchpad::stop();
+                    }
+                    mouse::disconnect(*source);
+                }
+                Kind::Keyboard { keys, .. } => usb_keyboard::release(keys),
+            }
+        }
         self.device
     }
+}
+
+// 独自の形式のキーボードを、ドライバが読めるか
+fn special_keyboard<H: Host>(host: &mut H, device: &mut H::Device, ops: &UsbKeyboardOps, interface: &Interface) -> bool {
+    (1..=memory::PAGE_SIZE).contains(&interface.report)
+        && host.control(device, 0x81, GET_DESCRIPTOR, (REPORT as u16) << 8, interface.number as u16, interface.report as u16).is_some()
+        && ops.open(unsafe { core::slice::from_raw_parts(H::buffer(device) as *const u8, interface.report) })
 }
 
 #[derive(Clone, Copy)]
@@ -229,45 +313,59 @@ struct Interface {
     endpoint: Option<Endpoint>,
 }
 
-// 機器がマウスなら使い始める。マウスでなければ機器を返す
+// 機器がマウスかキーボードなら使い始める。どちらでもなければ機器を返す
 pub fn attach<H: Host>(host: &mut H, port: usize, mut device: H::Device) -> Option<H::Device> {
-    identify(host, port, &mut device);
-    if !H::MICE {
+    let id = identify(host, port, &mut device);
+    if !H::INPUTS {
         return Some(device);
     }
-    match open(host, &mut device) {
-        Some(mouse) => {
-            host.attach_mouse(port, device, mouse);
+    match open(host, &mut device, id) {
+        Some(inputs) => {
+            for input in inputs.iter().flatten() {
+                let kind: &[u8] = match input.kind {
+                    Kind::Keyboard { special: Some(_), .. } => b"usb: keyboard with driver on port ",
+                    Kind::Keyboard { special: None, .. } => b"usb: keyboard on port ",
+                    Kind::Mouse { .. } => b"usb: mouse on port ",
+                };
+                log::line(&[log::Part::Text(kind), log::Part::Number(port as u64)]);
+            }
+            host.attach_input(port, device, inputs);
             None
         }
         None => Some(device),
     }
 }
 
-// 機器の種類をログに残す（実機で原因を絞るため）。最初にこれを読まれる前提の機器もある
-fn identify<H: Host>(host: &mut H, port: usize, device: &mut H::Device) {
+// 機器の種類をログに残して（実機で原因を絞るため）、(ベンダーID, 製品ID) を返す。最初にこれを読まれる前提の機器もある
+fn identify<H: Host>(host: &mut H, port: usize, device: &mut H::Device) -> Option<(u16, u16)> {
     if host.control(device, 0x80, GET_DESCRIPTOR, 0x0100, 0, 18).is_none() {
-        return;
+        return None;
     }
     let desc = unsafe { core::slice::from_raw_parts(H::buffer(device) as *const u8, 18) };
-    let word = |at: usize| log::Part::Hex(u16::from_le_bytes([desc[at], desc[at + 1]]) as u64);
+    let word = |at: usize| u16::from_le_bytes([desc[at], desc[at + 1]]);
+    let (vendor, product) = (word(8), word(10));
     log::line(&[
         log::Part::Text(b"usb: port "), log::Part::Number(port as u64),
-        log::Part::Text(b" vendor "), word(8), log::Part::Text(b" product "), word(10),
+        log::Part::Text(b" vendor "), log::Part::Hex(vendor as u64), log::Part::Text(b" product "), log::Part::Hex(product as u64),
         log::Part::Text(b" class "), log::Part::Hex(desc[4] as u64),
     ]);
+    Some((vendor, product))
 }
 
-fn open<H: Host>(host: &mut H, device: &mut H::Device) -> Option<Mouse> {
+fn open<H: Host>(host: &mut H, device: &mut H::Device, id: Option<(u16, u16)>) -> Option<Inputs> {
     let desc = usb::read_configuration(host, device)?;
     let configuration = desc[5];
     let mut interfaces = [None::<Interface>; 8];
     let mut count = 0;
     let mut current = None; // 今読んでいるインターフェース
+    let mut fingers = None; // トラックパッドの指の位置が届くエンドポイント
+    let special = id.and_then(|(vendor, product)| keyboard_driver(vendor, product));
+    let pad = id.filter(|_| H::LONG_REPORTS).and_then(|(vendor, product)| usb_touchpad::driver(vendor, product));
+    let pad_endpoint = pad.map(|ops| ops.pad().0);
     for desc in usb::descriptors(desc) {
         match desc[1] {
             INTERFACE if desc.len() >= 9 => {
-                let wanted = desc[3] == 0 && desc[5] == HID_CLASS && desc[7] != PROTOCOL_KEYBOARD && count < interfaces.len();
+                let wanted = desc[3] == 0 && desc[5] == HID_CLASS && count < interfaces.len();
                 current = wanted.then_some(count);
                 if wanted {
                     interfaces[count] = Some(Interface { number: desc[2], boot: desc[6] == 1, protocol: desc[7], report: 0, endpoint: None });
@@ -282,15 +380,22 @@ fn open<H: Host>(host: &mut H, device: &mut H::Device) -> Option<Mouse> {
                     // Interrupt IN
                     if let Some(endpoint) = Endpoint::parse(desc).filter(|e| e.attributes & 0b11 == 3 && e.address & 0x80 != 0) {
                         interface.endpoint.get_or_insert(endpoint);
+                        if Some(endpoint.address) == pad_endpoint {
+                            fingers = Some(endpoint);
+                        }
                     }
                 }
             }
         }
     }
 
-    // マウスと名乗るものを先に調べる
     let interfaces = &interfaces[..count];
-    let named = |named: bool| interfaces.iter().flatten().filter(move |i| (i.protocol == PROTOCOL_MOUSE) == named);
+    let mut inputs: Inputs = [None; MAX_INPUTS];
+    let mut boot = [None::<&Interface>; MAX_INPUTS]; // プロトコルを選ぶインターフェース
+    let mut found = 0;
+
+    // マウス: 名乗るものを先に調べる。キーボードと名乗るものは使わない
+    let named = |named: bool| interfaces.iter().flatten().filter(move |i| i.protocol != PROTOCOL_KEYBOARD && (i.protocol == PROTOCOL_MOUSE) == named);
     for interface in named(true).chain(named(false)) {
         let Some(endpoint) = interface.endpoint else { continue };
         let mut layout = None;
@@ -299,16 +404,77 @@ fn open<H: Host>(host: &mut H, device: &mut H::Device) -> Option<Mouse> {
         {
             layout = parse(unsafe { core::slice::from_raw_parts(H::buffer(device) as *const u8, interface.report) });
         }
-        let boot = layout.is_none() && interface.boot && interface.protocol == PROTOCOL_MOUSE;
-        if boot {
+        if layout.is_none() && interface.boot && interface.protocol == PROTOCOL_MOUSE {
             layout = Some(Layout::boot());
+            boot[found] = Some(interface);
         }
         let Some(layout) = layout else { continue };
-        host.configure(device, configuration, &[endpoint])?;
-        if boot {
+        inputs[found] = Some(Input { endpoint, kind: Kind::Mouse { layout, source: 0, pad: None } });
+        found += 1;
+        break;
+    }
+
+    // キーボード: ブートプロトコルで使う。ドライバが読めるものは、独自の形式で使う
+    let keyboard = interfaces.iter().flatten().find(|i| i.boot && i.protocol == PROTOCOL_KEYBOARD);
+    if let Some((interface, endpoint)) = keyboard.and_then(|i| Some((i, i.endpoint?))) {
+        inputs[found] = Some(Input { endpoint, kind: Kind::Keyboard { keys: Keys::default(), special } });
+        boot[found] = Some(interface);
+        found += 1;
+    }
+
+    // トラックパッド: 指の位置が届く口を先頭に置く。切り替わらなかったときのために、マウスの口も使い続ける
+    let free = fingers.filter(|e| inputs[1].is_none_or(|keyboard| keyboard.endpoint.address != e.address));
+    if let (Some(ops), Some(endpoint), Some(Input { kind: Kind::Mouse { pad, .. }, endpoint: used })) = (pad, free, &mut inputs[0]) {
+        *pad = Some(ops);
+        let own = core::mem::replace(used, endpoint);
+        if own.address != endpoint.address {
+            inputs[found] = inputs[0].map(|input| Input { endpoint: own, ..input });
+            found += 1;
+        }
+    }
+
+    let mut endpoints = [inputs[0]?.endpoint; MAX_INPUTS];
+    for (slot, input) in endpoints.iter_mut().zip(inputs.iter().flatten()) {
+        *slot = input.endpoint;
+    }
+    host.configure(device, configuration, &endpoints[..found])?;
+    for (slot, interface) in inputs.iter_mut().zip(boot) {
+        let (Some(input), Some(interface)) = (slot.as_mut(), interface) else { continue };
+        let number = interface.number as u16;
+        match &mut input.kind {
+            Kind::Keyboard { special, .. } => {
+                // 構成を選ぶ前は内蔵キーボードのレポートディスクリプタを読めないことがある。
+                *special = special.filter(|ops| special_keyboard(host, device, ops, interface)
+                    && host.control(device, 0x21, SET_PROTOCOL, 1, number, 0).is_some());
+                if special.is_none() && host.control(device, 0x21, SET_PROTOCOL, 0, number, 0).is_none() {
+                    *slot = None; // マウスの口もあれば、それだけ使う
+                    continue;
+                }
+                let _ = host.control(device, 0x21, SET_IDLE, 0, number, 0);
+            }
+            Kind::Mouse { pad, .. } => {
+                // ブートプロトコルでは、指の形式を選んでもマウスのレポートが届き続ける。
+                if pad.is_none() || host.control(device, 0x21, SET_PROTOCOL, 1, number, 0).is_none() {
+                    host.control(device, 0x21, SET_PROTOCOL, 0, number, 0)?;
+                }
+            }
+        }
+    }
+    if inputs.iter().all(Option::is_none) {
+        return None;
+    }
+    if let Some(Input { kind: Kind::Mouse { pad: Some(ops), .. }, endpoint }) = &inputs[0]
+        && usb_touchpad::switch(host, device, ops, endpoint).is_none()
+    {
+        // 切り替えに失敗したら Layout::boot() で読める形式に戻す。
+        if let Some(interface) = boot[0] {
             host.control(device, 0x21, SET_PROTOCOL, 0, interface.number as u16, 0)?;
         }
-        return Some(Mouse { endpoint, layout });
+        for input in inputs.iter_mut().flatten() {
+            if let Kind::Mouse { pad, .. } = &mut input.kind {
+                *pad = None;
+            }
+        }
     }
-    None
+    Some(inputs)
 }

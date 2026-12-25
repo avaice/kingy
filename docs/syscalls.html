@@ -220,9 +220,24 @@ int 0x80
     <tr><th>ビット</th><th>内容</th></tr>
   </thead>
   <tbody>
-    <tr><td>48 以上</td><td>種類。0 = イベントなし、1 = Move、2 = Down、3 = Up、4 = Wheel、5 = Leave</td></tr>
+    <tr><td>48 以上</td><td>種類。0 = イベントなし、1 = Move、2 = Down、3 = Up、4 = Wheel、5 = Leave。下の 4 ビットが 6 なら Scroll（下の表）</td></tr>
     <tr><td>40〜47</td><td>Wheel のときは回転量（符号つき 8 ビット）。Down / Up のときはビット 41 が 1 なら右ボタン、0 なら左ボタン</td></tr>
     <tr><td>32〜33</td><td>押されているボタン。ビット 32 = 左、ビット 33 = 右</td></tr>
+    <tr><td>16〜31</td><td>x（符号つき 16 ビット）</td></tr>
+    <tr><td>0〜15</td><td>y（符号つき 16 ビット）</td></tr>
+  </tbody>
+</table>
+
+<p>Scroll はトラックパッドのスクロール。量は論理座標で、右・下の中身を見る向きが正。</p>
+
+<table border="1">
+  <thead>
+    <tr><th>ビット</th><th>内容</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>52〜63</td><td>縦の量（符号つき 12 ビット）</td></tr>
+    <tr><td>48〜51</td><td>6</td></tr>
+    <tr><td>36〜47</td><td>横の量（符号つき 12 ビット）</td></tr>
     <tr><td>16〜31</td><td>x（符号つき 16 ビット）</td></tr>
     <tr><td>0〜15</td><td>y（符号つき 16 ビット）</td></tr>
   </tbody>
@@ -585,6 +600,18 @@ int 0x80
       <td>buf, buf_len</td>
       <td>書いた個数</td>
       <td>動いているアプリとサービスを 1 件 32 バイトで書く（下の表）</td>
+    </tr>
+    <tr>
+      <td>115</td><td>TOUCHPAD</td><td>-</td>
+      <td>-</td>
+      <td>1 &lt;&lt; 17 | (タップでクリック &lt;&lt; 16) | (速さの最大 &lt;&lt; 8) | ポインターの速さ</td>
+      <td>トラックパッドの設定。トラックパッドがなければ 0</td>
+    </tr>
+    <tr>
+      <td>116</td><td>SET_TOUCHPAD</td><td>WRITE</td>
+      <td>speed, tap</td>
+      <td>0</td>
+      <td>トラックパッドの設定を変える。保存はしない（シェルが <code>system/config/touchpad.ini</code> を読んで渡す）</td>
     </tr>
   </tbody>
 </table>

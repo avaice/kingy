@@ -11,9 +11,10 @@ pub mod api;
 mod device;
 pub mod io;
 mod pci;
+pub mod usage;
 
 #[cfg(feature = "module")]
-pub use device::{AudioDevice, NetDevice, WifiDevice};
+pub use device::{AudioDevice, NetDevice, UsbKeyboard, UsbTouchpad, WifiDevice};
 pub use pci::Pci;
 
 // 機器の種類（PCI のクラス・サブクラス・インターフェース）
@@ -71,6 +72,18 @@ pub struct Volume {
     pub level: usize,
     pub max: usize,
     pub muted: bool,
+}
+
+// 明るさを変えられるもの
+#[repr(u32)]
+#[derive(Clone, Copy, PartialEq)]
+pub enum Light {
+    Screen,
+    Keys, // キーボードバックライト
+}
+
+impl Light {
+    pub const COUNT: usize = 2;
 }
 
 // ドライバのファイルの先頭に書く。
