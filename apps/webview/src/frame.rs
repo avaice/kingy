@@ -1,5 +1,6 @@
 // 1 つの文書を、画面の中の四角に描いて動かす。アプリの文書と、<k-webview> の中のページが使う
 use crate::api;
+use crate::editor::Editor;
 use crate::frames::Frames;
 use crate::kit::{Effect, Kit};
 use crate::live::{self, Live, Requests};
@@ -38,6 +39,7 @@ struct Drag {
     out: u32,                   // 押した所の、表示した字の位置（どちらへ広げているかを決める）
     clicks: i32,                // 1 字、2 単語、3 段落
     last: (DocPoint, DocPoint), // 最後に選んだ範囲
+    host: Option<NodeId>,       // 編集できる要素の中で選んでいる
 }
 
 pub struct Frame {
@@ -67,11 +69,12 @@ pub struct Frame {
     last_kit: f64,
     touched: f64, // 最後にキー・ボタン・ホイール・ドラッグを受けた時刻
     resync: bool, // 部品を文書に合わせ直す
-    dirty: bool,
+    pub(crate) dirty: bool,
     drag: Option<Drag>,
     thumb: Option<(NodeId, bool, i32, i32)>, // 引いているつまみ（箱, 縦か, 押した所, そのときの位置。画素）
     pressed: Option<NodeId>,    // 最後に押した要素（キーでスクロールする箱を決める）
     clicks: (f64, Point, i32), // 最後に左を押した時刻・場所・続けて押した回数
+    pub(crate) editor: Editor,
     selection_version: u32,     // 画面に写した、文書の選択の版
     pub(crate) frames: Frames,
     pub(crate) scripts: bool,   // スクリプトを動かす
@@ -134,6 +137,7 @@ impl Frame {
             thumb: None,
             pressed: None,
             clicks: (f64::MIN, Point { x: 0, y: 0 }, 0),
+            editor: Editor::default(),
             selection_version: 0,
             frames: Frames::new(),
             scripts: true,
@@ -364,13 +368,15 @@ impl Frame {
             self.frames_tick(requests, layout_changed, view);
         }
         self.dirty |= self.screen.borrow().has_fresh_frame();
-        if layout_changed || self.resync || self.scroll != self.drawn_scroll {
+        let moved = layout_changed || self.resync || self.scroll != self.drawn_scroll;
+        if moved {
             self.resync = false;
             self.sync_kit();
             self.sync_bar();
             self.dirty = true;
         }
         self.sync_field();
+        self.sync_editor(moved);
         self.dirty |= self.kit.as_mut().is_some_and(Kit::ime_idle);
         if now - self.last_kit >= KIT_MS && self.kit.as_ref().is_some_and(|kit| !kit.is_empty()) {
             self.last_kit = now;
@@ -546,6 +552,7 @@ impl Frame {
 
     // 部品から外す（ほかのフレームを触った）
     pub fn blur(&mut self) {
+        self.finish_editor();
         self.frames_blur();
         self.media_press = None;
         self.update_media_pointer(None, true);
@@ -843,7 +850,7 @@ impl Frame {
     }
 
     // 文書の選択が変わっていたら、画面に写す
-    fn sync_selection(&mut self) {
+    pub(crate) fn sync_selection(&mut self) {
         let Some(live) = self.live.as_mut() else { return };
         let version = live.selection_version();
         if version == self.selection_version {
@@ -851,12 +858,13 @@ impl Frame {
         }
         self.selection_version = version;
         let selection = live.selection().map(|(start, end, _)| (start, end));
+        self.touch_caret(false);
         self.screen.borrow_mut().set_selection(selection);
         self.dirty = true;
     }
 
     // 利用者の操作で、文書の選択を変える
-    fn select(&mut self, range: Option<(DocPoint, DocPoint)>) {
+    pub(crate) fn select(&mut self, range: Option<(DocPoint, DocPoint)>) {
         if let Some(live) = self.live.as_mut() {
             live.select(range);
         }
@@ -867,13 +875,18 @@ impl Frame {
     fn start_select(&mut self, target: NodeId, at: Point, clicks: i32, shift: bool) {
         self.drag = None;
         let (x, y) = self.page_px(at);
+        let host = self.host_of(target);
         let (caret, unit) = {
             let mut screen = self.screen.borrow_mut();
             // user-select: none の所と、引っ張って動かすもの（リンク・画像）からは選ばない
-            if !screen.selectable(target) || screen.doc().is_some_and(|doc| draggable(doc, target)) {
+            if host.is_none() && (!screen.selectable(target) || screen.doc().is_some_and(|doc| draggable(doc, target))) {
                 return;
             }
-            let Some(caret) = screen.caret_at(x, y) else {
+            let caret = match host {
+                Some(host) => screen.editor_at(host, x, y),
+                None => screen.caret_at(x, y),
+            };
+            let Some(caret) = caret else {
                 drop(screen);
                 self.select(None);
                 return;
@@ -891,7 +904,7 @@ impl Frame {
             // 今の選択の起点から広げる
             if let Some((start, end, backward)) = live.selection() {
                 let anchor = if backward { end } else { start };
-                self.drag = Some(Drag { unit: (anchor, anchor), out: caret.out, clicks, last: (anchor, caret.point) });
+                self.drag = Some(Drag { unit: (anchor, anchor), out: caret.out, clicks, last: (anchor, caret.point), host });
                 self.select(Some((anchor, caret.point)));
                 return;
             }
@@ -899,7 +912,7 @@ impl Frame {
         if !live.select_start(caret.point.0) {
             return;
         }
-        self.drag = Some(Drag { unit, out: caret.out, clicks, last: unit });
+        self.drag = Some(Drag { unit, out: caret.out, clicks, last: unit, host });
         self.select(Some(unit));
     }
 
@@ -919,7 +932,11 @@ impl Frame {
         let Some(drag) = self.drag.as_ref() else { return };
         let range = {
             let mut screen = self.screen.borrow_mut();
-            let Some(caret) = screen.caret_at(x, y) else { return };
+            let caret = match drag.host {
+                Some(host) => screen.editor_at(host, x, y),
+                None => screen.caret_at(x, y),
+            };
+            let Some(caret) = caret else { return };
             let back = caret.out < drag.out;
             let unit = match screen.all_root(caret.point.0) {
                 Some(el) => screen.doc().map_or((caret.point, caret.point), |doc| around(doc, el)),
@@ -936,7 +953,7 @@ impl Frame {
     }
 
     // Ctrl+C: 選んだ字をクリップボードへ
-    fn copy(&mut self) -> bool {
+    pub(crate) fn copy(&mut self) -> bool {
         let text = self.screen.borrow().selected_text();
         !text.is_empty() && kingy::write_clipboard(&text)
     }
@@ -966,7 +983,9 @@ impl Frame {
                 let (mouse, number) = which(button);
                 if let Some(hit) = self.kit.as_ref().and_then(|kit| kit.candidate_at(at)) {
                     self.candidate_down[number / 2] = true;
-                    if number == 0 && let Some(key) = hit {
+                    if number == 0 && let Some(key) = hit && let Some(host) = self.editing_host() {
+                        self.editor_key(host, key, (false, false, false), false);
+                    } else if number == 0 && let Some(key) = hit {
                         let effects = {
                             let screen = self.screen.borrow();
                             let Some(doc) = screen.doc() else { return };
@@ -977,6 +996,7 @@ impl Frame {
                     }
                     return;
                 }
+                self.finish_editor();
                 let kit = self.kit.as_ref().is_some_and(|kit| kit.wants(at));
                 self.kit_down[number / 2] = kit;
                 // ページの入力欄は、ふつうの要素としてイベントも受け取る
@@ -1230,6 +1250,9 @@ impl Frame {
                 self.reveal_media_focus();
                 return true;
             }
+        }
+        if !modal && let Some(host) = self.editing_host() && self.editor_key(host, key, mods, numpad) {
+            return true;
         }
         let focused = modal || self.kit.as_ref().is_some_and(|kit| kit.focused().is_some());
         if !focused && !matches!(key, Key::Tab | Key::BackTab) {

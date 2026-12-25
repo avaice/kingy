@@ -24,6 +24,8 @@ pub mod kit;
 pub mod live;
 mod midi_link;
 pub mod select;
+pub mod caret;
+mod editor;
 pub mod net;
 pub mod preview;
 pub mod reader;

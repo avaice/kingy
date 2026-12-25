@@ -9,7 +9,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use engine::{Document, NodeId, names};
+use engine::{Document, NodeId, NodeKind, names};
 use engine::css::{Cascade, Env, MotionEvent, States, StyleSheets, Styles};
 use layout::{DisplayList, Item, Layouter, Rect, Scroller, Viewport};
 use paint::Painter;
@@ -18,7 +18,7 @@ use web::geometry::SvgShapes;
 use web::host::Point;
 use web::media::{ControlState, Converter, Filter, PixelLayout, VideoFrame, has_video_controls};
 use crate::field::Place;
-use crate::select;
+use crate::{caret, select};
 
 const FONTS: usize = 16;            // 1ページで読むフォントのファイルの上限
 const AHEAD: i32 = 2;                // 見えている範囲の下に、画面の高さの何枚ぶん先まで読んでおくか
@@ -409,6 +409,65 @@ impl Screen {
         // 描いているものと同じ並び（sync の後）
         let list = page.layouter.list()?;
         select::caret_at(list, &mut painter.measure(), page.doc.get(), &page.styles, x, y)
+    }
+
+    fn editor_lines<R>(&mut self, host: NodeId, want: Point, f: impl FnOnce(&caret::Lines, &mut dyn layout::Measure) -> Option<R>) -> Option<R> {
+        self.sync();
+        let Screen { page, painter, .. } = self;
+        let page = page.as_ref()?;
+        let list = page.layouter.list()?;
+        let m = &mut painter.measure();
+        let lines = caret::lines(list, m, page.doc.get(), &page.styles, &page.layouter, page.viewport.scale, host, want);
+        f(&lines, m)
+    }
+
+    // 編集できる要素 host の中の、カーソルの場所（ページの画素）
+    pub fn editor_caret(&mut self, host: NodeId, at: Point) -> Option<Rect> {
+        self.editor_lines(host, at, |lines, m| lines.caret(m, at))
+    }
+
+    // 同じく、(x, y) に近い字の境目（空の行も）
+    pub fn editor_at(&mut self, host: NodeId, x: i32, y: i32) -> Option<select::Caret> {
+        let (x, y) = self.placed_point(x, y);
+        self.editor_lines(host, (host, 0), |lines, m| lines.at(m, x, y))
+    }
+
+    // 同じく、at のカーソルを行をまたいで動かした先
+    pub fn editor_step(&mut self, host: NodeId, at: Point, step: caret::Step, x: i32) -> Option<Point> {
+        self.editor_lines(host, at, |lines, m| {
+            let from = lines.caret(m, at)?;
+            lines.step(m, from, step, x)
+        })
+    }
+
+    // 同じく、文字のノードの from から to までの、行ごとの場所
+    pub fn editor_span(&mut self, host: NodeId, node: NodeId, from: u32, to: u32) -> Vec<Rect> {
+        self.editor_lines(host, (node, from), |lines, m| Some(lines.span(m, node, from, to))).unwrap_or_default()
+    }
+
+    // node の字の色
+    pub fn text_color(&self, node: NodeId) -> u32 {
+        let el = self.doc().and_then(|doc| if doc.kind(node) == NodeKind::Element { Some(node) } else { doc.parent(node) });
+        let style = self.page.as_ref().zip(el).and_then(|(page, el)| page.styles.get(el));
+        style.map_or(0xff00_0000, |s| {
+            let (r, g, b, _) = s.text.color.rgba();
+            0xff00_0000 | u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)
+        })
+    }
+
+    // node の中身が見えている所（スクロールする祖先の箱の中。ページの画素）
+    pub fn visible(&self, node: NodeId) -> [i32; 4] {
+        let mut out = [i32::MIN / 4, i32::MIN / 4, i32::MAX / 2, i32::MAX / 2];
+        let mut at = Some(node);
+        while let Some(n) = at {
+            if let Some((s, r)) = self.scroller(n).zip(self.rect(n)) {
+                let (x0, y0) = (out[0].max(r.x + s.border.0), out[1].max(r.y + s.border.1));
+                let (x1, y1) = ((out[0] + out[2]).min(r.x + s.border.0 + s.view.0), (out[1] + out[3]).min(r.y + s.border.1 + s.view.1));
+                out = [x0, y0, (x1 - x0).max(0), (y1 - y0).max(0)];
+            }
+            at = self.doc().and_then(|doc| doc.flat_parent(n));
+        }
+        out
     }
 
     // 入力欄と、その字の場所
