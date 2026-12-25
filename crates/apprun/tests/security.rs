@@ -870,13 +870,15 @@ fn websocket(b: &mut Browser) {
     drop(third);
     assert_eq!(opened(&mut first), 4);
 
-    // ためられる量は、合計で決まる。ほかがためていても少しはためられ、別のサイトの分とは互いに影響しない
+    // ためられる量は、合計で決まる。ほかがためていても少しはためられる。別のサイトの接続は 1 本ごとに決まり、互いに影響しない
     let mut third = Wires::default();
     (0..4).for_each(|id| assert!(third.open(id, &url, &client(true))));
     let mb = |n: usize| vec![0; n << 20];
-    assert!(third.room(0, 16 << 20) && !third.room(1, 17 << 20));
-    third.send(0, mb(16));
-    assert!(third.room(2, 4 << 20) && !third.room(3, 5 << 20));
+    for id in 0..3 {
+        assert!(third.room(id, 8 << 20));
+        third.send(id, mb(8));
+    }
+    assert!(!third.room(0, 1) && !third.room(3, 9 << 20));
     assert!(first.room(0, 48 << 20));
     first.send(0, mb(48));
     assert!(first.room(1, 4 << 20));

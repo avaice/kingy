@@ -20,8 +20,9 @@ use web::security::Client;
 const MAX_OPEN: usize = 6; // 1 つのタスクで同時に開く数（iframe と Worker の分も合わせる。カーネルの枠は全部のアプリで 24 本）
 const MAX_THIRD: usize = 4; // そのうち、別のサイトの iframe などが開ける数
 const CHUNK: usize = 64 << 10; // 1 回に受け取る最大
-const MAX_HELD: [usize; 2] = [48 << 20, 16 << 20]; // 相手が受け取るのを待って、ためておく量の合計の上限。超えたら切る（仕様の full）。別のサイトの分は分けて数え、互いの量がわからないようにする
+const MAX_HELD: usize = 48 << 20; // 相手が受け取るのを待って、ためておく量の合計の上限（別のサイトの分を除く）。超えたら切る（仕様の full）
 const SHARE: usize = 4 << 20; // ほかの接続がどれだけためていても、1 本にためられる量
+const THIRD_HELD: usize = 8 << 20; // 別のサイトの 1 本にためられる量。合計で決めると、ほかのサイトの量がわかってしまう
 const OPEN_MS: f64 = 30_000.0; // 空きを待つ時間と、つなぎ始めてから答えの頭が届くまでを待つ時間
 const STEP_MS: f64 = 8.0; // 1 回の poll で進める時間（画面を止めないため）
 const CLOSE_MS: f64 = 5_000.0; // 閉じるときに、残りを送るのを待つ時間
@@ -54,7 +55,7 @@ struct Wire {
 
 static OPENED: AtomicUsize = AtomicUsize::new(0);
 static THIRD: AtomicUsize = AtomicUsize::new(0); // OPENED のうち、別のサイトのもの
-static HELD: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2]; // sending の大きさの合計（ページと同じサイト、別のサイト）
+static HELD: AtomicUsize = AtomicUsize::new(0); // sending の大きさの合計（別のサイトの分を除く）
 
 // 開いている 1 本分
 struct Opened {
@@ -88,9 +89,10 @@ struct Held {
 
 impl Held {
     fn set(&mut self, n: usize) {
-        let all = &HELD[self.third as usize];
-        all.fetch_sub(self.size, Relaxed);
-        all.fetch_add(n, Relaxed);
+        if !self.third {
+            HELD.fetch_sub(self.size, Relaxed);
+            HELD.fetch_add(n, Relaxed);
+        }
         self.size = n;
     }
 }
@@ -198,8 +200,8 @@ impl From<Trouble> for String {
 
 impl Wire {
     fn room(&mut self, len: usize) -> bool {
-        let third = self.held.third as usize;
-        self.full |= self.held.size + len > SHARE && HELD[third].load(Relaxed) + len > MAX_HELD[third];
+        let size = self.held.size + len;
+        self.full |= if self.held.third { size > THIRD_HELD } else { size > SHARE && HELD.load(Relaxed) + len > MAX_HELD };
         if self.full {
             self.sending.clear();
             self.held.set(0);
