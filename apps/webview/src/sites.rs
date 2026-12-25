@@ -6,8 +6,7 @@ use alloc::string::String;
 use web::media::Autoplay;
 use web::url::Url;
 
-const PATH: &str = "system/config/sites.txt";
-const MAX: usize = 1 << 20;
+pub const PATH: &str = "system/config/sites.txt";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Site {
@@ -53,13 +52,6 @@ pub fn parse(text: &str, name: &str) -> Site {
     site
 }
 
-fn read() -> Option<String> {
-    let size = kingy::read_file(PATH, &mut []).filter(|&size| size <= MAX)?;
-    let mut data = alloc::vec![0; size];
-    let len = kingy::read_file(PATH, &mut data)?.min(size);
-    Some(String::from_utf8_lossy(&data[..len]).into_owned())
-}
-
 const FRESH: f64 = 1000.0; // 読んだものを使い続ける時間（ms）
 
 // 1 つの文書に効く設定。kingy::revision は書き終わる前に変わるので、変わったあとに読んだものも、ずっとは使わない
@@ -81,8 +73,7 @@ impl Rules {
         match self.read {
             Some((seen, at, site)) if seen == revision && now - at < FRESH => site,
             _ => {
-                let text = crate::api::allowed(kingy::Permission::Read).then(read).flatten();
-                let site = parse(&text.unwrap_or_default(), name);
+                let site = crate::files::site(name);
                 self.read = Some((revision, now, site));
                 site
             }

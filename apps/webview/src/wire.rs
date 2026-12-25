@@ -1,6 +1,12 @@
 // 親（View）と子のタスク（page::run）のやり取り。長い知らせは分けて送り、受けた側でつなぐ
+use alloc::collections::VecDeque;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::UnsafeCell;
+use kingy::Received;
+
+use crate::api::Static;
 
 const MORE: u8 = b'+'; // 続きのある知らせ
 const PART: usize = 8 << 10; // 1 つの長さ（カーネルがためられるのは 32KB）
@@ -40,13 +46,78 @@ impl Joiner {
     }
 }
 
-// 子から親へ送る。親の受け取りが追いつくまで待つ
+// 子の側
+struct Inbox {
+    joiner: Joiner,
+    kept: VecDeque<(u8, Vec<u8>)>, // 返事を待つ間に届いた、ほかの知らせ
+    buf: Vec<u8>,
+}
+
+static INBOX: Static<Option<Inbox>> = Static(UnsafeCell::new(None));
+static PAUSED: Static<bool> = Static(UnsafeCell::new(false));
+
+fn inbox() -> &'static mut Inbox {
+    INBOX.get().get_or_insert_with(|| Inbox { joiner: Joiner::default(), kept: VecDeque::new(), buf: vec![0; PART + 1] })
+}
+
+// 親へ送る。親の受け取りが追いつくまで待つ
 pub fn tell(kind: u8, body: &[u8]) {
     for data in parts(kind, body) {
         while !kingy::send(0, &data) {
-            if kingy::parent().is_none() {
-                kingy::exit(0);
-            }
+            pause();
+        }
+    }
+}
+
+// 1ms まで眠って、親に順番を渡す。親が終わっていたら、終わる
+fn pause() {
+    if kingy::parent().is_none() {
+        kingy::exit(0);
+    }
+    kingy::wait(1);
+    *PAUSED.get() = true;
+}
+
+// 前に聞いてから、pause で眠ったか。その間に届いた入力では、もう起きない
+pub fn take_paused() -> bool {
+    core::mem::take(PAUSED.get())
+}
+
+// 新しく届いた知らせ
+pub fn receive() -> Option<(u8, Vec<u8>)> {
+    let inbox = inbox();
+    while let Some(Received::Message(n)) = kingy::receive(0, &mut inbox.buf) {
+        let message = inbox.joiner.push(&inbox.buf[..n.min(inbox.buf.len())]);
+        if message.is_some() {
+            return message;
+        }
+    }
+    None
+}
+
+// 後で next に渡す
+pub fn keep(kind: u8, body: Vec<u8>) {
+    inbox().kept.push_back((kind, body));
+}
+
+// 取ってある知らせに、test に合う種類のものがあるか
+pub fn kept(test: impl Fn(u8) -> bool) -> bool {
+    inbox().kept.iter().any(|&(kind, _)| test(kind))
+}
+
+// 親からの知らせ（届いた順）
+pub fn next() -> Option<(u8, Vec<u8>)> {
+    inbox().kept.pop_front().or_else(receive)
+}
+
+// 親に頼み、返事を待つ。頼みと返事は同じ kind
+pub fn ask(kind: u8, body: &[u8]) -> Vec<u8> {
+    tell(kind, body);
+    loop {
+        match receive() {
+            Some((got, body)) if got == kind => return body,
+            Some(message) => inbox().kept.push_back(message),
+            None => pause(),
         }
     }
 }

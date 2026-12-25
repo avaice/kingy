@@ -13,6 +13,7 @@ pub mod connector;
 pub mod cookie;
 pub mod download;
 pub mod field;
+pub mod files;
 pub mod form;
 pub mod frame;
 pub mod frames;
