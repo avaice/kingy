@@ -91,7 +91,7 @@ extern "C" fn timer_handler(frame: &Frame) {
     };
 
     if !crate::system_ui::booting() {
-        if ticks % 16 == 0 {
+        if ticks % crate::desktop::FLUSH_MS == 0 {
             crate::desktop::flush();
         }
     }

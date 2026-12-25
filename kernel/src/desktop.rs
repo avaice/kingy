@@ -94,6 +94,7 @@ const MIN_WIDTH: usize = 200;
 const MIN_HEIGHT: usize = 144;
 const CLICK_QUEUE_SIZE: usize = 32;
 const EVENT_QUEUE_SIZE: usize = 64;
+pub const FLUSH_MS: u64 = 16; // アプリの変更を画面に出す間隔（ms）
 pub const OVERLAYS: usize = 8; // シェル（デスクトップ）が最前面に表示できる矩形の数
 const GLASS_ALPHA: u32 = 0xC0; // 透かす矩形で、シェルの絵を重ねる濃さ
 
@@ -121,6 +122,7 @@ struct Window {
     min: (usize, usize), // 窓の大きさ（枠を含む。論理）の範囲
     max: (usize, usize),
     damage: Option<Rect>,
+    flushed_at: u64, // 最後に変更を画面に出した時刻
     client: (usize, usize), // アプリの画面の大きさ（論理）。大きさを変え終えたときに決まる
     seen: (usize, usize),   // アプリに伝えた大きさ。アプリが描いているのはこの大きさ
     target: (usize, usize),
@@ -141,6 +143,7 @@ impl Window {
         min: (MIN_WIDTH, MIN_HEIGHT),
         max: (usize::MAX, usize::MAX),
         damage: None,
+        flushed_at: 0,
         client: (0, 0),
         seen: (0, 0),
         frame: None,
@@ -796,14 +799,15 @@ pub fn flush() {
     }
 }
 
-// アプリが present した変更は、表示周期を待たずに画面に出す。システムコールの中（割り込みは止まっている）で呼ぶ
+// アプリが present した変更は、表示周期を待たずに画面に出す。システムコールの中（割り込みは止まっている）で呼ぶ。
+// 写している間はキーやトラックパッドを読めないので、FLUSH_MS に 1 回までにして、残りは flush でまとめて出す
 pub fn present(task: usize) {
     if effects::active() || system_ui::booting() || process::at_home() || process::confirming() || desktop().layout_changed {
         return;
     }
     let desktop = desktop();
     // 最前面の矩形は、絵を出した後に変わる。古い矩形に新しい絵を出さないよう、flush でまとめて出す
-    if task == desktop.overlay_task {
+    if task == desktop.overlay_task || timer::ticks() < desktop.windows[task].flushed_at + FLUSH_MS {
         return;
     }
     let Some(i) = desktop.order.iter().position(|&id| id == task) else { return };
@@ -818,6 +822,7 @@ pub fn present(task: usize) {
 fn flush_window(desktop: &mut Desktop, i: usize, task: usize) -> bool {
     let window = &mut desktop.windows[task];
     let Some(area) = window.damage.take().filter(|_| window.shown()) else { return false };
+    window.flushed_at = timer::ticks();
     redraw_app(desktop, i, task, area, true);
     true
 }
