@@ -68,6 +68,9 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         "OPTIONS /allowed" => (204, "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: PUT", ""),
         "PUT /allowed" => (200, "Content-Type: text/plain\r\nAccess-Control-Allow-Origin: *", "put"),
         "GET /copies" => (200, HTML, include_str!("security/copies.html")),
+        // 新しいウィンドウで開くリンク。下の 2 つは別のサイトの iframe で、一番上のページを移せるのは、あとの方だけ
+        "GET /links" => (200, HTML, "<style>* { margin: 0; border: 0 } a, iframe { display: block; height: 50px }</style><a id=a target=_blank href=/shown>x</a><a target=_blank rel=noreferrer href=/shown>x</a><iframe sandbox='allow-scripts allow-popups allow-popups-to-escape-sandbox' src=%other%/link></iframe><iframe sandbox='allow-scripts allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation' src=%other%/link></iframe>"),
+        "GET /link" => (200, HTML, "<style>* { margin: 0 }</style><a target=_blank href=/shown style='display:block;height:50px'>x</a>"),
         "GET /copy" => (200, HTML, COPY),
         "GET /sandboxed" => (200, "Content-Type: text/html\r\nContent-Security-Policy: sandbox allow-scripts", COPY),
         "GET /home" | "GET /home?q=1" | "POST /home" => (200, HTML, "<title>home</title>home"),
@@ -142,6 +145,7 @@ impl Browser {
         let disk = out.join("disk");
         let _ = std::fs::remove_dir_all(&disk);
         std::fs::create_dir_all(disk.join("system/storage")).unwrap();
+        std::fs::create_dir_all(disk.join("system/config")).unwrap();
         std::fs::write(disk.join("secret.txt"), "secret").unwrap();
         std::fs::write(disk.join("secret.js"), "window.ran = 3").unwrap();
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
@@ -224,6 +228,7 @@ fn security() {
     frames(&mut b);
     family(&mut b);
     clipboard(&mut b);
+    sites(&mut b);
     b.open("/csp");
     assert_eq!(b.results(), ["inline undefined", "blocked"]);
     address(&mut b);
@@ -274,6 +279,12 @@ fn frames(b: &mut Browser) {
     assert_eq!(b.hits("GET /focused"), 0);
 }
 
+fn clip() -> String {
+    let mut buf = [0; 256];
+    let len = kingy::read_clipboard_as(kingy::ClipFormat::Text, &mut buf).unwrap_or(0);
+    String::from_utf8_lossy(&buf[..len]).into_owned()
+}
+
 // 中の文書に触れるのは、出どころが同じ iframe だけ
 fn family(b: &mut Browser) {
     b.open("/family");
@@ -288,11 +299,6 @@ fn family(b: &mut Browser) {
 
 // スクリプトがクリップボードに書けるのは、操作の直後で、フォーカスのある、出どころの同じ文書だけ
 fn clipboard(b: &mut Browser) {
-    let clip = || {
-        let mut buf = [0; 256];
-        let len = kingy::read_clipboard_as(kingy::ClipFormat::Text, &mut buf).unwrap_or(0);
-        String::from_utf8_lossy(&buf[..len]).into_owned()
-    };
     let own = b.own.clone();
     kingy::write_clipboard("before");
     b.open("/copies");
@@ -327,6 +333,62 @@ fn clipboard(b: &mut Browser) {
     b.click(50, 25);
     b.step();
     assert_eq!((b.eval("String(copy())"), clip()), ("false".into(), "before".into()));
+}
+
+// 利用者がサイトごとに断った権限
+fn sites(b: &mut Browser) {
+    let own = b.own.clone();
+    let write = |text: &str| kingy::write_file("system/config/sites.txt", text.as_bytes()).unwrap();
+    let open = "String(window.open('/moved') === null)";
+    b.open("/copies");
+    b.until("load", |b| b.eval("String(window.loaded)") == "true");
+    b.click(50, 25);
+    b.step();
+    // ほかのサイトの行と、壊れた行は効かない
+    write(&format!("{own}0\tclipboard=block\tpopups=block\n{own} clipboard=block\n\t\n{own}\tclipboard\tother=block\n"));
+    assert_eq!(b.eval("String(copy())"), "true");
+    // 開いているページにも、すぐに効く
+    write(&format!("{own}\tclipboard=block\n"));
+    kingy::write_clipboard("before");
+    assert_eq!((b.eval("String(copy())"), clip()), ("false".into(), "before".into()));
+    // iframe には、一番外の文書のサイトの設定が効く
+    b.click(50, 225);
+    b.until("copy", |b| b.eval("String(results.length)") == "1");
+    assert_eq!((b.eval("String(results)"), clip()), ("false".into(), "before".into()));
+    // 同じサイトの行が続いても、断ったままにする
+    write(&format!("{own}\tpopups=block\n{own}\tclipboard=block\n{own}\n"));
+    b.click(50, 25);
+    b.step();
+    assert_eq!((b.eval("String(copy())"), b.eval(open)), ("false".into(), "true".into()));
+    b.step();
+    assert!(b.page.state().blocked && b.page.popups.is_empty());
+    b.open("/copies");
+    assert!(!b.page.state().blocked);
+    write("");
+    b.click(50, 25);
+    b.step();
+    assert_eq!((b.eval("String(copy())"), b.eval(open)), ("true".into(), "false".into()));
+    b.step();
+    assert_eq!((b.page.state().blocked, b.page.popups.len()), (false, 1));
+    b.page.popups.clear();
+    write(&format!("{own}\tpopups=block\n"));
+    links(b);
+    write("");
+}
+
+// 新しいウィンドウを断ったサイトの _blank のリンクは、利用者が押したときだけ、同じ場所で開く
+fn links(b: &mut Browser) {
+    let shown = |b: &mut Browser, y: i32| {
+        b.open("/links");
+        b.until("load", |b| b.eval("document.readyState") == "complete");
+        b.log.lock().unwrap().clear();
+        if y < 0 { drop(b.eval("a.click()")) } else { b.click(50, y) }
+        b.wait(300);
+        assert!(b.page.popups.is_empty());
+        let log = b.log.lock().unwrap();
+        log.iter().find(|hit| hit.line == "GET /shown").map(|hit| hit.headers.contains_key("referer"))
+    };
+    assert_eq!([-1, 25, 75, 125, 175].map(|y| shown(b, y)), [None, Some(true), Some(false), None, Some(true)]);
 }
 
 fn address(b: &mut Browser) {

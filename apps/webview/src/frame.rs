@@ -13,6 +13,7 @@ use web::security::{Context, Policies, Sandbox};
 use crate::pdf_view::{self, Viewer};
 use crate::styled::{Doc, Screen};
 use crate::video_controls::Part;
+use crate::view::intersect;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -258,6 +259,8 @@ impl Frame {
                 live.set_clipboard(alike && !sandbox.blocks(Sandbox::ORIGIN));
                 live.set_focused(!self.asleep);
                 live.use_sessions(self.sessions.clone(), self.frames.outside.as_ref().and_then(|outside| outside.origins.last()).map(String::as_str));
+                let top = self.frames.outside.as_ref().and_then(|outside| outside.urls.last());
+                live.set_site(top.map_or(url.as_str(), String::as_str));
                 if let Some(history) = self.history.take() {
                     live.set_history(&history);
                 }
@@ -792,17 +795,23 @@ impl Frame {
     }
 
     pub fn draw_kit(&mut self, pixels: &mut [u32], width: usize, height: usize, stride: usize) -> Option<[i32; 4]> {
-        self.draw_kit_over(pixels, width, height, stride, |_, _| {})
+        self.draw_kit_over(&[], pixels, width, height, stride, |_, _| {})
     }
 
-    // draw_kit と同じ。部品の下を描き直したあと、その所に、文書の上に重なるもの（同じプロセスで動かすページ）も描き直す
-    pub fn draw_kit_over(&mut self, pixels: &mut [u32], width: usize, height: usize, stride: usize, mut over: impl FnMut(&mut [u32], [i32; 4])) -> Option<[i32; 4]> {
+    // draw_kit と同じ。部品の下を描き直したあと、その所に、文書の上に重なるもの（同じプロセスで動かすページ）と、
+    // さらにその上に出る文書の所（covers）も描き直す
+    pub fn draw_kit_over(&mut self, covers: &[[i32; 4]], pixels: &mut [u32], width: usize, height: usize, stride: usize, mut over: impl FnMut(&mut [u32], [i32; 4])) -> Option<[i32; 4]> {
         let kit = self.kit.as_mut().filter(|kit| !kit.is_empty())?;
         let mut screen = self.screen.borrow_mut();
         // 部品は、下のページを描き直してから描く
         kit.paint(pixels, width, height, stride, core::mem::take(&mut self.scrolled), |pixels, rect| {
             screen.repaint(pixels, rect);
             over(pixels, rect);
+            for &cover in covers {
+                if let Some(rect) = intersect(cover, rect) {
+                    screen.repaint(pixels, rect);
+                }
+            }
         })
     }
 
