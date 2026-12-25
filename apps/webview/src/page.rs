@@ -57,6 +57,7 @@ pub struct State {
     pub download_size: u64, // 分からなければ 0
     pub download_rate: u64, // byte/秒
     pub findable: bool, // ページ内検索ができる
+    pub blocked: bool,  // サイトの設定で、新しいウィンドウを開かなかった
     pub found: String, // ページ内検索の「何番目/いくつ」（探していなければ空）
     pub limit: String, // url を開き直すとき、つなぐ相手を制限する文書（guard::encode_limit）
 }
@@ -68,7 +69,7 @@ impl State {
         for text in [&self.url, &self.title, &self.secure, &self.link, &self.download, &self.found, &self.limit] {
             out.text(text);
         }
-        for number in [self.loading.into(), self.progress.into(), self.back.into(), self.forward.into(), self.downloaded, self.download_size, self.download_rate, self.findable.into()] {
+        for number in [self.loading.into(), self.progress.into(), self.back.into(), self.forward.into(), self.downloaded, self.download_size, self.download_rate, self.findable.into(), self.blocked.into()] {
             out.number(number);
         }
         out.0
@@ -92,6 +93,7 @@ impl State {
             download_size: from.number()?,
             download_rate: from.number()?,
             findable: from.number()? != 0,
+            blocked: from.number()? != 0,
         };
         from.0.is_empty().then_some(state)
     }
@@ -178,6 +180,7 @@ pub struct Page {
     failed: bool,            // 出しているのは、読み込めなかったことを伝えるページ
     secure: bool,            // 出している文書を https で取った
     saving: Rc<RefCell<Option<download::Saving>>>, // 受け取っているファイル（保存するか聞いたダイアログからも置く）
+    blocked: bool,           // 出している文書で、サイトの設定により新しいウィンドウを開かなかった
     pub popups: Vec<String>, // 新しいウィンドウで開くもの（Visiting::encode）
 }
 
@@ -394,6 +397,7 @@ impl Page {
             failed: false,
             secure: false,
             saving: Rc::new(RefCell::new(None)),
+            blocked: false,
             popups: Vec::new(),
         }
     }
@@ -433,6 +437,7 @@ impl Page {
             link,
             url,
             findable: self.pdf.is_none(),
+            blocked: self.blocked,
             found: self.frame.found(),
             limit: encode_limit(limit.as_ref()),
             ..self.download_state()
@@ -923,6 +928,7 @@ impl Page {
         self.frame.history = Some(self.document_history());
         self.pdf = None;
         self.failed = false;
+        self.blocked = false;
         self.secure = shown_url.scheme() == "https";
         if let Err(message) = self.frame.show(shown_url.clone(), headers, html, HEAP_LIMIT, view) {
             self.secure = false;
@@ -943,6 +949,7 @@ impl Page {
             self.frame.dialogs(vec![dialog]);
         }
         self.follow_history(requests.changes);
+        self.blocked |= requests.blocked;
         if matches!(self.load, Some(Load::Asking(..))) {
             return; // 利用者が答えるまで、ページには移らせない
         }

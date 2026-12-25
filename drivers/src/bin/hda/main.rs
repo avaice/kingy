@@ -8,7 +8,11 @@
 
 use driver::api::LogPart::{Hex, Number, Text};
 use driver::{AudioDevice, Pci, api};
+use core::cell::Cell;
 use core::ptr::{read_volatile, write_volatile};
+
+mod speaker;
+use speaker::Speaker;
 
 driver::driver! {
     class: driver::class::HD_AUDIO,
@@ -128,12 +132,13 @@ struct Hda {
     regs: usize,
     corb: usize,     // 命令の表
     rirb: usize,     // 返事の表
-    answered: usize, // 最後に読んだ返事の行
+    answered: Cell<usize>, // 最後に読んだ返事の行
     codec: u32,      // 命令を送る相手（コーデックの番号）
     buffer: usize,   // 鳴らし続けるバッファ
     stream: usize,   // 出力ストリームのレジスタの位置
     amps: [(u32, u32); MAX_AMPS], // 音量を変えるときに動かすアンプ（部品の番号, 出口側のアンプの目盛り）。DAC で音量、端子で消音
     amp_count: usize,
+    speaker: Option<Speaker>, // デジタル出力につながった内蔵スピーカー
     board: u32,      // PCI のサブシステム ID（下位 16bit = 基板を作ったメーカー）
     path: [(u32, u32); MAX_DEPTH + 1], // 最後につないだ端子から DAC までの部品（DAC から順に。部品の番号, 使う入力）
     path_len: usize,
@@ -142,7 +147,7 @@ struct Hda {
 }
 
 static mut DEVICE: Hda = Hda {
-    regs: 0, corb: 0, rirb: 0, answered: 0, codec: 0, buffer: 0, stream: 0, amps: [(0, 0); MAX_AMPS], amp_count: 0, board: 0,
+    regs: 0, corb: 0, rirb: 0, answered: Cell::new(0), codec: 0, buffer: 0, stream: 0, amps: [(0, 0); MAX_AMPS], amp_count: 0, speaker: None, board: 0,
     path: [(0, 0); MAX_DEPTH + 1], path_len: 0, nodes: [0; MAX_NODES], node_count: 0,
 };
 
@@ -207,7 +212,7 @@ fn wait(mut done: impl FnMut() -> bool) -> Option<()> {
 
 impl Hda {
     // コーデックの名前（Realtek ALC269 など）を buf に書いて、長さを返す
-    fn name(&mut self, buf: &mut [u8; 32]) -> usize {
+    fn name(&self, buf: &mut [u8; 32]) -> usize {
         let id = self.parameter(0, VENDOR_ID);
         let (vendor, model) = (id >> 16, id & 0xFFFF);
         let maker: &[u8] = match vendor {
@@ -288,7 +293,7 @@ impl Hda {
             }
             self.codec = codec;
             match self.connect_outputs() {
-                Some(true) => return self.start_stream(),
+                Some(true) => return self.start(),
                 Some(false) => api::log(&[Text(b"hda: codec "), Number(codec as u64), Text(b" has no analog output")]),
                 None => api::log(&[Text(b"hda: codec "), Number(codec as u64), Text(b" stopped answering")]),
             }
@@ -312,30 +317,31 @@ impl Hda {
         self.write32(RIRBUBASE, 0);
         self.write16(RIRBWP, POINTER_RESET);
         self.write16(RINTCNT, 1);
-        self.answered = 0;
+        self.answered.set(0);
 
         self.write8(CORBCTL, RING_RUN);
         self.write8(RIRBCTL, RING_RUN | RIRB_NOTIFY);
     }
 
     // コーデックの部品 nid に命令を送って、返事を受け取る
-    fn command(&mut self, nid: u32, verb: u32) -> Option<u32> {
+    fn command(&self, nid: u32, verb: u32) -> Option<u32> {
         let row = (self.read16(CORBWP) as usize + 1) % RING_ROWS;
         unsafe { write_volatile((self.corb + row * 4) as *mut u32, self.codec << 28 | nid << 20 | verb) };
         self.write16(CORBWP, row as u16);
 
-        wait(|| self.read16(RIRBWP) as usize % RING_ROWS != self.answered)?;
-        self.answered = self.read16(RIRBWP) as usize % RING_ROWS;
+        wait(|| self.read16(RIRBWP) as usize % RING_ROWS != self.answered.get())?;
+        let answered = self.read16(RIRBWP) as usize % RING_ROWS;
+        self.answered.set(answered);
         self.write8(RIRBSTS, RIRB_CLEAR); // 印を消さないと、次の命令を送ってくれないコントローラがある
-        Some(unsafe { read_volatile((self.rirb + self.answered * 8) as *const u32) })
+        Some(unsafe { read_volatile((self.rirb + answered * 8) as *const u32) })
     }
 
-    fn parameter(&mut self, nid: u32, id: u32) -> u32 {
+    fn parameter(&self, nid: u32, id: u32) -> u32 {
         self.command(nid, GET_PARAMETER | id).unwrap_or(0)
     }
 
     // nid の子の部品の番号
-    fn children(&mut self, nid: u32) -> core::ops::Range<u32> {
+    fn children(&self, nid: u32) -> core::ops::Range<u32> {
         let count = self.parameter(nid, NODE_COUNT);
         let first = count >> 16 & 0xFF;
         first..first + (count & 0xFF)
@@ -362,6 +368,11 @@ impl Hda {
             ]);
             self.node_count = 0;
             self.power_up(group)?;
+            let quirk = QUIRKS.iter().find(|quirk| {
+                let vendor = quirk.vendor as u32;
+                quirk.codec == id && (subsystem >> 16 == vendor || self.board & 0xFFFF == vendor)
+            });
+            self.speaker = quirk.and_then(|_| self.find_speaker(group));
             let mut found = self.connect_pins(group, true)?;
             if !found {
                 // BIOS が端子の構成を書いていない機種もあるので、そのときは出力できる端子を全部つなぐ
@@ -369,7 +380,9 @@ impl Hda {
                 found = self.connect_pins(group, false)?;
             }
             if found {
-                self.power_amps(group, id, subsystem)?;
+                if self.speaker.is_none() {
+                    self.power_amps(group, quirk)?;
+                }
                 self.check_streams()?;
             }
             connected |= found;
@@ -496,7 +509,7 @@ impl Hda {
             if stream >> 4 & 0xF == STREAM_TAG {
                 continue;
             }
-            self.command(nid, SET_FORMAT | FORMAT as u32)?;
+            self.command(nid, SET_FORMAT | self.format() as u32)?;
             self.command(nid, SET_STREAM | STREAM_TAG << 4)?;
             let again = self.command(nid, GET_STREAM)?;
             api::log(&[Text(b"hda: dac "), Hex(nid as u64), Text(b" lost its stream ("), Hex(stream as u64), Text(b"), set again: "), Hex(again as u64)]);
@@ -506,6 +519,10 @@ impl Hda {
 
     // 端子 pin を DAC とつないで、音を出せるようにする。つないだ DAC の番号か、つながなかった理由を返す
     fn connect_pin(&mut self, group: u32, pin: u32, caps: u32, pin_caps: u32, config: u32, configured: bool) -> Result<u32, &'static str> {
+        if let Some(speaker) = self.speaker.as_ref().filter(|speaker| speaker.pin == pin) {
+            self.path_len = 0;
+            return Ok(speaker.converter);
+        }
         if caps & DIGITAL != 0 || pin_caps & PIN_CAN_OUTPUT == 0 {
             return Err("not an output");
         }
@@ -522,15 +539,14 @@ impl Hda {
         if pin_caps & PIN_HAS_EAPD != 0 {
             self.command(pin, SET_EAPD | 2).ok_or("no answer")?;
         }
+        if let Some(speaker) = &mut self.speaker {
+            speaker.headphone = Some((pin, dac));
+        }
         Ok(dac)
     }
 
     // 端子の先のアンプの電源を、機種ごとの決まりで入れる
-    fn power_amps(&mut self, group: u32, id: u32, subsystem: u32) -> Option<()> {
-        let quirk = QUIRKS.iter().find(|quirk| {
-            let vendor = quirk.vendor as u32;
-            quirk.codec == id && (subsystem >> 16 == vendor || self.board & 0xFFFF == vendor)
-        });
+    fn power_amps(&self, group: u32, quirk: Option<&Quirk>) -> Option<()> {
         if let Some(&Quirk { gpio, .. }) = quirk {
             self.command(group, SET_GPIO_MASK | gpio)?;
             self.command(group, SET_GPIO_DIRECTION | gpio)?;
@@ -550,7 +566,7 @@ impl Hda {
             if caps & DIGITAL != 0 {
                 return None;
             }
-            self.command(nid, SET_FORMAT | FORMAT as u32)?;
+            self.command(nid, SET_FORMAT | self.format() as u32)?;
             self.command(nid, SET_STREAM | STREAM_TAG << 4)?;
             (nid, 0)
         } else {
@@ -600,7 +616,7 @@ impl Hda {
     }
 
     // 部品 nid のアンプ（side = AMP_OUT か、AMP_IN と入力の番号）を、0dB にするか消音する。アンプがあれば、その目盛りを返す
-    fn set_amp(&mut self, group: u32, nid: u32, caps: u32, side: u32, mute: bool) -> Option<u32> {
+    fn set_amp(&self, group: u32, nid: u32, caps: u32, side: u32, mute: bool) -> Option<u32> {
         let (has, param) = if side & AMP_OUT != 0 { (HAS_OUT_AMP, OUT_AMP_CAPS) } else { (HAS_IN_AMP, IN_AMP_CAPS) };
         if caps & has == 0 {
             return None;
@@ -612,8 +628,23 @@ impl Hda {
         Some(steps)
     }
 
-    // 最初の出力ストリームで、buffer を繰り返しコーデックへ送り始める
-    fn start_stream(&mut self) -> Result<(), &'static str> {
+    // コーデックへ送る音の形式
+    fn format(&self) -> u16 {
+        if self.speaker.is_some() { speaker::FORMAT } else { FORMAT }
+    }
+
+    fn start(&mut self) -> Result<(), &'static str> {
+        let Some(mut speaker) = self.speaker.take() else {
+            return self.start_stream(self.buffer, BUFFER_SIZE, FORMAT);
+        };
+        self.start_speaker(&mut speaker)?;
+        self.start_stream(speaker.ring, speaker::PLAY_SIZE, speaker::FORMAT)?;
+        self.speaker = Some(speaker);
+        Ok(())
+    }
+
+    // 最初の出力ストリームで、buffer の size byte を繰り返しコーデックへ送り始める
+    fn start_stream(&mut self, buffer: usize, size: usize, format: u16) -> Result<(), &'static str> {
         let bdl = self.corb + 0x400;
         let gcap = self.read16(GCAP) as usize;
         if gcap >> 12 == 0 {
@@ -629,19 +660,29 @@ impl Hda {
         for half in 0..2 {
             let row = (bdl + half * 16) as *mut u64;
             unsafe {
-                write_volatile(row, (self.buffer + half * BUFFER_SIZE / 2) as u64);
-                write_volatile(row.add(1), (BUFFER_SIZE / 2) as u64); // 下位 32bit = 長さ
+                write_volatile(row, (buffer + half * size / 2) as u64);
+                write_volatile(row.add(1), (size / 2) as u64); // 下位 32bit = 長さ
             }
         }
         self.write32(stream + SD_BDPL, bdl as u32);
         self.write32(stream + SD_BDPU, 0);
-        self.write32(stream + SD_CBL, BUFFER_SIZE as u32);
+        self.write32(stream + SD_CBL, size as u32);
         self.write16(stream + SD_LVI, 1);
-        self.write16(stream + SD_FMT, FORMAT);
+        self.write16(stream + SD_FMT, format);
         self.write32(stream + SD_CTL, STREAM_TAG << 20);
         self.write32(stream + SD_CTL, STREAM_TAG << 20 | SD_RUN);
         self.stream = stream;
         Ok(())
+    }
+
+    // 1段につき 3dB 下げる。目盛りは、下位 7bit が 0dB の位置、bit16〜22 + 1 が1目盛りの大きさ（0.25dB 単位）。
+    // 0dB より上げられないアンプ（端子の消音だけのアンプなど）は、無音のとき以外そのまま
+    fn set_amps(&self, level: usize, max: usize) {
+        for &(nid, steps) in &self.amps[..self.amp_count] {
+            let down = (max - level.min(max)) as u32 * 12 / ((steps >> 16 & 0x7F) + 1);
+            let gain = if level == 0 { AMP_MUTE } else { (steps & 0x7F).saturating_sub(down) };
+            self.command(nid, SET_AMP | AMP_OUT | AMP_BOTH | gain);
+        }
     }
 }
 
@@ -651,17 +692,16 @@ impl AudioDevice for Hda {
     }
 
     fn position(&self) -> usize {
-        self.read32(self.stream + SD_LPIB) as usize
+        match &self.speaker {
+            Some(speaker) => self.feed(speaker),
+            None => self.read32(self.stream + SD_LPIB) as usize,
+        }
     }
 
-    // 1段につき 3dB 下げる。目盛りは、下位 7bit が 0dB の位置、bit16〜22 + 1 が1目盛りの大きさ（0.25dB 単位）。
-    // 0dB より上げられないアンプ（端子の消音だけのアンプなど）は、無音のとき以外そのまま
     fn set_volume(&mut self, level: usize, max: usize) {
-        for i in 0..self.amp_count {
-            let (nid, steps) = self.amps[i];
-            let down = (max - level.min(max)) as u32 * 12 / ((steps >> 16 & 0x7F) + 1);
-            let gain = if level == 0 { AMP_MUTE } else { (steps & 0x7F).saturating_sub(down) };
-            self.command(nid, SET_AMP | AMP_OUT | AMP_BOTH | gain);
+        match &self.speaker {
+            Some(speaker) => speaker.set_volume(level, max),
+            None => self.set_amps(level, max),
         }
     }
 }

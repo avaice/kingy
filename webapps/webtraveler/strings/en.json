@@ -25,5 +25,16 @@
  "saveFailed": "Could not save the bookmarks",
  "crashed": "The page stopped working",
  "cancel": "Cancel",
- "cancelDownload": "Cancel download"
+ "cancelDownload": "Cancel download",
+ "siteSettings": "Site settings",
+ "popupBlocked": "A new window was blocked",
+ "localFiles": "Files on this computer",
+ "encrypted": "The connection is encrypted",
+ "notEncrypted": "The connection is not encrypted",
+ "clipboard": "Clipboard:",
+ "popups": "New windows:",
+ "afterAction": "After an action",
+ "block": "Block",
+ "reset": "Restore defaults",
+ "settingsFailed": "Could not save the settings"
 }
