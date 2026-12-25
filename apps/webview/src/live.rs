@@ -234,9 +234,10 @@ impl web::Embedder for Host {
         Some(code_cache())
     }
 
-    // 利用者の操作の直後かどうかは、エンジンが確かめている
+    // 利用者の操作の直後かどうかは、エンジンが確かめている。
+    // スクリプトが動いている間は、ほかへ移った知らせが届かないので、カーネルにも聞く
     fn clipboard_write(&mut self, text: &str) -> bool {
-        self.shared.try_borrow().is_ok_and(|shared| shared.clipboard && shared.focused) && kingy::write_clipboard(text)
+        self.shared.try_borrow().is_ok_and(|shared| shared.clipboard && shared.focused) && kingy::focused() && kingy::write_clipboard(text)
     }
 
     fn text_metrics(&mut self, font: &str, text: &str) -> (f64, f64, f64) {
