@@ -58,7 +58,7 @@ const SESSION_VISIT: u64 = 16; // 一番上の文書の出どころ
 const SESSION_EMBED: u64 = 17; // 一番上の文書の出どころ、読み込む文書の出どころ、URL
 const SESSION_LOAD: u64 = 18; // 一番上の文書の出どころ、使う文書の出どころ → 名前と値
 const SESSION_SAVE: u64 = 19; // 一番上の文書の出どころ、使う文書の出どころ、名前と値
-const PLACE_MAX: usize = 64 << 10; // 頼みに入れる URL の長さ
+const PATH_MAX: usize = 64 << 10; // 頼みに入れる URL のパスの長さ
 const CHECK_EVERY: usize = 1 << 20; // 書けたかを確かめる間隔（byte）
 const OPENED: usize = 256;
 
@@ -196,16 +196,20 @@ pub fn forget(url: &Url, sessions: &RefCell<Sessions>) {
     }
 }
 
-// url のうち、cookie を選ぶのに要る所（? より前）
-fn cookie_place(url: &Url) -> &str {
-    let place = url.as_str().split(['?', '#']).next().unwrap_or("");
-    place.get(..PLACE_MAX).unwrap_or(place)
+// url のうち、cookie と HSTS に要る所だけの URL。ホスト名は切り詰めない（別のサイトの URL になってしまう）
+pub fn place(url: &Url) -> Option<String> {
+    let host = url.host().filter(|host| host.len() <= session::HOST_MAX)?;
+    let path = url.path();
+    let path = path.get(..PATH_MAX).map_or(path, |start| &start[..start.rfind('/').map_or(0, |at| at + 1)]);
+    let port = url.port().map_or(String::new(), |port| format!(":{port}"));
+    Some(format!("{}://{host}{port}{path}", url.scheme()))
 }
 
 // ここから session_save までは、cookie.rs、hsts.rs、session.rs が、子のタスクで親に頼むときに使う
 pub fn cookie(url: &Url, http: bool, scope: Scope) -> String {
+    let Some(place) = place(url) else { return String::new() };
     let mut fields = order(COOKIE);
-    let order = fields.text(cookie_place(url)).number(http.into()).number(scope.bits());
+    let order = fields.text(&place).number(http.into()).number(scope.bits());
     if let Some((_, cookies)) = COOKIES.get().as_ref().filter(|(asked, _)| *asked == order.0) {
         return cookies.clone();
     }
@@ -224,7 +228,9 @@ pub fn refresh() {
 
 pub fn set_cookie(url: &Url, value: &str, http: bool, scope: Scope) {
     refresh();
-    tell(order(SET_COOKIE).text(cookie_place(url)).text(value).number(http.into()).number(scope.bits()));
+    if let Some(place) = place(url) {
+        tell(order(SET_COOKIE).text(&place).text(value).number(http.into()).number(scope.bits()));
+    }
 }
 
 pub fn secure(host: &str) -> bool {
@@ -232,7 +238,9 @@ pub fn secure(host: &str) -> bool {
 }
 
 pub fn set_secure(url: &Url, value: &str) {
-    tell(order(SET_SECURE).text(url.as_str()).text(value));
+    if let Some(place) = place(url) {
+        tell(order(SET_SECURE).text(&place).text(value));
+    }
 }
 
 pub fn session_visit(top: &str) {

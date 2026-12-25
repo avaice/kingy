@@ -991,6 +991,17 @@ fn desk() {
     desk.serve(&order(15, &["https://sub.desk.example/", "max-age=1000"], &[]), false);
     assert_eq!(other.serve(&order(14, &["sub.desk.example"], &[]), false).unwrap(), [1]);
     assert!(other.serve(&order(14, &["desk.example"], &[]), false).unwrap().is_empty());
+    // 親に渡す URL は、どんなに長くてもホスト名が変わらない
+    let long = "a".repeat(100_000);
+    let place = |url: String| files::place(&Url::parse(&url, None).unwrap());
+    for (url, sent) in [
+        (format!("https://desk.example{long}:{long}@evil.example:8443/x/y?q#f"), Some("https://evil.example:8443/x/y")),
+        (format!("https://evil.example/x/{long}/y"), Some("https://evil.example/x/")),
+        (format!("https://u:p@[::1]/{long}"), Some("https://[::1]/")),
+        (format!("https://desk.example.{long}/"), None),
+    ] {
+        assert_eq!(place(url).as_deref(), sent);
+    }
     // 範囲（strict、lax、keep）。手元のファイルの子には、SameSite=None のものだけを渡す
     for scope in (0..8).map(webview::cookie::Scope::from_bits) {
         assert_eq!(webview::cookie::Scope::from_bits(scope.bits()), scope);

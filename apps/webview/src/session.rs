@@ -13,7 +13,7 @@ pub const FRAMES_MAX: usize = 24; // 一番上の文書のサイトが開く、i
 pub const INNER_MAX: usize = 2; // その iframe のサイト 1 つが、中で開くサイトの数
 pub const ORIGINS_MAX: usize = 100; // 1 つのサイトの、出どころの数
 
-const HOST_MAX: usize = 254; // DNS の上限（末尾の . を含む）
+pub const HOST_MAX: usize = 254; // DNS の上限（末尾の . を含む）
 
 // 1 つのサイトの大きさ（使うメモリ。byte）。離れると小さくする
 pub const TOP_SIZE: usize = 16 << 20;
