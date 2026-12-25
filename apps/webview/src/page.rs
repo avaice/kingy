@@ -701,6 +701,19 @@ impl Page {
         matches!(self.load, Some(Load::Waiting(..) | Load::Fetching(..) | Load::Receiving(..) | Load::Asking(..)))
     }
 
+    // 次に進めるまでの時間（ms）
+    pub fn rest(&self) -> f64 {
+        let load = match self.load {
+            Some(Load::Waiting(..)) => 0.0,
+            Some(Load::Fetching(..) | Load::Receiving(..)) => net::REST_MS,
+            Some(Load::Asking(ref asking, _)) if asking.shown.is_none() => 0.0,
+            Some(Load::Asking(ref asking, _)) if asking.seen < kingy::ticks_per_second() / 2 => live::FRAME_MS, // 見えていた時間を数える
+            _ if self.saving.borrow().is_some() => net::REST_MS,
+            _ => f64::INFINITY,
+        };
+        self.frame.rest().min(load)
+    }
+
     // 待っていた読み込みをする（終わるまで戻らない）
     pub fn fetch(&mut self, view: &Viewport) {
         self.fetch_with(view, |to| net::visit(to, |_| {}));
@@ -1175,6 +1188,7 @@ pub fn run() -> ! {
             page.frame.pointer_move(Some(at), buttons);
         }
         if size.0 == 0 || size.1 == 0 {
+            kingy::wait(kingy::IDLE_MS);
             continue; // 場所が決まるまで待つ
         }
         let view = Viewport { screen: (surface.width as u64, surface.height as u64), outer: None };
@@ -1222,5 +1236,6 @@ pub fn run() -> ! {
                 page.frame.invalidate();
             }
         }
+        live::sleep(page.rest());
     }
 }

@@ -46,6 +46,8 @@ struct Task {
     opener: usize,       // このアプリを起動したタスク。終わったら、そこが前に戻る
     call: Option<Call>,  // サービスだけが持つ
     waiting: bool,       // コネクタやユーザーの返事を待っている（その間は動かさない）
+    sleep_until: u64,    // WAIT で眠っている期限（起動してからの ms）。眠っていなければ 0
+    woken: bool,         // 前に WAIT から戻った後に、起こすきっかけが届いた
     result: Option<u64>, // 返ってきた返事の大きさ
     confirmed: bool,     // 確認を求めたシステムコールへの返事
     close_requested: bool,
@@ -71,6 +73,11 @@ impl Task {
         self.surface != 0 && self.surface == self.frame_buffer
     }
 
+    // 順番を渡してよい
+    fn ready(&self) -> bool {
+        self.used && !self.waiting && (self.woken || self.sleep_until <= crate::timer::ticks())
+    }
+
     const EMPTY: Task = Task {
         used: false,
         kind: Kind::Home,
@@ -88,6 +95,8 @@ impl Task {
         opener: HOME,
         call: None,
         waiting: false,
+        sleep_until: 0,
+        woken: false,
         result: None,
         confirmed: false,
         close_requested: false,
@@ -227,6 +236,7 @@ pub fn reset_screens(old_pages: usize) {
             }
         }
     }
+    wake_all();
     desktop::reset_layout(); // 起動中でも、シェルの窓はもうある
     if system_ui::booting() {
         graphics::clear(graphics::color::BLACK);
@@ -491,6 +501,7 @@ pub fn exit(code: u64, fault: Option<Fault>) -> ! {
     let kind = tasks()[current].kind;
     tasks()[current].used = false;
     memory::refill_pool();
+    wake_all(); // 窓の一覧が変わる。親は子が終わったことを RECV で知る
     let opener = core::mem::replace(&mut tasks()[current].opener, HOME);
     for task in tasks().iter_mut() {
         if task.opener == current {
@@ -555,11 +566,41 @@ pub fn schedule() {
     let mut next = current;
     loop {
         next = (next + 1) % tasks().len();
-        if tasks()[next].used && !tasks()[next].waiting {
-            break; // ホームはいつもいるので、必ず見つかる
+        if tasks()[next].ready() {
+            break; // ホームはいつもいて眠らないので、必ず見つかる
         }
     }
     switch_to(next);
+}
+
+// 動いているタスクを、wake されるか ms 経つまで眠らせる（割り込みを止めた状態で呼ぶ）。
+// 前に戻ってから wake されていれば、すぐ戻る。調べてから眠るまでの間に届いたものを取りこぼさない
+pub fn sleep(ms: u64) {
+    let current = current();
+    if !tasks()[current].woken {
+        tasks()[current].sleep_until = crate::timer::ticks().saturating_add(ms);
+        schedule();
+    }
+    (tasks()[current].sleep_until, tasks()[current].woken) = (0, false);
+}
+
+// task が待っていたかもしれないことが起きた（割り込みを止めた状態で呼ぶ）
+pub fn wake(task: usize) {
+    if let Some(task) = tasks().get_mut(task) {
+        task.woken = true;
+    }
+}
+
+// どのタスクに関わるか分からないことが起きた（割り込みを止めた状態で呼ぶ）
+pub fn wake_all() {
+    for task in tasks().iter_mut() {
+        task.woken = true;
+    }
+}
+
+// 前にいるアプリのキーを読むタスクを起こす
+pub fn wake_reader() {
+    wake(embed::key_reader(foreground()));
 }
 
 // マウスが動いたら、アプリの順番を待たずにホームで処理する（割り込みから呼ぶ）
@@ -604,9 +645,9 @@ pub fn tick(ticks: u64) {
     }
 }
 
-// ホームにやることがないとき：アプリがいれば順番を譲り、いなければ割り込みが来るまで止まる
+// ホームにやることがないとき：動けるタスクがあれば順番を譲り、なければ割り込みが来るまで止まる
 pub fn idle() {
-    if (1..tasks().len()).any(|t| tasks()[t].used) {
+    if tasks()[1..].iter().any(Task::ready) {
         schedule();
         unsafe { core::arch::asm!("sti") };
     } else {
@@ -669,6 +710,7 @@ pub fn focus(task: usize) {
     desktop::end_fullscreen();
     desktop::clear_clicks();
     unsafe { FOREGROUND = task };
+    wake_all();
     if task != HOME {
         desktop::raise(task);
     }
@@ -688,6 +730,7 @@ pub fn minimize(task: usize) {
 
 pub fn request_close(task: usize) {
     tasks()[task].close_requested = true;
+    wake(task);
     if tasks()[task].handles_close {
         focus(task);
     }
@@ -715,6 +758,7 @@ pub fn kill(task: usize) -> bool {
         exit(0, None);
     }
     tasks()[task].killed = true;
+    wake(task);
     // このタスクが返事を待っているサービスも終わらせる。サービスが終われば待つのをやめる
     for service in 0..tasks().len() {
         if kind(service) == Some(Kind::Service) && tasks()[service].call.is_some_and(|call| call.caller == task) {

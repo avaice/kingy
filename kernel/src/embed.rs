@@ -240,9 +240,15 @@ pub fn place(parent: usize, task: usize, rects: &[Rect]) -> bool {
 // 送る。親から子へ（to は子のタスク）、子から親へ（to は 0）
 pub fn send(from: usize, to: usize, data: &[u8]) -> bool {
     if to == 0 {
-        return parent(from).is_some() && children()[from].to_parent.push(data);
+        let Some(parent) = parent(from) else { return false };
+        process::wake(parent);
+        return children()[from].to_parent.push(data);
     }
-    self::parent(to) == Some(from) && children()[to].to_child.push(data)
+    if self::parent(to) != Some(from) {
+        return false;
+    }
+    process::wake(to);
+    children()[to].to_child.push(data)
 }
 
 pub enum Received {
@@ -334,6 +340,7 @@ pub fn hovered(parent: usize) -> usize {
 }
 
 pub fn push_event(task: usize, event: u64) {
+    process::wake(task);
     let child = &mut children()[task];
     let last = (child.event_write + EVENTS - 1) % EVENTS;
     if event >> 48 == 1 && child.event_read != child.event_write && child.events[last] >> 48 == 1 {

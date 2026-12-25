@@ -27,6 +27,8 @@ use web::media::{self, ControlAction};
 pub const WHEEL: i64 = 60;    // ホイール 1 目盛りで動く量（CSS px）
 const INLINE_MS: f64 = 30.0;  // 通信の要らない画像を続けて描く時間の上限
 const KIT_MS: f64 = 30.0;     // 部品に時刻を伝える間隔（カーソルの点滅、押しっぱなしの繰り返し）
+const KIT_REST_MS: f64 = 100.0; // 部品を使っていないときの間隔
+const KIT_USED_MS: f64 = 1000.0; // 使っていないとみなすまでの時間（ツールチップが出るまでより長く）
 const BAR: i32 = 16;          // ページのスクロールバーの幅（論理）
 const BAR_UNIT: i64 = 20;     // スクロールバーの矢印で動く量（論理）
 const CLICK_MS: f64 = 500.0;  // 続けて押したとみなす間隔
@@ -52,6 +54,7 @@ pub struct Frame {
     pub(crate) scale: u32,  // 画面の倍率（%）
     pub scroll: u32,        // 画素
     drawn_scroll: u32,      // 最後に描いたときの scroll
+    told_scroll: u32,       // 最後の tick での scroll
     fine: (f64, f64),       // トラックパッドのスクロールの、1 画素に満たない分
     notch: i32,             // 同じく、部品に渡す 1 目盛りに満たない分（論理座標）
     full: bool,             // 次の draw で、全部描き直す
@@ -68,8 +71,10 @@ pub struct Frame {
     app: Option<String>,       // アプリの文書なら、strings/ を探すフォルダ（kingy を使える）
     own_scrollbar: bool,
     last_kit: f64,
+    kit_used: f64, // 最後に部品へ、マウスの知らせを渡した時刻
     touched: f64, // 最後にキー・ボタン・ホイール・ドラッグを受けた時刻
     resync: bool, // 部品を文書に合わせ直す
+    pub(crate) stirred: bool, // 次の tick ですることができた
     pub(crate) dirty: bool,
     drag: Option<Drag>,
     thumb: Option<(NodeId, bool, i32, i32)>, // 引いているつまみ（箱, 縦か, 押した所, そのときの位置。画素）
@@ -119,6 +124,7 @@ impl Frame {
             scale,
             scroll: 0,
             drawn_scroll: 0,
+            told_scroll: 0,
             fine: (0.0, 0.0),
             notch: 0,
             full: true,
@@ -135,8 +141,10 @@ impl Frame {
             own_scrollbar: app.is_none(),
             app,
             last_kit: 0.0,
+            kit_used: f64::MIN,
             touched: f64::MIN,
             resync: true,
+            stirred: true,
             dirty: true,
             drag: None,
             thumb: None,
@@ -335,6 +343,7 @@ impl Frame {
 
     // JS・画像の読み込みを進める。ページから頼まれたこと（移動など）を返す
     pub fn tick(&mut self, view: &Viewport) -> Option<Requests> {
+        self.stirred = false;
         self.glide_tick();
         self.tell_view(view);
         let ratio = self.ratio();
@@ -389,6 +398,9 @@ impl Frame {
         }
         self.dirty |= self.screen.borrow().has_fresh_frame();
         let moved = layout_changed || self.resync || self.scroll != self.drawn_scroll;
+        // 並びやスクロール位置が変わったことを、ページに伝える
+        self.stirred |= layout_changed || self.resync || self.scroll != self.told_scroll;
+        self.told_scroll = self.scroll;
         if moved {
             self.resync = false;
             self.sync_kit();
@@ -406,6 +418,28 @@ impl Frame {
         requests
     }
 
+    // 次に tick が要るまでの時間（ms）。needs_draw なら描いた後に呼ぶ
+    pub fn rest(&self) -> f64 {
+        if self.needs_draw() { 0.0 } else { self.rest_unseen() }
+    }
+
+    // 描かれない間の rest
+    pub(crate) fn rest_unseen(&self) -> f64 {
+        if self.stirred {
+            return 0.0;
+        }
+        let now = live::now_ms();
+        let live = self.live.as_ref().map_or(f64::INFINITY, Live::rest);
+        let glide = if self.glides.is_empty() { f64::INFINITY } else { live::FRAME_MS };
+        let media = self.media_deadline.filter(|_| self.media_press.is_none()).map_or(f64::INFINITY, |deadline| deadline - now);
+        let kit = self.kit.as_ref().filter(|kit| !kit.is_empty()).map_or(f64::INFINITY, |_| {
+            // 押しっぱなしの繰り返しやツールチップがなければ、カーソルの点滅だけなので間をあける
+            let used = self.kit_down != [false; 2] || now - self.kit_used.max(self.touched) < KIT_USED_MS;
+            self.last_kit + if used { KIT_MS } else { KIT_REST_MS } - now
+        });
+        [live, glide, media, kit, self.screen.borrow().rest(), self.frames.rest()].into_iter().fold(f64::INFINITY, f64::min)
+    }
+
     // 画像と JS の読み込みが終わっていない
     pub fn busy(&self) -> bool {
         self.screen.borrow().images_left() > 0
@@ -420,6 +454,7 @@ impl Frame {
         if edits.is_empty() {
             return;
         }
+        self.stirred = true;
         for (node, command) in edits {
             // 編集は宛先の欄の選択範囲にする（宛先へフォーカスを移してから、その欄の選択を合わせる）
             if let Some(kit) = self.kit.as_mut() {
@@ -450,6 +485,7 @@ impl Frame {
     }
 
     pub fn dialogs(&mut self, requests: Vec<api::DialogRequest>) {
+        self.stirred |= !requests.is_empty();
         for request in requests {
             match self.kit.as_mut() {
                 Some(kit) => kit.dialog(request),
@@ -621,6 +657,15 @@ impl Frame {
     }
 
     fn kit_event(&mut self, event: Event) {
+        if !matches!(event, Event::Tick(_)) {
+            let now = live::now_ms();
+            self.kit_used = now;
+            if now - self.last_kit >= KIT_MS {
+                // 間をあけていても、ダブルクリックなどの間隔を正しく測れるように
+                self.last_kit = now;
+                self.kit_event(Event::Tick(now as u32));
+            }
+        }
         let effects = {
             let Some(kit) = self.kit.as_mut() else { return };
             let screen = self.screen.borrow();

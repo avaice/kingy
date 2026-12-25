@@ -346,6 +346,13 @@ impl View {
         self.sync_overlays(false);
     }
 
+    // 次に tick が要るまでの時間（ms）
+    fn rest(&mut self) -> f64 {
+        let pumps = [crate::audio::rest(), crate::ai::rest(), crate::update::rest(), crate::unpack::rest()];
+        let pages = self.pages.iter_mut().filter_map(Embed::local).map(|page| page.rest());
+        pages.chain(pumps).fold(self.app.rest(), f64::min)
+    }
+
     // ダイアログと kingy.overlay の矩形をカーネルに伝える。画面に出した後で呼ぶ。
     // early なら描く前で、新しく透かす矩形があるときだけ伝える（カーネルが、まだ描いていない後ろの絵を写せるように）
     fn sync_overlays(&mut self, early: bool) {
@@ -386,6 +393,7 @@ impl View {
                     remote.placed.clear();
                     remote.size = (0, 0, 0);
                     remote.state.loading = false;
+                    self.app.stirred = true;
                     let node = self.pages[index].node;
                     if self.focus == Some(index) {
                         self.focus = None;
@@ -397,6 +405,7 @@ impl View {
                     return;
                 }
                 Some(Received::Message(n)) => {
+                    self.app.stirred = true;
                     let Some((kind, body)) = remote.joiner.push(&self.buf[..n.min(self.buf.len())]) else { continue };
                     let body = &body[..];
                     match kind {
@@ -516,6 +525,7 @@ impl View {
         let link_changed = state.link != page.told.link;
         let changed = State { link: String::new(), ..state.clone() } != State { link: String::new(), ..page.told.clone() };
         page.told = state.clone();
+        self.app.stirred = true;
         let progress = state.progress.to_string();
         let downloading = !state.download.is_empty();
         let (downloaded, size, rate) = (state.downloaded.to_string(), state.download_size.to_string(), state.download_rate.to_string());
@@ -782,6 +792,7 @@ impl View {
             }
             self.input();
             self.tick();
+            crate::live::sleep(self.rest());
         }
     }
 }
