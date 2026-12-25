@@ -13,7 +13,7 @@ mod text_view;
 use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
-pub use crate::keyboard::{Key, Keyboard};
+pub use crate::keyboard::{JIS, Key, Keyboard};
 pub use area::Area;
 pub use controls::{Button, Checkbox, ListRows, SelectableList, Slider};
 pub use dialog::{Dialog, DialogResult};

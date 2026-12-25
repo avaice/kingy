@@ -33,7 +33,7 @@ fn main() {
             Some(0x1C)
         });
         if let Some(key) = key {
-            match key {
+            match key as u8 {
                 0x48 if y > 0 => y -= 1,
                 0x50 if y < 2 => y += 1,
                 0x4B if x > 0 => x -= 1,

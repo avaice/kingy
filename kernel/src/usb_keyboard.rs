@@ -78,6 +78,7 @@ fn scancode(usage: u8) -> u16 {
         usage::SCREEN_DOWN => EXTENDED | keyboard::SCREEN_DOWN as u16,
         usage::SCREEN_UP => EXTENDED | keyboard::SCREEN_UP as u16,
         usage::KEYS_DOWN => EXTENDED | keyboard::KEYS_DOWN as u16,
+        usage::START => EXTENDED | keyboard::START as u16,
         usage::KEYS_UP => EXTENDED | keyboard::KEYS_UP as u16,
         _ => 0,
     }

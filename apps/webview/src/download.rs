@@ -1,5 +1,6 @@
 // ダウンロードしたファイルの名前と置き場所
 use alloc::format;
+use crate::files::{self, Output};
 use crate::net::Download;
 use alloc::string::String;
 use alloc::vec;
@@ -44,7 +45,7 @@ fn exists(path: &str) -> bool {
 }
 
 // downloads/ に空のファイルを作って、置く場所を決める。同じ名前があれば「a-1.txt」のように番号を付ける
-fn create(name: &str) -> Option<String> {
+pub(crate) fn create(name: &str) -> Option<String> {
     if !crate::api::allowed(kingy::Permission::Read) || !crate::api::allowed(kingy::Permission::Write) {
         return None;
     }
@@ -61,23 +62,20 @@ fn create(name: &str) -> Option<String> {
 
 // downloads/ に保存する。置いた道すじを返す
 pub fn save(name: &str, data: &[u8]) -> Option<String> {
-    let path = create(name)?;
-    if kingy::write_file(&path, data).is_none() {
-        kingy::delete(&path);
-        return None;
-    }
-    Some(path)
+    let mut output = Output::create(name)?;
+    output.append(data)?;
+    output.finish()
 }
 
 const FILE_LIMIT: u64 = u32::MAX as u64; // FAT32 のファイルの大きさの上限
 const BUDGET_MS: u64 = 20; // 1 回の pump で受け取りに使う時間の目安
 const SHOW_MS: u64 = 250; // 見せる値を変える間隔
 
-// 受け取りながら downloads/ に書き足しているファイル
+// 受け取りながら downloads/ に書き足しているファイル。捨てれば、途中のファイルは消える
 pub struct Saving {
     file: Download,
     buf: Vec<u8>,
-    path: String,
+    output: Output,
     pub name: String,
     pub total: Option<u64>,
     received: u64,
@@ -96,18 +94,17 @@ impl Saving {
             if total > FILE_LIMIT {
                 return Err(String::from(kingy::tr("The file is too large.", "ファイルが大きすぎます")));
             }
-            if kingy::disk_usage().is_some_and(|(used, all)| total > all.saturating_sub(used)) {
+            if files::free_space().is_some_and(|free| total > free) {
                 return Err(String::from(kingy::tr("Not enough free space.", "空き容量が足りません")));
             }
         }
-        let path = create(&file.name).ok_or_else(String::new)?;
-        if !head.is_empty() && kingy::append_file(&path, head).is_none() {
-            kingy::delete(&path);
-            return Err(String::new());
+        let mut output = Output::create(&file.name).ok_or_else(String::new)?;
+        if !head.is_empty() {
+            output.append(head).ok_or_else(String::new)?;
         }
-        let name = String::from(path.rsplit('/').next().unwrap_or(&path));
+        let name = String::from(output.path.rsplit('/').next().unwrap_or(&output.path));
         let received = head.len() as u64;
-        Ok(Saving { total: file.size, file, buf: vec![0u8; 64 << 10], path, name, received, mark: (now_ms(), received), shown: (received, 0) })
+        Ok(Saving { total: file.size, file, buf: vec![0u8; 64 << 10], output, name, received, mark: (now_ms(), received), shown: (received, 0) })
     }
 
     // 待たずに少し受け取って、書き足す。終わったら Some（失敗なら途中のファイルを消す）
@@ -118,7 +115,7 @@ impl Saving {
             let data = self.file.take();
             if !data.is_empty() {
                 self.received += data.len() as u64;
-                if self.received > FILE_LIMIT || kingy::append_file(&self.path, &data).is_none() {
+                if self.received > FILE_LIMIT || self.output.append(&data).is_none() {
                     break Some(Err(String::new()));
                 }
             }
@@ -137,15 +134,7 @@ impl Saving {
             Some(total) if total != self.received => Err(String::from("incomplete")),
             _ => Ok(()),
         });
-        if result.is_err() {
-            kingy::delete(&self.path);
-        }
-        Err(result)
-    }
-
-    // やめる。途中のファイルは消す
-    pub fn cancel(self) {
-        kingy::delete(&self.path);
+        Err(result.and_then(|()| self.output.finish().map(|_| ()).ok_or_else(String::new)))
     }
 }
 

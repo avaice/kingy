@@ -242,7 +242,7 @@ fn desktop() -> ! {
             }
             continue;
         };
-        match keyboard.process(code) {
+        match keyboard.process(code.into()) {
             Some(Key::Escape) if system_ui::is_crushed() => system_ui::dismiss(),
             _ if system_ui::is_crushed() => {}
             Some(key) => {

@@ -37,6 +37,9 @@ pub enum Key {
     Kana(Option<bool>), // 日本語入力の切り替え（Some なら、入れるか切るかが決まっている）
 }
 
+// スキャンコードに足す印。JIS 配列のキーボードのもの（付いていなければ US 配列）
+pub const JIS: u16 = 0x100;
+
 pub struct Keyboard {
     left_shift: bool,
     right_shift: bool,
@@ -86,7 +89,9 @@ impl Keyboard {
         self.numpad
     }
 
-    pub fn process(&mut self, code: u8) -> Option<Key> {
+    pub fn process(&mut self, code: u16) -> Option<Key> {
+        let jis = code & JIS != 0;
+        let code = code as u8;
         // 拡張キー
         if code == 0xE0 {
             self.extended = true;
@@ -178,7 +183,8 @@ impl Keyboard {
             0x70 => Some(Key::Kana(None)),        // カタカナひらがな（Alt+` も、カーネルがこれにして渡す）
             0x79 => Some(Key::Kana(Some(true))),  // 変換
             0x7B => Some(Key::Kana(Some(false))), // 無変換
-            _ => keymap::to_ascii(code, shift).map(Key::Character),
+            0x29 if jis => Some(Key::Kana(None)), // 半角/全角
+            _ => keymap::to_ascii(code, shift, jis).map(Key::Character),
         }
     }
 }

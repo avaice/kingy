@@ -14,7 +14,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use kingy::ui::{Key, Keyboard};
-use kingy::{PointerKind, Received, Surface};
+use kingy::{PointerKind, Surface};
 use ui::{Event, Mods, Mouse, Point};
 use web::Abort;
 
@@ -37,7 +37,6 @@ struct Stage {
     size: (usize, usize), // Child の、ページの大きさ（画素）
     keyboard: Keyboard,
     late: VecDeque<u64>,     // 出す前に押していたボタンを離した。閉じた後でページに渡す
-    mail: VecDeque<Vec<u8>>, // 出している間に届いた、親からの知らせ
     closing: bool,           // 出している間に、ウィンドウを閉じるように頼まれた
     quiet: bool,             // ページを離れるところ（beforeunload）なので、出さない
     leaving: bool,           // 利用者がほかのページへ移るところ。今のページには出させない
@@ -55,7 +54,6 @@ static STAGE: Static<Stage> = Static(UnsafeCell::new(Stage {
     size: (0, 0),
     keyboard: Keyboard::new(),
     late: VecDeque::new(),
-    mail: VecDeque::new(),
     closing: false,
     quiet: false,
     leaving: false,
@@ -116,18 +114,6 @@ pub fn late_pointer() -> Option<u64> {
     STAGE.get().late.pop_front()
 }
 
-// 親からの知らせを buf に受け取る
-pub fn receive(buf: &mut [u8]) -> Option<usize> {
-    if let Some(data) = STAGE.get().mail.pop_front() {
-        buf[..data.len()].copy_from_slice(&data);
-        return Some(data.len());
-    }
-    match kingy::receive(0, buf) {
-        Some(Received::Message(n)) => Some(n.min(buf.len())),
-        _ => None,
-    }
-}
-
 pub fn close_requested() -> bool {
     STAGE.get().unanswered = 0;
     core::mem::take(&mut STAGE.get().closing) || kingy::poll_close_request()
@@ -171,7 +157,7 @@ pub fn take_shots() -> Vec<Shot> {
 
 // 別のページへ移るか、閉じるところか
 fn leaving(stage: &Stage) -> bool {
-    stage.leaving || stage.closing || stage.mail.iter().any(|data| data.first().is_some_and(|&kind| message::leaves(kind)))
+    stage.leaving || stage.closing || matches!(stage.place, Place::Child) && wire::kept(message::leaves)
 }
 
 // 出せないので、取り消したことにする。移る・閉じるときも、同じ文書に残ることがあるので、すぐには打ち切らない
@@ -333,7 +319,6 @@ fn run(kit: &mut Kit, canvas: &mut Canvas, cancel: bool) -> Result<Option<String
     let stage = STAGE.get();
     let headless = matches!(stage.place, Place::Memory(..));
     let mut script = Script { until: now_ms() + SETTLE_MS, ..Script::default() }; // 描いてから、手順を流す
-    let mut buf = vec![0u8; if matches!(stage.place, Place::Child) { 64 << 10 } else { 0 }];
     let mut pressed = [false; 2]; // 出してから押したボタン
     let mut overlay = Vec::new();
     let mut last = f64::MIN;
@@ -341,22 +326,21 @@ fn run(kit: &mut Kit, canvas: &mut Canvas, cancel: bool) -> Result<Option<String
         let mut resized = false;
         match stage.place {
             Place::Child => {
-                while let Some(Received::Message(n)) = kingy::receive(0, &mut buf) {
-                    let data = &buf[..n.min(buf.len())];
-                    if data.first() == Some(&message::SIZE)
-                        && let Some((width, height, _)) = page::decode_size(&data[1..])
+                while let Some((kind, body)) = wire::receive() {
+                    if kind == message::SIZE
+                        && let Some((width, height, _)) = page::decode_size(&body)
                     {
                         stage.size = (width, height);
                         resized = true;
                     }
                     // アプリのメニューの編集は、ダイアログの入力欄にする
-                    if data.first() == Some(&message::EDIT) {
-                        if let Some(key) = core::str::from_utf8(&data[1..]).ok().and_then(crate::clip::key) {
+                    if kind == message::EDIT {
+                        if let Some(key) = core::str::from_utf8(&body).ok().and_then(crate::clip::key) {
                             kit.key(Key::Character(key), false, false, true, &doc);
                         }
                         continue;
                     }
-                    stage.mail.push_back(data.to_vec());
+                    wire::keep(kind, body);
                 }
             }
             Place::Window => {
@@ -371,7 +355,7 @@ fn run(kit: &mut Kit, canvas: &mut Canvas, cancel: bool) -> Result<Option<String
             return unanswered();
         }
         // 答えた後のキーは、ページに残しておく
-        while !kit.answered() && let Some(code) = if headless { script.keys.pop_front() } else { kingy::get_key_code() } {
+        while !kit.answered() && let Some(code) = if headless { script.keys.pop_front().map(u16::from) } else { kingy::get_key_code() } {
             let Some(key) = stage.keyboard.process(code) else { continue };
             let mods = (stage.keyboard.shift_pressed(), stage.keyboard.ctrl_pressed(), stage.keyboard.alt_pressed());
             let numpad = stage.keyboard.numpad();

@@ -28,6 +28,8 @@ body { font: 12px/16px sans-serif; color: #222222; background: #f2f2f2; cursor: 
 #prompt { height: 80px; }
 #volume, #pointer-speed { width: 200px; }
 #network { flex: 1; height: 162px; }
+#trackpad { display: flex; flex-direction: column; gap: 8px; }
+#trackpad[hidden] { display: none; }
 #wifi-form { display: flex; flex-direction: column; gap: 8px; }
 #wifi-error { display: flex; align-items: flex-start; gap: 12px; }
 #wifi-error span { flex: 1; }
