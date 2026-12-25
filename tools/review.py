@@ -73,7 +73,7 @@ SECURITY = """\
 {skills}/kingy-review/SKILL.md と {skills}/kingy-review/browser-security.md を読み、その「懸念を上げる役」として、この PR のブラウザの変更を、セキュリティの面だけレビューする。ほかの面は別の役が見る。検証も別の役が行う。
 """ + COMMON + """
 変わった関数ごとに、攻撃者が選べる値を入口からたどってから答える。
-前に指摘して直っていないものは、もう一度書く。{since}"""
+前に指摘して直っていないものは、もう一度書く。作者が理由を書いて直さないと決めたものは書かない。{since}"""
 VERIFY = """\
 {skills}/kingy-review/SKILL.md を読み、その「検証する役」として、この PR に上がった懸念を検証する。すべての id に答える。
 """ + COMMON
@@ -138,15 +138,16 @@ def find():
         changed = since(last["commit_id"], base, head)
         (WORK / "since.patch").write_text(changed)
         more = "- 前回の指摘: build/review/previous.md\n- 前回の後の変更: build/review/since.patch\n"
-        prompt, model = AGAIN if MARK.search(last["body"])[1] != "0" else None, "claude-sonnet-5-6"
+        prompt, model = AGAIN, "claude-sonnet-5-6"
+        fixes = MARK.search(last["body"])[1] != "0"
+        if fixes:  # 直した所がブラウザの外でも、前回の指摘が直ったかを見る
+            changed = (WORK / "diff.patch").read_text()
+        elif not BROWSER.search(changed):
+            return
     security = BROWSER.search(changed)
-    if not prompt and not security:
-        return
-    # セキュリティは、直した後の確認も検証も、いつも同じモデルで見る
-    output({"labeled": "true" if labeled else "false", "needed": "true", "model": OPUS if security else model})
+    output({"labeled": "true" if labeled else "false", "model": OPUS if security else model})
     schema = shape({"findings": {"type": "array", "items": shape(FINDING)}})
-    if prompt:
-        order(prompt, model, more, schema)
+    order(prompt, model, more, schema)
     if security:
         order(SECURITY, OPUS, more, schema, "security_", since="新しいものは、前回の後の変更で生じたものだけを書く。" if more else "")
 

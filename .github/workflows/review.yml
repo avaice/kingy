@@ -36,7 +36,7 @@ jobs:
       HEAD: ${{ github.event.pull_request.head.sha }}
     outputs:
       labeled: ${{ steps.ask-find.outputs.labeled }}
-      needed: ${{ steps.ask-find.outputs.needed == 'true' }}
+      needed: ${{ steps.ask-find.outputs.prompt != '' }}
       verified: ${{ steps.keep.outputs.verified || steps.ask-verify.outputs.none }}
     steps:
       - name: Check token
@@ -100,7 +100,7 @@ jobs:
         run: python3 tools/review.py save security
 
       - id: ask-verify
-        if: steps.ask-find.outputs.needed
+        if: steps.ask-find.outputs.prompt
         env:
           MODEL: ${{ steps.ask-find.outputs.model }}
         run: python3 tools/review.py verify
