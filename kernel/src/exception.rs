@@ -109,6 +109,12 @@ pub fn draw_details(x: usize, y: usize, fault: Fault) {
 }
 
 fn show_error(message: &[u8], fault: Option<Fault>) -> ! {
+    #[cfg(feature = "lab")]
+    {
+        use crate::log::Part;
+        let (rip, code) = fault.as_ref().map_or((0, 0), |f| (f.rip, f.code));
+        crate::lab::died(&[Part::Text(message), Part::Text(b" rip "), Part::Hex(rip), Part::Text(b" code "), Part::Hex(code)]);
+    }
     graphics::reset_target();
     graphics::clear(0);
     
