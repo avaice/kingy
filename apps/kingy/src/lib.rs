@@ -159,6 +159,8 @@ const CHILD_FOCUS: u64 = 79;
 const PARENT: u64 = 80;
 const TIMEZONE: u64 = 81;
 const SET_TIMEZONE: u64 = 82;
+const SET_TIME: u64 = 118;
+const NETWORK_TIME: u64 = 121;
 const WIFI_STATUS: u64 = 83;
 const WIFI_SCAN: u64 = 84;
 const SET_WIFI: u64 = 85;
@@ -553,6 +555,29 @@ pub fn time() -> u64 {
         return epoch + ns / 1_000_000_000;
     }
     syscall(TIME, [0; 6])
+}
+
+// 時計やタイムゾーンが変わるたびに変わる番号
+pub fn clock_revision() -> u64 {
+    syscall(TIME, [1, 0, 0, 0, 0, 0])
+}
+
+// 時計を合わせる（1970年1月1日 0時からの秒。2000年から2099年まで）
+pub fn set_time(seconds: u64) -> Option<()> {
+    ok(syscall(SET_TIME, [seconds, 0, 0, 0, 0, 0]))?;
+    #[cfg(not(feature = "host"))]
+    if let Some((ns, _, epoch)) = unsafe { (*(&raw mut CLOCK)).as_mut() } {
+        *epoch = seconds - *ns / 1_000_000_000;
+    }
+    Some(())
+}
+
+// NTP サーバーに今の時刻（1970年からの ms）を聞く。待たずに戻り、まだ分からなければ None（同じ名前で呼び直す）
+pub fn network_time(server: &str) -> Option<Option<u64>> {
+    match syscall(NETWORK_TIME, [server.as_ptr() as u64, server.len() as u64, 0, 0, 0, 0]) {
+        NOT_YET => None,
+        time => Some(ok(time)),
+    }
 }
 
 // 乱数の種になる値（そのままでは偏りがあるので、ハッシュに通してから使う）

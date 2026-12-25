@@ -37,6 +37,11 @@ const TIMEOUT: u64 = 120; // 何も届かないまま待つ時間（秒）
 const WRITE: usize = 8 * 1024; // 1回に送る量
 const MAX_TOKENS: u32 = 32000; // Claude の返事の長さの上限（Claude では必ず送る）
 
+// 起動してからの秒数。時計を合わせても変わらない
+fn seconds() -> u64 {
+    kingy::ticks() / kingy::ticks_per_second().max(1)
+}
+
 struct Config {
     claude: bool,     // api=claude。Claude の API で話す
     endpoint: String, // "https://api.openai.com/v1" や "https://api.anthropic.com/v1"
@@ -140,7 +145,7 @@ impl Chat {
         request += "\r\n";
         request += &body;
 
-        let mut reply = Reply { model: config.model, stream: Some(Stream::connect(&url)?), decoder: Decoder::new(), answer: Answer::new(), error: Vec::new(), heard: kingy::time() };
+        let mut reply = Reply { model: config.model, stream: Some(Stream::connect(&url)?), decoder: Decoder::new(), answer: Answer::new(), error: Vec::new(), heard: seconds() };
         for part in request.as_bytes().chunks(WRITE) {
             reply.stream.as_mut().unwrap().write_all(part)?;
         }
@@ -477,7 +482,7 @@ pub struct Reply {
     decoder: Decoder,
     answer: Answer,
     error: Vec<u8>, // エラー（200 以外）の本文
-    heard: u64,     // 最後に何か届いた時刻
+    heard: u64,     // 最後に何か届いた時刻（seconds）
 }
 
 impl Reply {
@@ -488,12 +493,12 @@ impl Reply {
         };
         let mut buf = [0; 4096];
         let Some(n) = stream.try_read(&mut buf)? else {
-            if kingy::time().saturating_sub(self.heard) > TIMEOUT {
+            if seconds().saturating_sub(self.heard) > TIMEOUT {
                 return Err("AI: no reply".to_string());
             }
             return Ok(Event::Pending);
         };
-        self.heard = kingy::time();
+        self.heard = seconds();
         let mut body = Vec::new();
         let end = self.decoder.feed(&buf[..n], &mut body)? || n == 0;
         if end && self.decoder.status == 0 {

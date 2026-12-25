@@ -1141,7 +1141,7 @@ fn fat_time(unix: u64) -> (u16, u16) {
 }
 
 // 1970年1月1日からの日数を、年月日にする（rtc の days_from_civil の逆）
-fn civil_from_days(days: u64) -> (u64, u64, u64) {
+pub(crate) fn civil_from_days(days: u64) -> (u64, u64, u64) {
     let z = days + 719468;
     let era = z / 146097;
     let doe = z - era * 146097;                                  // 400年周期の何日目か

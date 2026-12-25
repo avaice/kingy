@@ -19,6 +19,7 @@ const t = (key: string, vars?: Vars): string => kingy.t(key, vars);
 const WIDTH = 400;
 const HEIGHT = 320;
 const SNOOZE = 5 * 60 * 1000;
+const CLOCK_JUMP = 60 * 60 * 1000; // 時計がこれより大きく進められたら、間のアラームは鳴らさない
 const DAYS = t("days").split(" ");
 
 function $(id: string): HTMLElement {
@@ -72,8 +73,9 @@ async function ring(title: string, body: string, snooze: boolean): Promise<boole
 
 // ---- アラーム ----
 let alarms = load();
-let snoozes: { at: number; alarm: Alarm }[] = [];
+let snoozes: { at: number; alarm: Alarm }[] = []; // at は performance.now
 let checked = Date.now(); // ここまでの時刻のアラームは鳴らした
+let checkedAt = performance.now(); // それを調べたとき
 let editing: Alarm | null = null; // 編集しているアラーム。追加なら null
 
 function repeat(days: number[]): string {
@@ -110,17 +112,20 @@ function renderAlarms(): void {
 }
 
 async function ringAlarm(alarm: Alarm): Promise<void> {
-  if (await ring(alarm.name || t("alarm"), alarm.time, true)) snoozes.push({ at: Date.now() + SNOOZE, alarm });
+  if (await ring(alarm.name || t("alarm"), alarm.time, true)) snoozes.push({ at: performance.now() + SNOOZE, alarm });
 }
 
 function checkAlarms(): void {
   const now = Date.now();
-  const from = Math.min(checked, now); // 時計が戻されたら、そこから数え直す
+  const at = performance.now();
+  const jumped = now - checked - (at - checkedAt) > CLOCK_JUMP;
+  const from = jumped ? now : Math.min(checked, now); // 時計が戻されたら、そこから数え直す
   checked = now;
+  checkedAt = at;
   const due = alarms.filter(a => a.on && next(a, from) <= now);
   if (due.some(a => a.days.length === 0)) store(alarms.map(a => due.includes(a) && a.days.length === 0 ? { ...a, on: false } : a));
-  const again = snoozes.filter(s => s.at <= now);
-  if (again.length > 0) snoozes = snoozes.filter(s => s.at > now);
+  const again = snoozes.filter(s => s.at <= at);
+  if (again.length > 0) snoozes = snoozes.filter(s => s.at > at);
   for (const alarm of [...due, ...again.map(s => s.alarm)]) void ringAlarm(alarm);
 }
 

@@ -2,13 +2,15 @@
 //   Ethernet ─┬─ ARP
 //             └─ IPv4 ─┬─ ICMP
 //                      ├─ UDP ─┬─ DHCP
-//                      │       └─ DNS
+//                      │       ├─ DNS
+//                      │       └─ NTP
 //                      └─ TCP
 pub mod arp;
 pub mod dhcp;
 pub mod dns;
 pub mod icmp;
 pub mod ipv4;
+pub mod ntp;
 pub mod socket;
 pub mod tcp;
 pub mod udp;
@@ -188,6 +190,7 @@ fn drain() {
         }
     }
     dns::flush();
+    ntp::flush();
     tcp::flush();
 }
 

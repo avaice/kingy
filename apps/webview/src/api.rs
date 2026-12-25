@@ -13,6 +13,8 @@
 //! applyLanguage() → system/config/language.ini の言語にする。真偽（applyDisplay・applyLanguage は Write がなければ例外）
 //! restartShell() → アプリをすべて終わらせて、シェルを起動し直す（Write がなければ例外）
 //! timeZone（今のタイムゾーンの識別子） / timeZones() → [{ id, offset }]（IANA の識別子と、今の UTC からのオフセット（分）） / setTimeZone(id) → system/config/timezone.ini に書いてそのタイムゾーンにする。真偽（Write がなければ例外）
+//! setTime(ms) → 時計を合わせる（1970 年からのミリ秒。秒に丸める。2000〜2099 年）。真偽（Write がなければ例外）
+//! networkTime(server) → Promise<ミリ秒か null>。NTP サーバーに今の時刻を聞く。時計は変えない（画面のあるときだけ。External がなければ例外）
 //! revision() → ファイルや背景、音量が変わるたびに変わる文字列
 //! launch(app, argument) → apps/ の app を起動する。真偽（画面のあるときだけ）
 //! runFolder(dir) → フォルダ（app.json のあるところ）のアプリを、パッケージにせず app.json の権限で動かす。初めてなら確認が出る。うまくいけば null、だめならその理由（画面のあるときだけ）
@@ -190,6 +192,14 @@ const PRELUDE: &str = r#"(() => {
             });
         },
         setTimeZone: n.setTimeZone,
+        setTime: n.setTime,
+        networkTime: n.networkTime && (async server => {
+            for (;;) {
+                const time = n.networkTime(String(server));
+                if (time !== undefined) return time;
+                await new Promise(resolve => setTimeout(resolve, 20));
+            }
+        }),
         restartShell: n.restartShell,
         revision: n.revision,
         shell: n.shellWindows && Object.freeze({
@@ -820,7 +830,7 @@ fn restart_shell(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
 }
 
 // Date の Local をカーネルのタイムゾーンにする
-fn sync_time_zone() {
+pub(crate) fn sync_time_zone() {
     let mut buf = [0u8; 64];
     let name = kingy::timezone(&mut buf).filter(|name| !name.is_empty()).unwrap_or("UTC");
     builtins::tz::set_default(name);
@@ -856,6 +866,25 @@ fn set_time_zone(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
         sync_time_zone();
     }
     Ok(Value::bool(done))
+}
+
+fn set_time(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Write)?;
+    let ms = vm.to_number(builtins::arg(args, 0))?;
+    let done = ms >= 0.0 && kingy::set_time(((ms + 500.0) / 1000.0) as u64).is_some();
+    crate::live::check_clock();
+    Ok(Value::bool(done))
+}
+
+// 聞いている途中なら undefined、分からなければ null
+fn network_time(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::External)?;
+    let server = str_arg(vm, args, 0)?;
+    Ok(match kingy::network_time(&server) {
+        None => Value::UNDEFINED,
+        Some(None) => Value::NULL,
+        Some(Some(ms)) => vm.number(ms as f64),
+    })
 }
 
 const WIFI: &str = "system/config/wifi.ini";
@@ -1505,6 +1534,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
     builtins::method(vm, natives, "timeZone", 0, time_zone);
     builtins::method(vm, natives, "timeZones", 0, time_zones);
     builtins::method(vm, natives, "setTimeZone", 1, set_time_zone);
+    builtins::method(vm, natives, "setTime", 1, set_time);
     builtins::method(vm, natives, "wifiStatus", 0, wifi_status);
     builtins::method(vm, natives, "wifiScan", 0, wifi_scan);
     builtins::method(vm, natives, "wifiConnect", 2, wifi_connect);
@@ -1518,6 +1548,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
     builtins::method(vm, natives, "language", 0, language);
     builtins::method(vm, natives, "argument", 0, argument);
     if page {
+        builtins::method(vm, natives, "networkTime", 1, network_time);
         builtins::method(vm, natives, "exit", 0, exit);
         builtins::method(vm, natives, "launch", 2, launch);
         builtins::method(vm, natives, "runFolder", 1, run_folder);
