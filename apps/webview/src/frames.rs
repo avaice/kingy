@@ -14,6 +14,7 @@ use fetch::encoding::{Encoding, TextDecoder};
 use ui::Point;
 use web::frames::{self, Link, PARENT, POPUP, Packet, Source, TOP};
 use web::host::Destination;
+use web::permissions::Container;
 use web::security::{Context, Sandbox, Space};
 
 const MAX_DEPTH: usize = 3;          // 入れ子の深さ
@@ -30,6 +31,7 @@ pub struct Outside {
     pub urls: Vec<String>,    // 同じく URL（# より後ろを除く）
     pub used: Vec<Rc<Cell<bool>>>, // 同じく、利用者の操作を受けたか（live.rs の used）
     pub parent: (Link, NodeId), // 外の文書と、その中の iframe
+    pub container: Container, // 使わせる機能
 }
 
 // 取りに行っている文書
@@ -40,6 +42,7 @@ struct Loading {
     html: bool,
     text: bool,
     refused: bool,
+    initial: bool, // iframe の src の出どころから取ってきた
     space: Option<Space>, // 取ってきた相手の場所
     charset: Option<String>,
     body: Vec<u8>,
@@ -337,7 +340,7 @@ impl Frame {
         let id = frames.next;
         frames.next += 1;
         frames.streams.start(id, request, guard, false, false);
-        child.loading = Some(Loading { id, url, headers: Vec::new(), html: false, text: false, refused: false, space: None, charset: None, body: Vec::new() });
+        child.loading = Some(Loading { id, url, headers: Vec::new(), html: false, text: false, refused: false, initial: false, space: None, charset: None, body: Vec::new() });
         child.lazy = false;
         child.told = false;
     }
@@ -366,13 +369,16 @@ impl Frame {
             }
             match self.frames.list[at].source.clone() {
                 Source::Blank => self.frame_told(node),
-                Source::Srcdoc(text) | Source::Written(text) => self.frame_show(node, self.url.clone(), None, None, text, Encoding::Utf8, view),
+                Source::Srcdoc(text) | Source::Written(text) => self.frame_show(node, self.url.clone(), None, true, None, text, Encoding::Utf8, view),
                 Source::Url(url) => {
                     // 自分か、外にある文書と同じものは出さない
                     let same = |other: &str| bare(other) == bare(&url);
                     let inside = same(self.url.as_str()) || self.frames.outside.as_ref().is_some_and(|outside| outside.urls.iter().any(|other| same(other)));
                     match Url::parse(&url, None) {
-                        Ok(url) if !inside => self.frame_open(node, Visiting::user(url)),
+                        Ok(url) if !inside => {
+                            self.frame_open(node, Visiting::user(url));
+                            self.frames.list[at].loading.iter_mut().for_each(|loading| loading.initial = true);
+                        }
                         _ => self.frame_told(node),
                     }
                 }
@@ -386,6 +392,8 @@ impl Frame {
                 Delivery::Head { headers, url, space, .. } => {
                     loading.space = space;
                     if let Ok(url) = Url::parse(&url, None) {
+                        let origin = |url: &Url| Context::default().origin(url.as_str());
+                        loading.initial &= origin(&url) == origin(&loading.url);
                         loading.url = url;
                     }
                     let kind = headers.iter().find(|(name, _)| name == "content-type").map_or("text/html", |(_, value)| value.as_str());
@@ -423,7 +431,7 @@ impl Frame {
                     } else {
                         (crate::page::image_page(&loading.url, "", &loading.body), Encoding::Utf8)
                     };
-                    self.frame_show(node, loading.url, Some(&loading.headers), loading.space, text, encoding, view);
+                    self.frame_show(node, loading.url, Some(&loading.headers), loading.initial, loading.space, text, encoding, view);
                 }
             }
         }
@@ -438,12 +446,12 @@ impl Frame {
         origins
     }
 
-    // headers は取ってきた応答のもの。この文書が中身を持っていたなら None
-    fn frame_show(&mut self, node: NodeId, url: Url, headers: Option<&[(String, String)]>, space: Option<Space>, html: String, encoding: Encoding, view: &Viewport) {
-        let (name, sandbox) = {
+    // headers は取ってきた応答のもの。この文書が中身を持っていたなら None。initial は、iframe の src などで決めた文書か
+    fn frame_show(&mut self, node: NodeId, url: Url, headers: Option<&[(String, String)]>, initial: bool, space: Option<Space>, html: String, encoding: Encoding, view: &Viewport) {
+        let (name, sandbox, allow) = {
             let screen = self.screen.borrow();
             let Some(doc) = screen.doc() else { return };
-            (String::from(doc.attr(node, names::NAME).unwrap_or("")), doc.attr(node, names::SANDBOX).map_or(Sandbox::default(), Sandbox::parse))
+            (String::from(doc.attr(node, names::NAME).unwrap_or("")), doc.attr(node, names::SANDBOX).map_or(Sandbox::default(), Sandbox::parse), String::from(doc.attr(node, names::ALLOW).unwrap_or("")))
         };
         let from = self.initiator();
         // 出どころを持たない文書は、この文書の CSP を受け継ぐ
@@ -456,6 +464,7 @@ impl Frame {
             secure: from.client.secure,
             third_party: from.client.third_party || headers.is_some() && !same_site(&self.url, &url),
             space: space.unwrap_or(from.client.space), // 通信していない文書は、この文書のものを受け継ぐ
+            permissions: Default::default(), // show が決める
         };
         let own = bare(self.url.as_str());
         let mut urls = alloc::vec![String::from(own)];
@@ -467,9 +476,15 @@ impl Frame {
         let used = live.all_used();
         // SAFETY: Vm は Live の Box の中にあり、中の文書（self.frames）は、スクリプトの外でだけ捨てる
         let parent = (unsafe { frames::link(live.vm()) }, node);
-        let outside = Outside { referrer, name, origins: self.frame_origins(), urls, used, parent };
+        let origins = self.frame_origins();
         let scale = self.scale;
         let Some(child) = self.frames.list.iter_mut().find(|child| child.node == node) else { return };
+        let src = match &child.source {
+            Source::Url(url) => url.as_str(),
+            _ => self.url.as_str(),
+        };
+        let container = Container { permissions: self.context.permissions.clone(), origin: origins[0].clone(), allow, src: context.origin(src), initial };
+        let outside = Outside { referrer, name, origins, urls, used, parent, container };
         // 同じサイトの中の移動では、前の文書が操作を受けたことを引き継ぐ
         let used = child.frame.take().is_some_and(|old| old.used() && same_site(&old.url, &url));
         let size = [0, 0, child.place[2], child.place[3]];

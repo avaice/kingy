@@ -9,6 +9,7 @@ use crate::session::Sessions;
 use crate::{select, sites};
 use crate::guard::{Initiator, policies, same_site};
 use crate::net::{self, Url};
+use web::permissions::Permissions;
 use web::security::{Context, Policies, Sandbox};
 use crate::pdf_view::{self, Viewer};
 use crate::styled::{Doc, Screen};
@@ -249,6 +250,9 @@ impl Frame {
         csp.add_meta(&parsed, url.as_str());
         let storage = if self.frames.outside.is_some() || self.outer.app { self.outer.storage } else { sites::of(url.as_str()).storage };
         self.context = Context { csp: Rc::new(csp), sandbox, storage, ..self.outer.clone() };
+        let own = self.context.origin(url.as_str());
+        self.context.permissions = self.frames.outside.as_ref().map_or_else(Permissions::default, |outside| Permissions::inherit(&outside.container, &own));
+        self.context.permissions.declare(headers, &own);
         self.screen.borrow_mut().context = self.context.clone();
         let opened = if scripts { Live::open_sized(parsed, &url, self.screen.clone(), heap, self.context.clone()) } else { Err(parsed) };
         let doc = match opened {
@@ -258,11 +262,6 @@ impl Frame {
                     // SAFETY: Vm は Live の Box の中にあり、iframe の中の文書は、親の frames_tick の中でスクリプトの外でだけ捨てる
                     unsafe { web::frames::connect(live.vm(), &outside.parent.0, outside.parent.1) };
                 }
-                // 外の文書と出どころの違う iframe と、出どころのない文書は、クリップボードに書けず、外の文書が受けた操作も使えない
-                let own = self.context.origin(url.as_str());
-                let alike = self.frames.outside.as_ref().is_none_or(|outside| outside.origins.iter().all(|origin| *origin == own && own != "null"));
-                let alike = alike && !sandbox.blocks(Sandbox::ORIGIN);
-                live.set_alike(alike);
                 live.set_used(used, self.frames.outside.as_ref().map_or(&[], |outside| &outside.used));
                 live.set_focused(!self.asleep);
                 live.use_sessions(self.sessions.clone(), self.frames.outside.as_ref().and_then(|outside| outside.origins.last()).map(String::as_str));
