@@ -1,0 +1,10 @@
+{
+  "name": { "en": "Reversi", "ja": "リバーシ" },
+  "icon": "icon.png",
+  "small_icon": "small_icon.png",
+  "resizable": false,
+  "min_width": 600,
+  "min_height": 404,
+  "max_width": 600,
+  "max_height": 404
+}

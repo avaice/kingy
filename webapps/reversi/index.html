@@ -1,0 +1,81 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Reversi</title>
+<link rel="stylesheet" href="style.css">
+<div id="app">
+  <div id="board-panel">
+    <canvas id="board" width="384" height="384" tabindex="0"></canvas>
+  </div>
+  <div id="side">
+    <div id="scores">
+      <div class="score-box" id="box-black">
+        <div class="score-head"><span class="disc-dot black"></span><span class="score-name" id="name-black"></span></div>
+        <div class="score-num" id="score-black">2</div>
+      </div>
+      <div class="score-box" id="box-white">
+        <div class="score-head"><span class="disc-dot white"></span><span class="score-name" id="name-white"></span></div>
+        <div class="score-num" id="score-white">2</div>
+      </div>
+    </div>
+
+    <div id="status-box">
+      <div id="status"></div>
+      <div id="meta"></div>
+    </div>
+
+    <div id="eval-box">
+      <div id="eval-row">
+        <span id="eval-label"></span>
+        <span id="eval-text"></span>
+      </div>
+      <div id="eval-bar">
+        <div id="eval-fill"></div>
+      </div>
+      <div id="eval-detail"></div>
+    </div>
+
+    <div class="sep"></div>
+
+    <div id="controls">
+      <div class="field-row">
+        <label id="lbl-black" for="sel-black"></label>
+        <k-select id="sel-black" value="human">
+          <option value="human" id="opt-b-human"></option>
+          <option value="ai" id="opt-b-ai"></option>
+        </k-select>
+      </div>
+      <div class="field-row">
+        <label id="lbl-white" for="sel-white"></label>
+        <k-select id="sel-white" value="ai">
+          <option value="human" id="opt-w-human"></option>
+          <option value="ai" id="opt-w-ai"></option>
+        </k-select>
+      </div>
+      <div class="field-row">
+        <label id="lbl-level" for="sel-level"></label>
+        <k-select id="sel-level" value="4">
+          <option value="1" id="opt-l1"></option>
+          <option value="2" id="opt-l2"></option>
+          <option value="3" id="opt-l3"></option>
+          <option value="4" id="opt-l4"></option>
+        </k-select>
+      </div>
+    </div>
+
+    <div id="options">
+      <k-checkbox id="chk-moves" checked></k-checkbox>
+      <k-checkbox id="chk-eval" checked></k-checkbox>
+    </div>
+
+    <div id="record"></div>
+
+    <div id="actions">
+      <div class="action-row">
+        <k-button id="btn-undo" disabled></k-button>
+        <k-button id="btn-hint"></k-button>
+      </div>
+      <div id="btn-new" role="button" tabindex="0"></div>
+    </div>
+  </div>
+</div>
+<script type="module" src="main.ts"></script>
