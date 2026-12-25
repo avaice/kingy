@@ -5,6 +5,7 @@ use crate::form;
 use crate::frame::{Frame, Viewport};
 use crate::guard::Visiting;
 use crate::live::{self, HEAP_LIMIT, Requests};
+use crate::modal;
 use crate::net::{self, Download, Opened, Url};
 use crate::pdf_view::{self, Viewer};
 use alloc::boxed::Box;
@@ -15,8 +16,8 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use engine::{Document, NodeKind, names};
-use kingy::ui::{Key, Keyboard};
-use kingy::{PointerKind, Received, Surface};
+use kingy::ui::Key;
+use kingy::{PointerKind, Surface};
 use ui::Point;
 use web::location::{HistoryEntry, HistoryStep};
 
@@ -142,7 +143,7 @@ pub struct Page {
     saving: Rc<RefCell<Option<download::Saving>>>, // 受け取っているファイル（保存するか聞いたダイアログからも置く）
 }
 
-fn title(doc: &Document) -> String {
+pub(crate) fn title(doc: &Document) -> String {
     let Some(node) = doc.descendants(doc.root()).find(|&n| doc.is_html(n, names::TITLE)) else { return String::new() };
     let text = doc.text_content(node).unwrap_or_default();
     let mut out = String::new();
@@ -802,6 +803,10 @@ pub mod message {
     pub const FIND: u8 = b'/'; // 探す字
     pub const FIND_NEXT: u8 = b'>';
     pub const FIND_PREVIOUS: u8 = b'<';
+    // 今のページを離れる知らせか
+    pub fn leaves(kind: u8) -> bool {
+        matches!(kind, NAVIGATE | BACK | FORWARD | RELOAD)
+    }
     pub const FOCUS: u8 = b'F';
     pub const BLUR: u8 = b'B';
     // 子から親へ
@@ -872,7 +877,7 @@ pub fn reserved(key: Key, mods: (bool, bool, bool)) -> bool {
     ctrl && matches!(key, Key::Character(b'l' | b'w' | b'n' | b'L' | b'W' | b'N')) || alt && matches!(key, Key::Left | Key::Right)
 }
 
-fn send(kind: u8, body: &[u8]) {
+pub(crate) fn send(kind: u8, body: &[u8]) {
     let mut data = Vec::with_capacity(1 + body.len());
     data.push(kind);
     data.extend_from_slice(body);
@@ -884,32 +889,49 @@ fn send(kind: u8, body: &[u8]) {
     }
 }
 
+// ページが使わないキーを親に渡す
+pub(crate) fn send_key(key: Key, mods: (bool, bool, bool), numpad: bool) {
+    if let Some(bytes) = encode_key(key, mods, numpad) {
+        send(message::KEY, &bytes);
+    }
+}
+
+// message::SIZE の幅・高さ・倍率
+pub(crate) fn decode_size(body: &[u8]) -> Option<(usize, usize, usize)> {
+    let v: Vec<usize> = core::str::from_utf8(body).ok()?.split(' ').filter_map(|s| s.parse().ok()).collect();
+    let [width, height, scale] = v[..] else { return None };
+    Some((width, height, scale))
+}
+
 // 子のタスクとして、親の <k-webview> の中のページを動かす（親が終われば、カーネルが終わらせる）
 pub fn run() -> ! {
     let Some(mut surface) = kingy::surface() else { kingy::exit(1) };
     let mut page = Page::new(surface.scale as u32);
-    let mut keyboard = Keyboard::new();
+    let keyboard = modal::keyboard;
+    modal::set_place(modal::Place::Child);
     let mut buf = vec![0u8; 64 << 10];
     let mut size = (0usize, 0usize);
     let mut told = State::default();
     let mut told_history = String::new();
     let mut moved: Option<(Point, i32)> = None;
+    let mut leaving = false; // 利用者に頼まれて、ほかのページを読み込んでいる
     loop {
         // 親からの知らせ
-        while let Some(Received::Message(n)) = kingy::receive(0, &mut buf) {
-            let data = &buf[..n.min(buf.len())];
+        while let Some(n) = modal::receive(&mut buf) {
+            let data = &buf[..n];
             let Some((&kind, body)) = data.split_first() else { continue };
             let text = core::str::from_utf8(body).unwrap_or("");
+            leaving |= message::leaves(kind);
             match kind {
                 message::SIZE => {
-                    let v: Vec<usize> = text.split(' ').filter_map(|s| s.parse().ok()).collect();
-                    if let [w, h, scale] = v[..] {
+                    if let Some((w, h, scale)) = decode_size(body) {
                         if surface.scale != scale {
                             if let Some(s) = kingy::surface() {
                                 surface = s;
                             }
                         }
                         size = (w.min(surface.width), h.min(surface.height));
+                        modal::set_size(size);
                         let view = Viewport { screen: (surface.width as u64, surface.height as u64), outer: None };
                         page.frame.place([0, 0, size.0 as i32, size.1 as i32], scale as u32, &view);
                         page.frame.invalidate();
@@ -930,25 +952,26 @@ pub fn run() -> ! {
                 _ => {}
             }
         }
+        // 前のページがダイアログを出し続けると、読み込みが進まない
+        leaving &= page.loading_document();
+        modal::set_leaving(leaving);
         // キーとマウス（カーネルは、このページに向いたものだけを渡す）
         while let Some(code) = kingy::get_key_code() {
-            let Some(key) = keyboard.process(code) else { continue };
-            let mods = (keyboard.shift_pressed(), keyboard.ctrl_pressed(), keyboard.alt_pressed());
-            let numpad = keyboard.numpad();
+            let Some(key) = keyboard().process(code) else { continue };
+            let mods = (keyboard().shift_pressed(), keyboard().ctrl_pressed(), keyboard().alt_pressed());
+            let numpad = keyboard().numpad();
             if reserved(key, mods) || !page.frame.key(key, mods, numpad) {
-                if let Some(bytes) = encode_key(key, mods, numpad) {
-                    send(message::KEY, &bytes);
-                }
+                send_key(key, mods, numpad);
             }
         }
-        while let Some(event) = kingy::poll_pointer_event() {
+        while let Some(event) = modal::pointer_event() {
             let px = |v: i64| (v * surface.scale as i64 / 100) as i32;
             if let Some(scroll) = kingy::scroll_event(event) {
                 if let Some((at, buttons)) = moved.take() {
                     page.frame.pointer_move(Some(at), buttons);
                 }
                 let at = Point { x: px(scroll.x), y: px(scroll.y) };
-                page.frame.scroll_fine(at, (scroll.dx, scroll.dy), (keyboard.shift_pressed(), keyboard.ctrl_pressed()));
+                page.frame.scroll_fine(at, (scroll.dx, scroll.dy), (keyboard().shift_pressed(), keyboard().ctrl_pressed()));
                 continue;
             }
             let Some(pointer) = kingy::pointer_event(event) else { break };
@@ -964,7 +987,7 @@ pub fn run() -> ! {
             if matches!(pointer.kind, PointerKind::Down(_)) {
                 send(message::PRESSED, &[]);
             }
-            let mods = (keyboard.shift_pressed(), keyboard.ctrl_pressed());
+            let mods = (keyboard().shift_pressed(), keyboard().ctrl_pressed());
             page.frame.pointer(pointer.kind, at, mods);
         }
         if let Some((at, buttons)) = moved.take() {
@@ -988,13 +1011,19 @@ pub fn run() -> ! {
         };
         if page.loading_document() {
             // 待たずに進める。届くまでは前のページを動かし続ける
+            modal::set_leaving(false);
             page.step(&view);
+            leaving &= page.loading_document();
+            modal::set_leaving(leaving);
         }
         page.pump_download();
         if let Some(requests) = page.frame.tick(&view) {
             page.requests(requests);
         }
         page.follow();
+        if modal::take_shown() {
+            page.frame.invalidate();
+        }
         let state = page.state();
         if state != told {
             send(message::STATE, &state.encode());

@@ -13,6 +13,7 @@ use engine::{Document, NodeId, NodeKind, names};
 use fetch::http::Request;
 use i3engine_js::Vm;
 use kingy::ui::Key;
+use web::Abort;
 use web::frames::Packet;
 use web::events::{self, KeyInit, MouseInit, Target};
 use web::geometry::LayoutBox;
@@ -125,6 +126,12 @@ impl Host {
     // document.cookie で扱うもの
     fn scope(&self) -> Scope {
         if self.shared.try_borrow().is_ok_and(|shared| !shared.context.third_party) { Scope::ALL } else { Scope::CROSS }
+    }
+
+    fn dialog_title(&self) -> String {
+        let Ok(shared) = self.shared.try_borrow() else { return String::new() };
+        let app = || self.screen.try_borrow().ok().and_then(|screen| screen.doc().map(crate::page::title)).unwrap_or_default();
+        crate::modal::title(&shared.url, shared.context.app.then(app))
     }
 
     // canvas の font の値に合うフォント
@@ -339,6 +346,18 @@ impl web::Embedder for Host {
         let Some(dialog) = crate::midi_link::confirm(&shared.url, url) else { return false };
         shared.link_dialog = Some(dialog);
         true
+    }
+
+    fn alert(&mut self, message: &str) -> Result<(), Abort> {
+        crate::modal::ask(&self.dialog_title(), message, None, false).map(|_| ())
+    }
+
+    fn confirm(&mut self, message: &str) -> Result<bool, Abort> {
+        crate::modal::ask(&self.dialog_title(), message, None, true).map(|answer| answer.is_some())
+    }
+
+    fn prompt(&mut self, message: &str, default: &str) -> Result<Option<String>, Abort> {
+        crate::modal::ask(&self.dialog_title(), message, Some(default), true)
     }
 
     fn navigate(&mut self, url: &str, replace: bool) {
@@ -1190,7 +1209,7 @@ impl Live {
     pub fn before_unload(&mut self) -> bool {
         let vm = &mut *self.vm;
         vm.note_stack();
-        let ok = events::fire(vm, Target::Window, "beforeunload", false, true);
+        let ok = crate::modal::quietly(|| events::fire(vm, Target::Window, "beforeunload", false, true));
         events::checkpoint(vm);
         ok
     }
