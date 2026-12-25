@@ -21,6 +21,7 @@ use webview::wire::Fields;
 use webview::files::{self, Desk, Opened};
 use webview::page::Page;
 use webview::session::{FRAME_SIZE, FRAMES_MAX, LEFT_TOP_SIZE, ORIGINS_MAX, Sessions, TOP_SIZE, TOPS_MAX};
+use webview::websocket::{Event, Wires};
 
 struct Hit {
     line: String, // "GET /path"
@@ -35,14 +36,15 @@ const OK: &str = "Content-Type: text/plain";
 const JS: &str = "Content-Type: text/javascript";
 const HTML: &str = "Content-Type: text/html";
 
-// 押すと、URL をクリップボードに書いてみる
-const COPY: &str = "<body style='margin:0;height:50px'><p id=p></p><script>p.textContent = location.href; const copy = () => { getSelection().selectAllChildren(p); return document.execCommand('copy'); }; onclick = () => parent.postMessage(copy(), '*');</script>";
+// 押すと、URL をクリップボードに書いてみる。message が来たら、音の出る再生をしてみるか、クリップボードに書けるかを聞く
+const COPY: &str = "<body style='margin:0;height:50px'><p id=p></p><script>p.textContent = location.href; const copy = () => { getSelection().selectAllChildren(p); return document.execCommand('copy'); }; onclick = () => parent.postMessage(copy(), '*'); onmessage = (e) => { if (e.data) navigator.permissions.query({ name: e.data }).then((s) => parent.postMessage(s.state, '*')); else document.createElement('video').play().catch((e) => parent.postMessage(e.name, '*')); };</script>";
 
 // 応答（状態、ヘッダー、本文）。%own%、%other%、%port% は、悪いサイト、相手のサイト、悪いサイトの別のポートになる
 fn answer(line: &str) -> (u16, String, &'static str) {
     let (code, headers, body) = match line {
         "GET /attack" => (200, HTML, include_str!("security/attack.html")),
         "GET /frames" => (200, HTML, include_str!("security/frames.html")),
+        "GET /websocket" => (200, HTML, include_str!("security/websocket.html")),
         "GET /child" => (200, HTML, "<body style='margin:0'><a target=_top href='/moved' style='display:block;height:100px'>x</a><script>top.location.href = '/hijacked'</script>"),
         "GET /boxed" => (200, HTML, "<form method=post action='/sent'></form><script>document.forms[0].submit(); parent.postMessage('boxed ' + origin, '*')</script>"),
         "GET /family" => (200, HTML, include_str!("security/family.html")),
@@ -72,6 +74,8 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         "GET /copies" => (200, HTML, include_str!("security/copies.html")),
         // 新しいウィンドウで開くリンク。下の 2 つは別のサイトの iframe で、一番上のページを移せるのは、あとの方だけ
         "GET /links" => (200, HTML, "<style>* { margin: 0; border: 0 } a, iframe { display: block; height: 50px }</style><a id=a target=_blank href=/shown>x</a><a target=_blank rel=noreferrer href=/shown>x</a><iframe sandbox='allow-scripts allow-popups allow-popups-to-escape-sandbox' src=%other%/link></iframe><iframe sandbox='allow-scripts allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation' src=%other%/link></iframe>"),
+        "GET /embeds" => (200, HTML, "<style>* { margin: 0; border: 0 } iframe { display: block; height: 50px }</style><iframe src=%other%/next></iframe><script>window.results = []; onmessage = (e) => results.push(e.data)</script>"),
+        "GET /next" => (200, HTML, "<style>* { margin: 0 }</style><a href=/copy style='display:block;height:50px'>x</a>"),
         "GET /link" => (200, HTML, "<style>* { margin: 0 }</style><a target=_blank href=/shown style='display:block;height:50px'>x</a>"),
         "GET /copy" => (200, HTML, COPY),
         "GET /sandboxed" => (200, "Content-Type: text/html\r\nContent-Security-Policy: sandbox allow-scripts", COPY),
@@ -110,11 +114,44 @@ fn serve(stream: TcpStream, own: &str, other: &str, port: &str, log: &Log) -> st
         }
         let length = headers.get("content-length").and_then(|n| n.parse().ok()).unwrap_or(0);
         reader.read_exact(&mut vec![0; length])?;
+        let key = headers.get("sec-websocket-key").cloned();
         log.lock().unwrap().push(Hit { line: line.clone(), headers });
+        if let Some(key) = key {
+            write!(stream, "HTTP/1.1 101 x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\nSet-Cookie: hidden=1; HttpOnly\r\n\r\n", web::websocket::accept(&key))?;
+            let last = line.contains("/ws-last").then_some(&b"\x81\x03bye\x88\x02\x0F\xA1"[..]);
+            return echo(reader, stream, last, line.contains("/ws-quiet"));
+        }
         let (code, headers, body) = answer(&line);
         let fill = |text: &str| text.replace("%own%", own).replace("%other%", other).replace("%port%", port);
         let (headers, body) = (fill(&headers), fill(body));
         write!(stream, "HTTP/1.1 {code} x\r\n{headers}\r\nContent-Length: {}\r\n\r\n{body}", body.len())?;
+    }
+}
+
+// 届いたフレームを、マスクを外して返す。quiet なら close だけに答える
+fn echo(mut reader: BufReader<TcpStream>, mut stream: TcpStream, last: Option<&[u8]>, quiet: bool) -> std::io::Result<()> {
+    loop {
+        let mut head = [0; 2];
+        reader.read_exact(&mut head)?;
+        assert_eq!(head[1] & 0x80, 0x80);
+        head[1] &= 0x7F;
+        let mut size = vec![0; match head[1] { 126 => 2, 127 => 8, _ => 0 }];
+        reader.read_exact(&mut size)?;
+        let len = if size.is_empty() { head[1] as usize } else { size.iter().fold(0, |n, b| n << 8 | *b as usize) };
+        let mut mask = [0; 4];
+        reader.read_exact(&mut mask)?;
+        let mut body = vec![0; len];
+        reader.read_exact(&mut body)?;
+        body.iter_mut().zip(mask.iter().cycle()).for_each(|(b, m)| *b ^= m);
+        if let Some(last) = last {
+            return stream.write_all(last);
+        }
+        if !quiet || head[0] == 0x88 {
+            stream.write_all(&[&head[..], &size, &body].concat())?;
+        }
+        if head[0] == 0x88 {
+            return Ok(());
+        }
     }
 }
 
@@ -154,7 +191,7 @@ impl Browser {
         std::fs::write(disk.join("secret.js"), "window.ran = 3").unwrap();
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
         let size = (600, 400);
-        host::start(host::Setup { root, out, disk, usb: None, name: "security".into(), package: Vec::new(), size, scale: 100, lang: 1, steps: Vec::new(), timeout: 0, window: false, test: false, browser: true, wifi: host::Wifi::None, touchpad: false, block: Vec::new(), disk_size: 256 << 20 });
+        host::start(host::Setup { root, out, disk, usb: None, name: "security".into(), package: Vec::new(), size, scale: 100, lang: 1, steps: Vec::new(), timeout: 0, window: false, test: false, browser: true, wifi: host::Wifi::None, touchpad: false, battery: false, block: Vec::new(), disk_size: 256 << 20 });
         let view = Viewport { screen: (size.0 as u64, size.1 as u64), outer: None };
         let mut page = Page::new(100);
         page.frame.use_host_scrollbar();
@@ -233,6 +270,7 @@ fn security() {
     family(&mut b);
     clipboard(&mut b);
     sites(&mut b);
+    autoplay(&mut b);
     b.open("/csp");
     assert_eq!(b.results(), ["inline undefined", "blocked"]);
     address(&mut b);
@@ -248,6 +286,7 @@ fn security() {
     mixed();
     strict_transport();
     local_network(&mut b);
+    websocket(&mut b);
 }
 
 fn attack(b: &mut Browser) {
@@ -358,6 +397,18 @@ fn sites(b: &mut Browser) {
     write(&format!("{own}\tclipboard=block\n"));
     kingy::write_clipboard("before");
     assert_eq!((b.eval("String(copy())"), clip()), ("false".into(), "before".into()));
+    let query = |b: &mut Browser| {
+        b.eval("window.state = ''; navigator.permissions.query({ name: 'clipboard-write' }).then((s) => { state = s.state; })");
+        b.until("query", |b| b.eval("state") != "");
+        b.eval("state")
+    };
+    assert_eq!(query(b), "denied");
+    write("");
+    assert_eq!(query(b), "granted");
+    b.eval("frames[1].postMessage('clipboard-write', '*')");
+    b.until("query inside", |b| b.eval("String(results.length)") == "1");
+    assert_eq!(b.eval("results.pop()"), "denied");
+    write(&format!("{own}\tclipboard=block\n"));
     // iframe には、一番外の文書のサイトの設定が効く
     b.click(50, 225);
     b.until("copy", |b| b.eval("String(results.length)") == "1");
@@ -378,6 +429,19 @@ fn sites(b: &mut Browser) {
     b.step();
     assert_eq!((b.page.state().blocked, b.page.popups.len()), (false, 1));
     b.page.popups.clear();
+    // 1 回の操作で開けるのは 1 つだけ。押す直前に、ポインタの下の要素が入れ替わっていても同じ
+    b.open("/copies");
+    b.until("load", |b| b.eval("String(window.loaded)") == "true");
+    let at = Point { x: 50, y: 25 };
+    b.page.frame.pointer_move(Some(at), 0);
+    b.step();
+    b.eval("const cover = document.createElement('div'); cover.style = 'position:fixed;inset:0'; for (const type of ['pointerover', 'pointerdown', 'click']) cover.addEventListener(type, () => { results.push(type); open('/moved'); }); document.body.append(cover)");
+    b.step();
+    b.page.frame.pointer(kingy::PointerKind::Down(kingy::MouseButton::Left), at, (false, false));
+    b.page.frame.pointer(kingy::PointerKind::Up(kingy::MouseButton::Left), at, (false, false));
+    b.step();
+    assert_eq!((b.eval("String(results)"), b.page.popups.len()), ("pointerover,pointerdown,click".into(), 1));
+    b.page.popups.clear();
     write(&format!("{own}\tpopups=block\n"));
     links(b);
     write("");
@@ -396,6 +460,78 @@ fn links(b: &mut Browser) {
         log.iter().find(|hit| hit.line == "GET /shown").map(|hit| hit.headers.contains_key("referer"))
     };
     assert_eq!([-1, 25, 75, 125, 175].map(|y| shown(b, y)), [None, Some(true), Some(false), None, Some(true)]);
+}
+
+// 音の出る再生は、操作のあとだけ。動画のない要素なので、再生してよければ NotSupportedError になる
+fn autoplay(b: &mut Browser) {
+    const NO: &str = "NotAllowedError";
+    const YES: &str = "NotSupportedError";
+    let own = b.own.clone();
+    let write = |text: &str| kingy::write_file("system/config/sites.txt", text.as_bytes()).unwrap();
+    let play = |b: &mut Browser| {
+        b.eval("window.played = ''; document.createElement('video').play().catch((e) => { played = e.name; })");
+        b.until("play", |b| b.eval("played") != "");
+        b.eval("played")
+    };
+    // iframe: 別のサイト、別のポート、sandbox、同じ出どころ
+    let inside = |b: &mut Browser| {
+        b.eval("results.length = 0");
+        (0..4).map(|i| {
+            b.eval(&format!("frames[{i}].postMessage('', '*')"));
+            b.until("play inside", |b| b.eval("String(results.length)") == (i + 1).to_string());
+            b.eval("results.at(-1)")
+        }).collect::<Vec<_>>()
+    };
+    let load = |b: &mut Browser, path: &str| {
+        b.open(path);
+        b.until("load", |b| b.eval("document.readyState") == "complete");
+    };
+    b.open("/ok"); // 前の試験の操作を、残さない
+    let other = Url::parse(&own.replace("127.0.0.1", "localhost"), None).unwrap();
+    b.page.navigate(Visiting::user(other), false);
+    b.until("other", |b| !b.page.loading_document());
+    load(b, "/copies");
+    assert_eq!((play(b).as_str(), inside(b)), (NO, vec![NO.to_string(); 4]));
+    // 別のサイトの iframe への操作は、外の文書にも効く。ほかの別の出どころには効かない
+    b.click(50, 75);
+    b.wait(100);
+    assert_eq!((play(b).as_str(), inside(b)), (YES, [YES, NO, NO, YES].map(String::from).to_vec()));
+    // 同じサイトの中では引き継ぎ、別のサイトへ移ると消える
+    load(b, "/copies");
+    assert_eq!((play(b).as_str(), inside(b)), (YES, [NO, NO, NO, YES].map(String::from).to_vec()));
+    let other = Url::parse(&own.replace("127.0.0.1", "localhost"), None).unwrap();
+    b.page.navigate(Visiting::user(other), false);
+    b.until("other", |b| !b.page.loading_document());
+    load(b, "/copies");
+    assert_eq!(play(b), NO);
+    // 押した処理の中でも、出どころの同じ iframe に効く
+    b.eval("onmousedown = () => { results.length = 0; frames[3].document.createElement('video').play().catch((e) => results.push(e.name)); frames[3].postMessage('', '*'); }");
+    b.click(50, 25);
+    b.until("play in click", |b| b.eval("String(results.length)") == "2");
+    assert_eq!(b.eval("String(results)"), format!("{YES},{YES}"));
+    // 別のサイトの iframe の中の移動でも、引き継ぐ
+    load(b, "/embeds");
+    b.click(50, 25);
+    b.until("next", |b| b.hits("GET /copy") > 0 && !b.page.state().loading);
+    b.wait(300);
+    b.eval("frames[0].postMessage('', '*')");
+    b.until("play after next", |b| b.eval("String(results.length)") == "1");
+    assert_eq!(b.eval("results[0]"), YES);
+    let other = Url::parse(&own.replace("127.0.0.1", "localhost"), None).unwrap();
+    b.page.navigate(Visiting::user(other), false);
+    b.until("other", |b| !b.page.loading_document());
+    load(b, "/copies");
+    // 許可は、出どころの同じ文書だけに効く
+    write(&format!("{own}\tautoplay=allow\n"));
+    assert_eq!((play(b).as_str(), inside(b)), (YES, [NO, NO, NO, YES].map(String::from).to_vec()));
+    // 断ると、操作の直後だけ
+    write(&format!("{own}\tautoplay=block\n{own}\tautoplay=allow\n"));
+    b.click(50, 25);
+    b.step();
+    assert_eq!(play(b), YES);
+    b.wait(5100);
+    assert_eq!((play(b).as_str(), inside(b)), (NO, vec![NO.to_string(); 4]));
+    write("");
 }
 
 fn address(b: &mut Browser) {
@@ -627,9 +763,9 @@ fn desk() {
     drop(desk);
     assert_eq!(kingy::read_file(std::str::from_utf8(&paths[0]).unwrap(), &mut []), None);
     // サイトの設定は、変えた権限だけを答える
-    kingy::write_file("system/config/sites.txt", b"https://a.example\tpopups=block\n").unwrap();
+    kingy::write_file("system/config/sites.txt", b"https://a.example\tpopups=block\tautoplay=allow\nhttps://c.example\tautoplay=block\n").unwrap();
     let mut desk = Desk::default();
-    for (name, site) in [("https://a.example", [1, 0]), ("https://b.example", [1, 1])] {
+    for (name, site) in [("https://a.example", [1, 0, 2]), ("https://b.example", [1, 1, 1]), ("https://c.example", [1, 1, 0])] {
         assert_eq!(desk.serve(&ask(9, None, name), false).unwrap(), site);
     }
     kingy::write_file("system/config/sites.txt", b"").unwrap();
@@ -788,7 +924,7 @@ fn public_page(b: &mut Browser) {
     b.page = page;
     let count = |b: &Browser| ["GET /allowed", "PUT /allowed", "OPTIONS /allowed", "GET /private", "GET /boxed", "GET /script"].map(|line| b.hits(line));
     let (before, jumps) = (count(b), b.hits("GET /jump"));
-    assert_eq!(b.results(), ["own: ok", "fetch: blocked", "no-cors: blocked", "preflight: blocked", "redirect: blocked", "xhr: blocked", "script: blocked", "worker: blocked"]);
+    assert_eq!(b.results(), ["own: ok", "fetch: blocked", "no-cors: blocked", "preflight: blocked", "redirect: blocked", "xhr: blocked", "websocket: blocked", "script: blocked", "worker: blocked"]);
     b.wait(500);
     assert_eq!(b.eval("String(window.framed)"), "undefined");
     assert_eq!(b.hits("GET /jump"), jumps + 1);
@@ -1062,6 +1198,63 @@ fn history(b: &mut Browser, outside: &str, home: &str) {
     assert_eq!(b.page.state().url, home);
     open(b, WebviewOp::Forward, false);
     open(b, WebviewOp::Back, true);
+}
+
+fn websocket(b: &mut Browser) {
+    b.open("/websocket");
+    let expected = ["own: やあ 1005 true", "cookie: seen=1", "again: 1005 true", "other: 1005 true", "big: 3000000 1005 true true", "refused: 1006 false", "many: 1", "large: 1005 true", "full: 1006 false 60 1", "small: true", "last: bye 4001 true", "worker: w"];
+    assert_eq!(b.results(), expected);
+    assert_eq!(b.header("GET /ws-own", "origin"), Some(b.own.clone()));
+    assert_eq!(b.header("GET /ws-own", "cookie").as_deref(), Some("seen=1"));
+    assert_eq!(b.header("GET /ws-again", "cookie").as_deref(), Some("seen=1; hidden=1"));
+    // 別のサイトへは、SameSite=None のものだけ
+    assert_eq!(b.header("GET /ws-other", "cookie").as_deref(), Some("any=1"));
+    b.open("/csp");
+    b.eval("new WebSocket(location.origin + '/ws-csp').onclose = (event) => window.closed = event.code");
+    b.until("closed", |b| b.eval("String(window.closed)") == "1006");
+    assert_eq!(b.hits("GET /ws-csp"), 0);
+
+    // 別のサイトの文書だけでは、枠を使い切れない
+    let url = web::url::Url::parse(&format!("{}/ws-many", b.own.replace("http", "ws")), None).unwrap();
+    let client = |third_party| Context { space: Space::Loopback, third_party, ..Default::default() }.client(&b.own);
+    let opened = |wires: &mut Wires| {
+        let mut count = 0;
+        for _ in 0..50 {
+            count += wires.poll().iter().filter(|event| matches!(event.1, Event::Open(_))).count();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        count
+    };
+    let (mut third, mut first) = (Wires::default(), Wires::default());
+    (0..6).for_each(|id| assert!(third.open(id, &url, &client(true)) && first.open(id, &url, &client(false))));
+    assert_eq!(opened(&mut third), 4);
+    assert_eq!(opened(&mut first), 2);
+    drop(third);
+    assert_eq!(opened(&mut first), 4);
+
+    // ためられる量は、合計で決まる。ほかがためていても少しはためられる。別のサイトの接続は 1 本ごとに決まり、互いに影響しない
+    let mut third = Wires::default();
+    (0..4).for_each(|id| assert!(third.open(id, &url, &client(true))));
+    let mb = |n: usize| vec![0; n << 20];
+    for id in 0..3 {
+        assert!(third.room(id, 8 << 20));
+        third.send(id, mb(8));
+    }
+    assert!(!third.room(0, 1) && !third.room(3, 9 << 20));
+    assert!(first.room(0, 48 << 20));
+    first.send(0, mb(48));
+    assert!(first.room(1, 4 << 20));
+    first.send(1, mb(4));
+    assert!(!first.room(1, 1));
+    assert!(!first.room(2, 5 << 20));
+    drop((third, first));
+
+    // 公開サイトの文書から、手元のサーバーへ
+    let mut wires = Wires::default();
+    let url = web::url::Url::parse(&format!("{}/ws-lna", b.own.replace("http", "ws")), None).unwrap();
+    assert!(wires.open(1, &url, &Context { space: Space::Public, ..Default::default() }.client("http://public.example/")));
+    let events = wires.poll();
+    assert!(matches!(&events[..], [(1, Event::Closed(why))] if why.contains("LOCAL_NETWORK")));
 }
 
 fn strict_transport() {

@@ -3,6 +3,7 @@ use crate::sites::Rules;
 use crate::cookie::{self, Scope};
 use crate::files;
 use crate::guard::{Guard, Visiting};
+use crate::websocket::Wires;
 use crate::net::{Delivery, Streams, Url};
 use crate::session::{self, Sessions};
 use crate::styled::Screen;
@@ -11,7 +12,7 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use engine::{Document, NodeId, NodeKind, names};
 use fetch::http::Request;
 use i3engine_js::Vm;
@@ -22,6 +23,7 @@ use web::events::{self, KeyInit, MouseInit, Target};
 use web::geometry::LayoutBox;
 use web::host::Point;
 use web::location::{Environment, HistoryEntry, HistoryStep};
+use web::media::Autoplay;
 use web::net::NetRequest;
 use web::security::{Context, Kind};
 
@@ -77,6 +79,7 @@ fn has_script(doc: &Document) -> bool {
 // アプリと Embedder で分け合うもの
 struct Shared {
     streams: Streams,
+    wires: Wires,
     url: String,
     context: Context,
     sessions: Rc<RefCell<Sessions>>,
@@ -95,7 +98,9 @@ struct Shared {
     view: (f64, f64),          // ビューポートの大きさ（CSS px）
     outer: Option<(f64, f64)>, // ウィンドウの外側の大きさ（CSS px）。なければ view
     resize_to: Option<(f64, f64)>, // JS が頼んだウィンドウの外側の大きさ（CSS px）
-    clipboard: bool, // クリップボードに書いてよい文書
+    alike: bool,     // 外の文書すべてと出どころが同じ
+    used: Rc<Cell<bool>>, // この文書か中の iframe か、同じサイトの前の文書が、操作を受けている
+    outer_used: Vec<Rc<Cell<bool>>>, // 外の文書それぞれの used
     site: Rules,     // 利用者がサイトごとに変えた権限
     blocked: bool,   // その設定で、新しいウィンドウを開かなかった
     focused: bool,   // キーを受けている
@@ -259,7 +264,24 @@ impl web::Embedder for Host {
     // 利用者の操作の直後かどうかは、エンジンが確かめている。
     // スクリプトが動いている間は、ほかへ移った知らせが届かないので、カーネルにも聞く
     fn clipboard_write(&mut self, text: &str) -> bool {
-        self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.clipboard && shared.focused && shared.site.get().clipboard) && kingy::focused() && kingy::write_clipboard(text)
+        self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.alike && shared.focused && shared.site.get().clipboard) && kingy::focused() && kingy::write_clipboard(text)
+    }
+
+    fn has_clipboard_write(&mut self) -> Option<bool> {
+        Some(self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.alike && shared.site.get().clipboard))
+    }
+
+    fn autoplay(&mut self) -> Autoplay {
+        let Ok(mut shared) = self.shared.try_borrow_mut() else { return Autoplay::Blocked };
+        if shared.context.app {
+            return Autoplay::Allowed;
+        }
+        match shared.site.get().autoplay {
+            Autoplay::Blocked => Autoplay::Blocked,
+            Autoplay::Allowed if shared.alike => Autoplay::Allowed,
+            _ if shared.used.get() || shared.alike && shared.outer_used.iter().any(|used| used.get()) => Autoplay::Allowed,
+            _ => Autoplay::AfterActivation,
+        }
     }
 
     fn text_metrics(&mut self, font: &str, text: &str) -> (f64, f64, f64) {
@@ -313,6 +335,36 @@ impl web::Embedder for Host {
     fn abort(&mut self, id: u32) {
         if let Ok(mut shared) = self.shared.try_borrow_mut() {
             shared.streams.abort(id);
+        }
+    }
+
+    fn has_sockets(&mut self) -> bool {
+        true
+    }
+
+    fn socket_open(&mut self, id: u32, url: &web::url::Url, client: &web::security::Client) -> bool {
+        self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.wires.open(id, url, client))
+    }
+
+    fn socket_room(&mut self, id: u32, len: usize) -> bool {
+        self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.wires.room(id, len))
+    }
+
+    fn socket_send(&mut self, id: u32, data: Vec<u8>) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.wires.send(id, data);
+        }
+    }
+
+    fn socket_close(&mut self, id: u32) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.wires.close(id);
+        }
+    }
+
+    fn socket_cookies(&mut self, id: u32, cookies: &[String]) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.wires.store_cookies(id, cookies);
         }
     }
 
@@ -720,6 +772,7 @@ impl Live {
         i3engine_js::builtins::tz::set_default(kingy::timezone(&mut zone).filter(|name| !name.is_empty()).unwrap_or("UTC"));
         let shared = Rc::new(RefCell::new(Shared {
             streams: Streams::new(),
+            wires: Wires::default(),
             url: String::from(url.as_str()),
             context: context.clone(),
             sessions: Default::default(),
@@ -738,7 +791,9 @@ impl Live {
             view: (1024.0, 768.0),
             outer: None,
             resize_to: None,
-            clipboard: false,
+            alike: false,
+            used: Rc::default(),
+            outer_used: Vec::new(),
             site: Rules::default(),
             blocked: false,
             focused: false,
@@ -871,6 +926,8 @@ impl Live {
                 Delivery::Done(error) => web::net::net_done(vm, id, error.as_deref()),
             }
         }
+        let events = self.shared.borrow_mut().wires.poll();
+        crate::websocket::deliver(vm, events);
         crate::ai::pump(vm);
         crate::update::pump(vm);
         crate::unpack::pump(vm);
@@ -1095,10 +1152,11 @@ impl Live {
         let composing = ime == Some(true);
         let location = if self.numpad { 3 } else { 0 }; // DOM_KEY_LOCATION_NUMPAD
         let init = KeyInit { key: &name, code: &code, key_code, location, composing, shift, ctrl: self.mods.1, alt: self.alt, ..KeyInit::default() };
-        let vm = &mut *self.vm;
         if key != Key::Escape {
-            web::input::activate(vm);
+            self.acted();
+            web::input::activate(&mut self.vm);
         }
+        let vm = &mut *self.vm;
         let ok = events::fire_key(vm, target, "keydown", &init);
         if ok && ime.is_none() && matches!(key, Key::Character(_) | Key::Enter) {
             events::fire_key(vm, target, "keypress", &init);
@@ -1121,6 +1179,7 @@ impl Live {
 
     fn press(&mut self, target: NodeId, x: f64, y: f64) -> Option<NodeId> {
         let m = self.input_mods();
+        self.acted();
         web::host::pointer_down(&mut self.vm, target, x, y, 0, 1, &m);
         web::host::pointer_up(&mut self.vm, target, x, y, 0, 1, &m)
     }
@@ -1159,6 +1218,7 @@ impl Live {
     pub fn pointer_down(&mut self, x: f64, y: f64, button: i32, clicks: i32) -> (NodeId, bool) {
         let target = self.hit(x, y);
         let m = self.input_mods();
+        self.acted();
         web::host::pointer_down(&mut self.vm, target, x, y, button, clicks, &m)
     }
 
@@ -1207,8 +1267,33 @@ impl Live {
         self.shared.borrow_mut().site = Rules::new(url);
     }
 
-    pub fn set_clipboard(&mut self, allowed: bool) {
-        self.shared.borrow_mut().clipboard = allowed;
+    pub fn set_alike(&mut self, alike: bool) {
+        self.shared.borrow_mut().alike = alike;
+    }
+
+    // before: 同じサイトの前の文書が、操作を受けている。outer: 外の文書それぞれの used
+    pub fn set_used(&mut self, before: bool, outer: &[Rc<Cell<bool>>]) {
+        let mut shared = self.shared.borrow_mut();
+        shared.used.set(before);
+        shared.outer_used = outer.to_vec();
+    }
+
+    // 利用者が、この文書を操作した。イベントを出す前に呼ぶ（その中で、ほかのフレームの動画を再生できるように）。
+    // エンジンの記録（web::input::activate）は別に付ける。1 回の操作に 2 度付けると、ウィンドウを 2 つ開ける
+    pub fn acted(&self) {
+        let shared = self.shared.borrow();
+        shared.used.set(true);
+        shared.outer_used.iter().for_each(|used| used.set(true));
+    }
+
+    pub fn used(&self) -> bool {
+        self.shared.borrow().used.get()
+    }
+
+    // この文書と、外の文書それぞれの used
+    pub fn all_used(&self) -> Vec<Rc<Cell<bool>>> {
+        let shared = self.shared.borrow();
+        core::iter::once(&shared.used).chain(&shared.outer_used).cloned().collect()
     }
 
     pub fn set_focused(&mut self, focused: bool) {

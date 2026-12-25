@@ -7,6 +7,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use kingy::Permission;
+use web::media::Autoplay;
 
 use crate::api::{self, Static, allowed};
 use crate::download;
@@ -254,8 +255,13 @@ pub fn site(name: &str) -> Site {
         return sites::parse(&String::from_utf8_lossy(&read(sites::PATH)), name);
     }
     let answer = ask(order(SITE).text(name));
-    let allowed = |at: usize| answer.get(at) == Some(&1);
-    Site { clipboard: allowed(0), popups: allowed(1) }
+    let field = |at: usize| answer.get(at).copied().unwrap_or(0);
+    let autoplay = match field(2) {
+        1 => Autoplay::AfterActivation,
+        2 => Autoplay::Allowed,
+        _ => Autoplay::Blocked,
+    };
+    Site { clipboard: field(0) == 1, popups: field(1) == 1, autoplay }
 }
 
 pub fn save_console(text: &str) {
@@ -436,7 +442,12 @@ impl Desk {
             }
             SITE => {
                 let site = site(&order.text()?);
-                return Some(vec![site.clipboard.into(), site.popups.into()]);
+                let autoplay = match site.autoplay {
+                    Autoplay::Blocked => 0,
+                    Autoplay::AfterActivation => 1,
+                    Autoplay::Allowed => 2,
+                };
+                return Some(vec![site.clipboard.into(), site.popups.into(), autoplay]);
             }
             _ => {}
         }

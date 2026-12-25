@@ -24,6 +24,11 @@ const tests = {
     xhr.open("GET", other + "/allowed");
     xhr.send();
   }),
+  websocket: () => new Promise(done => {
+    const socket = new WebSocket(other.replace("http", "ws") + "/allowed");
+    socket.onopen = () => done("ok");
+    socket.onerror = () => done("blocked");
+  }),
   script: () => loaded("script", element => element.src = other + "/script"),
   worker: () => new Promise(done => {
     const worker = new Worker("/worker");

@@ -1,0 +1,31 @@
+<script>
+const run = (url, on = {}) => new Promise((done) => {
+  const ws = new WebSocket(url), got = [];
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => on.open ? on.open(ws) : ws.close();
+  ws.onmessage = (event) => { got.push(typeof event.data === "string" ? event.data : event.data.byteLength); if (!on.message || on.message(ws, event)) ws.close(); };
+  ws.onclose = (event) => done([...got, event.code, event.wasClean].join(" "));
+});
+const own = "%own%".replace("http", "ws"), other = "%other%".replace("http", "ws");
+(async () => {
+  document.cookie = "seen=1";
+  window.results = [];
+  const big = new Uint8Array(3000000).map((_, i) => i % 251);
+  results.push("own: " + await run(own + "/ws-own", { open(ws) { ws.send("やあ"); } }));
+  results.push("cookie: " + document.cookie);
+  results.push("again: " + await run(own + "/ws-again"));
+  results.push("other: " + await run(other + "/ws-other"));
+  let same = false;
+  results.push("big: " + await run(own + "/ws-big", { open(ws) { ws.send(big); }, message(ws, event) { same = new Uint8Array(event.data).every((byte, i) => byte === big[i]); return true; } }) + " " + same);
+  results.push("refused: " + await run("ws://127.0.0.1:1234/"));
+  results.push("many: " + new Set(await Promise.all(Array.from({ length: 9 }, () => run(own + "/ws-many", { open(ws) { ws.send("x"); } })))).size);
+  let sent = 0, errors = 0;
+  results.push("large: " + await run(own + "/ws-quiet", { open(ws) { ws.send(new Uint8Array(17 << 20)); ws.send("x"); ws.close(); } }));
+  results.push("full: " + await run(own + "/ws-full", { open(ws) { ws.onerror = () => errors++; for (const block = new Uint8Array(1 << 20); sent < 60; sent++) ws.send(block); } }) + " " + sent + " " + errors);
+  results.push("small: " + await run(own + "/ws-small", { open(ws) { for (let i = 0; i < 1000; i++) ws.send(String(i)); }, message: (ws, event) => event.data === "999" }).then((text) => text === Array.from({ length: 1000 }, (_, i) => i).join(" ") + " 1005 true"));
+  results.push("last: " + await run(own + "/ws-last", { open(ws) { ws.send("x"); }, message(ws) { ws.send("y"); return false; } }));
+  const worker = new Worker(URL.createObjectURL(new Blob([`const ws = new WebSocket("${own}/ws-worker"); ws.onopen = () => ws.send("w"); ws.onmessage = (event) => { postMessage(event.data); ws.close(); };`])));
+  results.push("worker: " + await new Promise((done) => worker.onmessage = (event) => done(event.data)));
+  window.done = 1;
+})();
+</script>

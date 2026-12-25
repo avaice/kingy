@@ -7,7 +7,7 @@ use crate::kit::{Effect, Kit};
 use crate::live::{self, Live, Requests};
 use crate::select;
 use crate::session::Sessions;
-use crate::guard::{Initiator, policies};
+use crate::guard::{Initiator, policies, same_site};
 use crate::net::{self, Url};
 use web::security::{Context, Policies, Sandbox};
 use crate::pdf_view::{self, Viewer};
@@ -84,6 +84,7 @@ pub struct Frame {
     clicks: (f64, Point, i32), // 最後に左を押した時刻・場所・続けて押した回数
     pub(crate) editor: Editor,
     pub(crate) finder: Finder,
+    pub(crate) used: bool,   // 次に出す文書に、操作を受けたことを引き継ぐ
     pub(crate) asleep: bool, // キーを受けていない（アプリのほかの所にフォーカスがある）
     pub(crate) glides: Vec<crate::glide::Glide>, // なめらかにスクロールしている所
     selection_version: u32,     // 画面に写した、文書の選択の版
@@ -156,6 +157,7 @@ impl Frame {
             editor: Editor::default(),
             finder: Finder::default(),
             asleep: false,
+            used: false,
             glides: Vec::new(),
             selection_version: 0,
             frames: Frames::new(),
@@ -221,6 +223,8 @@ impl Frame {
 
     // 文書を出す。url は本文を取ってきた場所（リダイレクトの後）、headers はその応答のヘッダー
     pub fn show(&mut self, url: Url, headers: &[(String, String)], body: &[u8], heap: usize, view: &Viewport) -> Result<(), String> {
+        // 同じサイトの中の移動では、前の文書が操作を受けたことを引き継ぐ
+        let used = core::mem::take(&mut self.used) || self.used() && same_site(&self.url, &url);
         self.screen.borrow_mut().clear();
         self.live = None;
         self.frames.clear();
@@ -253,10 +257,12 @@ impl Frame {
                     // SAFETY: Vm は Live の Box の中にあり、iframe の中の文書は、親の frames_tick の中でスクリプトの外でだけ捨てる
                     unsafe { web::frames::connect(live.vm(), &outside.parent.0, outside.parent.1) };
                 }
-                // 外の文書と出どころの違う iframe と、出どころのない文書は、クリップボードに書けない
+                // 外の文書と出どころの違う iframe と、出どころのない文書は、クリップボードに書けず、外の文書が受けた操作も使えない
                 let own = self.context.origin(url.as_str());
                 let alike = self.frames.outside.as_ref().is_none_or(|outside| outside.origins.iter().all(|origin| *origin == own && own != "null"));
-                live.set_clipboard(alike && !sandbox.blocks(Sandbox::ORIGIN));
+                let alike = alike && !sandbox.blocks(Sandbox::ORIGIN);
+                live.set_alike(alike);
+                live.set_used(used, self.frames.outside.as_ref().map_or(&[], |outside| &outside.used));
                 live.set_focused(!self.asleep);
                 live.use_sessions(self.sessions.clone(), self.frames.outside.as_ref().and_then(|outside| outside.origins.last()).map(String::as_str));
                 let top = self.frames.outside.as_ref().and_then(|outside| outside.urls.last());
@@ -607,6 +613,11 @@ impl Frame {
                 live.set_focus(focus);
             }
         }
+    }
+
+    // 利用者の操作を受けたことがあるか（引き継いだものを含む）
+    pub fn used(&self) -> bool {
+        self.live.as_ref().is_some_and(Live::used)
     }
 
     // 文書のフォーカスのある要素
@@ -1192,6 +1203,8 @@ impl Frame {
                         None
                     };
                     if let (Some(live), Some(action)) = (self.live.as_mut(), action) {
+                        live.acted();
+                        web::input::activate(live.vm()); // ページの pointer_down を通らない
                         media::control(live.vm(), node, action);
                     }
                     self.update_media_pointer(Some(at), true);

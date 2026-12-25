@@ -27,5 +27,8 @@
   "shutdown": "Shut down",
   "restart": "Restart",
   "pin": "Pin",
-  "unpin": "Unpin"
+  "unpin": "Unpin",
+  "batteryHours": "{h} hr {m} min left",
+  "batteryMinutes": "{m} min left",
+  "batteryAc": "Plugged in"
 }
