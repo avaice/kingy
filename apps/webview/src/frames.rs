@@ -619,19 +619,25 @@ impl Frame {
 
     // スクロールできるとき、つまみを重ねる
     fn paint_thumb(&self, pixels: &mut [u32], width: usize, clear: bool) {
-        let max = self.max_scroll() as i32;
+        let (left, right) = self.scroll_sides();
         let screen = self.screen.borrow();
-        if max == 0 || screen.locked() {
-            return;
-        }
-        let scroller = layout::Scroller { at: (0, self.scroll as i32), max: (0, max), view: (self.rect[2], self.rect[3]), user: (false, true), ..Default::default() };
-        let [_, Some(thumb)] = scroller.thumbs(screen.scale64()) else { return };
-        for y in thumb.y..thumb.y + thumb.h {
-            let row = y as usize * width;
-            let Some(line) = pixels.get_mut(row + thumb.x.max(0) as usize..row + (thumb.x + thumb.w).min(width as i32).max(0) as usize) else { continue };
-            for pixel in line {
-                let alpha = if clear { (*pixel >> 24).max(128) } else { 255 };
-                *pixel = alpha << 24 | (*pixel >> 1 & 0x7F_7F7F) + 0x40_4040;
+        let locked = screen.locked();
+        let scroller = layout::Scroller {
+            at: (self.scroll_x, self.scroll as i32),
+            min: (left, 0),
+            max: (right, self.max_scroll() as i32),
+            view: (self.rect[2], self.rect[3]),
+            user: (!locked.0, !locked.1),
+            ..Default::default()
+        };
+        for thumb in scroller.thumbs(screen.scale64()).into_iter().flatten() {
+            for y in thumb.y..thumb.y + thumb.h {
+                let row = y as usize * width;
+                let Some(line) = pixels.get_mut(row + thumb.x.max(0) as usize..row + (thumb.x + thumb.w).min(width as i32).max(0) as usize) else { continue };
+                for pixel in line {
+                    let alpha = if clear { (*pixel >> 24).max(128) } else { 255 };
+                    *pixel = alpha << 24 | (*pixel >> 1 & 0x7F_7F7F) + 0x40_4040;
+                }
             }
         }
     }
@@ -735,7 +741,7 @@ impl Frame {
         if !frame.dispatch_wheel(to, delta, mods) {
             return true;
         }
-        !frame.screen.borrow().locked() && frame.glide_by(None, (0, (delta * frame.scale as f64 / 100.0) as i32))
+        frame.wheel_page(delta, mods.0)
     }
 
     // トラックパッドのスクロール。iframe の中で使ったら true

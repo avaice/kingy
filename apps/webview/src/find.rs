@@ -75,7 +75,7 @@ impl Frame {
             if let Some(frame) = self.frames.frame(node)
                 && let Some(r) = frame.show_found(inside)
             {
-                shown = Some((node, Rect { x: r.x + place[0], y: r.y - frame.scroll as i32 + place[1], ..r }));
+                shown = Some((node, Rect { x: r.x - frame.scroll_x + place[0], y: r.y - frame.scroll as i32 + place[1], ..r }));
             }
         }
         if let Some(range) = own {

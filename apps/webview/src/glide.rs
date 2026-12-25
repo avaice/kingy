@@ -20,7 +20,10 @@ impl Frame {
     // 今の位置と、動ける範囲（画素）
     fn scroll_range(&self, node: Option<NodeId>) -> Option<[(i32, i32); 3]> {
         match node {
-            None => Some([(0, self.scroll as i32), (0, 0), (0, self.max_scroll() as i32)]),
+            None => {
+                let (left, right) = self.scroll_sides();
+                Some([(self.scroll_x, self.scroll as i32), (left, 0), (right, self.max_scroll() as i32)])
+            }
             Some(node) => self.screen.borrow().scroller(node).map(|s| [s.at, s.min, s.max]),
         }
     }
@@ -71,7 +74,10 @@ impl Frame {
             let step = |from: i32, to: i32| to - (f64::from(to - from) * rest) as i32;
             let to = (step(glide.from.0, glide.to.0), step(glide.from.1, glide.to.1));
             match glide.node {
-                None => self.scroll_to(to.1 as u32),
+                None => {
+                    self.scroll_across(to.0);
+                    self.scroll_to(to.1 as u32);
+                }
                 Some(node) => {
                     if let Some(live) = self.live.as_mut() {
                         live.scroll_node(node, to.0, to.1);
