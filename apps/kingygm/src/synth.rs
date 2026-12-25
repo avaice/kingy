@@ -9,9 +9,13 @@ const TAIL: usize = 2 * AUDIO_RATE;
 const CHECKPOINT_INTERVAL: usize = 5 * AUDIO_RATE;
 const MAX_CHECKPOINTS: usize = 64;
 const DELAY: usize = 4096;
+const CHORUS: usize = 2048;
+const DIFFUSER: usize = 512;
 const PHASE_BITS: u32 = 24;
 const ONE: u64 = 1 << PHASE_BITS;
 const CONTROL_STEP: usize = 32;
+const REVERB_LEVEL: f32 = 0.33;
+const CHORUS_LEVEL: f32 = 0.52;
 const DEFAULT_DRUM_ROOM: u8 = 35;
 
 #[derive(Clone, Copy, Default)]
@@ -273,9 +277,11 @@ struct State {
     channels: [Channel; 16],
     voices: [Option<Voice>; VOICES],
     active_limit: usize,
-    delay: Vec<[f32; 4]>,
+    chorus: Vec<[f32; 2]>,
+    reverb: Reverb,
     drum_delay: Vec<[f32; 2]>,
     drum_damping: [f32; 2],
+    master: Master,
     // 画面用。view で取り出すまでの分をためる（シークの保存・復元には含めない）
     hit: [u128; 16],
     peak: [f32; 16],
@@ -283,15 +289,10 @@ struct State {
 
 impl State {
     fn new() -> Option<Self> {
-        let mut delay = Vec::new();
-        delay.try_reserve_exact(DELAY).ok()?;
-        delay.resize(DELAY, [0.0; 4]);
-        let mut drum_delay = Vec::new();
-        drum_delay.try_reserve_exact(DELAY).ok()?;
-        drum_delay.resize(DELAY, [0.0; 2]);
         Some(Self {
             frame: 0, event: 0, channels: [CHANNEL; 16], voices: [None; VOICES], active_limit: 0,
-            delay, drum_delay, drum_damping: [0.0; 2], hit: [0; 16], peak: [0.0; 16],
+            chorus: silence(CHORUS)?, reverb: Reverb::new()?, drum_delay: silence(DELAY)?, drum_damping: [0.0; 2],
+            master: Master::default(), hit: [0; 16], peak: [0.0; 16],
         })
     }
 
@@ -305,9 +306,11 @@ impl State {
         self.channels.fill(CHANNEL);
         self.voices.fill(None);
         self.active_limit = 0;
-        self.delay.fill([0.0; 4]);
+        self.chorus.fill([0.0; 2]);
+        self.reverb.reset();
         self.drum_delay.fill([0.0; 2]);
         self.drum_damping = [0.0; 2];
+        self.master = Master::default();
     }
 
     fn restore(&mut self, source: &Self) {
@@ -316,9 +319,11 @@ impl State {
         self.channels = source.channels;
         self.voices = source.voices;
         self.active_limit = source.active_limit;
-        self.delay.copy_from_slice(&source.delay);
+        self.chorus.copy_from_slice(&source.chorus);
+        self.reverb.restore(&source.reverb);
         self.drum_delay.copy_from_slice(&source.drum_delay);
         self.drum_damping = source.drum_damping;
+        self.master = source.master;
     }
 
     fn message(&mut self, bank: &Bank, message: &Message) {
@@ -343,6 +348,7 @@ impl State {
         let drums = channel == 9;
         // Keep the Brass Section's room out of the gap between short notes.
         let reverb_scale = if !drums && program == 61 { 0.5 } else { 1.0 };
+        let ensemble = if drums { 0.0 } else { ensemble(program) };
         for index in bank.regions(program, drums) {
             let region = bank.region(index);
             if !(region.keys.0..=region.keys.1).contains(&key)
@@ -367,7 +373,7 @@ impl State {
                     (voice.released.is_none(), voice.serial)
                 }).unwrap().0
             });
-            self.voices[slot] = Some(Voice::new(index, region, self.event, channel, key, velocity, reverb_scale));
+            self.voices[slot] = Some(Voice::new(index, region, self.event, channel, key, velocity, reverb_scale, ensemble));
             self.active_limit = self.active_limit.max(slot + 1);
         }
     }
@@ -436,22 +442,18 @@ impl State {
 
     fn effects(&mut self, frame: usize, mix: &Mix, drum_room: bool) -> [f32; 2] {
         let index = frame % DELAY;
-        let left = self.delay[(index + DELAY - 2017) % DELAY][0];
-        let right = self.delay[(index + DELAY - 2659) % DELAY][1];
         let phase = triangle(frame, 2 * AUDIO_RATE);
-        let chorus_left = self.chorus(index, 740.0 + phase * 62.0, 2);
-        let chorus_right = self.chorus(index, 970.0 - phase * 74.0, 3);
-        // 聴こえない残響を打ち切り、極小の浮動小数点がフィードバックし続けないようにする。
-        let feedback = |value: f32| if value.abs() >= 1e-8 { value * 0.56 } else { 0.0 };
-        self.delay[index] = [
-            mix.reverb[0] + feedback(right), mix.reverb[1] + feedback(left),
-            mix.chorus[0], mix.chorus[1],
+        self.chorus[frame % CHORUS] = mix.chorus;
+        // 逆向きに揺れる2つの音を左右で組み替え、音程を保ったまま厚みと広がりを出す。
+        let chorus = [
+            self.chorus_tap(frame, 740.0 + phase * 62.0, 0) + self.chorus_tap(frame, 1130.0 - phase * 58.0, 1),
+            self.chorus_tap(frame, 970.0 - phase * 74.0, 1) + self.chorus_tap(frame, 1390.0 + phase * 66.0, 0),
         ];
+        let reverb = self.reverb.process(frame, phase, mix.reverb);
         let room = if drum_room { self.drum_room(index, mix.drum_room) } else { [0.0; 2] };
-        [
-            mix.dry[0] + left * 0.36 + chorus_left * 0.26 + room[0],
-            mix.dry[1] + right * 0.36 + chorus_right * 0.26 + room[1],
-        ]
+        self.master.process(frame, core::array::from_fn(|side| {
+            mix.dry[side] + reverb[side] * REVERB_LEVEL + chorus[side] * CHORUS_LEVEL + room[side]
+        }))
     }
 
     fn drum_room(&mut self, index: usize, send: [f32; 2]) -> [f32; 2] {
@@ -475,11 +477,169 @@ impl State {
         ]
     }
 
-    fn chorus(&self, index: usize, delay: f32, channel: usize) -> f32 {
-        let whole = delay as usize;
-        let a = self.delay[(index + DELAY - whole) % DELAY][channel];
-        let b = self.delay[(index + DELAY - whole - 1) % DELAY][channel];
-        a + (b - a) * (delay - whole as f32)
+    fn chorus_tap(&self, frame: usize, delay: f32, side: usize) -> f32 {
+        read_between(delay, |frames| self.chorus[(frame + CHORUS - frames) % CHORUS][side])
+    }
+}
+
+/// 反射を細かく散らしてから、4本の遅延を互いに混ぜて響かせる残響。
+struct Reverb {
+    diffusers: Vec<[f32; 4]>,
+    lines: Vec<[f32; 4]>,
+    damping: [f32; 4],
+    low: [f32; 2],
+}
+
+impl Reverb {
+    const DIFFUSION: [usize; 4] = [211, 241, 347, 379];
+    const LENGTHS: [usize; 4] = [1433, 1777, 2137, 2539];
+    // 1.4 秒で 60dB 下がる。
+    const DECAY: [f32; 4] = [0.863, 0.833, 0.803, 0.770];
+
+    fn new() -> Option<Self> {
+        Some(Self { diffusers: silence(DIFFUSER)?, lines: silence(DELAY)?, damping: [0.0; 4], low: [0.0; 2] })
+    }
+
+    fn reset(&mut self) {
+        self.diffusers.fill([0.0; 4]);
+        self.lines.fill([0.0; 4]);
+        self.damping = [0.0; 4];
+        self.low = [0.0; 2];
+    }
+
+    fn restore(&mut self, source: &Self) {
+        self.diffusers.copy_from_slice(&source.diffusers);
+        self.lines.copy_from_slice(&source.lines);
+        self.damping = source.damping;
+        self.low = source.low;
+    }
+
+    fn process(&mut self, frame: usize, phase: f32, send: [f32; 2]) -> [f32; 2] {
+        let mut input = [0.0; 2];
+        let mut diffused = [0.0; 4];
+        for side in 0..2 {
+            // 低音は響かせず、輪郭を保つ（約 180Hz）。
+            self.low[side] = audible(self.low[side] + (send[side] - self.low[side]) * 0.0233);
+            input[side] = send[side] - self.low[side];
+            for stage in [side, side + 2] {
+                let past = self.diffusers[(frame + DIFFUSER - Self::DIFFUSION[stage]) % DIFFUSER][stage];
+                diffused[stage] = audible(input[side] + past * 0.6);
+                input[side] = past - diffused[stage] * 0.6;
+            }
+        }
+        self.diffusers[frame % DIFFUSER] = diffused;
+
+        for line in 0..4 {
+            // 長い2本をわずかに揺らし、特定の音程だけが鳴り残らないようにする。
+            let sway = [0.0, 0.0, 9.0, -11.0][line] * phase;
+            let past = read_between(Self::LENGTHS[line] as f32 + sway, |frames| {
+                self.lines[(frame + DELAY - frames) % DELAY][line]
+            });
+            self.damping[line] = audible(self.damping[line] + (past - self.damping[line]) * 0.45);
+        }
+        let [a, b, c, d] = core::array::from_fn(|line| self.damping[line] * Self::DECAY[line] * 0.5);
+        self.lines[frame % DELAY] = [
+            input[0] + a + b + c + d, input[1] + a - b + c - d,
+            input[0] + a + b - c - d, input[1] + a - b - c + d,
+        ];
+        let [a, b, c, d] = self.damping;
+        [a + c, b + d]
+    }
+}
+
+/// 全体の音色と音量を整える最終段。
+#[derive(Clone, Copy, Default)]
+struct Master {
+    rumble: [f32; 2],
+    low: [f32; 2],
+    warmth: [f32; 2],
+    high: [f32; 2],
+    presence: [[f32; 2]; 2],
+    level: f32,
+}
+
+impl Master {
+    // 3.2kHz を中心に 3.2dB 下げて、耳に痛い帯域を抑える（双二次フィルター、Q 0.8）。
+    const PRESENCE: [f32; 5] = [0.927862, -1.399396, 0.603968, -1.399396, 0.531830];
+
+    fn process(&mut self, frame: usize, mut sound: [f32; 2]) -> [f32; 2] {
+        for (side, value) in sound.iter_mut().enumerate() {
+            // 聴こえない超低音（約 25Hz 以下）は、音量の余裕を減らすだけなので除く。
+            self.rumble[side] += (*value - self.rumble[side]) * 0.00327;
+            let input = *value - self.rumble[side];
+            self.low[side] += (input - self.low[side]) * 0.0170; // 約 130Hz
+            let low = self.low[side];
+            // 低音に倍音を足し、小さなスピーカーでも太く聴こえるようにする。
+            let bent = low * low.abs() / (0.15 + low.abs());
+            self.warmth[side] += (bent - self.warmth[side]) * 0.0633; // 約 500Hz
+            self.high[side] += (input - self.high[side]) * 0.544; // 約 6kHz
+            let shaped = input + low * LOW_BOOST + self.warmth[side] * WARMTH + (input - self.high[side]) * AIR;
+
+            let [b0, b1, b2, a1, a2] = Self::PRESENCE;
+            let state = &mut self.presence[side];
+            let output = b0 * shaped + state[0];
+            state[0] = b1 * shaped - a1 * output + state[1];
+            state[1] = b2 * shaped - a2 * output;
+            *value = output;
+        }
+        // 音量の大きいところだけをなだらかに抑え、全体をまとめる。
+        let level = sound[0].abs().max(sound[1].abs());
+        let speed = if level > self.level { 0.004 } else { 0.00012 }; // 約 5ms、170ms
+        self.level += (level - self.level) * speed;
+        let gain = MAKEUP * KNEE / (KNEE + (self.level - THRESHOLD).max(0.0));
+        if frame.is_multiple_of(CONTROL_STEP) {
+            self.settle();
+        }
+        sound.map(|value| value * gain)
+    }
+
+    fn settle(&mut self) {
+        for side in 0..2 {
+            for state in [&mut self.rumble, &mut self.low, &mut self.warmth, &mut self.high] {
+                state[side] = audible(state[side]);
+            }
+            self.presence[side] = self.presence[side].map(audible);
+        }
+        self.level = audible(self.level);
+    }
+}
+
+const LOW_BOOST: f32 = 0.50;
+const WARMTH: f32 = 0.35;
+const AIR: f32 = 1.0;
+const THRESHOLD: f32 = 0.80;
+const KNEE: f32 = 1.8;
+const MAKEUP: f32 = 0.90;
+
+fn silence<T: Copy + Default>(length: usize) -> Option<Vec<T>> {
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(length).ok()?;
+    buffer.resize(length, T::default());
+    Some(buffer)
+}
+
+/// 聴こえない音を打ち切り、極小の浮動小数点がフィードバックし続けないようにする。
+fn audible(value: f32) -> f32 {
+    if value.abs() >= 1e-8 { value } else { 0.0 }
+}
+
+/// 整数でない位置の遅延を、前後の音から線形補間する。
+fn read_between(delay: f32, read: impl Fn(usize) -> f32) -> f32 {
+    let whole = delay as usize;
+    let near = read(whole);
+    near + (read(whole + 1) - near) * (delay - whole as f32)
+}
+
+/// 重ねて鳴らすと心地よい音色に、控えめなコーラスを足す量。
+fn ensemble(program: u8) -> f32 {
+    match program {
+        4 | 5 => 0.55,             // エレクトリックピアノ
+        16..=20 => 0.30,           // オルガン
+        24..=28 => 0.40,           // ギター
+        44..=47 | 50..=55 => 0.40, // ストリングス・声
+        61..=63 => 0.45,           // ブラス
+        80..=103 => 0.60,          // シンセ
+        _ => 0.0,
     }
 }
 
@@ -494,6 +654,7 @@ struct Voice {
     filtered: f32,
     velocity: f32,
     reverb_scale: f32,
+    ensemble: f32,
     pitch: f32,
     last_tuning: f32,
     step: f32,
@@ -520,12 +681,12 @@ impl Release {
 }
 
 impl Voice {
-    fn new(index: usize, region: &Region, serial: usize, channel: u8, key: u8, velocity: u8, reverb_scale: f32) -> Self {
+    fn new(index: usize, region: &Region, serial: usize, channel: u8, key: u8, velocity: u8, reverb_scale: f32, ensemble: f32) -> Self {
         let pitch_key = if region.fixed_key <= 127 { region.fixed_key } else { key };
         let velocity = if region.fixed_velocity <= 127 { region.fixed_velocity } else { velocity };
         Self {
             region: index, serial, phase: 0, age: 0, released: None, level: 0.0, filtered: 0.0,
-            velocity: f32::from(velocity) / 127.0, reverb_scale,
+            velocity: f32::from(velocity) / 127.0, reverb_scale, ensemble,
             pitch: f32::from(region.pitch) + f32::from(pitch_key) * f32::from(region.scale),
             last_tuning: f32::INFINITY, step: 0.0,
             channel, key, held: true,
@@ -569,7 +730,7 @@ impl Voice {
         let left_gain = gain * (1.0 - pan).min(1.0);
         let right_gain = gain * (1.0 + pan).min(1.0);
         let reverb = (region.reverb + channel.reverb).min(1.0) * self.reverb_scale;
-        let chorus = (region.chorus + channel.chorus).min(1.0);
+        let chorus = (region.chorus + channel.chorus + self.ensemble).min(1.0);
         let room_send = if self.channel == 9 {
             let weight = match self.key {
                 35 | 36 => 0.12, // キックの低音は短く保つ
