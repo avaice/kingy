@@ -63,7 +63,7 @@ extern "C" fn timer_handler(frame: &Frame) {
             crate::desktop::flush();
         }
     }
-    crate::usb_mouse::tick();
+    crate::usb_input::tick();
     crate::net::tick(); // 届いているフレームを取り込む
     crate::entropy::add(crate::entropy::rdtsc()); // タイマーと CPU のクロックのずれは、少しずつばらつく
     profile::sample(process::current(), frame.rip as u64);

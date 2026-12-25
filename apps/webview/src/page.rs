@@ -806,8 +806,17 @@ pub fn run() -> ! {
                 }
             }
         }
-        while let Some(pointer) = kingy::poll_pointer() {
+        while let Some(event) = kingy::poll_pointer_event() {
             let px = |v: i64| (v * surface.scale as i64 / 100) as i32;
+            if let Some(scroll) = kingy::scroll_event(event) {
+                if let Some((at, buttons)) = moved.take() {
+                    page.frame.pointer_move(Some(at), buttons);
+                }
+                let at = Point { x: px(scroll.x), y: px(scroll.y) };
+                page.frame.scroll_fine(at, (scroll.dx, scroll.dy), (keyboard.shift_pressed(), keyboard.ctrl_pressed()));
+                continue;
+            }
+            let Some(pointer) = kingy::pointer_event(event) else { break };
             let at = Point { x: px(pointer.x), y: px(pointer.y) };
             let buttons = i32::from(pointer.left) | i32::from(pointer.right) << 1;
             if pointer.kind == PointerKind::Move {

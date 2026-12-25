@@ -30,6 +30,7 @@ pub enum Wifi {
 
 pub struct Setup {
     pub wifi: Wifi,
+    pub touchpad: bool,
     pub root: PathBuf,
     pub out: PathBuf,
     pub disk: PathBuf,
@@ -518,6 +519,7 @@ fn kingy_host_heap() -> (usize, usize) {
 }
 
 static VOLUME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(8);
+static TOUCHPAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(5 | 1 << 16);
 static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[unsafe(no_mangle)]
@@ -839,6 +841,13 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             44 => VOLUME.load(Relaxed) | 16 << 8,
             45 => {
                 VOLUME.store(a[0].min(16), Relaxed);
+                0
+            }
+            115 if !h.setup.touchpad => 0, // TOUCHPAD
+            115 => TOUCHPAD.load(Relaxed) | 9 << 8 | 1 << 17,
+            116 => {
+                // SET_TOUCHPAD
+                TOUCHPAD.store(a[0].clamp(1, 9) | u64::from(a[1] != 0) << 16, Relaxed);
                 0
             }
             46 => (used(&h.setup.disk) / 512) << 32 | h.setup.disk_size / 512, // DISK_USAGE

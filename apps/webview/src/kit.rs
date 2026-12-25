@@ -244,6 +244,15 @@ impl Kit {
         matches!(self.slots[index].kind, Kind::Input | Kind::Textarea).then_some(self.slots[index].node)
     }
 
+    // at にある入力欄を by 画素スクロールする（field_scrolls が場所を決める）
+    pub fn scroll_field(&mut self, at: Point, by: i32) {
+        if let Some(id) = self.panel.hit(&self.fonts, at)
+            && let Some(field) = self.panel.get_mut::<PageField>(id)
+        {
+            field.scroll_pixels(by);
+        }
+    }
+
     // フォーカスのあるページの入力欄
     fn field(&self) -> Option<(NodeId, &PageField)> {
         let slot = &self.slots[self.panel.focused().and_then(|id| self.slot(id))?];
@@ -294,7 +303,7 @@ impl Kit {
             let (node, id) = (slot.node, slot.id);
             let (x, y) = now(node);
             let Some(field) = self.panel.get_mut::<PageField>(id) else { continue };
-            let wheel = field.take_wheel();
+            let (wheel, pixels) = field.take_wheel();
             let (place, [left, top, width, height]) = (&field.place, field.place.inner);
             let (Some(first), Some(last)) = (place.lines.first(), place.lines.last()) else { continue };
             let cursor = field.caret_range().1;
@@ -303,7 +312,7 @@ impl Kit {
             let moved = focus == Some(id) && self.revealed != Some(state);
             let to = if field.multiline {
                 let most = (last.y - first.y + place.pitch - height).max(0);
-                let mut to = y + wheel * 3 * place.pitch;
+                let mut to = y + wheel * 3 * place.pitch + pixels;
                 if let Some((_, at, tall)) = caret.filter(|_| moved) {
                     let (above, below) = (at - top, at + tall - top - height);
                     to += if above < 0 { above } else { below.max(0) };

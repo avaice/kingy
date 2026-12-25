@@ -327,6 +327,7 @@ check_app() {
     local check=(--timeout "$CHECK_TIMEOUT" --hold "$CHECK_HOLD") autorun=() usb=()
     # QEMU につなぐ、ディスク以外のもの
     local devices=(
+        -device usb-hub,bus=usb.0,port=2 -device usb-kbd,bus=usb.0,port=2.1
         -netdev user,id=net0 -device e1000,netdev=net0
         -audiodev none,id=snd -device intel-hda -device hda-output,audiodev=snd
         -vga none -device VGA,vgamem_mb=128
@@ -375,7 +376,7 @@ check_app() {
                 rm -f "$disk.usb"
                 truncate -s 64M "$disk.usb"
                 mformat -i "$disk.usb" -F -v KINGY :: || return 1
-                usb=(-drive "if=none,id=external,file=$disk.usb,format=raw" -device usb-storage,bus=usb.0,drive=external)
+                usb=(-drive "if=none,id=external,file=$disk.usb,format=raw" -device usb-storage,bus=usb.0,port=3,drive=external)
             fi
             check+=(--test)
         fi

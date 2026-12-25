@@ -49,6 +49,8 @@ pub struct Frame {
     pub(crate) scale: u32,  // 画面の倍率（%）
     pub scroll: u32,        // 画素
     drawn_scroll: u32,      // 最後に描いたときの scroll
+    fine: (f64, f64),       // トラックパッドのスクロールの、1 画素に満たない分
+    notch: i32,             // 同じく、部品に渡す 1 目盛りに満たない分（論理座標）
     full: bool,             // 次の draw で、全部描き直す
     scrolled: bool,         // draw_doc で全部描き直した（部品も描き直す）
     candidate_down: [bool; 2],
@@ -108,6 +110,8 @@ impl Frame {
             scale,
             scroll: 0,
             drawn_scroll: 0,
+            fine: (0.0, 0.0),
+            notch: 0,
             full: true,
             scrolled: false,
             candidate_down: [false; 2],
@@ -1098,8 +1102,62 @@ impl Frame {
             live.mods = mods;
             // Shift を押している間は横へ
             let (dx, dy) = if mods.0 { (delta, 0.0) } else { (0.0, delta) };
-            live.wheel(x, y, delta) && !live.scroll_inner(x, y, dx, dy)
+            live.wheel(x, y, 0.0, delta) && !live.scroll_inner(x, y, dx, dy)
         })
+    }
+
+    // トラックパッドでスクロールした（by は論理座標。右・下へが正）。使ったら true
+    pub fn scroll_fine(&mut self, at: Point, by: (i32, i32), mods: (bool, bool)) -> bool {
+        self.touched = live::now_ms();
+        self.dirty = true;
+        if self.frames_scroll(at, by, mods) {
+            return true;
+        }
+        let field = self.kit.as_ref().and_then(|kit| kit.field_at(at));
+        if field.is_none() && self.kit.as_ref().is_some_and(|kit| kit.wants(at)) {
+            // 部品はホイールの目盛りで動く
+            self.notch += by.1;
+            let notches = self.notch / kingy::SCROLL_NOTCH;
+            self.notch %= kingy::SCROLL_NOTCH;
+            if notches != 0 {
+                self.kit_event(Event::Wheel(at, notches));
+            }
+            return true;
+        }
+        let device = |v: i32| f64::from(v) * self.scale as f64 / 100.0;
+        let (dx, dy) = (device(by.0), device(by.1));
+        let (x, y) = self.css(at);
+        let ratio = self.ratio();
+        if let Some(live) = self.live.as_mut() {
+            live.mods = mods;
+            if !live.wheel(x, y, dx / ratio, dy / ratio) {
+                return true;
+            }
+        }
+        // Shift を押している間は横へ
+        let (dx, dy) = if mods.0 && by.0 == 0 { (dy, 0.0) } else { (dx, dy) };
+        let (dx, dy) = (self.fine.0 + dx, self.fine.1 + dy);
+        let (px, py) = (dx as i32, dy as i32);
+        self.fine = (dx - f64::from(px), dy - f64::from(py));
+        if self.live.as_mut().is_some_and(|live| live.scroll_inner_pixels(x, y, px, py)) {
+            return true;
+        }
+        if let Some(node) = field {
+            let offset = |frame: &Frame| frame.screen.borrow().doc().map(|doc| doc.scroll_offset(node));
+            let before = offset(self);
+            if let Some(kit) = self.kit.as_mut() {
+                kit.scroll_field(at, py);
+            }
+            self.sync_field();
+            if before != offset(self) {
+                return true;
+            }
+        }
+        let before = self.scroll;
+        if !self.screen.borrow().locked() {
+            self.scroll_by(i64::from(py));
+        }
+        self.scroll != before
     }
 
     pub fn scroll_to(&mut self, offset: u32) {

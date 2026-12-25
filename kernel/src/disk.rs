@@ -72,7 +72,7 @@ struct Drive<H: Host> {
     port: usize,                 // 起動した USB メモリのポート。SATA から起動したなら 0
     externals: [Option<(usize, Storage<H>)>; EXTERNALS], // (ポート, 外部の USB メモリ)
     generations: [u32; EXTERNALS],                         // 入れ替わるたびに増える
-    others: u64,                                           // USB メモリでもマウスでもなかったポート（抜かれるまで試さない）
+    others: u64,                                           // USB メモリでもマウス・キーボードでもなかったポート（抜かれるまで試さない）
 }
 
 impl<H: Host> Drive<H> {
@@ -109,6 +109,7 @@ impl<H: Host> Drive<H> {
     // taken は、ほかのコントローラの USB メモリが使っている番号
     fn scan(&mut self, taken: [bool; EXTERNALS]) {
         let free = |externals: &[Option<(usize, Storage<H>)>; EXTERNALS]| (0..EXTERNALS).find(|&i| !taken[i] && externals[i].is_none());
+        self.others &= !self.host.refresh_hubs();
         for slot in &mut self.externals {
             if slot.as_ref().is_some_and(|(port, _)| !self.host.connected(*port)) {
                 if let Some((_, storage)) = slot.take() {
@@ -117,7 +118,7 @@ impl<H: Host> Drive<H> {
                 }
             }
         }
-        self.host.drop_mice();
+        self.host.drop_inputs();
         for port in 1..=self.host.ports() {
             let bit = 1u64 << (port % 64);
             if !self.host.connected(port) {
@@ -149,12 +150,13 @@ impl<H: Host> Drive<H> {
     }
 
     fn used(&self, port: usize) -> bool {
-        port == self.port || self.host.has_mouse(port) || self.externals.iter().flatten().any(|(p, _)| *p == port)
+        port == self.port || self.host.has_input(port) || self.externals.iter().flatten().any(|(p, _)| *p == port)
     }
 
     // 前に scan してから、何かがつながったか抜かれた
     fn changed(&self) -> bool {
-        self.host.mouse_gone()
+        self.host.input_gone()
+            || self.host.hub_changed()
             || (1..=self.host.ports()).filter(|&port| port != self.port).any(|port| {
                 self.host.connected(port) != (self.used(port) || self.others & 1 << (port % 64) != 0)
             })
@@ -211,6 +213,8 @@ impl<H: Host> Drive<H> {
         self.drop_externals();
         usb::reset_progress();
         self.host.restart()?;
+        self.host.refresh_hubs();
+        self.host.drop_inputs();
         usb::progress(1);
         let (port, storage) = find_boot_disk(&mut self.host)?;
         (self.port, self.storage) = (port, Some(storage));
@@ -405,7 +409,7 @@ pub fn is_boot(dev: usize) -> Option<bool> {
 // つながっている USB メモリのうち、起動したものを、ポートと一緒に返す
 fn find_boot_disk<H: Host>(host: &mut H) -> Option<(usize, Storage<H>)> {
     for port in 1..=host.ports() {
-        if host.has_mouse(port) {
+        if host.has_input(port) {
             continue;
         }
         let Some(device) = host.open_port(port) else { continue };
@@ -506,16 +510,16 @@ pub fn ports_changed() -> bool {
     !USING.load(Ordering::SeqCst) && disks().any(|disk| disk.changed())
 }
 
-// 届いているマウスの動きを受け取る（タイマー割り込みから呼ぶ）
+// 届いているマウス・キーボードのレポートを受け取る（タイマー割り込みから呼ぶ）
 //   タスクがコントローラを使っている間は、そのタスクが返事を待ちながら受け取る
-pub fn poll_mice() {
+pub fn poll_inputs() {
     if USING.load(Ordering::SeqCst) {
         return;
     }
     for disk in disks() {
         match disk {
-            Disk::Xhci(drive) => drive.host.poll_mice(),
-            Disk::Uhci(drive) => drive.host.poll_mice(),
+            Disk::Xhci(drive) => drive.host.poll_inputs(),
+            Disk::Uhci(drive) => drive.host.poll_inputs(),
             Disk::Ahci(_) | Disk::Ehci(_) => {}
         }
     }

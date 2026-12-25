@@ -6,7 +6,7 @@
 // 転送する QH を async list につなぎ、転送が終わったらリストを止めてから書き換える。
 //
 // 高速（480Mbps）の機器だけ扱う。低速・フルスピードの機器は、一緒に載っている UHCI / OHCI に渡す
-use crate::{hid::Mouse, log, memory, paging, pci::Pci, timer, usb::{self, read32, wait_until, write32, Endpoint, Host, SET_ADDRESS, SET_CONFIGURATION}};
+use crate::{hid::Inputs, log, memory, paging, pci::Pci, timer, usb::{self, read32, wait_until, write32, Endpoint, Host, SET_ADDRESS, SET_CONFIGURATION}};
 use core::sync::atomic::{fence, Ordering};
 
 pub const PCI_CLASS: u32 = 0x0C0320; // シリアルバス・USB・EHCI
@@ -338,7 +338,7 @@ impl Host for Ehci {
     type Device = Device;
 
     const MAX_TRANSFER: usize = QTDS * QTD_BYTES; // 2MB
-    const MICE: bool = false; // UHCI / OHCI に任せる
+    const INPUTS: bool = false; // UHCI / OHCI に任せる
 
     fn ports(&self) -> usize {
         self.ports
@@ -442,7 +442,7 @@ impl Host for Ehci {
         }
     }
 
-    fn attach_mouse(&mut self, _port: usize, device: Device, _mouse: Mouse) {
+    fn attach_input(&mut self, _port: usize, device: Device, _inputs: Inputs) {
         self.close(device);
     }
 }

@@ -1,5 +1,15 @@
 {
-  "size": [480, 476],
-  "steps": ["shot appearance", "click .tab[data-tab=\"language\"]", "shot language"],
-  "expect": [{"text": ".tab.on[data-tab=\"language\"]", "is": "Language & Time"}, {"text": ".panel.on[data-panel=\"language\"] [data-t=\"languageLabel\"]", "is": "Language:"}]
+  "size": [528, 476],
+  "touchpad": true,
+  "steps": [
+    "shot appearance",
+    {"step": "click .tab[data-tab=\"trackpad\"]", "only": "apprun"}, {"step": "click #tap", "only": "apprun"}, {"step": "shot trackpad", "only": "apprun"},
+    "click .tab[data-tab=\"language\"]", "shot language"
+  ],
+  "expect": [
+    {"text": ".tab.on[data-tab=\"language\"]", "is": "Language & Time"},
+    {"text": ".panel.on[data-panel=\"language\"] [data-t=\"languageLabel\"]", "is": "Language:"},
+    {"text": "#pointer-speed-value", "is": "5", "only": "apprun"},
+    {"file": "system/config/touchpad.ini", "is": "speed=5\ntap=0\n", "only": "apprun"}
+  ]
 }

@@ -6,6 +6,8 @@ edition = "2024"
 
 [dependencies]
 driver = { path = "../crates/driver", features = ["module"] }
+macbook = { path = "../crates/macbook" }
+touchpad = { path = "../crates/touchpad" }
 wifi = { path = "../crates/wifi" }
 
 [profile.release]

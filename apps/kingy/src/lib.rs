@@ -14,6 +14,8 @@ mod romaji;
 #[path = "../../../shared/ime.rs"]
 pub mod ime;
 
+use core::sync::atomic::{AtomicI32, Ordering};
+
 mod dictionary;
 mod lm;
 mod rerank;
@@ -139,6 +141,8 @@ const RUN_FOLDER: u64 = 107;
 const DROP_PERMISSIONS: u64 = 108;
 const LOG: u64 = 109;
 const RESTART_INSTALLER: u64 = 114;
+const TOUCHPAD: u64 = 115;
+const SET_TOUCHPAD: u64 = 116;
 const RESERVE: u64 = 70;
 const RELEASE: u64 = 71;
 const DISCARD: u64 = 72;
@@ -292,8 +296,41 @@ pub struct Pointer {
 }
 
 /// 前面のウィンドウでのマウスの動きを、古い順に受け取ります。
+/// トラックパッドの縦のスクロールは、溜めてホイールの目盛りにします。
 pub fn poll_pointer() -> Option<Pointer> {
-    pointer_event(syscall(POLL_POINTER, [0; 6]))
+    static REST: AtomicI32 = AtomicI32::new(0); // 1 目盛りに満たない分
+    loop {
+        let event = poll_pointer_event()?;
+        let Some(scroll) = scroll_event(event) else { return pointer_event(event) };
+        let total = REST.load(Ordering::Relaxed) + scroll.dy;
+        REST.store(total % SCROLL_NOTCH, Ordering::Relaxed);
+        if total / SCROLL_NOTCH != 0 {
+            let notches = (total / SCROLL_NOTCH) as i8; // 1回の量は 2047 まで
+            return Some(Pointer { kind: PointerKind::Wheel(notches), x: scroll.x, y: scroll.y, left: false, right: false });
+        }
+    }
+}
+
+/// ホイール 1 目盛りにするスクロールの量（論理座標）
+pub const SCROLL_NOTCH: i32 = 60;
+
+/// トラックパッドのスクロール。量は論理座標で、右・下の中身を見る向きが正
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Scroll {
+    pub dx: i32,
+    pub dy: i32,
+    pub x: i64,
+    pub y: i64,
+}
+
+/// ポインタのイベントを、カーネルが渡す値のまま受け取ります。`scroll_event` か `pointer_event` で読みます。
+pub fn poll_pointer_event() -> Option<u64> {
+    Some(syscall(POLL_POINTER, [0; 6])).filter(|&event| event != 0 && event != ERROR)
+}
+
+pub fn scroll_event(event: u64) -> Option<Scroll> {
+    let part = |shift: u32| (event << (52 - shift)) as i64 >> 52;
+    (event >> 48 & 0xF == 6).then(|| Scroll { dx: part(36) as i32, dy: part(52) as i32, x: (event >> 16) as i16 as i64, y: event as i16 as i64 })
 }
 
 /// カーネルが渡すポインタのイベント（POLL_POINTER の値）を読みます。
@@ -774,6 +811,7 @@ pub fn apply_settings() {
     if let Some(level) = read_config("system/config/audio.ini", &mut buf).and_then(|text| config_value(text, "volume")?.parse().ok()) {
         syscall(SET_VOLUME, [level, 0, 0, 0, 0, 0]);
     }
+    let _ = apply_touchpad();
     if read_config("system/config/wifi.ini", &mut buf).is_some_and(|text| !text.trim().is_empty()) {
         let _ = apply_wifi(); // 機器がなければ失敗するので、設定のあるときだけ
     }
@@ -1051,6 +1089,43 @@ pub fn save_volume() -> Option<()> {
     create_dir("system"); // すでにあれば何も起きない
     create_dir("system/config");
     write_file(PATH, &text[..len]).map(|_| ())
+}
+
+// トラックパッドの設定
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Touchpad {
+    pub speed: u8, // ポインターの速さ。1〜max
+    pub max: u8,
+    pub tap: bool, // タップでクリック
+}
+
+const TOUCHPAD_CONFIG: &str = "system/config/touchpad.ini";
+
+// 今の設定。トラックパッドがなければ None
+pub fn touchpad() -> Option<Touchpad> {
+    let state = syscall(TOUCHPAD, [0; 6]);
+    (state != ERROR && state >> 17 & 1 != 0).then_some(Touchpad { speed: state as u8, max: (state >> 8) as u8, tap: state >> 16 & 1 != 0 })
+}
+
+// 設定を変えて、system/config/touchpad.ini に書く（次の起動でも同じにする）
+pub fn set_touchpad(speed: u8, tap: bool) -> Option<()> {
+    let speed = speed.clamp(1, 9);
+    ok(syscall(SET_TOUCHPAD, [speed as u64, tap as u64, 0, 0, 0, 0]))?;
+    let mut text = *b"speed=0\ntap=0\n";
+    text[6] += speed;
+    text[12] += tap as u8;
+    create_dir("system"); // すでにあれば何も起きない
+    create_dir("system/config");
+    write_file(TOUCHPAD_CONFIG, &text).map(|_| ())
+}
+
+// 書いてある設定をカーネルに渡す（機器はあとから見つかることがある）
+fn apply_touchpad() -> Option<()> {
+    let mut buf = [0; 64];
+    let text = read_config(TOUCHPAD_CONFIG, &mut buf)?;
+    let speed = config_value(text, "speed")?.parse::<u8>().ok()?;
+    let tap = config_value(text, "tap") != Some("0");
+    ok(syscall(SET_TOUCHPAD, [speed as u64, tap as u64, 0, 0, 0, 0])).map(|_| ())
 }
 
 // シェル（デスクトップのアプリ）が使う

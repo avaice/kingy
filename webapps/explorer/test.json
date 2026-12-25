@@ -7,7 +7,7 @@
     "key Ctrl+x", "click text=sub", "key Enter", "key Ctrl+v",
     "wait 500", "rclick text=sub.zip", "click text=Extract", "wait 1000",
     "key Backspace", "rclick text=sample.zip", "click text=Extract", "wait 1000",
-    "key Home", "key Down", "key Enter", "click text=big.zip", "key Ctrl+c", "key Backspace", "key Ctrl+v", "wait 1000",
+    "key Home", "key Down", "key Enter", "click text=big.zip", "key Ctrl+c", "key Alt+Left", "key Alt+Right", "key Alt+Left", "key Ctrl+v", "wait 1000",
     "key F2", "wait 300", "key Ctrl+a", "text moved.zip", "key Enter", "wait 1000",
     "key Ctrl+x", "key Home", "key Enter", "key Ctrl+v", "wait 1000",
     "rclick text=moved.zip", "click text=Extract", "wait 2000", "key Backspace"

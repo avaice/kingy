@@ -637,10 +637,19 @@ pub fn at_home() -> bool {
 
 // Alt+Tab
 pub fn next() {
+    turn(1);
+}
+
+// next の逆の順
+pub fn previous() {
+    turn(tasks().len() - 1);
+}
+
+fn turn(by: usize) {
     let count = tasks().len();
     let mut task = unsafe { FOREGROUND };
     for _ in 0..count {
-        task = (task + 1) % count;
+        task = (task + by) % count;
         if is_app(task) && task != unsafe { DESKTOP } {
             focus(task);
             return;

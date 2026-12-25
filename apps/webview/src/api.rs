@@ -18,6 +18,7 @@
 //! runFolder(dir) → フォルダ（app.json のあるところ）のアプリを、パッケージにせず app.json の権限で動かす。初めてなら確認が出る。うまくいけば null、だめならその理由（画面のあるときだけ）
 //! overlay(rects) → rects（{ x, y, width, height, glass? }。7 つまで）を、ほかのウィンドウより前に表示する（デスクトップだけ。前面でなくても出し、その上のポインターはデスクトップに届く）。glass が真なら後ろをぼかして透かす
 //! wallpaper() → デスクトップの背景の画像のパスか null / applyWallpaper(path) → その画像（PNG・JPEG・GIF・WebP）を背景にする。null なら単色。真偽（Write がなければ例外）
+//! touchpad → { settings() → { speed, max, tap }（トラックパッドがなければ null）, set({ speed, tap }) → 省いたものはそのままにして設定し、system/config/touchpad.ini にも書く。真偽（Write がなければ例外） }
 //! wifi → { status() → { state, error, ssid, scanning, scanError, networks: [{ ssid, signal, security }] }, scan(), connect(ssid, password), disconnect() }
 //!   state は none（機器がない）・off・connecting・connected・failed。error と scanError は firmware・notFound・password・device か ""。security は open・password・unsupported。
 //!   scan・connect・disconnect は始めるだけで、様子は status() で見る。connect と disconnect は system/config/wifi.ini を書く。真偽（Write がなければ例外）
@@ -339,6 +340,16 @@ const PRELUDE: &str = r#"(() => {
             return wait(done => { id = n.socketOpen(String(host), Number(port), Boolean(tls), String(certificate), done); }).then(() => connection);
         }),
         restartInstaller: n.restartInstaller,
+        touchpad: Object.freeze({
+            settings() {
+                const s = n.touchpad();
+                return s === null ? null : JSON.parse(s);
+            },
+            set({ speed, tap } = {}) {
+                const now = this.settings();
+                return now !== null && n.setTouchpad(speed ?? now.speed, tap ?? now.tap);
+            },
+        }),
         audio: n.audioOpen && Object.freeze({
             open: n.audioOpen,
             play: n.audioPlay,
@@ -883,6 +894,20 @@ fn revision(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     Ok(vm.new_str(&alloc::format!("{}", kingy::revision())))
 }
 
+fn touchpad(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    let Some(pad) = kingy::touchpad() else { return Ok(Value::NULL) };
+    Ok(vm.new_str(&alloc::format!(r#"{{"speed":{},"max":{},"tap":{}}}"#, pad.speed, pad.max, pad.tap)))
+}
+
+fn set_touchpad(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Write)?;
+    let Some(now) = kingy::touchpad() else { return Ok(Value::FALSE) };
+    let speed = vm.to_number(builtins::arg(args, 0))?;
+    let speed = if speed.is_finite() { speed.clamp(1.0, f64::from(now.max)) as u8 } else { now.speed };
+    let tap = vm.to_boolean(builtins::arg(args, 1));
+    Ok(Value::bool(kingy::set_touchpad(speed, tap).is_some()))
+}
+
 fn wallpaper(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     let mut buf = [0u8; 512];
     let size = kingy::read_file(WALLPAPER_INI, &mut buf).unwrap_or(0).min(buf.len());
@@ -1416,6 +1441,8 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
     builtins::method(vm, natives, "wifiScan", 0, wifi_scan);
     builtins::method(vm, natives, "wifiConnect", 2, wifi_connect);
     builtins::method(vm, natives, "wallpaper", 0, wallpaper);
+    builtins::method(vm, natives, "touchpad", 0, touchpad);
+    builtins::method(vm, natives, "setTouchpad", 2, set_touchpad);
     builtins::method(vm, natives, "revision", 0, revision);
     builtins::method(vm, natives, "applyWallpaper", 1, apply_wallpaper);
     builtins::method(vm, natives, "language", 0, language);

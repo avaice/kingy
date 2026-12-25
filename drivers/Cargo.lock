@@ -5,14 +5,30 @@ version = 4
 [[package]]
 name = "driver"
 version = "0.1.0"
+dependencies = [
+ "touchpad",
+]
 
 [[package]]
 name = "drivers"
 version = "0.1.0"
 dependencies = [
  "driver",
+ "macbook",
+ "touchpad",
  "wifi",
 ]
+
+[[package]]
+name = "macbook"
+version = "0.1.0"
+dependencies = [
+ "touchpad",
+]
+
+[[package]]
+name = "touchpad"
+version = "0.1.0"
 
 [[package]]
 name = "wifi"

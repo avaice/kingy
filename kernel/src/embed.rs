@@ -340,6 +340,10 @@ pub fn push_event(task: usize, event: u64) {
         child.events[last] = event; // 続けて動いたら、最後の位置だけ残す
         return;
     }
+    if child.event_read != child.event_write && let Some(event) = crate::desktop::merge_scroll(child.events[last], event) {
+        child.events[last] = event;
+        return;
+    }
     let next = (child.event_write + 1) % EVENTS;
     if next == child.event_read {
         child.event_read = (next + 1) % EVENTS;
