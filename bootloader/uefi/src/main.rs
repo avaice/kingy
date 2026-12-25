@@ -206,7 +206,8 @@ const KERNEL: usize = 0x200000;    // kernel/kernel.ld・stage2.asm の KERNEL_A
 const KERNEL_END: usize = 0x2000000; // stage2.asm の BOOT_MAP × 2MB。ここまでを同じ番地のまま見えるようにする
 const KERNEL_MAGIC: u32 = 0x59474E4B; // "KNGY"
 
-// カーネルに渡す低い番地。ファームウェアが使っていないことを確かめるため、先に借りる
+// カーネルに渡す低い番地。ExitBootServices の後に書く。先に借りるが、借りられなくても、
+// ファームウェアが起動するまでの間だけ使っている場所なら、ExitBootServices の後は使える（check_low）
 const LOW: [(usize, usize, u32); 5] = [
     (0x0000, 0x8000, LOADER_DATA),          // 画面・RSDP・E820 の情報と、カーネルのスタック（〜0x7000）
     (TRAMPOLINE, 0x1000, LOADER_CODE),      // ここに置いた命令を実行するので LoaderCode
@@ -419,6 +420,31 @@ fn load_from_partition(boot: &BootServices, disk: Option<&[u8]>) -> Option<(u64,
     None
 }
 
+// UEFI のメモリの一覧の行（種類, 開始, 終わり）
+fn memory_map(map: *const u8, size: usize, descriptor: usize) -> impl Iterator<Item = (u32, u64, u64)> {
+    (0..size).step_by(descriptor).map(move |at| unsafe {
+        let start = (map.add(at + 8) as *const u64).read_unaligned();
+        let pages = (map.add(at + 24) as *const u64).read_unaligned();
+        ((map.add(at) as *const u32).read_unaligned(), start, start + pages * PAGE as u64)
+    })
+}
+
+// ExitBootServices の後に使ってよい種類か（LoaderCode・LoaderData・BootServicesCode・BootServicesData・ConventionalMemory）
+fn usable(kind: u32) -> bool {
+    matches!(kind, 1..=4 | 7)
+}
+
+// LOW が、ExitBootServices の後に使ってよい場所だけでできていることを確かめる
+fn check_low(map: *const u8, size: usize, descriptor: usize) {
+    for (addr, bytes, _) in LOW {
+        for page in (addr..addr + bytes).step_by(PAGE) {
+            if !memory_map(map, size, descriptor).any(|(kind, start, end)| usable(kind) && (start..end).contains(&(page as u64))) {
+                fail_at(b"memory in use at ", page);
+            }
+        }
+    }
+}
+
 fn read(io: *mut BlockIo, lba: u64, to: *mut u8, bytes: usize) {
     if unsafe { ((*io).read_blocks)(io, (*(*io).media).id, lba, bytes, to) } != SUCCESS {
         fail_at(b"disk read error at LBA ", lba as usize);
@@ -566,13 +592,9 @@ unsafe fn write_e820(map: *const u8, size: usize, descriptor: usize) {
     static mut RANGES: [(u64, u64); 512] = [(0, 0); 512];
     let ranges = unsafe { &mut *(&raw mut RANGES) };
     let mut count = 0;
-    for at in (0..size).step_by(descriptor) {
-        let kind = unsafe { (map.add(at) as *const u32).read_unaligned() };
-        let start = unsafe { (map.add(at + 8) as *const u64).read_unaligned() };
-        let pages = unsafe { (map.add(at + 24) as *const u64).read_unaligned() };
-        // LoaderCode・LoaderData・BootServicesCode・BootServicesData・ConventionalMemory
-        if matches!(kind, 1..=4 | 7) && count < ranges.len() {
-            ranges[count] = (start, start + pages * PAGE as u64);
+    for (kind, start, end) in memory_map(map, size, descriptor) {
+        if usable(kind) && count < ranges.len() {
+            ranges[count] = (start, end);
             count += 1;
         }
     }
@@ -632,16 +654,15 @@ extern "efiapi" fn efi_main(image: Handle, system: *mut SystemTable) -> Status {
 
     for (addr, bytes, kind) in LOW {
         let mut at = addr as u64;
-        if (boot.allocate_pages)(ALLOCATE_ADDRESS, kind, bytes / PAGE, &mut at) != SUCCESS {
-            fail_at(b"memory in use at ", addr);
-        }
+        (boot.allocate_pages)(ALLOCATE_ADDRESS, kind, bytes / PAGE, &mut at);
     }
 
+    let boot_id = allocate(boot, SECTOR);
     let disk = boot_disk(boot, image);
     let partition = match disk {
         Some((io, _)) if kingy_mbr(boot, io) => {
             read_kernel(boot, io);
-            read(io, BOOT_ID_LBA, BOOT_ID_ADDR as *mut u8, SECTOR);
+            read(io, BOOT_ID_LBA, boot_id, SECTOR);
             None
         }
         _ => match load_from_partition(boot, disk.map(|(_, path)| path)) {
@@ -667,6 +688,7 @@ extern "efiapi" fn efi_main(image: Handle, system: *mut SystemTable) -> Status {
         if (boot.get_memory_map)(&mut size, map, &mut key, &mut descriptor, &mut version) != SUCCESS {
             fail(b"cannot get the memory map");
         }
+        check_low(map, size, descriptor);
         if (boot.exit_boot_services)(image, key) == SUCCESS {
             exited = true;
             break;
@@ -693,6 +715,8 @@ extern "efiapi" fn efi_main(image: Handle, system: *mut SystemTable) -> Status {
             poke(BOOT_PARTITION, start);
             poke(BOOT_PARTITION + 8, guid);
             clear(BOOT_ID_ADDR, SECTOR); // 起動 ID は使わない
+        } else {
+            ptr::copy_nonoverlapping(boot_id, BOOT_ID_ADDR as *mut u8, SECTOR);
         }
         write_e820(map, size, descriptor);
 
