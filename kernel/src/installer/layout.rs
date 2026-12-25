@@ -5,7 +5,7 @@
 //   Replace: 今の GPT のパーティションを 1 つ、Kingy の FAT32 にする（ほかのパーティションには触らない）
 // UEFI で起動する並び（Erase・Free・Replace）では、カーネルを system/kernel.bin に置く
 use crate::fat32::{self, Entry, Fat32};
-use crate::remote_update::{BOOT_ID_LBA, BOOT_MAGIC, BOOT_SECTORS, INSTALL_FLAG_LBA, KERNEL_FILE, KERNEL_LBA, KERNEL_LIMIT, SECTOR};
+use crate::remote_update::{ENTRY_MAGIC, BOOT_ID_LBA, BOOT_MAGIC, BOOT_SECTORS, INSTALL_FLAG_LBA, KERNEL_FILE, KERNEL_LBA, KERNEL_LIMIT, SECTOR};
 use crate::{disk, entropy, gpt, memory};
 
 // 今していること（画面に一言で出す）
@@ -37,6 +37,13 @@ pub enum Layout {
     Erase,
     Free { start: u64, sectors: u64 },
     Replace { entry: usize, start: u64, sectors: u64 }, // entry は GPT の表の行
+}
+
+impl Layout {
+    // ほかの OS を残すので、UEFI の起動項目に登録しないと起動できないことがある
+    pub fn needs_entry(self) -> bool {
+        matches!(self, Layout::Free { .. } | Layout::Replace { .. })
+    }
 }
 
 const TARGET: usize = disk::TARGET;
@@ -317,7 +324,27 @@ fn install_with(usb: &Fat32, layout: Layout, disk_sectors: u64, buffer: &mut [u8
     });
     target.release();
     result?;
-    disk::sync_on(TARGET).ok_or(b"cannot write".as_slice())
+    disk::sync_on(TARGET).ok_or(b"cannot write".as_slice())?;
+    if layout.needs_entry() {
+        request_entry(last, start).ok_or(b"cannot write to USB".as_slice())?;
+    }
+    Ok(())
+}
+
+// 次に USB メモリから起動したとき、start から始まるパーティションを、ローダーが UEFI の起動項目に登録するようにする
+fn request_entry(last: u64, start: u64) -> Option<()> {
+    let mut header = [0u8; SECTOR];
+    read_table(&mut |lba, buf| disk::read_on(TARGET, lba, buf), last, &mut header)?;
+    let count = u32_at(&header, 80) as usize;
+    let (index, entry) = table()[..count * ENTRY_SIZE].chunks(ENTRY_SIZE).enumerate().find(|(_, entry)| entry[..16] != [0; 16] && u64_at(entry, 32) == start)?;
+    let mut sector = [0u8; SECTOR];
+    sector[..8].copy_from_slice(ENTRY_MAGIC);
+    put32(&mut sector, 8, index as u32 + 1);
+    put64(&mut sector, 16, start);
+    put64(&mut sector, 24, u64_at(entry, 40) - start + 1);
+    sector[32..48].copy_from_slice(&entry[16..32]);
+    disk::write(INSTALL_FLAG_LBA, &sector)?;
+    disk::sync()
 }
 
 // USB メモリのブート領域（MBR・stage2・カーネル・インストーラー）を写す。

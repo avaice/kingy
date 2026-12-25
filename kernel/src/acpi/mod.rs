@@ -612,7 +612,8 @@ fn start() -> bool {
     if devices.battery_count == 0 {
         return false;
     }
-    if let Some(fadt) = fadt() {
+    // 電源ボタンを ACPI の機器として扱う機種では、ボタンの通知を受け取れないので、BIOS に任せたままにする
+    if let Some(fadt) = fadt().filter(|fadt| u32_at(fadt, 112) & PWR_BUTTON == 0) {
         enable(fadt);
         watch_power_button(fadt);
     }
