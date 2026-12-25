@@ -1,0 +1,7 @@
+[package]
+name = "resample"
+version = "0.1.0"
+edition = "2024"
+
+# 48kHz の音を 44.1kHz に直す。ドライバ（drivers/src/bin/hda/）が使う。機器に触る部分を持たないので Mac でテストできる
+[dependencies]
