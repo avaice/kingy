@@ -1,0 +1,13 @@
+[Unit]
+Description=Kingy lab setup
+DefaultDependencies=no
+After=local-fs.target systemd-udevd.service
+Before=ssh.service systemd-networkd.service avahi-daemon.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/kingy-lab setup
+
+[Install]
+WantedBy=multi-user.target

@@ -13,9 +13,9 @@ pub fn init() {
         outb(0x40, (divisor >> 8) as u8); // 上位8bit
     }
 
-    // TSC の進む速さを、PIT で 20ms 計って求める
+    // TSC の進む速さを、PIT で 20ms 計って求める（途中で設定し直さないよう、一度に数えさせる）
     let start = entropy::rdtsc();
-    delay_us(20_000);
+    pit_wait(20_000, 20_000);
     unsafe { TSC_HZ = (entropy::rdtsc() - start) * 50 };
 }
 
@@ -63,7 +63,9 @@ extern "C" fn timer_handler(frame: &Frame) {
             crate::desktop::flush();
         }
     }
-    crate::usb_mouse::tick();
+    #[cfg(feature = "lab")]
+    crate::lab::tick(ticks);
+    crate::usb_input::tick();
     crate::net::tick(); // 届いているフレームを取り込む
     crate::entropy::add(crate::entropy::rdtsc()); // タイマーと CPU のクロックのずれは、少しずつばらつく
     profile::sample(process::current(), frame.rip as u64);
@@ -103,19 +105,36 @@ pub fn sleep(ms: u64) {
     }
 }
 
-// us マイクロ秒待つ。割り込みが止まっていても使えるよう、PIT のチャンネル2を一回だけ数えさせる
+// us マイクロ秒待つ。割り込みが止まっていても使えるよう、PIT のチャンネル2を一回だけ数えさせる。
+// 1ms ずつ、割り込みを止めて数えさせる（割り込みの中の delay_us が途中で設定し直さないように）。
+// PIT が数え終わらなくても、TSC（測る前は読む回数）で区切って戻る
 pub fn delay_us(us: u64) {
+    pit_wait(us, 1000);
+}
+
+// delay_us の中身。一度に数えさせるのは chunk_us まで（16bit で数えられるのは約55msまで）
+fn pit_wait(us: u64, chunk_us: u64) {
+    const SPINS: u32 = 1_000_000; // TSC の速さが分かる前の上限（port の読み 1 回は 1us ほど）
     let mut left = us;
     while left > 0 {
-        let chunk = left.min(50_000); // 16bit で数えられるのは約55msまで
+        let chunk = left.min(chunk_us);
         let count = (PIT_FREQ as u64 * chunk / 1_000_000).max(1) as u16;
-        unsafe {
+        let tsc_hz = unsafe { TSC_HZ };
+        crate::io::without_interrupts(|| unsafe {
             outb(0x61, (inb(0x61) & !0x02) | 0x01); // スピーカーは鳴らさず、数え始める
             outb(0x43, 0xB0); // チャンネル2、0になったら止まる
             outb(0x42, count as u8);
             outb(0x42, (count >> 8) as u8);
-            while inb(0x61) & 0x20 == 0 {}
-        }
+            // 予定の 4 倍 + 1ms で諦める
+            let limit = entropy::rdtsc() + tsc_hz / 1_000_000 * (4 * chunk + 1000);
+            let mut spins = 0u32;
+            while inb(0x61) & 0x20 == 0 {
+                spins += 1;
+                if if tsc_hz != 0 { entropy::rdtsc() > limit } else { spins >= SPINS } {
+                    break;
+                }
+            }
+        });
         left -= chunk;
     }
 }

@@ -27,6 +27,7 @@ pub mod net;
 pub mod preview;
 pub mod reader;
 pub mod script;
+mod socket;
 pub mod style;
 pub mod test;
 pub mod styled;

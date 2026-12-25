@@ -8,6 +8,7 @@ pub const CHILDREN: usize = 4;   // 同時に動かせる子のタスク（親�
 const HOME: usize = 0;           // タスク0 = ホーム画面（カーネル）
 const STACK_SIZE: usize = 16384; // アプリごとのカーネルスタック（割り込みやシステムコールの処理に使う）
 const STACK_PAGES: usize = 1 + STACK_SIZE / memory::PAGE_SIZE; // 先頭の1ページは fxsave の 512 byte を置く
+const STACK_MARK: u64 = 0x4B49_4E47_5953_544B; // スタックのいちばん下に置く印。消えていたら、スタックがあふれた
 const SLICE: u64 = 10;           // 1つのタスクを続けて動かす時間（ms）
 
 #[derive(Clone, Copy, PartialEq)]
@@ -131,6 +132,7 @@ fn slot(kind: Kind) -> Option<usize> {
     }
     if tasks()[task].stack == 0 {
         tasks()[task].stack = memory::alloc_contiguous(STACK_PAGES)?;
+        unsafe { (stack_bottom(task) as *mut u64).write(STACK_MARK) };
     }
     tasks()[task].kind = kind;
     Some(task)
@@ -147,6 +149,22 @@ pub fn is_app(task: usize) -> bool {
 
 fn stack_top(task: usize) -> usize {
     tasks()[task].stack + STACK_PAGES * memory::PAGE_SIZE
+}
+
+fn stack_bottom(task: usize) -> usize {
+    tasks()[task].stack + memory::PAGE_SIZE
+}
+
+// スタックがあふれていたら、ログに書いて印を戻す（あふれた先のメモリは、もう壊れているかもしれない）
+fn check_stack(task: usize) {
+    if tasks()[task].stack == 0 {
+        return;
+    }
+    let mark = stack_bottom(task) as *mut u64;
+    if unsafe { mark.read() } != STACK_MARK {
+        crate::log::line(&[crate::log::Part::Text(b"process: kernel stack overflow in task "), crate::log::Part::Number(task as u64)]);
+        unsafe { mark.write(STACK_MARK) };
+    }
 }
 
 fn fpu(task: usize) -> usize {
@@ -557,6 +575,7 @@ fn switch_to(next: usize) {
         return;
     }
 
+    check_stack(current);
     unsafe { CURRENT = next };
     if next == HOME {
         paging::switch(paging::kernel_space());
@@ -618,10 +637,19 @@ pub fn at_home() -> bool {
 
 // Alt+Tab
 pub fn next() {
+    turn(1);
+}
+
+// next の逆の順
+pub fn previous() {
+    turn(tasks().len() - 1);
+}
+
+fn turn(by: usize) {
     let count = tasks().len();
     let mut task = unsafe { FOREGROUND };
     for _ in 0..count {
-        task = (task + 1) % count;
+        task = (task + by) % count;
         if is_app(task) && task != unsafe { DESKTOP } {
             focus(task);
             return;
@@ -1088,4 +1116,24 @@ extern "C" fn switch_stack(old: *mut usize, new: usize) {
         "pop r15", "pop r14", "pop r13", "pop r12", "pop rbx", "pop rbp",
         "ret",
     )
+}
+
+// top のスタックに移って run を呼び、元のスタックに戻る
+pub fn on_stack(top: usize, run: extern "C" fn()) {
+    unsafe {
+        #[cfg(target_arch = "x86_64")]
+        core::arch::asm!(
+            "mov rax, rsp", "mov rsp, {top}", "push rax", "sub rsp, 8",
+            "call {run}",
+            "add rsp, 8", "pop rsp",
+            top = in(reg) top, run = in(reg) run, out("rax") _, clobber_abi("C"),
+        );
+        #[cfg(target_arch = "x86")]
+        core::arch::asm!(
+            "mov eax, esp", "mov esp, {top}", "push eax", "sub esp, 12",
+            "call {run}",
+            "add esp, 12", "pop esp",
+            top = in(reg) top, run = in(reg) run, out("eax") _, clobber_abi("C"),
+        );
+    }
 }

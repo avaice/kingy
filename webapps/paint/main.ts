@@ -26,7 +26,7 @@ declare const kingy: {
 
 const t = (key: string, vars?: Vars): string => kingy.t(key, vars);
 const HOME = "pictures"; // 初めて保存するときのフォルダ
-const NAME_MAX = 32; // ファイル名は ASCII で 32 文字まで
+const NAME_MAX = 255;
 const IMAGES = /\.(png|jpe?g|gif|webp)$/i;
 const MAX_PIXELS = 4 << 20; // メモリが 256 MB のパソコンで扱える大きさ
 const MAX_FILE = 32 << 20;
@@ -552,7 +552,7 @@ async function saveAs(): Promise<boolean> {
 async function settle(): Promise<boolean> {
   finishPaste(true);
   if (!dirty()) return true;
-  const answer = await message(t("askSave", { name: name() }), [
+  const answer = await message(t("askSave", { name: short(name()) }), [
     { label: t("doSave"), value: "save" },
     { label: t("dontSave"), value: "discard" },
     { label: t("cancel"), value: "" },
@@ -773,6 +773,9 @@ function goUp(): void {
   if (dialogDir !== "") enter(parent(dialogDir));
 }
 
+// ダイアログの文は折り返さないので、長い名前は途中を省く
+const short = (name: string): string => (name.length > 40 ? `${name.slice(0, 24)}…${name.slice(-12)}` : name);
+
 function validName(file: string): boolean {
   return file.length > 0 && file.length <= NAME_MAX && /^[\x21-\x7e][\x20-\x7e]*$/.test(file) && !/[\\/:*?"<>|]/.test(file);
 }
@@ -795,7 +798,7 @@ async function confirmFile(): Promise<void> {
   if (!validName(file)) return void message(t("badName"));
   const target = join(dialogDir, file);
   if (kingy.size(target) !== null) {
-    const answer = await message(t("overwrite", { name: file }), [
+    const answer = await message(t("overwrite", { name: short(file) }), [
       { label: t("ok"), value: "yes" },
       { label: t("cancel"), value: "" },
     ]);

@@ -1,8 +1,8 @@
-// USB マウスを探して、動きを受け取る
+// USB のマウス・キーボードを探して、レポートを受け取る
 //
-// 起動した USB メモリと同じコントローラのマウスは disk が、それ以外は HOSTS が持つ
-// 探すのは時間がかかるので専用のタスクでし、動きはタイマー割り込みで受け取る
-use crate::{disk, ehci, hid, log, memory, pci, process, timer, uhci::{self, Uhci}, usb::Host, xhci::{self, Xhci}};
+// 起動した USB メモリと同じコントローラのものは disk が、それ以外は HOSTS が持つ（SATA から起動したら、すべて disk が持つ）
+// 探すのは時間がかかるので専用のタスクでし、レポートはタイマー割り込みで受け取る
+use crate::{disk, ehci, hid, memory, pci, process, timer, uhci::{self, Uhci}, usb::Host, usb_keyboard, xhci::{self, Xhci}};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 const CHECK_INTERVAL: u64 = 100;
@@ -10,36 +10,36 @@ const SETTLE: u64 = 300; // つないでから、機器が落ち着くまでの�
 
 struct Ports<H: Host> {
     host: H,
-    others: u64, // マウスでなかったポート（抜かれるまで試さない）
+    others: u64, // マウスでもキーボードでもなかったポート（抜かれるまで試さない）
 }
 
 impl<H: Host> Ports<H> {
     fn changed(&self) -> bool {
-        self.host.mouse_gone()
+        self.host.input_gone()
+            || self.host.hub_changed()
             || (1..=self.host.ports()).any(|port| {
-                let known = self.host.has_mouse(port) || self.others & 1 << (port % 64) != 0;
+                let known = self.host.has_input(port) || self.others & 1 << (port % 64) != 0;
                 self.host.connected(port) != known
             })
     }
 
     fn scan(&mut self) {
-        self.host.drop_mice();
+        self.others &= !self.host.refresh_hubs();
+        self.host.drop_inputs();
         for port in 1..=self.host.ports() {
             let bit = 1u64 << (port % 64);
             if !self.host.connected(port) {
                 self.others &= !bit;
                 continue;
             }
-            if self.host.has_mouse(port) || self.others & bit != 0 {
+            if self.host.has_input(port) || self.others & bit != 0 {
                 continue;
             }
             if let Some(device) = self.host.open_port(port).and_then(|device| hid::attach(&mut self.host, port, device)) {
                 self.host.close(device);
             }
-            if !self.host.has_mouse(port) {
+            if !self.host.has_input(port) {
                 self.others |= bit;
-            } else {
-                log::line(&[log::Part::Text(b"usb: mouse on port "), log::Part::Number(port as u64)]);
             }
         }
     }
@@ -99,9 +99,10 @@ pub fn poll() {
 // 割り込みを止めた状態で始まり、止めた状態で終わる
 extern "C" fn work() {
     unsafe { core::arch::asm!("sti") };
-    SCANNING.store(true, Ordering::SeqCst);
     if !unsafe { READY } {
+        SCANNING.store(true, Ordering::SeqCst);
         open_controllers();
+        SCANNING.store(false, Ordering::SeqCst);
     }
     unsafe { core::arch::asm!("cli") };
     disk::locked(|| {
@@ -110,6 +111,7 @@ extern "C" fn work() {
         }
     });
     unsafe { core::arch::asm!("sti") };
+    SCANNING.store(true, Ordering::SeqCst);
     for host in hosts() {
         match host {
             Controller::Xhci(ports) => ports.scan(),
@@ -122,6 +124,9 @@ extern "C" fn work() {
 }
 
 fn open_controllers() {
+    if disk::open_usb() {
+        return;
+    }
     unsafe { HOSTS = memory::alloc_table() };
     let boot = disk::controller_pci();
     pci::find(ehci::PCI_CLASS, |pci| {
@@ -150,14 +155,16 @@ fn open_controllers() {
 
 // タイマー割り込みから呼ばれる
 pub fn tick() {
-    disk::poll_mice();
-    if SCANNING.load(Ordering::SeqCst) {
-        return;
-    }
-    for host in hosts() {
-        match host {
-            Controller::Xhci(ports) => ports.host.poll_mice(),
-            Controller::Uhci(ports) => ports.host.poll_mice(),
+    disk::poll_inputs();
+    let scanning = SCANNING.load(Ordering::SeqCst);
+    if !scanning {
+        for host in hosts() {
+            match host {
+                Controller::Xhci(ports) => ports.host.poll_inputs(),
+                Controller::Uhci(ports) => ports.host.poll_inputs(),
+            }
         }
     }
+    // レポートを受け取れない間は、離したことも分からないので、キーを繰り返さない
+    usb_keyboard::tick(!scanning && !disk::busy());
 }

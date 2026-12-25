@@ -107,6 +107,7 @@ const DOWN: u64 = 2;
 const UP: u64 = 3;
 const WHEEL: u64 = 4;
 const LEAVE: u64 = 5;
+const SCROLL: u64 = 6; // トラックパッドのスクロール（scroll_event）
 
 #[derive(Clone, Copy)]
 struct Window {
@@ -1165,12 +1166,39 @@ fn shell_pointer(px: usize, py: usize, buttons: u8, before: u8, wheel: i8) -> bo
     true
 }
 
+// スクロールの知らせ。上の 12bit が縦、その下（種類の 4bit をはさむ）の 12bit が横の量（論理画素）
+fn scroll_event((dx, dy): (i32, i32), x: isize, y: isize) -> u64 {
+    let part = |v: i32| (v.clamp(-2047, 2047) & 0xFFF) as u64;
+    part(dy) << 52 | SCROLL << 48 | part(dx) << 36 | (x as u16 as u64) << 16 | y as u16 as u64
+}
+
+// 同じ所で続けてスクロールしたら、1つにまとめる
+pub fn merge_scroll(last: u64, event: u64) -> Option<u64> {
+    let scroll = |event: u64| event >> 48 & 0xF == SCROLL;
+    if !scroll(last) || !scroll(event) || last as u32 != event as u32 {
+        return None;
+    }
+    let sum = |shift: u32| {
+        let part = |event: u64| (event << (52 - shift)) as i64 >> 52;
+        Some((part(last) + part(event)) as i32).filter(|sum| sum.abs() <= 2047)
+    };
+    Some(scroll_event((sum(36)?, sum(52)?), (event >> 16) as u16 as isize, event as u16 as isize))
+}
+
 fn push_shell_event(kind: u64, detail: u8, x: isize, y: isize) {
+    add_shell_event(kind << 48 | (detail as u64) << 40 | (desktop().shell_capture as u64) << 32 | (x as u16 as u64) << 16 | y as u16 as u64);
+}
+
+fn add_shell_event(event: u64) {
     let desktop = desktop();
-    let event = kind << 48 | (detail as u64) << 40 | (desktop.shell_capture as u64) << 32 | (x as u16 as u64) << 16 | y as u16 as u64;
+    let kind = event >> 48;
     let last = (desktop.shell_write + EVENT_QUEUE_SIZE - 1) % EVENT_QUEUE_SIZE;
     if kind == MOVE && desktop.shell_read != desktop.shell_write && desktop.shell_events[last] >> 48 == MOVE {
         desktop.shell_events[last] = event; // 続けて動いたら、最後の位置だけ残す
+        return;
+    }
+    if desktop.shell_read != desktop.shell_write && let Some(event) = merge_scroll(desktop.shell_events[last], event) {
+        desktop.shell_events[last] = event;
         return;
     }
     let next = (desktop.shell_write + 1) % EVENT_QUEUE_SIZE;
@@ -1247,6 +1275,10 @@ fn push_app_event(event: u64) {
     let last = (desktop.event_write + EVENT_QUEUE_SIZE - 1) % EVENT_QUEUE_SIZE;
     if kind == MOVE && desktop.event_read != desktop.event_write && desktop.events[last] >> 48 == MOVE {
         desktop.events[last] = event; // 続けて動いたら、最後の位置だけ残す
+        return;
+    }
+    if desktop.event_read != desktop.event_write && let Some(event) = merge_scroll(desktop.events[last], event) {
+        desktop.events[last] = event;
         return;
     }
     let next = (desktop.event_write + 1) % EVENT_QUEUE_SIZE;
@@ -1340,11 +1372,51 @@ fn app_click(window: Window, px: usize, py: usize) {
     }
 }
 
+#[cfg(not(feature = "installer"))]
 pub fn pointer(px: usize, py: usize, buttons: u8, before: u8, wheel: i8) {
     handle_pointer(px, py, buttons, before, wheel);
     let x = graphics::logical(px).min(graphics::width() - 1);
     let y = graphics::logical(py).min(graphics::height() - 1);
     graphics::set_cursor(if resize_cursor(ORIGIN + x, y) { graphics::Pointer::Resize } else { graphics::Pointer::Arrow });
+}
+
+// インストーラーにはデスクトップがないので、クリックをそのまま渡す
+#[cfg(feature = "installer")]
+pub fn pointer(px: usize, py: usize, buttons: u8, before: u8, _wheel: i8) {
+    crate::installer::pointer(px, py, buttons, before);
+}
+
+// トラックパッドでスクロールした。ポインターの下の、ホイールと同じ相手に渡す
+#[cfg(feature = "installer")]
+pub fn scroll(_px: usize, _py: usize, _dx: i32, _dy: i32) {}
+
+#[cfg(not(feature = "installer"))]
+pub fn scroll(px: usize, py: usize, dx: i32, dy: i32) {
+    if system_ui::booting() || process::confirming() {
+        return;
+    }
+    let (px, py) = (graphics::px(ORIGIN) + px, py);
+    let desktop = desktop();
+    if desktop.drag.is_some() || desktop.button_down.is_some() {
+        return;
+    }
+    if desktop.shell_capture != 0 || desktop.capture == 0 && in_overlay(px, py) {
+        let (x, y) = app_point(desktop.windows[desktop.overlay_task], px, py);
+        add_shell_event(scroll_event((dx, dy), x, y));
+        return;
+    }
+    let parent = process::foreground();
+    let window = desktop.windows[parent];
+    let dest = content(window);
+    if process::at_home() || !dest.contains(px, py) {
+        return;
+    }
+    if let Some((child, x, y)) = embed::route(parent, px as isize - dest.x as isize, py as isize - dest.y as isize, false, false) {
+        embed::push_event(child, scroll_event((dx, dy), signed_logical(x), signed_logical(y)));
+        return;
+    }
+    let (x, y) = app_point(window, px, py);
+    push_app_event(scroll_event((dx, dy), x, y));
 }
 
 // 右下の角をつかめば、大きさを変えられる

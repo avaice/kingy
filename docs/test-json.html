@@ -43,6 +43,8 @@
 <tbody>
 <tr><td><code>size</code></td><td><code>[幅, 高さ]</code>、既定 <code>[800, 600]</code></td><td>テスト画面の幅と高さ。各 16〜4096 ピクセル。</td></tr>
 <tr><td><code>argument</code></td><td>文字列、省略可</td><td><code>test/a.txt</code> のようなテスト用ファイルの相対パス。実行時は、アプリの <code>kingy.argument</code> に <code>tests/&lt;アプリ名&gt;/test/a.txt</code> が渡ります。</td></tr>
+<tr><td><code>usb</code></td><td>真偽値、既定 <code>false</code></td><td><code>true</code> なら、64 MB の USB メモリ（<code>usb1:</code>）をつないでおきます。</td></tr>
+<tr><td><code>touchpad</code></td><td>真偽値、既定 <code>false</code></td><td><code>true</code> なら、apprun ではトラックパッドがあることにします。QEMU にはないので、トラックパッドの手順と条件には <code>"only":"apprun"</code> を付けます。</td></tr>
 <tr><td><code>steps</code></td><td>配列、既定 <code>[]</code></td><td>文字列の命令を先頭から実行します。<code>{"step":"key Enter","only":"apprun"}</code> は apprun だけで実行します。</td></tr>
 <tr><td><code>expect</code></td><td>配列、既定 <code>[]</code></td><td>全操作の後に調べる条件。各条件に <code>"only":"apprun"</code> を指定できます。</td></tr>
 </tbody>
@@ -63,11 +65,12 @@
 <tr><td><code>move &lt;x&gt; &lt;y&gt;</code></td><td>左ボタンを押した状態で指定座標へ移動します。ドラッグは <code>down</code> → <code>move</code> → <code>up</code>。</td></tr>
 <tr><td><code>up &lt;x&gt; &lt;y&gt;</code></td><td>指定座標で左ボタンを離します。</td></tr>
 <tr><td><code>wheel &lt;x&gt; &lt;y&gt; &lt;n&gt;</code></td><td><code>wheel 100 200 -3</code>。指定座標で符号付きのホイールイベントを送ります。</td></tr>
+<tr><td><code>scroll &lt;x&gt; &lt;y&gt; &lt;dx&gt; &lt;dy&gt;</code></td><td><code>scroll 100 200 0 7</code>。指定座標で、トラックパッドのスクロール（論理座標の量。右・下の中身を見る向きが正）を送ります。</td></tr>
 <tr><td><code>wait &lt;ms&gt;</code></td><td><code>wait 500</code>。テスト内の時計を 500 ms 進めます。実時間の待機でも、通信完了の保証でもありません。</td></tr>
 <tr><td><code>shot &lt;名前&gt;</code></td><td><code>shot saved</code>。確認用の <code>saved.png</code> を出力します。合否には使いません。名前は英数字・<code>-</code>・<code>_</code> で 32 文字までにします。</td></tr>
 </tbody>
 </table>
-<p><code>key</code> は ASCII の1文字のほか、<code>Enter</code>、<code>Tab</code>、<code>Esc</code>（<code>Escape</code>）、<code>Backspace</code>、<code>Space</code>、<code>Delete</code>、<code>Up</code>、<code>Down</code>、<code>Left</code>、<code>Right</code>、<code>Home</code>、<code>End</code>、<code>PageUp</code>、<code>PageDown</code>、<code>Meta</code>、<code>F1</code>〜<code>F12</code> に対応します。</p>
+<p><code>key</code> は ASCII の1文字のほか、<code>Enter</code>、<code>NumpadEnter</code>、<code>Numpad0</code>〜<code>Numpad9</code>、<code>NumpadDecimal</code>、<code>NumpadAdd</code>、<code>NumpadSubtract</code>、<code>NumpadMultiply</code>、<code>NumpadDivide</code>、<code>Tab</code>、<code>Esc</code>（<code>Escape</code>）、<code>Backspace</code>、<code>Space</code>、<code>Delete</code>、<code>Up</code>、<code>Down</code>、<code>Left</code>、<code>Right</code>、<code>Home</code>、<code>End</code>、<code>PageUp</code>、<code>PageDown</code>、<code>Meta</code>、<code>F1</code>〜<code>F12</code>、<code>Convert</code>（変換。日本語入力をオンにする）、<code>NonConvert</code>（無変換。日本語入力をオフにする）に対応します。</p>
 <p>クリックはできるだけ要素で指定します。<code>text=</code> は前後の空白を除いて完全一致する最も内側の要素を探します。要素指定の場合は最大 3 秒ぶんのテスト時間を進め、対象が見つからないか画面外なら失敗します。</p>
 
 <h2 id="expect">合格条件</h2>

@@ -16,6 +16,7 @@ static mut NOTICE: Notice = Notice::None;
 #[derive(Clone, Copy, PartialEq)]
 enum BootScreen {
     Splash,
+    Stalled,     // デスクトップが出ないまま時間がたった。点を止めて、ログを出す
     Fading(u64), // 始めたときの TSC
     Finished,
 }
@@ -75,9 +76,9 @@ pub fn boot_status(text: &'static [u8]) {
     crate::log::text(text);
 }
 
-// デスクトップが最初の画面を用意したら、点を集めてから表示する。
+// デスクトップが最初の画面を用意したら、点を集めてから表示する。点を止めた後なら、すぐに表示する。
 pub fn ready_to_show() -> bool {
-    !booting() || ripple::ready()
+    matches!(unsafe { BOOT_SCREEN }, BootScreen::Stalled | BootScreen::Finished) || ripple::ready()
 }
 
 pub fn draw_confirmation(app: &[u8], question: &[u8]) {
@@ -98,6 +99,11 @@ fn confirmation_layout() -> (graphics::Rect, [graphics::Rect; 2]) {
     let deny = graphics::Rect::new(left, y, button_width, 28);
     let allow = graphics::Rect::new(deny.right() + 10, y, button_width, 28);
     (panel, [deny, allow])
+}
+
+// 確認文の 1 行に使える幅
+pub fn question_width() -> usize {
+    confirmation_layout().0.w.saturating_sub(40)
 }
 
 pub fn confirmation_at(x: usize, y: usize) -> Option<bool> {
@@ -164,7 +170,14 @@ fn paint_panel(app: &[u8], text: &[u8]) {
 
     let (len, _) = font::fit(app, app.len(), panel.w.saturating_sub(40), false);
     font::draw_text(panel.x + 20, panel.y + 8, &app[..len], WHITE);
-    font::draw_text(panel.x + 20, panel.y + 60, text, BLACK);
+    // 2 行目があれば、小さい文字で下に並べる
+    match text.iter().position(|&b| b == b'\n') {
+        Some(end) => {
+            font::draw_text(panel.x + 20, panel.y + 52, &text[..end], BLACK);
+            font::draw_small_text(panel.x + 20, panel.y + 80, &text[end + 1..], BLACK);
+        }
+        None => font::draw_text(panel.x + 20, panel.y + 60, text, BLACK),
+    }
 }
 
 pub fn draw_home() {
@@ -253,6 +266,18 @@ pub fn paint_background() {
     let kbmp = kbmp::read_kbmp(KINGY_BMP);
     let (w, h) = (kbmp.width as usize * SCALE, kbmp.height as usize * SCALE);
     kbmp::draw_kbmp(kbmp, (graphics::width() - w) / 2, graphics::height().saturating_sub(h) / 2, SCALE, true);
+}
+
+// デスクトップが出ないまま時間がたったら、点を止めて画面の上にログを出す（実機で原因を調べられるように）
+pub fn show_stalled_boot() {
+    unsafe {
+        if BOOT_SCREEN == BootScreen::Splash {
+            BOOT_SCREEN = BootScreen::Stalled;
+        }
+        if BOOT_SCREEN == BootScreen::Stalled {
+            graphics::on_screen(crate::launcher::draw_log);
+        }
+    }
 }
 
 // タイマー割り込みから 1ms ごとに呼ばれる

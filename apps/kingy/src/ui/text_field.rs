@@ -94,6 +94,7 @@ impl<'a> TextField<'a> {
             underline(composing, self.cursor, false);
             if let Some(range) = &selection {
                 underline(composing + range.start, composing + range.end, true);
+                ime::queue(&self.ime, Area { x: inner.x + x((composing + range.start).max(first)), ..inner });
             }
         }
         if focused && selection.is_none() && cursor_on() {
@@ -104,6 +105,11 @@ impl<'a> TextField<'a> {
     /// 未確定の文字列がある間は true を返します。
     pub fn composing(&self) -> bool {
         self.ime.shown() > 0
+    }
+
+    /// キーを待つ間に呼びます。日本語入力の候補の一覧が変わったら true を返します。
+    pub fn idle(&mut self) -> bool {
+        self.ime.idle(self.buffer, self.len, self.cursor)
     }
 
     /// 内容またはカーソル位置が変わったら true を返します。
@@ -120,9 +126,10 @@ impl<'a> TextField<'a> {
             let (first, last) = self.visible.get();
             let (offset, _) = fit(&self.buffer[first..last], x.saturating_sub(inner.x), self.font_size);
             self.cursor = first + offset;
+            self.ime.reset(); // 続けて打つ文は、確定した語につながない
             return true;
         }
-        if self.ime.handle_key(key, self.buffer, &mut self.len, &mut self.cursor) {
+        if self.ime.handle_key(key, super::numpad(), self.buffer, &mut self.len, &mut self.cursor) {
             return true;
         }
         let text = &self.buffer[..self.len];

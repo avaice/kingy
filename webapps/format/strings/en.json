@@ -1,0 +1,18 @@
+{
+  "title": "Format USB Drive",
+  "disk": "Drive:",
+  "name": "Name:",
+  "usbDrive": "USB drive",
+  "none": "No USB drive",
+  "format": "Format",
+  "cancel": "Cancel",
+  "done": "Formatted",
+  "close": "Close",
+  "ok": "OK",
+  "badName": "Use up to 11 letters, digits, spaces, _ or -",
+  "drive": "The USB drive was not found",
+  "size": "The drive is too small to format",
+  "same": "Another drive has the same name and size",
+  "large": "Drives of 2 TB or more are not supported",
+  "write": "Could not format the drive"
+}

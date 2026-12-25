@@ -1,7 +1,7 @@
 // ドライバに渡す関数表。ドライバはここ以外からカーネルを触らない（それぞれの意味は crates/driver の api.rs を参照）
-use crate::{audio, disk, display, entropy, launcher, log, memory, net, paging, process, timer};
-use driver::abi::{Api, AudioOps, Bytes, NetOps, WifiOps};
-use driver::{Network, Volume};
+use crate::{audio, disk, display, entropy, hid, launcher, light, log, memory, net, paging, process, timer, usb_touchpad};
+use driver::abi::{Api, AudioOps, Bytes, NetOps, UsbKeyboardOps, UsbTouchpadOps, WifiOps};
+use driver::{Light, Network, Volume};
 
 pub static API: Api = Api {
     map_mmio,
@@ -22,6 +22,9 @@ pub static API: Api = Api {
     found_network,
     register_audio,
     register_volume,
+    register_light,
+    register_usb_keyboard,
+    register_usb_touchpad,
 };
 
 extern "C" fn map_mmio(addr: usize, size: usize) -> usize {
@@ -112,4 +115,16 @@ fn read_volume() -> Option<Volume> {
 extern "C" fn register_volume(read: extern "C" fn(&mut Volume) -> bool) {
     unsafe { READ_VOLUME = Some(read) };
     audio::register_volume(read_volume);
+}
+
+extern "C" fn register_light(light: Light, change: extern "C" fn(light: Light, change: isize)) {
+    light::register(light, change);
+}
+
+extern "C" fn register_usb_keyboard(ops: &'static UsbKeyboardOps) {
+    hid::register(ops);
+}
+
+extern "C" fn register_usb_touchpad(ops: &'static UsbTouchpadOps) {
+    usb_touchpad::register(ops);
 }

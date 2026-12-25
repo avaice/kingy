@@ -74,6 +74,9 @@ dependencies = [
 [[package]]
 name = "driver"
 version = "0.1.0"
+dependencies = [
+ "touchpad",
+]
 
 [[package]]
 name = "ed25519"
@@ -119,6 +122,7 @@ dependencies = [
  "ed25519-dalek",
  "pixel",
  "sha2",
+ "touchpad",
 ]
 
 [[package]]
@@ -197,6 +201,10 @@ dependencies = [
  "quote",
  "unicode-ident",
 ]
+
+[[package]]
+name = "touchpad"
+version = "0.1.0"
 
 [[package]]
 name = "typenum"

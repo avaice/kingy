@@ -1,7 +1,7 @@
 // ドライバがカーネルに頼める用事。ドライバはここ以外からカーネルを触らない
 use crate::abi::{Api, Bytes};
-use crate::device::{self, AudioDevice, NetDevice, WifiDevice};
-use crate::{Network, Volume};
+use crate::device::{self, AudioDevice, NetDevice, UsbKeyboard, UsbTouchpad, WifiDevice};
+use crate::{Light, Network, Volume};
 
 pub use crate::io::{inb, inl, inw, outb, outl, outw};
 
@@ -178,4 +178,31 @@ extern "C" fn read_volume(out: &mut Volume) -> bool {
 pub fn register_volume(read: fn() -> Option<Volume>) {
     unsafe { READ_VOLUME = Some(read) };
     (api().register_volume)(read_volume);
+}
+
+static mut CHANGE_LIGHT: [Option<fn(isize)>; Light::COUNT] = [None; Light::COUNT];
+
+extern "C" fn change_light(light: Light, change: isize) {
+    if let Some(f) = unsafe { CHANGE_LIGHT[light as usize] } {
+        f(change);
+    }
+}
+
+// 「明るさのキーが押されたら、light の明るさを変えられる」と届け出る。
+// change は割り込みの中から呼ばれる。渡されるのは、変える段数（負なら暗くする）
+pub fn register_light(light: Light, change: fn(isize)) {
+    unsafe { CHANGE_LIGHT[light as usize] = Some(change) };
+    (api().register_light)(light, change_light);
+}
+
+// 「この USB のキーボードは、決まった形式のほかに、独自の形式でも読める」と届け出る
+pub fn register_usb_keyboard(device: &'static mut dyn UsbKeyboard) {
+    unsafe { device::KEYBOARD = Some(device) };
+    (api().register_usb_keyboard)(&device::KEYBOARD_OPS);
+}
+
+// 「この USB のトラックパッドは、指の位置を読める」と届け出る
+pub fn register_usb_touchpad(device: &'static mut dyn UsbTouchpad) {
+    unsafe { device::TOUCHPAD = Some(device) };
+    (api().register_usb_touchpad)(&device::TOUCHPAD_OPS);
 }

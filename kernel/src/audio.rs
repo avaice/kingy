@@ -130,7 +130,8 @@ fn update(volume: Volume) {
 // 本体が持っている音量が変わっていたら、REVISION を進める（シェルが画面に出す）
 fn watch_volume() {
     unsafe {
-        let hardware = HARDWARE;
+        // 本体の音量は EC から読むので、ACPI が EC とやりとりしている間は読まない
+        let hardware = HARDWARE.filter(|_| !crate::acpi::ec_busy());
         let Some(volume) = hardware.and_then(|read| read()) else {
             return;
         };

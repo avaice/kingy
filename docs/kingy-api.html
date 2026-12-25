@@ -15,6 +15,7 @@
 <li><a href="#section-2">パッケージと OS 更新</a></li>
 <li><a href="#section-3">システム・表示・翻訳</a></li>
 <li><a href="#section-4">Wi-Fi</a></li>
+<li><a href="#section-10">サーバーとの直接の接続</a></li>
 <li><a href="#section-5">画面・編集・クリップボード</a></li>
 <li><a href="#section-6">音声</a></li>
 <li><a href="#section-7">コネクタと AI</a></li>
@@ -44,9 +45,12 @@
 <tr><td><code>size(path)</code></td><td>バイト数。取得できなければ <code>null</code>。</td><td>Read</td></tr>
 <tr><td><code>copy(from, to)</code></td><td>ファイル 1 件をバイト列として複製。成功なら <code>true</code>。ディレクトリの再帰コピーではない。</td><td>Read + Write</td></tr>
 <tr><td><code>remove(path)</code></td><td>ファイルシステムから削除。成功なら <code>true</code>。</td><td>Write</td></tr>
+<tr><td><code>rename(from, to)</code></td><td>ファイル 1 件を <code>to</code> に移す。<code>to</code> にファイルがあれば置き換える。同じ USB メモリの中だけ。成功なら <code>true</code>。</td><td>Write</td></tr>
 <tr><td><code>createDir(path)</code></td><td>ディレクトリを作成。成功なら <code>true</code>。</td><td>Write</td></tr>
 <tr><td><code>readDir(path)</code></td><td><code>[{name, dir}]</code>。ディレクトリの項目は <code>dir: true</code>。読めなければ <code>null</code>。</td><td>Read</td></tr>
 <tr><td><code>drives()</code></td><td>外付け USB ドライブの <code>[{path, label}]</code>。例: <code>{path: &quot;usb1:&quot;, label: &quot;USB&quot;}</code>。</td><td>Read</td></tr>
+<tr><td><code>disks()</code></td><td>外付け USB ドライブの <code>[{path, label, model, size}]</code>。FAT32 でないものも含む。<code>model</code> は製品名。<code>size</code> はバイト。</td><td>Read</td></tr>
+<tr><td><code>format(path, label)</code></td><td><code>path</code>（例: <code>usb1:</code>）の USB ドライブの中身をすべて消し、空の FAT32 にする。<code>label</code> は英数字・空白・<code>_</code>・<code>-</code> で 11 文字まで。成功で <code>null</code>、失敗で <code>drive</code>（ドライブがないか、名前が使えない）・<code>size</code>（小さすぎる）・<code>cancelled</code>・<code>write</code>・<code>same</code>（名前と大きさが同じものがほかにある）・<code>large</code>（2 TB 以上）。</td><td>画面、Write、OS の確認</td></tr>
 <tr><td><code>open(path)</code></td><td>ユーザーが選んだアプリか、<code>app.json</code> の <code>file_types</code> に拡張子を書いたアプリで開く。選んでいなくて 2 つ以上あれば、選ぶ画面を開く（Read・Write・External をすべて持つアプリから呼んだときだけ。ほかは <code>3</code>）。戻り値は <code>0</code>: 成功、<code>1</code>: 開けるアプリなし、<code>2</code>: 開けない、<code>3</code>: 開くアプリに必要な権限がない。</td><td>OS が判定</td></tr>
 <tr><td><code>openers(path)</code></td><td><code>path</code> の種類を開けるアプリの <code>[{name, title, chosen}]</code>。<code>title</code> の順。<code>chosen</code> は、ユーザーが選んだアプリなら <code>true</code>。</td><td>Read</td></tr>
 <tr><td><code>appTitle(path)</code></td><td>パッケージの表示名。現言語にないときは英語にフォールバック。取得できなければ <code>null</code>。</td><td>Read</td></tr>
@@ -70,6 +74,7 @@
 <tr><td><code>unpack(path, onProgress?)</code></td><td><code>Promise</code>。進捗は <code>onProgress(bytes, total)</code>。成功で <code>null</code>、失敗で <code>package</code>・<code>space</code>・<code>cancelled</code>・<code>memory</code>・<code>read</code>・<code>write</code>。インストールを二重に開始するとエラー。空き容量を確認し、アプリを <code>apps/</code>、データを <code>appdata/&lt;識別名&gt;/</code> に配置。再インストール時は以前のパッケージ由来の旧ファイルを整理する。</td><td>画面、Read + Write、OS の確認</td></tr>
 <tr><td><code>update(server, onProgress?)</code></td><td>OS の配信サーバーから更新。進捗は <code>onProgress(bytes, total)</code>。成功時は再起動し、Promise の値は返らない。失敗時は <code>unavailable</code>・<code>address</code>・<code>connection</code>・<code>response</code>・<code>memory</code>・<code>verification</code>・<code>cancelled</code>・<code>write</code>。同時に二重起動するとエラー。</td><td>画面、OS が認めた更新アプリのみ適用可</td></tr>
 <tr><td><code>cancelUpdate()</code></td><td>実行中の OS 更新のダウンロードに中止を要求する。</td><td>画面</td></tr>
+<tr><td><code>restartInstaller()</code></td><td>インストーラーで再起動する。できなければ <code>unavailable</code>（更新の権限がない）・<code>missing</code>（インストーラーがない）・<code>write</code> を返す。</td><td>画面、更新</td></tr>
 <tr><td><code>updateServer()</code></td><td>保存済みの配信サーバー名。設定なしは空文字。</td><td>画面</td></tr>
 </tbody>
 </table>
@@ -102,6 +107,8 @@
 <table border="1">
 <thead><tr><th scope="col">API</th><th scope="col">結果と動作</th><th scope="col">条件</th></tr></thead>
 <tbody>
+<tr><td><code>touchpad.settings()</code></td><td><code>{speed, max, tap}</code>。<code>speed</code> は 1〜<code>max</code>。トラックパッドがなければ <code>null</code>。</td><td>—</td></tr>
+<tr><td><code>touchpad.set({speed, tap})</code></td><td>省いた項目はそのままにして設定し、<code>system/config/touchpad.ini</code> に保存。成功なら <code>true</code>。</td><td>Write</td></tr>
 <tr><td><code>wifi.status()</code></td><td><code>{state, error, ssid, scanning, scanError, networks: [{ssid, signal, security}]}</code>。</td><td>Read</td></tr>
 <tr><td><code>wifi.scan()</code></td><td>スキャン開始を要求。受理されれば <code>true</code>。</td><td>Read</td></tr>
 <tr><td><code>wifi.connect(ssid, password = &quot;&quot;)</code></td><td>設定を保存し接続開始を要求。改行を含む入力は不可。</td><td>Write</td></tr>
@@ -110,6 +117,21 @@
 </table>
 
 <p><code>state</code> は <code>none</code>・<code>off</code>・<code>connecting</code>・<code>connected</code>・<code>failed</code>。<code>error</code> / <code>scanError</code> は空文字または <code>firmware</code>・<code>notFound</code>・<code>password</code>・<code>device</code>。<code>security</code> は <code>open</code>・<code>password</code>・<code>unsupported</code>。接続・スキャンの完了は各メソッドの戻り値ではなく <code>status()</code> で確認します。</p>
+
+<h2 id="section-10">サーバーとの直接の接続</h2>
+
+<table border="1">
+<thead><tr><th scope="col">API</th><th scope="col">結果と動作</th><th scope="col">条件</th></tr></thead>
+<tbody>
+<tr><td><code>connect(host, port, {tls = false, certificate = &quot;&quot;} = {})</code></td><td>TCP でつなぎ、<code>tls: true</code> なら続けて TLS を始める。<code>Promise</code> で接続が返る。HTTP は <code>fetch</code> を使う。</td><td>画面、External</td></tr>
+<tr><td><code>接続.read()</code></td><td>届いた分の <code>Uint8Array</code>（256 KiB まで）の Promise。相手が送り終わったか、待つ間に <code>close()</code> したら <code>null</code>。前の <code>read()</code> が終わるまで、次は呼べない。</td><td>画面</td></tr>
+<tr><td><code>接続.write(data)</code></td><td><code>ArrayBuffer</code>・型付き配列・<code>DataView</code> を送る。カーネルに渡し終えると解決する Promise。大きなデータは分けて、解決を待ちながら渡す。</td><td>画面</td></tr>
+<tr><td><code>接続.startTls({host, certificate = &quot;&quot;} = {})</code></td><td>つないだ後で TLS を始める（STARTTLS）。<code>host</code> は証明書と比べる名前で、省くと <code>connect</code> の <code>host</code>。</td><td>画面</td></tr>
+<tr><td><code>接続.close()</code></td><td>渡したデータを送り終えてから閉じる。待たずに戻る。</td><td>画面</td></tr>
+</tbody>
+</table>
+
+<p>失敗した Promise の <code>Error</code> は、<code>message</code> が <code>address</code>（名前を引けない）・<code>connection</code>（つながらない、切れた）・<code>certificate</code>（証明書を確かめられない）・<code>tls</code>（TLS で通信できない）のどれか。<code>certificate</code> のときは、証明書の SHA-256（16 進）が <code>error.certificate</code> に入ります。ユーザーが確かめたうえで、それを <code>certificate</code> に指定してつなぎ直すと、同じ証明書だけを受け入れます。</p>
 
 <h2 id="section-5">画面・編集・クリップボード</h2>
 
@@ -142,10 +164,10 @@ if (result.button === &quot;save&quot;) console.log(result.text);</code></pre>
 <table border="1">
 <thead><tr><th scope="col">API</th><th scope="col">結果と動作</th><th scope="col">条件</th></tr></thead>
 <tbody>
-<tr><td><code>audio.open(path)</code></td><td>WAV / MIDI を開いて一時停止状態にする。成功は <code>null</code>、失敗は <code>read</code>・<code>memory</code>・<code>format</code>・<code>bank</code>・<code>device</code>。</td><td>Read</td></tr>
+<tr><td><code>audio.open(path)</code></td><td>WAV / MP3 / AAC（ADTS・MP4）/ ALAC（MP4）/ MIDI を開いて一時停止状態にする。成功は <code>null</code>、失敗は <code>read</code>・<code>memory</code>・<code>format</code>・<code>bank</code>・<code>device</code>。</td><td>Read</td></tr>
 <tr><td><code>audio.play()</code> / <code>audio.pause()</code></td><td>再開・一時停止。末尾で再生すると先頭から。</td><td>—</td></tr>
 <tr><td><code>audio.seek(seconds)</code></td><td>秒単位の再生位置へ移動。範囲外の値は端に収める。</td><td>—</td></tr>
-<tr><td><code>audio.state()</code></td><td><code>{position, length, playing, seeking, frame, kind}</code> または <code>null</code>。位置・長さは秒、<code>kind</code> は <code>wav</code> / <code>midi</code>。</td><td>—</td></tr>
+<tr><td><code>audio.state()</code></td><td><code>{position, length, playing, seeking, failed, frame, kind}</code> または <code>null</code>。<code>failed</code> は、ファイルを読めずに一時停止したときに <code>true</code>（<code>play()</code> で続きから読み直す）。位置・長さは秒（MP3 / AAC は、開いた直後は見積もり）、<code>kind</code> は <code>wav</code> / <code>mp3</code> / <code>aac</code> / <code>alac</code> / <code>midi</code>。</td><td>—</td></tr>
 <tr><td><code>audio.channels()</code></td><td>16 MIDI チャンネル分の状態配列。開いていなければ <code>null</code>。</td><td>—</td></tr>
 <tr><td><code>audio.volume()</code></td><td><code>{value, max, muted}</code>。</td><td>—</td></tr>
 <tr><td><code>audio.setVolume(value)</code></td><td>音量を <code>0…max</code> に収めて設定し、保存も試みる。戻り値なし。</td><td>Write</td></tr>

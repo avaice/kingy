@@ -18,7 +18,7 @@ declare const kingy: {
   readDir(path: string): { name: string; dir: boolean }[] | null;
   remove(path: string): boolean;
   size(path: string): number | null;
-  system(): { version: string; storage: { used: number; total: number } | null };
+  system(): { arch: string; version: string; storage: { used: number; total: number } | null };
   call(name: string, request: unknown): string | null;
   packageInfo(path: string): { name: string; need: number; free: number | null } | null;
   unpack(path: string, onProgress: (done: number, total: number) => void): Promise<string | null>;
@@ -75,7 +75,7 @@ interface Job { app: App; run: string; step: "downloading" | "installing"; done:
 
 const HEADER_FORMAT = 4; // アプリのファイルで、形式の番号がある位置（crates/package）
 const packageFormat = kingy.readBytes("apps/store")?.[HEADER_FORMAT];
-const version = kingy.system().version;
+const { arch, version } = kingy.system();
 
 let apps: App[] = [];
 let builds = new Map<string, number | null>(); // installedBuild
@@ -256,7 +256,7 @@ async function fetchCatalog(): Promise<ReturnType<typeof parseCatalog> | "offlin
   if (!files[0].ok) return "offline";
   const key = Uint8Array.from(PUBLIC_KEY.match(/../g) ?? [], hex => parseInt(hex, 16));
   if (!files[1].ok || !await verify(key, catalog, signature)) return "signature";
-  return parseCatalog(new TextDecoder().decode(catalog));
+  return parseCatalog(new TextDecoder().decode(catalog), arch);
 }
 
 async function load(): Promise<void> {
@@ -290,18 +290,35 @@ class Failure extends Error {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-const pause = (): Promise<void> => new Promise(done => setTimeout(done, 20));
+const RETRY_MS = [1000, 2000, 4000, 8000, 16000]; // 受け取れなかったときに、次に頼むまで待つ時間
+
+const pause = (ms = 20): Promise<void> => new Promise(done => setTimeout(done, ms));
 
 // コネクタの返事。"error: 理由" なら例外
 function call(connector: string, request: unknown, fallback: string): string {
   const reply = kingy.call(`store.${connector}`, request);
   if (reply !== null && !reply.startsWith("error: ")) return reply;
   const reason = reply?.slice("error: ".length) ?? "";
-  throw new Failure(["download", "verify", "memory", "read", "write"].includes(reason) ? reason : fallback);
+  throw new Failure(["download", "verify", "read", "write"].includes(reason) ? reason : fallback);
 }
 
 function needSpace(need: number, free: number | null | undefined): void {
   if (free !== null && free !== undefined && free < need) throw new Failure("space", { size: size(need - free) });
+}
+
+// job.done から受け取った量。通信の失敗なら、もう一度頼む
+async function download(job: Job): Promise<number> {
+  const request = { id: job.app.id, run: job.run, url: job.app.package.url, size: job.total, from: job.done };
+  for (const wait of [...RETRY_MS, null]) {
+    try {
+      return Number(call("download", request, "download"));
+    } catch (e) {
+      if (!(e instanceof Failure) || e.reason !== "download" || wait === null) throw e;
+      for (let left = wait; left > 0 && !job.cancelled; left -= 200) await pause(200);
+      if (job.cancelled) return 0;
+    }
+  }
+  return 0;
 }
 
 // 終わったら null、やめたら "cancelled"
@@ -310,19 +327,21 @@ async function run(job: Job): Promise<string | null> {
   const storage = kingy.system().storage;
   // .kpkg と、入れたアプリの分
   needSpace(app.package.size * 2, storage && (storage.total - storage.used) * 1024);
-  const { url, sha256 } = app.package;
-  let parts = 0;
+  const { chunk, chunks } = app.package;
+  let verified = 0;
   while (job.done < job.total) {
     await pause(); // 進み具合を描き、キャンセルを受ける
     if (job.cancelled) return "cancelled";
-    job.done += Number(call("download", { id: app.id, run: job.run, url, size: job.total, part: parts, from: job.done }, "download"));
-    parts++;
+    job.done += await download(job);
     renderProgress();
+    for (; verified < chunks.length && Math.min((verified + 1) * chunk, job.total) <= job.done; verified++) {
+      const from = verified * chunk;
+      call("verify", { id: app.id, run: job.run, from, length: Math.min(chunk, job.total - from), sha256: chunks[verified] }, "verify");
+    }
   }
   job.step = "installing";
   render();
   await pause();
-  call("join", { id: app.id, run: job.run, parts, size: job.total, sha256 }, "verify");
 
   const path = packagePath(app.id, job.run);
   const info = kingy.packageInfo(path);

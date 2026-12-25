@@ -145,6 +145,8 @@ const DROP_PERMISSIONS: u64 = 108;
 const LOG: u64 = 109;
 const SCREENSHOT: u64 = 110;
 const OPENERS: u64 = 111;
+const FORMAT_DRIVE: u64 = 112;
+const RENAME_FILE: u64 = 113;
 const LOG_TEXT: u64 = 200; // LOG の1行の長さの上限（バイト）
 const INSTALL_APP: u64 = 102;
 const REMOVE_APP: u64 = 103;
@@ -166,6 +168,9 @@ const SET_TIMEZONE: u64 = 82;
 const WIFI_STATUS: u64 = 83;
 const WIFI_SCAN: u64 = 84;
 const SET_WIFI: u64 = 85;
+const RESTART_INSTALLER: u64 = 114;
+const TOUCHPAD: u64 = 115;
+const SET_TOUCHPAD: u64 = 116;
 const EXIT: u64 = u64::MAX - 1;
 const ERROR: u64 = u64::MAX;
 
@@ -174,16 +179,16 @@ const APP_DISPLAY_AREA_START_Y: usize = graphics::TOP_ROWS;
 
 pub const TEXT_TOP: usize = 10;
 const MAX_TEXT: u64 = 256; // 1回で描ける文字数（2560 幅の画面の1行が入る）
-const MAX_PATH: u64 = 256;
+const MAX_PATH: u64 = 1024;
 const IMAGE_MAX: u64 = 8 << 20; // シェルが渡す枠の絵の大きさの上限（バイト）
 
 // システムコールを呼ぶのに要る権限（user::READ など）。要らないものは 0
 fn needs(number: u64) -> u8 {
     match number {
         READ_FILE | READ_FILE_AT | READ_DIR | DISK_USAGE | READ_SYSTEM_LOG | READ_SYSCALL_LOG | DRIVES | WIFI_STATUS | WIFI_SCAN => user::READ,
-        WRITE_FILE | APPEND_FILE | DELETE_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | SET_DISPLAY | SET_LANGUAGE | SET_IME | SET_VOLUME | APPLY_WALLPAPER | SET_TIMEZONE | SET_WIFI | RESTART_SHELL => user::WRITE,
+        WRITE_FILE | APPEND_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE | SET_DISPLAY | SET_LANGUAGE | SET_IME | SET_VOLUME | SET_TOUCHPAD | APPLY_WALLPAPER | SET_TIMEZONE | SET_WIFI | RESTART_SHELL => user::WRITE,
         DNS_RESOLVE | TCP_CONNECT | TCP_SEND | TCP_RECV | TCP_CLOSE => user::EXTERNAL,
-        APPLY_UPDATE => user::UPDATE,
+        APPLY_UPDATE | RESTART_INSTALLER => user::UPDATE,
         PROFILE_STOP => user::WRITE,
         LAUNCH | RUN_FOLDER | AUDIO_WRITE | AUDIO_STOP | KILL | CLIPBOARD_WRITE | CLIPBOARD_READ => user::INTERACTIVE,
         POWER => user::SYSTEM,
@@ -206,6 +211,7 @@ pub fn name(number: u64) -> &'static [u8] {
         PROFILE_STOP => b"PROFILE_STOP", SURFACE => b"SURFACE", PRESENT => b"PRESENT", AUDIO_WRITE => b"AUDIO_WRITE",
         AUDIO_QUEUED => b"AUDIO_QUEUED", AUDIO_STOP => b"AUDIO_STOP", VOLUME => b"VOLUME",
         SET_VOLUME => b"SET_VOLUME", DISK_USAGE => b"DISK_USAGE", DICTIONARY => b"DICTIONARY", SET_IME => b"SET_IME",
+        TOUCHPAD => b"TOUCHPAD", SET_TOUCHPAD => b"SET_TOUCHPAD",
         PANIC => b"PANIC", CONNECTORS => b"CONNECTORS", READ_SYSTEM_LOG => b"READ_SYSTEM_LOG",
         READ_SYSCALL_LOG => b"READ_SYSCALL_LOG", APPLY_UPDATE => b"APPLY_UPDATE",
         POLL_CLOSE_REQUEST => b"POLL_CLOSE_REQUEST", POLL_CLICK => b"POLL_CLICK",
@@ -218,8 +224,8 @@ pub fn name(number: u64) -> &'static [u8] {
         RESERVE => b"RESERVE", RELEASE => b"RELEASE", DISCARD => b"DISCARD", RESIDENT => b"RESIDENT",
         SPAWN_CHILD => b"SPAWN_CHILD", PLACE_CHILD => b"PLACE_CHILD", SEND => b"SEND", RECEIVE => b"RECEIVE",
         CHILD_FOCUS => b"CHILD_FOCUS", PARENT => b"PARENT", TIMEZONE => b"TIMEZONE", SET_TIMEZONE => b"SET_TIMEZONE",
-        WIFI_STATUS => b"WIFI_STATUS", WIFI_SCAN => b"WIFI_SCAN", SET_WIFI => b"SET_WIFI",
-        INSTALL_APP => b"INSTALL_APP", REMOVE_APP => b"REMOVE_APP", RESTART_SHELL => b"RESTART_SHELL", RUN_FOLDER => b"RUN_FOLDER", DROP_PERMISSIONS => b"DROP_PERMISSIONS", LOG => b"LOG", OPENERS => b"OPENERS",
+        WIFI_STATUS => b"WIFI_STATUS", WIFI_SCAN => b"WIFI_SCAN", SET_WIFI => b"SET_WIFI", RESTART_INSTALLER => b"RESTART_INSTALLER",
+        INSTALL_APP => b"INSTALL_APP", REMOVE_APP => b"REMOVE_APP", RESTART_SHELL => b"RESTART_SHELL", RUN_FOLDER => b"RUN_FOLDER", DROP_PERMISSIONS => b"DROP_PERMISSIONS", LOG => b"LOG", OPENERS => b"OPENERS", FORMAT_DRIVE => b"FORMAT_DRIVE", RENAME_FILE => b"RENAME_FILE",
         EXIT => b"EXIT",
         _ => b"?",
     }
@@ -274,7 +280,7 @@ pub fn changed() {
 }
 
 fn handle(number: u64, args: [u64; 6]) -> u64 {
-    if matches!(number, WRITE_FILE | APPEND_FILE | DELETE_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | APPLY_WALLPAPER) {
+    if matches!(number, WRITE_FILE | APPEND_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE | APPLY_WALLPAPER) {
         unsafe { CHANGES += 1 };
     }
     let needed = needs(number);
@@ -303,7 +309,7 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         PRINT_SMALL => on_canvas(|| print_small(args[0], args[1], args[2], args[3], args[4])),
         DNS_RESOLVE => dns_resolve(args[0], args[1], args[2], args[3] == 1),
         TCP_CONNECT => tcp_connect(args[0], args[1]),
-        TCP_SEND => tcp_send(args[0], args[1], args[2]),
+        TCP_SEND => tcp_send(args[0], args[1], args[2], args[3] != 0),
         TCP_RECV => tcp_recv(args[0], args[1], args[2], args[3] != 0),
         TCP_CLOSE => tcp_close(args[0]),
         SCREEN_SIZE => {
@@ -329,6 +335,7 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
             launcher::written(fs, path);
             fs.delete(path).map(|()| 0)
         }),
+        RENAME_FILE => rename_file(args[0], args[1], args[2], args[3]),
         READ_DIR => read_dir(args[0], args[1], args[2], args[3]),
         CREATE_DIR => with_path(args[0], args[1], |fs, path| {
             writable(fs, path)?;
@@ -344,7 +351,8 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         SYSTEM_INFO => system_info(args[0], args[1]),
         CLIPBOARD_WRITE => clipboard_write(args[0], args[1], args[2], args[3] != 0),
         CLIPBOARD_READ => clipboard_read(args[0], args[1], args[2]),
-        DRIVES => drives(args[0], args[1]),
+        DRIVES => drives(args[0], args[1], args[2] != 0),
+        FORMAT_DRIVE => format_drive(args[0], args[1], args[2], args[3]),
         APPLY_WALLPAPER => 0, // 背景はデスクトップのアプリが描く。REVISION で知る
         REVISION => unsafe { CHANGES },
         LAUNCH => launch_app(args[0], args[1], args[2], args[3]),
@@ -429,8 +437,17 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
             audio::set_volume(args[0] as usize);
             0
         }
+        // トラックパッドの設定。bit 17 はあること、bit 16 はタップでクリック
+        TOUCHPAD => crate::touchpad::settings().map_or(0, |settings| {
+            1 << 17 | (settings.tap as u64) << 16 | (::touchpad::MAX_SPEED as u64) << 8 | settings.speed as u64
+        }),
+        SET_TOUCHPAD => {
+            crate::touchpad::set(args[0], args[1] != 0);
+            changed();
+            0
+        }
         DISK_USAGE => launcher::fs().and_then(|fs| disk::locked(|| fs.usage())).map_or(ERROR, |(used, total)| (used << 32) | total),
-        DICTIONARY => dictionary(args[0], args[1]),
+        DICTIONARY => dictionary(args[0], args[1], args[2]),
         USER_DICTIONARY => user_dictionary(args[0], args[1]),
         SET_IME => {
             keyboard::set_toggle(args[0]);
@@ -442,6 +459,7 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         READ_SELF => read_self(args[0], args[1]),
         READ_SYSTEM_LOG | READ_SYSCALL_LOG => read_log(number, args[0], args[1]),
         APPLY_UPDATE => apply_update(args[0], args[1]),
+        RESTART_INSTALLER => crate::update::restart_installer(),
         INSTALL_APP => install_app(args[0], args[1], args[2], args[3]),
         REMOVE_APP => remove_app(args[0], args[1]),
         RESTART_SHELL => process::restart_shell(),
@@ -697,11 +715,12 @@ fn tcp_connect(ip: u64, port: u64) -> u64 {
     }
 }
 
-fn tcp_send(handle: u64, addr: u64, len: u64) -> u64 {
+// no_wait なら、送信バッファに入る分だけ受け付けてすぐ戻る
+fn tcp_send(handle: u64, addr: u64, len: u64, no_wait: bool) -> u64 {
     let Some(data) = user_slice(addr, len) else {
         return ERROR;
     };
-    net::socket::send(process::current(), handle as usize, data).map_or(ERROR, |n| n as u64)
+    net::socket::send(process::current(), handle as usize, data, !no_wait).map_or(ERROR, |n| n as u64)
 }
 
 // 0 が返ったら、相手が送り終わった。no_wait なら、届いている分だけ受け取ってすぐ戻る
@@ -923,27 +942,53 @@ fn with_path(addr: u64, len: u64, f: impl FnOnce(&Fat32, &[u8]) -> Option<u64>) 
 }
 
 // 外部の USB メモリを探し直して、つながっているものを「usb1:<タブ>ラベル」の行で buf に入るだけ書く。全体の長さを返す
-fn drives(addr: u64, len: u64) -> u64 {
+// all なら、FAT32 でないものも含めて「usb1:<タブ>ラベル<タブ>製品名<タブ>大きさ（バイト）」
+fn drives(addr: u64, len: u64, all: bool) -> u64 {
     let Some(buf) = user_slice_mut(addr, len) else {
         return ERROR;
     };
+    let mut total = 0;
+    let mut push = |bytes: &[u8]| {
+        for &byte in bytes {
+            if let Some(slot) = buf.get_mut(total) {
+                *slot = byte;
+            }
+            total += 1;
+        }
+    };
     disk::locked(|| {
-        let mut total = 0;
-        for (dev, fs) in drives::scan() {
-            let mut label = [0u8; 11];
-            let label_len = fs.label(&mut label);
-            let digit = [b'0' + dev as u8];
-            for part in [&b"usb"[..], &digit, b":\t", &label[..label_len], b"\n"] {
-                for &byte in part {
-                    if let Some(slot) = buf.get_mut(total) {
-                        *slot = byte;
-                    }
-                    total += 1;
-                }
+        if all {
+            for (dev, info) in drives::all() {
+                push(&[b'u', b's', b'b', b'0' + dev as u8, b':', b'\t']);
+                push(info.label());
+                push(b"\t");
+                push(info.model());
+                push(b"\t");
+                push(decimal(info.sectors * crate::usb_storage::SECTOR as u64, &mut [0; 20]));
+                push(b"\n");
+            }
+        } else {
+            for (dev, fs) in drives::scan() {
+                let mut label = [0u8; 11];
+                let label_len = fs.label(&mut label);
+                push(&[b'u', b's', b'b', b'0' + dev as u8, b':', b'\t']);
+                push(&label[..label_len]);
+                push(b"\n");
             }
         }
-        total as u64
-    })
+    });
+    total as u64
+}
+
+// path（"usb1:"）の USB メモリを、ユーザーが許したら初期化する
+fn format_drive(path: u64, path_len: u64, label: u64, label_len: u64) -> u64 {
+    let (Some(path), Some(label)) = (user_slice(path, path_len), user_slice(label, label_len)) else {
+        return ERROR;
+    };
+    match drives::split(path) {
+        Some((dev, b"")) if (1..=disk::EXTERNALS).contains(&dev) => crate::format::format(dev, label).unwrap_or(ERROR),
+        _ => ERROR,
+    }
 }
 
 // buf に入るだけ読んで、ファイルの大きさを返す
@@ -988,6 +1033,22 @@ fn append_file(path: u64, path_len: u64, addr: u64, len: u64) -> u64 {
         writable(fs, path)?;
         launcher::written(fs, path);
         fs.append_file(path, data).map(|()| 0)
+    })
+}
+
+// from のファイルを to に移す。to にファイルがあれば置き換える。同じ USB メモリの中だけ
+fn rename_file(from: u64, from_len: u64, to: u64, to_len: u64) -> u64 {
+    let Some(to) = user_slice(to, to_len).filter(|_| to_len <= MAX_PATH) else {
+        return ERROR;
+    };
+    with_path(from, from_len, |fs, from| {
+        let (other, to) = drives::resolve(to)?;
+        if other.dev() != fs.dev() {
+            return None;
+        }
+        writable(fs, from)?;
+        writable(fs, to)?;
+        fs.rename(from, to).map(|()| 0)
     })
 }
 
@@ -1082,8 +1143,7 @@ fn read_dir(path: u64, path_len: u64, addr: u64, len: u64) -> u64 {
     with_path(path, path_len, |fs, path| {
         let dir = fs.open(path).filter(|entry| entry.dir)?;
         let mut used = 0;
-        fs.read_dir(&dir, |entry| {
-            let name = entry.name();
+        fs.read_dir(&dir, |name, entry| {
             if name == b"." || name == b".." {
                 return true;
             }
@@ -1329,12 +1389,16 @@ fn font(name: u64, name_len: u64, size: u64) -> u64 {
     let mut path = [0; DIR.len() + 32];
     path[..DIR.len()].copy_from_slice(DIR);
     path[DIR.len()..DIR.len() + name.len()].copy_from_slice(name);
-    share(&path[..DIR.len() + name.len()], out)
+    share(&path[..DIR.len() + name.len()], out, true)
 }
 
-// path を読み取り専用でアプリに写す。番地を返し、大きさを size に書く
-fn share(path: &[u8], size: &mut [u8]) -> u64 {
+// path を読み取り専用でアプリに写す。番地を返し、大きさを size に書く。
+// wait でなければ、カーネルが読んでいる途中のファイル（shared_file::AHEAD）は、待たずに 0 を返す
+fn share(path: &[u8], size: &mut [u8], wait: bool) -> u64 {
     let Some(fs) = launcher::fs() else { return ERROR };
+    if !wait && crate::shared_file::pending(path) {
+        return 0;
+    }
     let space = process::space();
     let Some((addr, len)) = disk::locked(|| crate::shared_file::map(fs, space, path)) else {
         return ERROR;
@@ -1343,12 +1407,15 @@ fn share(path: &[u8], size: &mut [u8]) -> u64 {
     addr as u64
 }
 
-// かな漢字変換の辞書を、読み取り専用でアプリに写す。kind は 0 が語の辞書、1 が文の変換の辞書
-fn dictionary(kind: u64, size: u64) -> u64 {
+// かな漢字変換の辞書を、読み取り専用でアプリに写す。kind は 0 が語の辞書、1 が文の変換の辞書、2 が言語モデル。
+// nowait が 1 なら、カーネルが読んでいる途中のときは、待たずに 0 を返す
+fn dictionary(kind: u64, size: u64, nowait: u64) -> u64 {
     let Some(size) = user_slice_mut(size, 8) else { return ERROR };
+    let wait = nowait != 1;
     match kind {
-        0 => share(b"system/dict.txt", size),
-        1 => share(b"system/sentdict.bin", size),
+        0 => share(b"system/dict.txt", size, wait),
+        1 => share(crate::shared_file::AHEAD[0], size, wait),
+        2 => share(crate::shared_file::AHEAD[1], size, wait),
         _ => ERROR,
     }
 }
@@ -1414,6 +1481,7 @@ fn start_app(app: &[u8], argument: &[u8]) -> u64 {
     let Some(entry) = user::entry(binary) else {
         return ERROR;
     };
+    launcher::refresh(); // 入れたばかりのアプリも一覧に入れる
     let app = launcher::index(app).unwrap_or(usize::MAX);
     if process::spawn(app, binary, entry, permissions, argument) { 0 } else { ERROR }
 }
@@ -1433,17 +1501,38 @@ fn run_folder(addr: u64, len: u64, permissions: u64) -> u64 {
     let allowed = unsafe { &mut *(&raw mut ALLOWED) };
     if !allowed.contains(&(key, permissions)) {
         let folder = path[..path.iter().rposition(|&b| b == b'/').unwrap_or(0)].rsplit(|&b| b == b'/').next().unwrap_or(b"");
-        let mut question = [0u8; 160];
+        let mut question = [0u8; 256];
         let mut used = 0;
         let mut put = |part: &[u8]| {
             let n = part.len().min(question.len() - used);
             question[used..used + n].copy_from_slice(&part[..n]);
             used += n;
         };
-        // 確認は 1 行に出るので短く: 「demo」を実行しますか？ 権限: 読み取り・書き込み・通信
-        put(language::text(b"Run \"", "「".as_bytes()));
-        put(folder);
-        put(language::text(b"\"? Permissions: ", "」を実行しますか？ 権限: ".as_bytes()));
+        // 1 行目に「demo」を実行しますか？、2 行目に権限: 読み取り・書き込み・通信
+        let before = language::text(b"Run \"", "「".as_bytes());
+        let after = language::text(b"\"?", "」を実行しますか？".as_bytes());
+        let width = system_ui::question_width().saturating_sub(font::text_width(before) + font::text_width(after));
+        put(before);
+        if font::text_width(folder) <= width {
+            put(folder);
+        } else {
+            // 長い名前は途中を省く
+            const DOTS: &[u8] = b"...";
+            let width = width.saturating_sub(font::text_width(DOTS));
+            let (head, used) = font::fit(folder, folder.len(), width * 2 / 3, false);
+            let mut tail = head;
+            while font::text_width(&folder[tail..]) > width - used {
+                tail += 1;
+                while folder.get(tail).is_some_and(|&b| b & 0xC0 == 0x80) {
+                    tail += 1;
+                }
+            }
+            put(&folder[..head]);
+            put(DOTS);
+            put(&folder[tail..]);
+        }
+        put(after);
+        put(language::text(b"\nPermissions: ", "\n権限: ".as_bytes()));
         let names: [(u8, &[u8]); 3] = [
             (user::READ, language::text(b"read", "読み取り".as_bytes())),
             (user::WRITE, language::text(b"write", "書き込み".as_bytes())),
@@ -1550,7 +1639,7 @@ fn processes(addr: u64, len: u64) -> u64 {
 // 窓を開いているアプリ（シェルを除く）を、1 行に「タスクの番号 TAB apps/ の名前 TAB 印」で書く。
 // 印は f（前面）・m（最小化）・t（いちばん手前に見えている）を並べたもの。書いた長さを返す
 // n を 10 進の字にする
-fn decimal(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
+pub fn decimal(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
     let mut at = buf.len();
     loop {
         at -= 1;

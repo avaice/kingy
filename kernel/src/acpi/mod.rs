@@ -15,10 +15,14 @@ const INTERVAL: u64 = 3000; // 状態を読み直す間隔（ms）
 const NODES: usize = 8192;
 const BYTES: usize = 64 * 1024;
 const VALUES: usize = 4096;
-const STACK_PAGES: usize = 32; // AML の実行は深く入れ子になるので、専用のスタックで動かす
+const STACK_PAGES: usize = 96; // AML の実行は深く入れ子になるので、専用のスタックで動かす（aml.rs の MAX_NEST）
 const MAX_BATTERIES: usize = 4;
 const MAX_ADAPTERS: usize = 2;
-const EC_SPIN: usize = 100_000;
+const EC_TIMEOUT: u64 = 100; // EC が 1 バイトに応えるまで待つ時間（ms）
+const EC_EVENTS: usize = 32;  // 1 回に動かす _Qxx の数の上限
+const EC_GAP: u64 = 100;      // EC の知らせを見に行く間隔の最小（ms）
+const SCI_EVT: u8 = 0x20;     // EC の状態: 知らせたいことがある
+const SLOW: u64 = 1000;       // これより時間のかかった評価はログに出す（ms）
 
 #[derive(Clone, Copy, PartialEq)]
 enum State {
@@ -38,6 +42,7 @@ struct Devices {
     battery_count: usize,
     adapters: [u16; MAX_ADAPTERS],
     adapter_count: usize,
+    ec: u16, // EC の機器。なければ NONE
 }
 
 static mut STATE: State = State::Starting;
@@ -50,8 +55,14 @@ static mut DEVICES: Devices = Devices {
     battery_count: 0,
     adapters: [0; MAX_ADAPTERS],
     adapter_count: 0,
+    ec: aml::NONE,
 };
 static mut STACK_TOP: usize = 0;
+static mut READ_AT: u64 = 0;     // 次に状態を読み直す時刻
+static mut EC_COMMAND: u16 = 0;  // EC の命令ポート（知らせがあるかを見張る）。0 ならない
+static mut EC_BUSY: bool = false; // EC とやりとりしている途中
+static mut POWER_BUTTON: [u16; 2] = [0; 2]; // 電源ボタンが押されたことが分かる PM1 の状態レジスタ。0 ならない
+static mut LOADED: [(usize, usize); 17] = [(0, 0); 17]; // 読み込んだ表（先頭の番地、長さ）。最初は DSDT
 static mut PAGES: [(usize, usize); 3] = [(0, 0); 3]; // AML のために借りたページ（先頭、数）
 
 // 最後に読んだ状態。バッテリーのない機械では None
@@ -59,10 +70,15 @@ pub fn power() -> Option<Power> {
     unsafe { POWER }
 }
 
-// ホームのループから呼ばれる（割り込みを止めた状態で）。時間になったら、専用のタスクで読み直す
+// ホームのループから呼ばれる（割り込みを止めた状態で）。時間になったか、EC に知らせがあれば、専用のタスクで読み直す
 pub fn poll() {
+    poll_power_button();
     unsafe {
-        if WORKING || STATE == State::None || timer::ticks() < NEXT {
+        if WORKING || STATE == State::None {
+            return;
+        }
+        let event = STATE == State::Ready && EC_COMMAND != 0 && io::inb(EC_COMMAND) & SCI_EVT != 0;
+        if timer::ticks() < NEXT && !(event && timer::ticks() >= NEXT_EVENT) {
             return;
         }
         if STACK_TOP == 0 {
@@ -76,8 +92,25 @@ pub fn poll() {
     }
 }
 
+static mut NEXT_EVENT: u64 = 0;
+
+// ACPI モードでは、電源ボタンを短く押しても BIOS は電源を切らないので、ここで切る
+fn poll_power_button() {
+    let pressed = unsafe { POWER_BUTTON }.into_iter().any(|port| port != 0 && unsafe { io::inw(port) } & PWRBTN_STS != 0);
+    if pressed && !crate::disk::busy() {
+        log::text(b"ACPI: power button");
+        crate::disk::locked(crate::disk::sync);
+        crate::power::shutdown();
+    }
+}
+
+// EC とやりとりしている途中か（タイマー割り込みから EC を読むときに、割り込まないように調べる）
+pub fn ec_busy() -> bool {
+    unsafe { EC_BUSY }
+}
+
 extern "C" fn work() {
-    on_stack(unsafe { STACK_TOP });
+    process::on_stack(unsafe { STACK_TOP }, run);
     unsafe {
         if STATE == State::None {
             // バッテリーがなければ、もう読まないので返す
@@ -90,43 +123,48 @@ extern "C" fn work() {
             }
         }
         WORKING = false;
-        NEXT = timer::ticks() + INTERVAL;
+        NEXT = READ_AT.max(timer::ticks() + EC_GAP);
+        NEXT_EVENT = timer::ticks() + EC_GAP;
     }
 }
 
-// 割り込みを受け付けながら、AML を動かす（機械に触るところだけ割り込みを止める）
+// 割り込みを受け付けながら AML を動かし、割り込みを止めて返る
 extern "C" fn run() {
+    unsafe { core::arch::asm!("sti") };
+    step();
+    unsafe { core::arch::asm!("cli") };
+}
+
+fn step() {
     unsafe {
-        core::arch::asm!("sti");
         if STATE == State::Starting {
             STATE = if start() { State::Ready } else { State::None };
         }
-        let now = if STATE == State::Ready { read() } else { None };
-        core::arch::asm!("cli");
-        let before = POWER;
-        POWER = now;
-        if now != before {
-            crate::syscall::changed();
+        // 知らせがあれば（AC の抜き差しなど）、すぐに読み直す
+        if STATE == State::Ready && events() > 0 {
+            READ_AT = 0;
         }
-    }
-}
-
-fn on_stack(top: usize) {
-    unsafe {
-        #[cfg(target_arch = "x86_64")]
-        core::arch::asm!(
-            "mov rax, rsp", "mov rsp, {top}", "push rax", "sub rsp, 8",
-            "call {run}",
-            "add rsp, 8", "pop rsp",
-            top = in(reg) top, out("rax") _, run = sym run, clobber_abi("C"),
-        );
-        #[cfg(target_arch = "x86")]
-        core::arch::asm!(
-            "mov eax, esp", "mov esp, {top}", "push eax", "sub esp, 12",
-            "call {run}",
-            "add esp, 12", "pop esp",
-            top = in(reg) top, out("eax") _, run = sym run, clobber_abi("C"),
-        );
+        if STATE != State::Ready || timer::ticks() < READ_AT {
+            return;
+        }
+        READ_AT = timer::ticks() + INTERVAL;
+        let now = read();
+        // 最初に読めた状態と、AC の変化を残す
+        let before = POWER;
+        if let Some(power) = now {
+            let percent = power.percent.map_or(log::Part::Text(b"none"), |p| log::Part::Number(p as u64));
+            match before {
+                None => log::line(&[log::Part::Text(b"ACPI: battery "), percent, log::Part::Text(b", ac "), log::Part::Number(power.ac as u64)]),
+                Some(old) if old.ac != power.ac => log::line(&[log::Part::Text(b"ACPI: ac "), log::Part::Number(power.ac as u64), log::Part::Text(b", battery "), percent]),
+                _ => {}
+            }
+        }
+        without_interrupts(|| {
+            POWER = now;
+            if now != before {
+                crate::syscall::changed();
+            }
+        });
     }
 }
 
@@ -173,20 +211,30 @@ fn u64_at(data: &[u8], at: usize) -> u64 {
     u32_at(data, at) | u32_at(data, at + 4) << 32
 }
 
-// RSDP は EBDA の先頭 1KB か、0xE0000〜0xFFFFF のどこか（16 バイト区切り）にある
-fn rsdp() -> Option<&'static [u8]> {
-    let ebda = (unsafe { (0x40E as *const u16).read_volatile() } as usize) << 4;
-    let areas = [(ebda, ebda + 1024), (0xE0000, 0x100000)];
-    for (start, end) in areas.into_iter().filter(|&(start, _)| start != 0) {
-        for at in (start..end).step_by(16) {
-            let data = unsafe { core::slice::from_raw_parts(at as *const u8, 20) };
-            if data.starts_with(b"RSD PTR ") && data.iter().fold(0u8, |sum, &b| sum.wrapping_add(b)) == 0 {
-                let len = if data[15] >= 2 { 36 } else { 20 };
-                return Some(unsafe { core::slice::from_raw_parts(at as *const u8, len) });
-            }
-        }
+// UEFI のローダーが書いた RSDP の場所
+const RSDP_ADDR: *const u64 = 0x610 as *const u64;
+
+// 物理番地 at に RSDP があれば、その中身
+fn rsdp_at(at: u64) -> Option<&'static [u8]> {
+    let data = unsafe { core::slice::from_raw_parts(map(at, 36)?, 36) };
+    if !data.starts_with(b"RSD PTR ") || data[..20].iter().fold(0u8, |sum, &b| sum.wrapping_add(b)) != 0 {
+        return None;
     }
-    None
+    Some(if data[15] >= 2 { data } else { &data[..20] })
+}
+
+// RSDP は、UEFI のローダーが教えた場所か、EBDA の先頭 1KB か、0xE0000〜0xFFFFF のどこか（16 バイト区切り）にある
+fn rsdp() -> Option<&'static [u8]> {
+    let given = if crate::disk::uefi() { unsafe { RSDP_ADDR.read_volatile() } } else { 0 };
+    if given != 0 {
+        return rsdp_at(given);
+    }
+    let ebda = (unsafe { (0x40E as *const u16).read_volatile() } as u64) << 4;
+    let areas = [(ebda, ebda + 1024), (0xE0000, 0x100000)];
+    areas
+        .into_iter()
+        .filter(|&(start, _)| start != 0)
+        .find_map(|(start, end)| (start..end).step_by(16).find_map(rsdp_at))
 }
 
 // RSDT・XSDT に並ぶ表の番地
@@ -213,14 +261,32 @@ struct Machine {
 }
 
 impl Machine {
+    // EC の状態が want になるまで待つ（割り込みは止めない）
     fn ec_wait(&self, command: u16, mask: u8, want: u8) -> Option<()> {
-        (0..EC_SPIN).any(|_| unsafe { io::inb(command) } & mask == want).then_some(())
+        let end = timer::ticks() + EC_TIMEOUT;
+        loop {
+            if unsafe { io::inb(command) } & mask == want {
+                return Some(());
+            }
+            if timer::ticks() > end {
+                return None;
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    // EC との 1 回のやりとり。その間は、割り込みから EC を読ませない
+    fn ec_exchange(f: impl FnOnce() -> Option<u8>) -> Option<u8> {
+        unsafe { (&raw mut EC_BUSY).write_volatile(true) };
+        let result = f();
+        unsafe { (&raw mut EC_BUSY).write_volatile(false) };
+        result
     }
 
     // EC の命令（0x80 = 読む、0x81 = 書く）
     fn ec(&self, write: Option<u8>, addr: u8) -> Option<u8> {
         let (data, command) = self.ec?;
-        without_interrupts(|| unsafe {
+        Self::ec_exchange(|| unsafe {
             self.ec_wait(command, 2, 0)?;
             io::outb(command, if write.is_some() { 0x81 } else { 0x80 });
             self.ec_wait(command, 2, 0)?;
@@ -237,6 +303,24 @@ impl Machine {
                     Some(io::inb(data))
                 }
             }
+        })
+    }
+
+    // EC が知らせたいことがあれば（ms ミリ秒までは立つのを待つ）、その番号を聞く（0x84 = QR_EC）。なければ None
+    fn ec_query(&self, ms: u64) -> Option<u8> {
+        let (data, command) = self.ec?;
+        let end = timer::ticks() + ms;
+        while unsafe { io::inb(command) } & SCI_EVT == 0 {
+            if timer::ticks() >= end {
+                return None;
+            }
+            core::hint::spin_loop();
+        }
+        Self::ec_exchange(|| unsafe {
+            self.ec_wait(command, 2, 0)?;
+            io::outb(command, 0x84);
+            self.ec_wait(command, 1, 1)?;
+            Some(io::inb(data)).filter(|&q| q != 0)
         })
     }
 
@@ -360,12 +444,36 @@ fn devices() -> &'static mut Devices {
 // 名前の値を整数で読む。なければ None
 fn eval_int(node: u16, name: &[u8; 4], args: &[Value]) -> Option<u64> {
     let aml = aml();
+    let start = timer::ticks();
     let result = aml.eval(node, name, args).and_then(|v| v.and_then(|v| aml.int(v)).map_err(|e| fail(name, e)).ok());
+    slow(node, name, start);
     aml.reset();
     result
 }
 
-// 失敗した名前ごとに 1 回だけ書く
+// 値を返さないメソッド（_REG・_INI・_Qxx）を呼ぶ
+fn call(node: u16, name: &[u8; 4], args: &[Value]) {
+    let aml = aml();
+    let start = timer::ticks();
+    if let Some(Err(e)) = aml.eval(node, name, args) {
+        fail(name, e);
+    }
+    slow(node, name, start);
+    aml.reset();
+}
+
+// start から SLOW 以上かかっていたら、ログに出す
+fn slow(node: u16, name: &[u8; 4], start: u64) {
+    let ms = timer::ticks() - start;
+    if ms >= SLOW {
+        let mut path = [0u8; 80];
+        let path = aml().path(node, &mut path);
+        log::line(&[log::Part::Text(b"ACPI: "), log::Part::Text(path), log::Part::Text(b"."), log::Part::Text(name), log::Part::Text(b" took "), log::Part::Number(ms), log::Part::Text(b" ms")]);
+    }
+}
+
+// 失敗した名前ごとに 1 回だけ、理由と、止まった命令の場所を書く
+//   「ACPI: _BST failed: type at DSDT+0x1234 op 0x70 in \_SB_.BAT0._BST」（SSDT は読み込んだ順の番号を付けて SSDT3+0x10）
 fn fail(name: &[u8; 4], error: aml::Error) {
     static mut LOGGED: [[u8; 4]; 8] = [[0; 4]; 8];
     let logged = unsafe { &mut *(&raw mut LOGGED) };
@@ -375,7 +483,43 @@ fn fail(name: &[u8; 4], error: aml::Error) {
     if let Some(slot) = logged.iter_mut().find(|n| **n == [0; 4]) {
         *slot = *name;
     }
-    log::line(&[log::Part::Text(b"ACPI: "), log::Part::Text(name), log::Part::Text(b" failed at "), log::Part::Hex(error.0 as u64)]);
+    report(name, b" failed: ", error);
+}
+
+// 表を読み込むときに飛ばした定義
+fn log_skip(error: aml::Error) {
+    report(b"load", b" skipped: ", error);
+}
+
+fn report(name: &[u8], what: &[u8], error: aml::Error) {
+    let aml = aml();
+    let head = [log::Part::Text(b"ACPI: "), log::Part::Text(name), log::Part::Text(what), log::Part::Text(error.text())];
+    let Some(trace) = aml.trace else {
+        log::line(&head);
+        return;
+    };
+    let loaded = unsafe { &*(&raw const LOADED) };
+    let table = loaded.iter().position(|&(start, len)| start <= trace.at && trace.at < start + len);
+    let (table_name, number, offset) = match table {
+        Some(0) => (&b"DSDT"[..], log::Part::Text(b""), trace.at - loaded[0].0),
+        Some(i) => (&b"SSDT"[..], log::Part::Number(i as u64), trace.at - loaded[i].0),
+        None => (&b"?"[..], log::Part::Text(b""), trace.at),
+    };
+    let mut path = [0u8; 80];
+    let path = if trace.method == aml::NONE { &[][..] } else { aml.path(trace.method, &mut path) };
+    let [a, b, c, d] = head;
+    log::line(&[
+        a, b, c, d,
+        log::Part::Text(b" at "),
+        log::Part::Text(table_name),
+        number,
+        log::Part::Text(b"+"),
+        log::Part::Hex(offset as u64),
+        log::Part::Text(b" op "),
+        log::Part::Hex(trace.op as u64),
+        log::Part::Text(if path.is_empty() { b"" } else { b" in " }),
+        log::Part::Text(path),
+    ]);
 }
 
 // _HID が id か（整数の EISA ID でも、文字でもよい）
@@ -434,11 +578,19 @@ fn start() -> bool {
         _ => {}
     });
     let Some(dsdt) = dsdt.filter(|_| found) else { return false };
-    for t in core::iter::once(dsdt).chain(ssdts.iter().flatten().copied()) {
+    let loaded = unsafe { &mut *(&raw mut LOADED) };
+    for (i, t) in core::iter::once(dsdt).chain(ssdts.iter().flatten().copied()).enumerate() {
+        loaded[i] = (t.as_ptr() as usize, t.len());
         if let Err(e) = aml.load(t) {
             fail(t[..4].try_into().unwrap(), e);
         }
     }
+    // 読み込めずに飛ばした定義
+    for &(error, trace) in aml.skipped.iter().flatten() {
+        aml.trace = Some(trace);
+        log_skip(error);
+    }
+    log::line(&[log::Part::Text(b"ACPI: "), log::Part::Number(aml.count() as u64), log::Part::Text(b" names, "), log::Part::Number(aml.skip_count as u64), log::Part::Text(b" skipped")]);
 
     let devices = devices();
     let mut ec = None;
@@ -460,17 +612,24 @@ fn start() -> bool {
     if devices.battery_count == 0 {
         return false;
     }
+    // 電源ボタンを ACPI の機器として扱う機種では、ボタンの通知を受け取れないので、BIOS に任せたままにする
+    if let Some(fadt) = fadt().filter(|fadt| u32_at(fadt, 112) & PWR_BUTTON == 0) {
+        enable(fadt);
+        watch_power_button(fadt);
+    }
 
     if let Some(ec) = ec {
+        devices.ec = ec;
         if aml.host.ec.is_none() {
             aml.host.ec = ec_ports(ec).or(Some((0x62, 0x66)));
         }
+        unsafe { EC_COMMAND = aml.host.ec.map_or(0, |(_, command)| command) };
         // EC の OperationRegion を使ってよいことを、それを持つ場所の _REG で知らせる
         let mut told = [u16::MAX; 4];
         for n in 0..aml.count() as u16 {
             let parent = aml.node(n).parent;
             if matches!(aml.node(n).obj, Obj::Region { space: aml::EMBEDDED_CONTROL, .. }) && !told.contains(&parent) {
-                eval_int(parent, b"_REG", &[Value::Int(aml::EMBEDDED_CONTROL as u64), Value::Int(1)]);
+                call(parent, b"_REG", &[Value::Int(aml::EMBEDDED_CONTROL as u64), Value::Int(1)]);
                 if let Some(slot) = told.iter_mut().find(|t| **t == u16::MAX) {
                     *slot = parent;
                 }
@@ -478,12 +637,12 @@ fn start() -> bool {
         }
     }
 
-    // _INI は、\_SB と、バッテリーと AC アダプターを含む機器だけで動かす
+    // _INI は、\_SB と、EC・バッテリー・AC アダプターを含む機器だけで動かす
     if let Some(sb) = aml.child(aml::ROOT, *b"_SB_") {
-        eval_int(sb, b"_INI", &[]);
+        call(sb, b"_INI", &[]);
     }
     let mut done = [u16::MAX; 32];
-    let targets = devices.batteries[..devices.battery_count].iter().map(|b| b.node).chain(devices.adapters[..devices.adapter_count].iter().copied());
+    let targets = ec.into_iter().chain(devices.batteries[..devices.battery_count].iter().map(|b| b.node)).chain(devices.adapters[..devices.adapter_count].iter().copied());
     for target in targets {
         let mut path = [u16::MAX; 16];
         let mut depth = 0;
@@ -501,7 +660,7 @@ fn start() -> bool {
                 *slot = n;
             }
             if present(n) {
-                eval_int(n, b"_INI", &[]);
+                call(n, b"_INI", &[]);
             }
         }
     }
@@ -540,6 +699,25 @@ fn ec_ports(ec: u16) -> Option<(u16, u16)> {
     (count == 2).then_some((ports[0], ports[1]))
 }
 
+// EC が知らせたこと（AC の抜き差しなど）の _Qxx を動かす。SCI を受けないので、ホームのループが知らせを見張る。
+// EC は知らせを 1 つずつ出すので、続けて来るものも待って取り出す（取り残すと、AC の _Q21 などが出てこない）
+fn events() -> usize {
+    let devices = devices();
+    if devices.ec == aml::NONE {
+        return 0;
+    }
+    let aml = aml();
+    let mut count = 0;
+    while count < EC_EVENTS {
+        let Some(q) = aml.host.ec_query(if count == 0 { 0 } else { 2 }) else { break };
+        count += 1;
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
+        let name = [b'_', b'Q', HEX[(q >> 4) as usize], HEX[(q & 15) as usize]];
+        call(devices.ec, &name, &[]);
+    }
+    count
+}
+
 fn read() -> Option<Power> {
     let devices = devices();
     let aml = aml();
@@ -561,7 +739,7 @@ fn read() -> Option<Power> {
             // _BIX は _BIF の前に版の番号が 1 つ多い。満充電の容量がわからなければ、設計上の容量を使う
             let (info, skip) = match aml.eval(n, b"_BIX", &[]) {
                 Some(v) => (v, 1),
-                None => (aml.eval(n, b"_BIF", &[]).unwrap_or(Err(aml::Error(0))), 0),
+                None => (aml.eval(n, b"_BIF", &[]).unwrap_or(Err(aml::Error::Name)), 0),
             };
             battery.full = info
                 .and_then(|info| {
@@ -603,10 +781,12 @@ fn read() -> Option<Power> {
 // --- 電源を切る・再起動する ---
 
 const FIXED_STATUS: u16 = 0x8731; // PM1 の状態のうち、書いて消すもの（WAK_STS を含む）
+const PWRBTN_STS: u16 = 1 << 8;
 const SCI_EN: u16 = 1;
 const SLP_TYP: u16 = 7 << 10;
 const SLP_EN: u16 = 1 << 13;
 const RESET_REG_SUP: u64 = 1 << 10;
+const PWR_BUTTON: u64 = 1 << 4; // 電源ボタンは PM1 ではなく、ACPI の機器として扱う
 const HW_REDUCED: u64 = 1 << 20;
 
 fn fadt() -> Option<&'static [u8]> {
@@ -664,6 +844,35 @@ fn s5(table: &[u8]) -> Option<(u16, u16)> {
     Some((a, int(table, &mut at).unwrap_or(a)))
 }
 
+// ACPI モードにする（BIOS が SMI で電源や EC を扱っていることがある）
+fn enable(fadt: &[u8]) {
+    let Some(pm1a) = port(fadt, 64, 172).filter(|_| u32_at(fadt, 112) & HW_REDUCED == 0) else { return };
+    let (smi, value) = (u32_at(fadt, 48) as u16, fadt[52]);
+    if unsafe { io::inw(pm1a) } & SCI_EN == 0 && smi != 0 && value != 0 {
+        without_interrupts(|| unsafe { io::outb(smi, value) });
+        wait(|| unsafe { io::inw(pm1a) } & SCI_EN != 0, 3000);
+    }
+}
+
+// ACPI モードになっていて、電源ボタンが PM1 につながっていれば、見張り始める
+fn watch_power_button(fadt: &[u8]) {
+    let flags = u32_at(fadt, 112);
+    let enabled = port(fadt, 64, 172).is_some_and(|pm1a| unsafe { io::inw(pm1a) } & SCI_EN != 0);
+    if flags & (HW_REDUCED | PWR_BUTTON) != 0 || !enabled {
+        return;
+    }
+    let ports = [port(fadt, 56, 148), port(fadt, 60, 160)].map(|port| port.unwrap_or(0));
+    for port in ports.into_iter().filter(|&port| port != 0) {
+        // 電源を入れたときに押した分を消してから、許可する（割り込みは PIC で止めてあるので、届かない）
+        let enable = port + fadt[88] as u16 / 2;
+        unsafe {
+            io::outw(port, PWRBTN_STS);
+            io::outw(enable, io::inw(enable) | PWRBTN_STS);
+        }
+    }
+    unsafe { POWER_BUTTON = ports };
+}
+
 fn wait(f: impl Fn() -> bool, ms: u64) -> bool {
     (0..ms).any(|_| {
         timer::delay_us(1000);
@@ -704,13 +913,8 @@ pub fn shutdown() {
     let (Some(pm1a), pm1b) = (port(fadt, 64, 172), port(fadt, 68, 184)) else {
         return;
     };
+    enable(fadt);
     unsafe {
-        // ACPI モードにする（BIOS が SMI で電源を扱っていることがある）
-        let (smi, enable) = (u32_at(fadt, 48) as u16, fadt[52]);
-        if io::inw(pm1a) & SCI_EN == 0 && smi != 0 && enable != 0 {
-            io::outb(smi, enable);
-            wait(|| io::inw(pm1a) & SCI_EN != 0, 3000);
-        }
         // 残っている起こす理由を消して、GPE を止める（すぐに電源が入り直さないように）
         for evt in [port(fadt, 56, 148), port(fadt, 60, 160)].into_iter().flatten() {
             io::outw(evt, FIXED_STATUS);

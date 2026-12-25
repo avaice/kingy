@@ -1,4 +1,4 @@
 [toolchain]
 channel = "1.100.1"
 components = ["llvm-tools"]
-targets = ["x86_64-unknown-none", "x86_64-unknown-linux-musl", "i586-unknown-linux-musl"]
+targets = ["x86_64-unknown-none", "x86_64-unknown-uefi", "x86_64-unknown-linux-musl", "i586-unknown-linux-musl"]

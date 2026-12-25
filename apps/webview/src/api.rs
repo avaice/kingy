@@ -1,7 +1,9 @@
 //! JS から Kingy を使うための `kingy` オブジェクト
 //!
-//! readFile(path) → 文字列か null / readBytes(path, offset, length) → offset から length バイトまでの Uint8Array か null（省くと先頭から終わりまで） / writeFile(path, data) → data が ArrayBuffer・型付き配列・DataView ならそのバイト列、ほかは文字列にして書く。真偽 / appendFile(path, data) → あるファイルの後ろに書き足す。真偽 / remove(path) / createDir(path) → 真偽
+//! readFile(path) → 文字列か null / readBytes(path, offset, length) → offset から length バイトまでの Uint8Array か null（省くと先頭から終わりまで） / writeFile(path, data) → data が ArrayBuffer・型付き配列・DataView ならそのバイト列、ほかは文字列にして書く。真偽 / appendFile(path, data) → あるファイルの後ろに書き足す。真偽 / remove(path) / rename(from, to) → ファイルを to に移す（to にファイルがあれば置き換える） / createDir(path) → 真偽
 //! drives() → 外部の USB メモリ [{ path: "usb1:", label }]。ファイルの関数に "usb1:/a.txt" のように渡すと、その USB メモリを読み書きする
+//! disks() → 外部の USB メモリ [{ path: "usb1:", label, model, size }]。FAT32 でないものも含む。size はバイト（Read が要る）
+//! format(path, label) → path（"usb1:"）の USB メモリの中身をすべて消して、空の FAT32 にする。カーネルがユーザーに確かめる。うまくいけば null、だめならその理由 drive・size・cancelled・write・same・large（Write が要る）
 //! copy(from, to) → 真偽（ファイル 1 つをそのまま写す） / size(path) → ファイルの大きさ（バイト）か null / readDir(path) → [{ name, dir }] か null / open(path) → 0 開いた / 1 関連付けられたアプリがない / 2 開けなかった / 3 開くアプリの権限がない / memory() → { used, total }（KB）
 //! openers(path) → path の種類を開けるアプリ [{ name, title, chosen }]。title の順。chosen はユーザーが選んだもの（Read が要る）
 //! appIcon(path, size) → アプリのファイルのアイコン（size は 16 か 32。省くと 16。PNG の data URL）か null（Read が要る）
@@ -16,6 +18,7 @@
 //! runFolder(dir) → フォルダ（app.json のあるところ）のアプリを、パッケージにせず app.json の権限で動かす。初めてなら確認が出る。うまくいけば null、だめならその理由（画面のあるときだけ）
 //! overlay(rects) → rects（{ x, y, width, height, glass? }。7 つまで）を、ほかのウィンドウより前に表示する（デスクトップだけ。前面でなくても出し、その上のポインターはデスクトップに届く）。glass が真なら後ろをぼかして透かす
 //! wallpaper() → デスクトップの背景の画像のパスか null / applyWallpaper(path) → その画像（PNG・JPEG・GIF・WebP）を背景にする。null なら単色。真偽（Write がなければ例外）
+//! touchpad → { settings() → { speed, max, tap }（トラックパッドがなければ null）, set({ speed, tap }) → 省いたものはそのままにして設定し、system/config/touchpad.ini にも書く。真偽（Write がなければ例外） }
 //! wifi → { status() → { state, error, ssid, scanning, scanError, networks: [{ ssid, signal, security }] }, scan(), connect(ssid, password), disconnect() }
 //!   state は none（機器がない）・off・connecting・connected・failed。error と scanError は firmware・notFound・password・device か ""。security は open・password・unsupported。
 //!   scan・connect・disconnect は始めるだけで、様子は status() で見る。connect と disconnect は system/config/wifi.ini を書く。真偽（Write がなければ例外）
@@ -29,6 +32,7 @@
 //! edit(textarea, command, text) → 入力欄に編集を頼む（画面のあるときだけ）。command は undo・redo・cut・copy・paste・selectAll・insert（text を入れる）。
 //!   次に描くまでに、フォーカスを移してから行う。結果は input と selectionchange で届く
 //! audio → 音を鳴らす（画面のあるときだけ。audio.rs）
+//! restartInstaller() → インストーラーで再起動する。戻るのは再起動できなかったときで、理由を返す: unavailable（更新の権限がない）・missing（インストーラーがない）・write（画面のあるときだけ。update.rs）
 //! dialog({ title, text, icon, buttons: [{ label, value }], default, cancel, field }) → Promise<{ button, text }>（画面のあるときだけ）
 //!   画面の中央に出すダイアログ。button は押したボタンの value。cancel は Esc・閉じるボタンで選ぶボタンの番号（省くと最後）、
 //!   default は Enter で押すボタンの番号（省くと 0）。icon は "warning" か省く。field を渡すと入力欄を出し、その字が text に入る
@@ -51,6 +55,8 @@
 //!   dir のフォルダー（app.json のあるところ）のアプリを、画面に出さずに動かし、steps（apprun と同じ手順）をしてから絵を撮る。
 //!   image は PNG の data URL。アプリの権限は、app.json の権限のうち、このタスクが持ち AI に禁止していないものにする（このタスクの権限もそれだけになる）
 //! readPage(url) → { url, title, text }。http・https のページを取ってきて、読める文字にする（コネクタだけ。reader.rs。External がなければ例外）
+//! connect(host, port, { tls, certificate }) → Promise<接続>。サーバーと TCP か TLS でつなぐ（画面のあるときだけ。socket.rs。External がなければ例外）
+//!   接続は { read() → Promise<Uint8Array か null（相手が送り終わった）>, write(data), startTls({ host, certificate }), close() }
 //! ai.send({ system, messages, tools, image }) → 返事を少しずつ返す async iterator（ai.rs。Read・External がなければ例外）
 //!   messages は API の messages と同じ形。tools は [{ name, description, parameters }]。image はツールの結果に付ける画像（PNG・JPEG・GIF・WebP）のパス
 //!   届くもの: { type: "text", text } / { type: "thinking", on } / { type: "tool", id, name, arguments }。失敗すると例外
@@ -63,7 +69,7 @@ use i3engine_js::{R, Value, Vm};
 use web::binding::str_arg;
 
 const DIR_BUF: usize = 64 << 10;
-const DIR_ENTRY: usize = 32 * 3 + 2; // 一覧の 1 件の最大の長さ（名前と / と改行）
+const DIR_ENTRY: usize = 255 * 3 + 2; // 一覧の 1 件の最大の長さ（名前と / と改行）
 
 // ネイティブ関数は __kingy に置き、使いやすい形には JS で包む
 const PRELUDE: &str = r#"(() => {
@@ -130,6 +136,7 @@ const PRELUDE: &str = r#"(() => {
         writeFile: n.writeFile,
         appendFile: n.appendFile,
         remove: n.remove,
+        rename: n.rename,
         size: n.size,
         copy: n.copy,
         pack: n.pack,
@@ -140,6 +147,13 @@ const PRELUDE: &str = r#"(() => {
                 return { path, label };
             });
         },
+        disks() {
+            return n.disks().split("\n").filter(Boolean).map(line => {
+                const [path, label, model, size] = line.split("\t");
+                return { path, label, model, size: Number(size) };
+            });
+        },
+        format: n.format,
         readDir(path) {
             const list = n.readDir(path);
             if (list === null) return null;
@@ -310,6 +324,32 @@ const PRELUDE: &str = r#"(() => {
         }),
         unpack: n.unpack && ((path, onProgress = () => {}) => new Promise(resolve => n.unpack(String(path), resolve, onProgress))),
         updateServer: n.updateServer,
+        connect: n.socketOpen && ((host, port, { tls = false, certificate = "" } = {}) => {
+            // start に渡した関数が (理由, 値) で呼ばれるのを待つ
+            const wait = start => new Promise((resolve, reject) => start((reason, value) => {
+                if (reason === null) resolve(value);
+                else reject(Object.assign(new Error(reason), value === null ? {} : { certificate: value }));
+            }));
+            let id;
+            const connection = Object.freeze({
+                read: () => wait(done => n.socketRead(id, done)),
+                write: data => wait(done => n.socketWrite(id, data, done)).then(() => {}),
+                startTls: ({ host: name = host, certificate = "" } = {}) => wait(done => n.socketSecure(id, String(name), String(certificate), done)).then(() => {}),
+                close: () => n.socketClose(id),
+            });
+            return wait(done => { id = n.socketOpen(String(host), Number(port), Boolean(tls), String(certificate), done); }).then(() => connection);
+        }),
+        restartInstaller: n.restartInstaller,
+        touchpad: Object.freeze({
+            settings() {
+                const s = n.touchpad();
+                return s === null ? null : JSON.parse(s);
+            },
+            set({ speed, tap } = {}) {
+                const now = this.settings();
+                return now !== null && n.setTouchpad(speed ?? now.speed, tap ?? now.tap);
+            },
+        }),
         audio: n.audioOpen && Object.freeze({
             open: n.audioOpen,
             play: n.audioPlay,
@@ -546,11 +586,40 @@ fn remove(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     Ok(Value::bool(done.is_some()))
 }
 
+fn rename(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Write)?;
+    let from = str_arg(vm, args, 0)?;
+    let to = str_arg(vm, args, 1)?;
+    Ok(Value::bool(kingy::rename(&from, &to).is_some()))
+}
+
 fn drives(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     require(vm, kingy::Permission::Read)?;
     let mut buf = [0u8; 512];
     let size = kingy::drives(&mut buf).unwrap_or(0).min(buf.len());
     Ok(vm.new_str(&String::from_utf8_lossy(&buf[..size])))
+}
+
+fn disks(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Read)?;
+    let mut buf = [0u8; 512];
+    let size = kingy::disks(&mut buf).unwrap_or(0).min(buf.len());
+    Ok(vm.new_str(&String::from_utf8_lossy(&buf[..size])))
+}
+
+fn format(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Write)?;
+    let path = str_arg(vm, args, 0)?;
+    let label = str_arg(vm, args, 1)?;
+    Ok(match kingy::format_drive(&path, &label) {
+        Some(0) => Value::NULL,
+        Some(1) => vm.new_str("size"),
+        Some(2) => vm.new_str("cancelled"),
+        Some(4) => vm.new_str("same"),
+        Some(5) => vm.new_str("large"),
+        Some(_) => vm.new_str("write"),
+        None => vm.new_str("drive"),
+    })
 }
 
 fn create_dir(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
@@ -823,6 +892,20 @@ const WALLPAPER_INI: &str = "system/config/wallpaper.ini";
 
 fn revision(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     Ok(vm.new_str(&alloc::format!("{}", kingy::revision())))
+}
+
+fn touchpad(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    let Some(pad) = kingy::touchpad() else { return Ok(Value::NULL) };
+    Ok(vm.new_str(&alloc::format!(r#"{{"speed":{},"max":{},"tap":{}}}"#, pad.speed, pad.max, pad.tap)))
+}
+
+fn set_touchpad(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Write)?;
+    let Some(now) = kingy::touchpad() else { return Ok(Value::FALSE) };
+    let speed = vm.to_number(builtins::arg(args, 0))?;
+    let speed = if speed.is_finite() { speed.clamp(1.0, f64::from(now.max)) as u8 } else { now.speed };
+    let tap = vm.to_boolean(builtins::arg(args, 1));
+    Ok(Value::bool(kingy::set_touchpad(speed, tap).is_some()))
 }
 
 fn wallpaper(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
@@ -1149,7 +1232,7 @@ fn bytes_arg(vm: &Vm, args: &[Value], i: usize) -> &'static [u8] {
     builtins::typed::bytes_ptr(vm, builtins::arg(args, i)).map_or(&[], |(p, n)| builtins::typed::mem(p, n))
 }
 
-fn usize_arg(vm: &mut Vm, args: &[Value], i: usize) -> R<usize> {
+pub(crate) fn usize_arg(vm: &mut Vm, args: &[Value], i: usize) -> R<usize> {
     let v = vm.to_number(builtins::arg(args, i))?;
     Ok(if v.is_finite() && v >= 0.0 { v as usize } else { 0 })
 }
@@ -1330,12 +1413,15 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
     builtins::method(vm, natives, "writeFile", 2, write_file);
     builtins::method(vm, natives, "appendFile", 2, append_file);
     builtins::method(vm, natives, "remove", 1, remove);
+    builtins::method(vm, natives, "rename", 2, rename);
     builtins::method(vm, natives, "size", 1, size);
     builtins::method(vm, natives, "copy", 2, copy);
     builtins::method(vm, natives, "pack", 2, pack);
     builtins::method(vm, natives, "createDir", 1, create_dir);
     builtins::method(vm, natives, "readDir", 1, read_dir);
     builtins::method(vm, natives, "drives", 0, drives);
+    builtins::method(vm, natives, "disks", 0, disks);
+    builtins::method(vm, natives, "format", 2, format);
     builtins::method(vm, natives, "open", 1, open);
     builtins::method(vm, natives, "openers", 1, openers);
     builtins::method(vm, natives, "appIcon", 1, app_icon);
@@ -1355,6 +1441,8 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
     builtins::method(vm, natives, "wifiScan", 0, wifi_scan);
     builtins::method(vm, natives, "wifiConnect", 2, wifi_connect);
     builtins::method(vm, natives, "wallpaper", 0, wallpaper);
+    builtins::method(vm, natives, "touchpad", 0, touchpad);
+    builtins::method(vm, natives, "setTouchpad", 2, set_touchpad);
     builtins::method(vm, natives, "revision", 0, revision);
     builtins::method(vm, natives, "applyWallpaper", 1, apply_wallpaper);
     builtins::method(vm, natives, "language", 0, language);
@@ -1383,6 +1471,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
         crate::audio::install(vm, natives);
         crate::update::install(vm, natives);
         crate::unpack::install(vm, natives);
+        crate::socket::install(vm, natives);
     } else {
         crate::reader::install(vm, natives);
         crate::preview::install(vm, natives);

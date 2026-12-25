@@ -378,8 +378,8 @@ impl View {
                         }
                         message::HISTORY => remote.history = String::from_utf8_lossy(body).into_owned(),
                         message::KEY => {
-                            if let Some((key, mods)) = page::decode_key(body) {
-                                self.app.key(key, mods);
+                            if let Some((key, mods, numpad)) = page::decode_key(body) {
+                                self.app.key(key, mods, numpad);
                             }
                         }
                         message::PRESSED => self.set_focus(Some(index)),
@@ -585,8 +585,19 @@ impl View {
             }
         }
         let mut moved = None;
-        while let Some(pointer) = self.headless.as_mut().map_or_else(kingy::poll_pointer, |h| h.pointers.pop_front().and_then(kingy::pointer_event)) {
-            let px = |v: i64| (v * self.surface.scale as i64 / 100) as i32;
+        while let Some(event) = self.headless.as_mut().map_or_else(kingy::poll_pointer_event, |h| h.pointers.pop_front()) {
+            let scale = self.surface.scale as i64;
+            let px = |v: i64| (v * scale / 100) as i32;
+            if let Some(scroll) = kingy::scroll_event(event) {
+                if let Some((at, buttons)) = moved.take() {
+                    self.pointer_move(Some(at), buttons);
+                }
+                let (at, mods) = (Point { x: px(scroll.x), y: px(scroll.y) }, self.mods());
+                let target = self.page_at(at);
+                self.frame(target).scroll_fine(at, (scroll.dx, scroll.dy), mods);
+                continue;
+            }
+            let Some(pointer) = kingy::pointer_event(event) else { break };
             let at = Point { x: px(pointer.x), y: px(pointer.y) };
             let buttons = i32::from(pointer.left) | i32::from(pointer.right) << 1;
             if pointer.kind == PointerKind::Move {
@@ -683,12 +694,13 @@ impl View {
 
     fn key(&mut self, key: Key) {
         let mods = (self.keyboard.shift_pressed(), self.keyboard.ctrl_pressed(), self.keyboard.alt_pressed());
+        let numpad = self.keyboard.numpad();
         if let Some(page) = self.focus.and_then(|i| self.pages[i].local()) {
-            if !page::reserved(key, mods) && page.frame.key(key, mods) {
+            if !page::reserved(key, mods) && page.frame.key(key, mods, numpad) {
                 return;
             }
         }
-        self.app.key(key, mods);
+        self.app.key(key, mods, numpad);
         // キーで頼まれた編集は、次のキーより先にする
         self.app.edits(api::take_edits());
     }

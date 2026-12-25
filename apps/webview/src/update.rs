@@ -5,6 +5,7 @@
 //   onProgress には、受け取ったバイト数と全体のバイト数を渡す
 // cancelUpdate(): ダウンロードをやめる
 // updateServer(): 前に使った配信サーバー
+// restartInstaller(): インストーラーで再起動する。戻るのは再起動できなかったときで、理由 unavailable・missing・write を返す
 // 更新の権限は、カーネルが署名の合う更新アプリ（remote_update::UPDATER）にだけ付ける
 use crate::api::Static;
 use crate::live::now_ms;
@@ -69,6 +70,19 @@ fn cancel_update(_vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
         pending.cancelled = true;
     }
     Ok(Value::UNDEFINED)
+}
+
+fn restart_installer(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    let reason = if kingy::permissions() & UPDATE_PERMISSION == 0 {
+        "unavailable"
+    } else {
+        match kingy::restart_installer() {
+            1 => "missing",
+            2 => "write",
+            _ => "unavailable",
+        }
+    };
+    Ok(vm.new_str(reason))
 }
 
 fn update_server(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
@@ -320,4 +334,5 @@ pub fn install(vm: &mut Vm, natives: Value) {
     builtins::method(vm, natives, "update", 3, update);
     builtins::method(vm, natives, "cancelUpdate", 0, cancel_update);
     builtins::method(vm, natives, "updateServer", 0, update_server);
+    builtins::method(vm, natives, "restartInstaller", 0, restart_installer);
 }

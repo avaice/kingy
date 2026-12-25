@@ -106,7 +106,7 @@ impl Site {
             }
             "text" => {
                 for c in rest.bytes() {
-                    self.page.frame.key(kingy::ui::Key::Character(c), (c.is_ascii_uppercase(), false, false));
+                    self.page.frame.key(kingy::ui::Key::Character(c), (c.is_ascii_uppercase(), false, false), false);
                     self.step();
                 }
             }
@@ -134,7 +134,7 @@ impl Site {
                     _ => return Err("unknown key".into()),
                 };
                 for _ in 0..count {
-                    self.page.frame.key(key, (shift, ctrl, false));
+                    self.page.frame.key(key, (shift, ctrl, false), false);
                     self.run(10);
                 }
             }
@@ -172,7 +172,7 @@ fn main() {
     let _ = std::fs::remove_dir_all(&disk);
     std::fs::create_dir_all(disk.join("system/storage")).unwrap();
     let no_steps: Vec<script::Step> = Vec::new();
-    host::start(host::Setup { root, out: out.clone(), disk: disk.clone(), usb: None, name: "site".into(), package: Vec::new(), size, scale: 100, lang: 1, steps: no_steps, timeout: 0, window: false, test: false, browser: true, wifi: host::Wifi::None, block, disk_size: 256 << 20 });
+    host::start(host::Setup { root, out: out.clone(), disk: disk.clone(), usb: None, name: "site".into(), package: Vec::new(), size, scale: 100, lang: 1, steps: no_steps, timeout: 0, window: false, test: false, browser: true, wifi: host::Wifi::None, touchpad: false, block, disk_size: 256 << 20 });
 
     let view = Viewport { screen: (size.0 as u64, size.1 as u64), outer: None };
     let mut page = Page::new(100);

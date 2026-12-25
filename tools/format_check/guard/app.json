@@ -1,0 +1,4 @@
+{
+  "name": { "en": "Guard", "ja": "Guard" },
+  "permissions": ["Read", "Write"]
+}

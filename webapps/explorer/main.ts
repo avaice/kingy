@@ -30,8 +30,9 @@ declare const kingy: {
 
 const t = (key: string, vars?: Vars): string => kingy.t(key, vars);
 const ROW = 20;
-const NAME_MAX = 32;
-const PATH_MAX = 256; // UTF-8 のバイト数（syscall.rs の MAX_PATH）
+const NAME_MAX = 255;
+const EXTENSION_MAX = 16; // これより長ければ、拡張子とみなさない（. を含む）
+const PATH_MAX = 1024; // UTF-8 のバイト数（syscall.rs の MAX_PATH）
 
 function $(id: string): HTMLElement {
   return document.getElementById(id) as HTMLElement;
@@ -102,6 +103,9 @@ let targets: Record<string, string | null> = {};
 function isLink(name: string, dir: boolean): boolean {
   return !dir && name.length > LINK.length && name.toLowerCase().endsWith(LINK);
 }
+
+// ダイアログの文は折り返さないので、長い名前は途中を省く
+const short = (name: string): string => (name.length > 40 ? `${name.slice(0, 24)}…${name.slice(-12)}` : name);
 
 // 画面に出す名前
 function shown(name: string, dir: boolean): string {
@@ -867,7 +871,7 @@ function paste(dest = path): void {
 async function remove(sources = selectedSources()): Promise<void> {
   if (!sources.length) return;
   const name = split(sources[0].path)[1];
-  const text = sources.length > 1 ? t("deleteMany", { n: sources.length }) : t(isLink(name, sources[0].dir) ? "deleteLink" : "deleteOne", { name: shown(name, sources[0].dir) });
+  const text = sources.length > 1 ? t("deleteMany", { n: sources.length }) : t(isLink(name, sources[0].dir) ? "deleteLink" : "deleteOne", { name: short(shown(name, sources[0].dir)) });
   const answer = await dialog({ text, warn: true, buttons: [{ label: t("delete"), value: "ok" }, { label: t("cancel"), value: "" }], focus: 1 });
   if (answer.button !== "ok") return;
   const before = path;
@@ -949,7 +953,7 @@ function safeName(name: string, max = NAME_MAX, end = ""): string {
 
 function extensionOf(name: string): string {
   const dot = name.lastIndexOf(".");
-  return dot > 0 && name.length - dot <= NAME_MAX / 2 ? name.slice(dot) : "";
+  return dot > 0 && name.length - dot <= EXTENSION_MAX ? name.slice(dot) : "";
 }
 
 // 途中まで作ったファイルかフォルダー
@@ -1414,6 +1418,10 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
     else return;
     e.preventDefault();
     return;
+  }
+  if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+    e.preventDefault();
+    return e.key === "ArrowLeft" ? goBack() : goForward();
   }
   switch (e.key) {
     case "ArrowUp": return move(cursor < 0 ? 0 : cursor - 1);

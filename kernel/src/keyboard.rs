@@ -1,4 +1,5 @@
 use crate::{io, pic, process, screenshot};
+use driver::Light;
 
 #[path = "../../shared/keyboard.rs"]
 #[allow(dead_code)] // Key::Click などはアプリだけが使う
@@ -94,7 +95,13 @@ pub fn set_toggle(value: u64) {
     unsafe { TOGGLE = toggle };
 }
 
-// どのアプリが前にいても効くキー（Super, Super+D, Alt+Tab, 日本語入力の切り替え, 音量キー, PrintScreen, Super+Shift+S）
+// 明るさのキー（0xE0 を付けて届く）。セット1に決まった番号がないので、使われていないものを使う
+pub const SCREEN_DOWN: u8 = 0x05;
+pub const SCREEN_UP: u8 = 0x06;
+pub const KEYS_DOWN: u8 = 0x07; // キーボードバックライト
+pub const KEYS_UP: u8 = 0x08;
+
+// どのアプリが前にいても効くキー（Super, Super+D, Alt+Tab, 日本語入力の切り替え, 音量・明るさのキー, PrintScreen, Super+Shift+S）
 enum Hotkey {
     Start, // Super だけを押して離したら、スタートメニュー
     Home,
@@ -102,7 +109,8 @@ enum Hotkey {
     Kana, // 日本語入力の切り替え
     Volume(isize), // 音量を変える段数（0 = 消音の切り替え）
     Screenshot(screenshot::Kind),
-    Repeat, // 撮ったキーの押しっぱなし。アプリにも渡さない
+    Repeat, // 撮ったキー・消音のキーの押しっぱなし。アプリにも渡さない
+    Light(Light, isize), // 明るさを変える段数
 }
 
 static mut EXTENDED: bool = false;
@@ -115,6 +123,7 @@ static mut SUPER: bool = false;
 static mut SUPER_ALONE: bool = false; // Super を押してから、ほかのキーを押していない
 static mut Y_DOWN: bool = false;
 static mut PRINT_DOWN: bool = false;
+static mut MUTE_DOWN: bool = false;
 static mut SELECT_DOWN: bool = false; // Super+Shift+S で撮ってから、S を離していない
 
 fn hotkey(code: u8) -> Option<Hotkey> {
@@ -154,7 +163,12 @@ fn hotkey(code: u8) -> Option<Hotkey> {
             (false, 0x3A) if matches!(TOGGLE, Toggle::CapsLock) => return Some(Hotkey::Kana),
             (true, 0x30) => return Some(Hotkey::Volume(1)),      // 音量+
             (true, 0x2E) => return Some(Hotkey::Volume(-1)),     // 音量-
-            (true, 0x20) => return Some(Hotkey::Volume(0)),      // ミュート
+            (true, 0x20) if MUTE_DOWN => return Some(Hotkey::Repeat),
+            (true, 0x20) => {
+                MUTE_DOWN = true;
+                return Some(Hotkey::Volume(0)); // ミュート
+            }
+            (true, 0xA0) => MUTE_DOWN = false,
             (true, 0x37) if !PRINT_DOWN => {
                 PRINT_DOWN = true; // 押しっぱなしで繰り返し届く分は数えない
                 return Some(Hotkey::Screenshot(screenshot::Kind::Screen)); // PrintScreen
@@ -166,6 +180,10 @@ fn hotkey(code: u8) -> Option<Hotkey> {
                 return Some(Hotkey::Screenshot(screenshot::Kind::Select)); // S
             }
             (false, 0x9F) => SELECT_DOWN = false,
+            (true, SCREEN_DOWN) => return Some(Hotkey::Light(Light::Screen, -1)),
+            (true, SCREEN_UP) => return Some(Hotkey::Light(Light::Screen, 1)),
+            (true, KEYS_DOWN) => return Some(Hotkey::Light(Light::Keys, -1)),
+            (true, KEYS_UP) => return Some(Hotkey::Light(Light::Keys, 1)),
             _ => {}
         }
         None
@@ -195,8 +213,17 @@ extern "C" fn keyboard_handler() {
         return;
     }
     let code = unsafe { io::inb(0x60) }; // キーボードから1バイト読む
-    crate::entropy::add(crate::entropy::rdtsc() ^ code as u64); // キーを押したタイミングは予測できない
     pic::end_of_interrupt();
+    receive(code);
+}
+
+// キーボードから届いた1バイト（セット1）を処理する。割り込みの中から呼ぶ（USB キーボードはタイマー割り込みから）
+pub fn receive(code: u8) {
+    crate::entropy::add(crate::entropy::rdtsc() ^ code as u64); // キーを押したタイミングは予測できない
+    // インストーラーにはアプリもホームもないので、すべてそのまま受け取る
+    if cfg!(feature = "installer") {
+        return push(code);
+    }
     let extended = unsafe { EXTENDED };
     let hotkey = hotkey(code);
     let fresh_y = if !extended && matches!(code, 0x15 | 0x95) {
@@ -227,6 +254,7 @@ extern "C" fn keyboard_handler() {
             push(0xE0);
             push(code); // アプリにも渡す（アプリは知らないキーとして捨てる）
         }
+        Some(Hotkey::Light(light, change)) => crate::light::press(light, change),
         // 0xE0 は、次のキーと一緒に入れる（Super はアプリに渡さない。スタートメニューのために start_key が渡す）
         None if code == 0xE0 => {}
         None if extended && matches!(code, 0x5B | 0x5C | 0xDB | 0xDC) => {}

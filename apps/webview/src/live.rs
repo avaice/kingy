@@ -138,7 +138,7 @@ impl Host {
 }
 
 fn storage_path(origin: &str) -> String {
-    // 名前は 32 文字までなので、ハッシュにする
+    // 名前に使えない文字があるので、ハッシュにする
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in origin.bytes() {
         h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
@@ -587,6 +587,7 @@ pub struct Live {
     scrolled: f64,         // JS に伝えたスクロール位置
     pub mods: (bool, bool), // Shift・Ctrl が押されている（イベントに載せる）
     pub alt: bool,          // Alt が押されている（キーのイベントに載せる）
+    pub numpad: bool,       // 渡すキーは、テンキーのもの（キーのイベントの code と location に載せる）
     pub stats: Stats,
 }
 
@@ -639,7 +640,7 @@ impl Live {
         // Core2 Duo の 1 コアで間に合う大きさまで
         web::media::set_limits(&vm, web::media::Limits { max_long: 640, max_short: 360, max_fps: 30, max_level: 40 });
         let now = now_ms();
-        Ok(Live { vm, page, shared, screen, pcm: Vec::new(), workers: Default::default(), last_frame: 0.0, last_media: 0.0, last_flush: now, started: now, scrolled: 0.0, mods: (false, false), alt: false, stats: Stats { heap, ..Stats::default() } })
+        Ok(Live { vm, page, shared, screen, pcm: Vec::new(), workers: Default::default(), last_frame: 0.0, last_media: 0.0, last_flush: now, started: now, scrolled: 0.0, mods: (false, false), alt: false, numpad: false, stats: Stats { heap, ..Stats::default() } })
     }
 
     // 文書を出す前に始めた通信（先読み）を、このページの通信にする
@@ -700,6 +701,7 @@ impl Live {
         crate::ai::pump(vm);
         crate::update::pump(vm);
         crate::unpack::pump(vm);
+        crate::socket::pump(vm);
         let ops = core::mem::take(&mut self.shared.borrow_mut().worker_ops);
         for op in ops {
             self.workers.apply(op);
@@ -850,6 +852,12 @@ impl Live {
             Key::Character(c) => {
                 let ch = c as char;
                 let code = match ch {
+                    '0'..='9' if self.numpad => format!("Numpad{ch}"),
+                    '.' if self.numpad => String::from("NumpadDecimal"),
+                    '+' if self.numpad => String::from("NumpadAdd"),
+                    '-' if self.numpad => String::from("NumpadSubtract"),
+                    '*' if self.numpad => String::from("NumpadMultiply"),
+                    '/' if self.numpad => String::from("NumpadDivide"),
                     'a'..='z' | 'A'..='Z' => format!("Key{}", ch.to_ascii_uppercase()),
                     '0'..='9' => format!("Digit{ch}"),
                     ' ' => String::from("Space"),
@@ -858,6 +866,7 @@ impl Live {
                 let key_code = if ch.is_ascii_alphanumeric() { ch.to_ascii_uppercase() as i32 } else { c as i32 };
                 (String::from(ch), code, key_code)
             }
+            Key::Enter if self.numpad => ("Enter".into(), "NumpadEnter".into(), 13),
             Key::Enter => ("Enter".into(), "Enter".into(), 13),
             Key::Backspace => ("Backspace".into(), "Backspace".into(), 8),
             Key::Delete => ("Delete".into(), "Delete".into(), 46),
@@ -882,7 +891,8 @@ impl Live {
         let target = Target::Node(self.focus_target());
         let (name, key_code) = if ime.is_some() { (String::from("Process"), 229) } else { (name, key_code) };
         let composing = ime == Some(true);
-        let init = KeyInit { key: &name, code: &code, key_code, composing, shift, ctrl: self.mods.1, alt: self.alt, ..KeyInit::default() };
+        let location = if self.numpad { 3 } else { 0 }; // DOM_KEY_LOCATION_NUMPAD
+        let init = KeyInit { key: &name, code: &code, key_code, location, composing, shift, ctrl: self.mods.1, alt: self.alt, ..KeyInit::default() };
         let vm = &mut *self.vm;
         let ok = events::fire_key(vm, target, "keydown", &init);
         if ok && ime.is_none() && matches!(key, Key::Character(_) | Key::Enter) {
@@ -971,11 +981,11 @@ impl Live {
         web::host::select_start(&mut self.vm, node)
     }
 
-    // ホイールを回した（delta は CSS px。下へ回すと正）。キャンセルされなければ true
-    pub fn wheel(&mut self, x: f64, y: f64, delta: f64) -> bool {
+    // ホイールを回した（dx・dy は CSS px。右・下へ回すと正）。キャンセルされなければ true
+    pub fn wheel(&mut self, x: f64, y: f64, dx: f64, dy: f64) -> bool {
         let target = self.hit(x, y);
         let m = self.input_mods();
-        web::host::wheel(&mut self.vm, target, x, y, 0.0, delta, &m)
+        web::host::wheel(&mut self.vm, target, x, y, dx, dy, &m)
     }
 
     // (x, y)（CSS px）から、中でスクロールできる要素を (dx, dy)（CSS px）動かす。動けば true
@@ -986,9 +996,18 @@ impl Live {
 
     // target から外へ、中でスクロールできるいちばん近い要素を動かす
     pub fn scroll_from(&mut self, target: NodeId, dx: f64, dy: f64) -> bool {
+        let ratio = self.screen.borrow().scale64() as f64 / 64.0;
+        self.scroll_pixels((dx * ratio) as i32, (dy * ratio) as i32, target)
+    }
+
+    // 同じく (x, y)（CSS px）から、画素の数で動かす
+    pub fn scroll_inner_pixels(&mut self, x: f64, y: f64, dx: i32, dy: i32) -> bool {
+        let target = self.hit(x, y);
+        self.scroll_pixels(dx, dy, target)
+    }
+
+    fn scroll_pixels(&mut self, dx: i32, dy: i32, target: NodeId) -> bool {
         let mut screen = self.screen.borrow_mut();
-        let ratio = screen.scale64() as f64 / 64.0;
-        let (dx, dy) = ((dx * ratio) as i32, (dy * ratio) as i32);
         let Some(node) = screen.scroller_from(target, dx, dy) else { return false };
         let Some(s) = screen.scroller(node) else { return false };
         let moved = screen.scroll_node(node, s.at.0.saturating_add(dx), s.at.1.saturating_add(dy));
@@ -1111,6 +1130,7 @@ impl Drop for Live {
         if !self.pcm.is_empty() || web::media::active(&self.vm) {
             kingy::audio_stop();
         }
+        crate::socket::leave(&self.vm);
         web::Page::flush_storage(&mut self.vm);
         self.flush_console();
     }

@@ -1,9 +1,10 @@
 // カーネルとドライバの間を行き来するもの。
 // 別々にコンパイルしたバイナリどうしなので、並びの決まった形（repr(C)）と extern "C" の関数だけを使う
-use crate::{FrameCounts, Network, Pci, Volume, WifiError};
+use crate::{FrameCounts, Light, Network, Pci, Volume, WifiError};
+use touchpad::{Frame, Size};
 
 // ここにあるものの並びや意味を変えたら増やす。合わないドライバは読み込まれない
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 pub const MAGIC: [u8; 4] = *b"KDRV";
 
@@ -72,6 +73,9 @@ pub struct Api {
     pub found_network: extern "C" fn(network: &Network),
     pub register_audio: extern "C" fn(ops: &'static AudioOps, name: Bytes),
     pub register_volume: extern "C" fn(read: extern "C" fn(out: &mut Volume) -> bool),
+    pub register_light: extern "C" fn(light: Light, change: extern "C" fn(light: Light, change: isize)),
+    pub register_usb_keyboard: extern "C" fn(ops: &'static UsbKeyboardOps),
+    pub register_usb_touchpad: extern "C" fn(ops: &'static UsbTouchpadOps),
 }
 
 // ドライバがカーネルに渡す関数表。それぞれ NetDevice・WifiDevice・AudioDevice の同じ名前の関数にあたる
@@ -106,7 +110,98 @@ pub struct AudioOps {
     pub(crate) set_volume: extern "C" fn(level: usize, max: usize),
 }
 
+#[repr(C)]
+pub struct UsbKeyboardOps {
+    pub(crate) supports: extern "C" fn(vendor: u16, product: u16) -> bool,
+    pub(crate) open: extern "C" fn(descriptor: Bytes) -> bool,
+    pub(crate) keys: extern "C" fn(report: Bytes, out: &mut [u8; 8]) -> bool,
+}
+
+#[repr(C)]
+pub struct UsbTouchpadOps {
+    pub(crate) supports: extern "C" fn(vendor: u16, product: u16) -> bool,
+    pub(crate) pad: extern "C" fn(size: &mut Size) -> u8,
+    pub(crate) wait: extern "C" fn(tries: usize) -> i64, // もう試さないなら負
+    pub(crate) switch: extern "C" fn(control: &mut Control) -> bool,
+    pub(crate) fingers: extern "C" fn(report: Bytes, out: &mut Frame) -> bool,
+}
+
+// USB の機器に、制御用のリクエストを送る口。カーネルが作ってドライバに貸す
+#[repr(C)]
+pub struct Control {
+    context: *mut (),
+    buffer: *mut u8, // やりとりに使う1ページ
+    request: unsafe extern "C" fn(context: *mut (), request_type: u8, request: u8, value: u16, index: u16, length: u16) -> bool,
+}
+
+impl Control {
+    // request は、context を渡して呼ばれる。どちらも buffer も、Control がある間は使えること
+    pub unsafe fn new(context: *mut (), buffer: *mut u8, request: unsafe extern "C" fn(*mut (), u8, u8, u16, u16, u16) -> bool) -> Control {
+        Control { context, buffer, request }
+    }
+
+    // data を送る（request_type の 0x80 が立っていたら、data に受け取る）
+    pub fn send(&mut self, request_type: u8, request: u8, value: u16, index: u16, data: &mut [u8]) -> Option<()> {
+        const PAGE: usize = 4096;
+        if data.len() > PAGE {
+            return None;
+        }
+        unsafe {
+            if request_type & 0x80 == 0 {
+                core::ptr::copy_nonoverlapping(data.as_ptr(), self.buffer, data.len());
+            }
+            if !(self.request)(self.context, request_type, request, value, index, data.len() as u16) {
+                return None;
+            }
+            if request_type & 0x80 != 0 {
+                core::ptr::copy_nonoverlapping(self.buffer, data.as_mut_ptr(), data.len());
+            }
+        }
+        Some(())
+    }
+}
+
 // ここから下は、カーネルがドライバを呼ぶための関数
+
+impl UsbKeyboardOps {
+    pub fn supports(&self, vendor: u16, product: u16) -> bool {
+        (self.supports)(vendor, product)
+    }
+
+    pub fn open(&self, descriptor: &[u8]) -> bool {
+        (self.open)(Bytes::new(descriptor))
+    }
+
+    pub fn keys(&self, report: &[u8]) -> Option<[u8; 8]> {
+        let mut out = [0; 8];
+        (self.keys)(Bytes::new(report), &mut out).then_some(out)
+    }
+}
+
+impl UsbTouchpadOps {
+    pub fn supports(&self, vendor: u16, product: u16) -> bool {
+        (self.supports)(vendor, product)
+    }
+
+    pub fn pad(&self) -> (u8, Size) {
+        let mut size = Size { width: 0, height: 0 };
+        let endpoint = (self.pad)(&mut size);
+        (endpoint, size)
+    }
+
+    pub fn wait(&self, tries: usize) -> Option<u64> {
+        (self.wait)(tries).try_into().ok()
+    }
+
+    pub fn switch(&self, control: &mut Control) -> bool {
+        (self.switch)(control)
+    }
+
+    pub fn fingers(&self, report: &[u8]) -> Option<Frame> {
+        let mut out = Frame::new(false);
+        (self.fingers)(Bytes::new(report), &mut out).then_some(out)
+    }
+}
 
 impl NetOps {
     pub fn mac(&self) -> [u8; 6] {

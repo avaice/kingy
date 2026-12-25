@@ -18,6 +18,7 @@ const FIRST_MS: u64 = 500; // 開いてから最初の手順までの時間
 const LAST_MS: u64 = 1100; // 最後に待つ時間（console.txt は 1 秒ごとに書かれる）
 const TOTAL_MEMORY: u64 = 512 << 20;
 const TEST_MEMORY: u64 = 64 << 20; // test.json を流すときの使用量
+const USB_SIZE: u64 = 64 << 20; // 外部の USB メモリの大きさ
 const NOT_YET: u64 = ERROR - 1; // TCP_RECV: まだ届いていない
 
 #[derive(Clone, Copy, PartialEq)]
@@ -29,6 +30,7 @@ pub enum Wifi {
 
 pub struct Setup {
     pub wifi: Wifi,
+    pub touchpad: bool,
     pub root: PathBuf,
     pub out: PathBuf,
     pub disk: PathBuf,
@@ -72,6 +74,7 @@ struct Host {
     wifi: (String, String), // SET_WIFI で渡された名前とパスワード
     windows: Vec<Window>,   // 起動したことにしたアプリの窓（奥から手前）。シェルの確認用
     next_task: u64,
+    usb_label: String,
     kept: u8, // DROP_PERMISSIONS で残した権限
 }
 
@@ -162,6 +165,7 @@ pub fn start(mut setup: Setup) {
             wifi: (String::new(), String::new()),
             windows: Vec::new(),
             next_task: 2,
+            usb_label: "APPRUN".into(),
             kept: u8::MAX,
         });
         host().load_timezone();
@@ -515,13 +519,14 @@ fn kingy_host_heap() -> (usize, usize) {
 }
 
 static VOLUME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(8);
+static TOUCHPAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(5 | 1 << 16);
 static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[unsafe(no_mangle)]
 fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
     let h = host();
     let (width, height) = h.setup.size;
-    if matches!(number, 22 | 23 | 25 | 69 | 106) {
+    if matches!(number, 22 | 23 | 25 | 69 | 106 | 113) {
         REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     unsafe {
@@ -664,6 +669,11 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 }
             }
             10 => match h.sockets.get_mut(&a[0]) {
+                Some(stream) if a[3] != 0 => match stream.set_nonblocking(true).and_then(|()| stream.write(bytes(a[1], a[2]))) {
+                    Ok(n) => n as u64,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => 0,
+                    Err(_) => ERROR,
+                },
                 Some(stream) => stream.set_nonblocking(false).and_then(|()| stream.write_all(bytes(a[1], a[2]))).map_or(ERROR, |()| a[2]),
                 None => ERROR,
             },
@@ -723,6 +733,18 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             }
             // ファイルか、空のディレクトリを消す
             23 => path(a[0], a[1]).and_then(|p| h.writable(p)).and_then(|p| std::fs::remove_file(&p).or_else(|_| std::fs::remove_dir(&p)).ok()).map_or(ERROR, |()| 0),
+            // ファイルを移す。同じ USB メモリの中だけ
+            113 => {
+                let (Some(from), Some(to)) = (path(a[0], a[1]), path(a[2], a[3])) else { return ERROR };
+                if from.split_once(':').map(|p| p.0) != to.split_once(':').map(|p| p.0) || from == to {
+                    return ERROR;
+                }
+                let (Some(from), Some(to)) = (h.writable(from), h.writable(to)) else { return ERROR };
+                if !from.is_file() || to.is_dir() {
+                    return ERROR;
+                }
+                std::fs::rename(from, to).map_or(ERROR, |()| 0)
+            }
             24 => match path(a[0], a[1]).and_then(|p| h.list(p)) {
                 Some(names) => {
                     let buf = bytes_mut(a[2], a[3]);
@@ -747,6 +769,7 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 let used = if h.setup.test { TEST_MEMORY } else { (crate::resident() as u64).min(TOTAL_MEMORY) };
                 (used / crate::PAGE as u64) << 32 | TOTAL_MEMORY / crate::PAGE as u64
             }
+            70 => crate::reserve(a[0] as usize).map_or(ERROR, |addr| addr as u64), // RESERVE（文の変換の作業領域）
             72 => if crate::discard(a[0] as usize, a[1] as usize) { 0 } else { ERROR },
             33 => h.setup.lang,
             35 => 1_000_000_000,
@@ -820,6 +843,13 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 VOLUME.store(a[0].min(16), Relaxed);
                 0
             }
+            115 if !h.setup.touchpad => 0, // TOUCHPAD
+            115 => TOUCHPAD.load(Relaxed) | 9 << 8 | 1 << 17,
+            116 => {
+                // SET_TOUCHPAD
+                TOUCHPAD.store(a[0].clamp(1, 9) | u64::from(a[1] != 0) << 16, Relaxed);
+                0
+            }
             46 => (used(&h.setup.disk) / 512) << 32 | h.setup.disk_size / 512, // DISK_USAGE
             54 => h.view.as_ref().is_some_and(|v| !v.is_open()) as u64, // POLL_CLOSE_REQUEST
             55 => 0, // POLL_CLICK
@@ -840,7 +870,31 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 0
             }
             67 => copy_out(&h.clipboard[a[2] as usize], bytes_mut(a[0], a[1])),
-            68 => copy_out(if h.setup.usb.is_some() { b"usb1:\tAPPRUN\n" } else { b"" }, bytes_mut(a[0], a[1])), // DRIVES
+            68 => {
+                // DRIVES
+                let line = match (&h.setup.usb, a[2]) {
+                    (None, _) => String::new(),
+                    (Some(_), 0) => format!("usb1:\t{}\n", h.usb_label),
+                    (Some(_), _) => format!("usb1:\t{}\tapprun USB\t{USB_SIZE}\n", h.usb_label),
+                };
+                copy_out(line.as_bytes(), bytes_mut(a[0], a[1]))
+            }
+            112 => {
+                // FORMAT_DRIVE。ユーザーが許したものとして、test.json の USB メモリだけを空にする（--usb のフォルダは消さない）
+                let label = String::from_utf8_lossy(bytes(a[2], a[3]));
+                let Some(usb) = h.setup.usb.as_ref().filter(|_| bytes(a[0], a[1]) == b"usb1:") else { return ERROR };
+                if label.len() > 11 || label.starts_with(' ') || !label.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'-')) {
+                    return ERROR;
+                }
+                if !h.setup.test {
+                    return 2;
+                }
+                if std::fs::remove_dir_all(usb).and_then(|()| std::fs::create_dir(usb)).is_err() {
+                    return 3;
+                }
+                h.usb_label = label.to_ascii_uppercase();
+                0
+            }
             60 if h.bare() => (kingy::Permission::External as u8 & h.kept) as u64,
             60 if h.setup.browser => (0x87 & h.kept) as u64,
             60 => {
@@ -858,6 +912,7 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 kingy_host_syscall(60, a)
             }
             53 => unsupported(String::from("apply_update")),
+            114 => unsupported(String::from("restart_installer")),
             // INSTALL_APP・REMOVE_APP は、ユーザーが許したものとして <out>/disk/apps/ に書く
             102 => {
                 let (name, data) = (String::from_utf8_lossy(bytes(a[0], a[1])), bytes(a[2], a[3]));
@@ -868,8 +923,8 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             }
             103 => std::fs::remove_file(h.setup.disk.join("apps").join(&*String::from_utf8_lossy(bytes(a[0], a[1])))).map_or(ERROR, |()| 0),
             47 => {
-                // DICTIONARY（kind 0 は語の辞書、1 は文の変換の辞書）。フォントと同じく一度だけ読んで持っておく
-                let name = match a[0] { 0 => "system/dict.txt", 1 => "system/sentdict.bin", _ => return ERROR };
+                // DICTIONARY（kind 0 は語の辞書、1 は文の変換の辞書、2 は言語モデル）。フォントと同じく一度だけ読んで持っておく
+                let name = match a[0] { 0 => "system/dict.txt", 1 => "system/sentdict.bin", 2 => "system/lm.bin", _ => return ERROR };
                 match h.shared(name) {
                     Some(data) => {
                         bytes_mut(a[1], 8).copy_from_slice(&(data.len() as u64).to_le_bytes());

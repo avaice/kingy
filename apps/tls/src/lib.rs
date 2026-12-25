@@ -11,6 +11,7 @@ extern crate alloc;
 
 mod random;
 mod sessions;
+mod trust;
 
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
@@ -23,11 +24,13 @@ use rustls::unbuffered::{
 };
 
 const RECORD: usize = 16 * 1024 + 256; // TLS の1かたまりの最大（16KB + ヘッダなど）
+const PART: usize = 16 * 1024; // try_write が1回に暗号化する量
 
 pub enum Error {
     Connect,             // TCP でつながらなかった
     Io,                  // TCP が途中で切れた
     Tls(rustls::Error),  // 証明書がおかしい、など
+    Certificate([u8; 32]), // 証明書を確かめられない（start_accepting のときだけ）。中身は証明書の SHA-256
 }
 
 impl Error {
@@ -36,6 +39,7 @@ impl Error {
             Error::Connect => "TCP connect failed".to_string(),
             Error::Io => "TCP error".to_string(),
             Error::Tls(error) => alloc::format!("TLS: {error}"),
+            Error::Certificate(_) => "TLS: unknown certificate".to_string(),
         }
     }
 }
@@ -63,6 +67,10 @@ fn config() -> Result<Arc<rustls::ClientConfig>, Error> {
     if let Some(config) = slot {
         return Ok(config.clone());
     }
+    Ok(slot.insert(Arc::new(build()?)).clone())
+}
+
+fn build() -> Result<rustls::ClientConfig, Error> {
     let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
     // AES 用の命令がない CPU では ChaCha20 の方が速いので、先に並べて相手に選んでもらう
     let mut provider = rustls_rustcrypto::provider();
@@ -72,7 +80,7 @@ fn config() -> Result<Arc<rustls::ClientConfig>, Error> {
         .with_root_certificates(roots)
         .with_no_client_auth();
     config.resumption = rustls::client::Resumption::store(Arc::new(sessions::Sessions::default()));
-    Ok(slot.insert(Arc::new(config)).clone())
+    Ok(config)
 }
 
 // process_tls_records を1回呼んだ結果
@@ -94,6 +102,7 @@ pub struct TlsStream {
     outgoing_used: usize,
     plaintext: Vec<u8>, // 復号できたが、まだ read で渡していないデータ
     peer_closed: bool,
+    trust: Option<Arc<trust::Trust>>, // start_accepting のときだけ
 }
 
 impl TlsStream {
@@ -117,8 +126,18 @@ impl TlsStream {
 
     // 握手の支度だけする。shake が true を返すまで、読み書きはできない。失敗したら tcp は閉じる
     pub fn start(host: &str, tcp: u64) -> Result<TlsStream, Error> {
-        let conn = match TlsStream::client(host) {
-            Ok(conn) => conn,
+        TlsStream::prepare(host, tcp, config().map(|config| (config, None)))
+    }
+
+    // start と同じ。確かめられない証明書でも、SHA-256 が accepted と同じなら受け入れる。
+    // 受け入れなかったときは、shake が Error::Certificate を返す
+    pub fn start_accepting(host: &str, tcp: u64, accepted: Option<[u8; 32]>) -> Result<TlsStream, Error> {
+        TlsStream::prepare(host, tcp, trust::config(accepted).map(|(config, trust)| (config, Some(trust))))
+    }
+
+    fn prepare(host: &str, tcp: u64, config: Result<(Arc<rustls::ClientConfig>, Option<Arc<trust::Trust>>), Error>) -> Result<TlsStream, Error> {
+        let (conn, trust) = match config.and_then(|(config, trust)| Ok((TlsStream::client(host, config)?, trust))) {
+            Ok(made) => made,
             Err(error) => {
                 kingy::tcp_close(tcp);
                 return Err(error);
@@ -133,13 +152,20 @@ impl TlsStream {
             outgoing_used: 0,
             plaintext: Vec::new(),
             peer_closed: false,
+            trust,
         })
     }
 
     // 握手（鍵の交換と証明書の確認）を進める。終わったら true。wait でなければ、相手からのデータを待たずに false
     pub fn shake(&mut self, wait: bool) -> Result<bool, Error> {
         loop {
-            match self.step(None)? {
+            let event = match (self.step(None), &self.trust) {
+                (Err(Error::Tls(rustls::Error::InvalidCertificate(_))), Some(trust)) if trust.rejected().is_some() => {
+                    return Err(Error::Certificate(trust.rejected().unwrap_or_default()));
+                }
+                (event, _) => event?,
+            };
+            match event {
                 Event::Ready => return Ok(true),
                 Event::NeedRead => match if wait { self.fill().map(Some)? } else { self.try_fill()? } {
                     Some(true) => {}
@@ -152,9 +178,9 @@ impl TlsStream {
         }
     }
 
-    fn client(host: &str) -> Result<UnbufferedClientConnection, Error> {
+    fn client(host: &str, config: Arc<rustls::ClientConfig>) -> Result<UnbufferedClientConnection, Error> {
         let name = ServerName::try_from(host.to_string()).map_err(|_| Error::Tls(rustls::Error::General("bad host name".into())))?;
-        Ok(UnbufferedClientConnection::new(config()?, name)?)
+        Ok(UnbufferedClientConnection::new(config, name)?)
     }
 
     // 暗号の名前（TLS13_CHACHA20_POLY1305_SHA256 など）
@@ -168,7 +194,7 @@ impl TlsStream {
     pub fn write_all(&mut self, data: &[u8]) -> Result<(), Error> {
         loop {
             match self.step(Some(data))? {
-                Event::Sent => return Ok(()),
+                Event::Sent => return self.send_outgoing(),
                 Event::NeedRead => {
                     if !self.fill()? {
                         return Err(Error::Io);
@@ -178,6 +204,66 @@ impl TlsStream {
                 Event::PeerClosed | Event::Closed => return Err(Error::Io),
             }
         }
+    }
+
+    // 待たない write。data の頭から受け付けた量を返す。まだ送れなければ 0。受け付けたものは flush が true を返すまで残っている
+    pub fn try_write(&mut self, data: &[u8]) -> Result<usize, Error> {
+        if data.is_empty() || !self.flush()? {
+            return Ok(0);
+        }
+        let part = &data[..data.len().min(PART)];
+        loop {
+            match self.step(Some(part))? {
+                Event::Sent => {
+                    self.flush()?;
+                    return Ok(part.len());
+                }
+                Event::NeedRead => match self.try_fill()? {
+                    Some(true) => {}
+                    Some(false) => return Err(Error::Io),
+                    None => return Ok(0),
+                },
+                Event::Progress | Event::Ready => {}
+                Event::PeerClosed | Event::Closed => return Err(Error::Io),
+            }
+        }
+    }
+
+    // 暗号化したデータを、待たずに送れるだけ送る。全部送ったら true
+    pub fn flush(&mut self) -> Result<bool, Error> {
+        if self.outgoing_used > 0 {
+            let sent = kingy::tcp_try_send(self.tcp, &self.outgoing[..self.outgoing_used]).ok_or(Error::Io)?;
+            self.outgoing.copy_within(sent..self.outgoing_used, 0);
+            self.outgoing_used -= sent;
+        }
+        Ok(self.outgoing_used == 0)
+    }
+
+    // 届いているものを、待たずに復号しておく（セッション再開のチケットも、ここで受け取る）。相手が閉じていたら false
+    pub fn absorb(&mut self) -> Result<bool, Error> {
+        while self.plaintext.is_empty() && !self.peer_closed {
+            match self.step(None)? {
+                Event::Progress | Event::Sent => {}
+                Event::NeedRead | Event::Ready => match self.try_fill()? {
+                    Some(true) => {}
+                    Some(false) => return Ok(false),
+                    None => return Ok(true),
+                },
+                Event::PeerClosed | Event::Closed => return Ok(false),
+            }
+        }
+        Ok(!self.peer_closed)
+    }
+
+    // お別れ（close_notify）を送る。TCP は閉じない
+    pub fn finish(&mut self) -> Result<bool, Error> {
+        if let Ok(ConnectionState::WriteTraffic(mut state)) = self.conn.process_tls_records(&mut self.incoming[..self.incoming_used]).state {
+            self.outgoing.resize(self.outgoing_used + RECORD, 0);
+            if let Ok(n) = state.queue_close_notify(&mut self.outgoing[self.outgoing_used..]) {
+                self.outgoing_used += n;
+            }
+        }
+        self.flush()
     }
 
     // 復号したデータを buf に渡す。0 は相手が送り終わった
@@ -220,6 +306,11 @@ impl TlsStream {
                 Event::Closed => return Ok(Some(0)),
             }
         }
+    }
+
+    // お別れを送らずに TCP を閉じる
+    pub fn abandon(&self) {
+        kingy::tcp_close(self.tcp);
     }
 
     // お別れ（close_notify）を送って、TCP を閉じる
@@ -320,7 +411,6 @@ impl TlsStream {
                             Err(_) => return Err(Error::Tls(rustls::Error::General("encrypt failed".into()))),
                         }
                     }
-                    self.send_outgoing()?;
                     Event::Sent
                 }
                 None => Event::Ready,

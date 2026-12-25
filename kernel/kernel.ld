@@ -9,7 +9,7 @@ SECTIONS {
         LONG(0x59474E4B)                     /* "KNGY" */
         LONG(__kernel_file_end - __kernel_start) /* kernel.bin の大きさ */
         LONG(_start)
-        LONG(0)
+        LONG(__bss_end)                       /* カーネルの終わり。UEFI のローダーがここまでを確保する */
     }
     .text : { *(.text .text.*) }       /* 機械語 */
     .rodata : { *(.rodata .rodata.*) } /* 読み取り専用データ */

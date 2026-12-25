@@ -95,14 +95,41 @@ pub fn apply(package: &[u8]) -> u64 {
     }
     // 時間のかかるユーザー領域を先に書く。カーネルは最後
     let written = disk::locked(|| {
-        area::install(launcher::fs()?, area)?;
-        write_kernel(kernel)
+        let fs = launcher::fs()?;
+        area::install(fs, area)?;
+        if disk::boot_partition().is_some() {
+            write_file(fs, KERNEL_FILE, kernel)?; // GPT のパーティションに入れたときは、ローダーがファイルから読む
+            disk::sync()
+        } else {
+            write_kernel(kernel)
+        }
     });
     if written.is_none() {
         process::release_screen();
         return 3;
     }
     power::restart()
+}
+
+// インストーラーで再起動する。USB メモリの並び（ブート領域にインストーラーがある）で起動していなければ 1、印を書けなければ 2
+pub fn restart_installer() -> u64 {
+    if disk::boot_partition().is_some() {
+        return 1;
+    }
+    let marked = disk::locked(|| {
+        let mut sector = [0u8; SECTOR];
+        disk::read(INSTALLER_LBA as u64, &mut sector).ok_or(2u64)?;
+        if sector[..4] != *b"KNGY" {
+            return Err(1); // kernel/kernel.ld の見出し
+        }
+        sector.fill(0);
+        sector[..INSTALL_MAGIC.len()].copy_from_slice(INSTALL_MAGIC);
+        disk::write(INSTALL_FLAG_LBA, &sector).and_then(|()| disk::sync()).ok_or(2)
+    });
+    match marked {
+        Ok(()) => power::restart(),
+        Err(code) => code,
+    }
 }
 
 fn write_file(fs: &Fat32, path: &[u8], data: &[u8]) -> Option<()> {

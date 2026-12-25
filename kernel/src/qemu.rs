@@ -112,6 +112,15 @@ pub fn serial_number(mut n: u64) {
     serial_text(&digits[at..]);
 }
 
+#[cfg(feature = "lab")]
+pub fn set_autorun(text: &[u8]) {
+    let len = text.len().min(256);
+    unsafe {
+        (&mut (*(&raw mut AUTORUN)))[..len].copy_from_slice(&text[..len]);
+        AUTORUN_LEN = len;
+    }
+}
+
 // 自動起動の指示を一度だけ返す（アプリの名前, 引数）
 pub fn take_autorun() -> Option<(&'static [u8], &'static [u8])> {
     let len = unsafe { AUTORUN_LEN };

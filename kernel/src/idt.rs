@@ -68,6 +68,10 @@ pub fn init() {
     unsafe {
         let idt = &raw mut IDT;
         (*idt)[0] = Entry::new(crate::exception::divide_error as *const ());
+        #[cfg(feature = "lab")]
+        {
+            (*idt)[2] = Entry::new(crate::lab::nmi_entry as *const ());
+        }
         (*idt)[6] = Entry::new(crate::exception::invalid_opcode as *const ());
         (*idt)[8] = Entry::new(crate::exception::double_fault as *const ());
         (*idt)[13] = Entry::new(crate::exception::general_protection as *const ());

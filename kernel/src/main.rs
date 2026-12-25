@@ -1,5 +1,7 @@
 #![no_std]
 #![no_main]
+// インストーラーとしてビルドすると、デスクトップとアプリの部分は使わない
+#![cfg_attr(feature = "installer", allow(dead_code, unused_imports))]
 
 #[cfg(target_arch = "x86")]
 #[path = "../../shared/mem32.rs"]
@@ -54,11 +56,16 @@ mod xhci;
 mod ehci;
 mod uhci;
 mod hid;
-mod usb_mouse;
+mod usb_input;
+mod usb_keyboard;
+mod usb_touchpad;
 mod usb_storage;
+mod ahci;
 mod disk;
+mod gpt;
 mod drives;
 mod fat32;
+mod format;
 mod driver_api;
 mod drivers;
 mod net;
@@ -68,13 +75,19 @@ mod display;
 mod config;
 mod language;
 mod timezone;
+mod touchpad;
 mod profile;
 mod audio;
+mod light;
 mod log;
 mod update;
 mod power;
 mod acpi;
 mod qemu;
+#[cfg(feature = "installer")]
+mod installer;
+#[cfg(feature = "lab")]
+mod lab;
 #[allow(dead_code)]
 #[path = "../../shared/remote_update.rs"]
 mod remote_update;
@@ -114,6 +127,8 @@ pub extern "C" fn _start() -> ! {
     gdt::init();
     paging::init();
     log::init();
+    #[cfg(feature = "lab")]
+    lab::init();
     process::init();
     qemu::init();
     system_ui::draw_boot();
@@ -123,13 +138,59 @@ pub extern "C" fn _start() -> ! {
     uhci::release_ps2();
     mouse::init();
     timer::init();
+    #[cfg(feature = "lab")]
+    lab::watch();
+    // ローダーのスタックは 0x7000 から下。無線の初期化から USB の読み書きまで
+    // 呼び出しが重なるので、割り込みを受け付ける前に専用のスタックに移る。
+    unsafe {
+        let base = (&raw mut BOOT_STACK.0).cast::<u8>();
+        #[cfg(feature = "lab")]
+        base.write_bytes(0xA5, BOOT_STACK_SIZE);
+        let top = base.add(BOOT_STACK_SIZE);
+        core::arch::asm!(
+            #[cfg(target_arch = "x86_64")]
+            "mov rsp, {top}",
+            #[cfg(target_arch = "x86")]
+            "mov esp, {top}",
+            "call {entry}",
+            top = in(reg) top,
+            entry = sym run,
+            options(noreturn),
+        );
+    }
+}
+
+const BOOT_STACK_SIZE: usize = 64 * 1024;
+#[repr(align(16))]
+struct BootStack([u8; BOOT_STACK_SIZE]);
+static mut BOOT_STACK: BootStack = BootStack([0; BOOT_STACK_SIZE]);
+
+extern "C" fn run() -> ! {
     unsafe { core::arch::asm!("sti") }; // 割り込みを受け付ける
     timer::sleep(200); // 残りの演出はデスクトップの準備ができてから
 
+    #[cfg(feature = "installer")]
+    installer::run();
+    #[cfg(not(feature = "installer"))]
+    desktop();
+}
+
+#[cfg(not(feature = "installer"))]
+fn desktop() -> ! {
     let boot_fs = launcher::init();
     if let Some(fs) = boot_fs.as_ref() {
         system_ui::boot_status(b"Loading drivers");
+        #[cfg(feature = "lab")]
+        lab::save_lines(true);
         drivers::load(fs);
+        #[cfg(feature = "lab")]
+        {
+            lab::save_lines(false);
+            // スタックの下端から、初期値が残った範囲だけ調べる。
+            let base = unsafe { (&raw const BOOT_STACK.0).cast::<u8>() };
+            let free = (0..BOOT_STACK_SIZE).take_while(|&i| unsafe { base.add(i).read_volatile() == 0xA5 }).count();
+            log::line(&[log::Part::Text(b"lab: boot stack used "), log::Part::Number((BOOT_STACK_SIZE - free) as u64)]);
+        }
     }
     if let Some(fs) = boot_fs.as_ref() {
         system_ui::boot_status(b"Loading fonts");
@@ -143,24 +204,35 @@ pub extern "C" fn _start() -> ! {
     }
     unsafe { core::arch::asm!("sti") };
     audio::chime(); // コーデックの電源を入れた直後は音が出ないので、ホーム画面が出てから鳴らす
+    const STALLED: u64 = 20_000; // デスクトップを開いてから、これだけたっても出なければログを出す（ms）
+    let mut stalled_at = timer::ticks() + STALLED;
 
     // ここから下はホーム画面（タスク0）。画面を触っている間は、他のタスクに切り替わらないように割り込みを止める
     let mut keyboard = Keyboard::new();
     loop {
         unsafe { core::arch::asm!("cli") };
+        #[cfg(feature = "lab")]
+        lab::poll();
         net::wifi::poll();
         acpi::poll();
-        usb_mouse::poll();
+        usb_input::poll();
         let was_home = process::at_home();
         if let Some((app, argument)) = (!system_ui::booting()).then(qemu::take_autorun).flatten() {
             launcher::autorun(app, argument);
         }
         mouse::poll();
         process::settle();
+        if system_ui::booting() && timer::ticks() >= stalled_at {
+            system_ui::show_stalled_boot();
+            stalled_at = timer::ticks() + 1000;
+        }
         if was_home && !process::at_home() {
             keyboard = Keyboard::new();
         }
         let Some(code) = process::pop_key() else {
+            if !system_ui::booting() {
+                shared_file::step(); // かな漢字変換の辞書を、使われる前に少しずつ読んでおく
+            }
             process::idle();
             continue;
         };
@@ -201,11 +273,26 @@ fn panic(info: &PanicInfo) -> ! {
         }
         qemu::serial_text(b"\n");
     }
+    #[cfg(feature = "lab")]
+    lab::died(&[
+        log::Part::Text(b"kernel panic: "),
+        log::Part::Text(info.message().as_str().unwrap_or("(formatted message)").as_bytes()),
+        log::Part::Text(b" at "),
+        log::Part::Text(info.location().map_or("", |at| at.file()).as_bytes()),
+        log::Part::Text(b":"),
+        log::Part::Number(info.location().map_or(0, |at| at.line()) as u64),
+    ]);
+    graphics::reset_target();
     graphics::clear(0);
     
     let left = (graphics::width() - 320) / 2;
     graphics::rect(left, 160, 320, font::LINE + 20, graphics::color::YELLOW);
     font::draw_text(left + 20, 170, b"Kingy has PANIC!", graphics::color::BLACK);
+    font::draw_text(left, 240, info.message().as_str().unwrap_or("").as_bytes(), graphics::color::WHITE);
+    if let Some(at) = info.location() {
+        font::draw_text(left, 240 + font::LINE, at.file().as_bytes(), graphics::color::WHITE);
+        font::draw_number(left, 240 + 2 * font::LINE, at.line() as u64, graphics::color::WHITE);
+    }
     
     loop {
         unsafe { core::arch::asm!("hlt") }

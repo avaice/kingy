@@ -58,11 +58,11 @@ int 0x80
 <ul>
   <li>失敗は <code>ERROR</code>（<code>u64::MAX</code>）。知らない番号も <code>ERROR</code>。</li>
   <li>権限が足りないときは <code>ERROR</code> を返さず、タスクが止まる（<a href="permissions.html#deny">権限がないとき</a>）。</li>
-  <li>権限があっても、ユーザーの確認が要るものがある（READ_SYSTEM_LOG、READ_SYSCALL_LOG、APPLY_UPDATE、INSTALL_APP、REMOVE_APP）。拒否されたときの戻り値は各表の説明に書いた（<a href="permissions.html#confirm">ユーザーの確認</a>）。</li>
+  <li>権限があっても、ユーザーの確認が要るものがある（READ_SYSTEM_LOG、READ_SYSCALL_LOG、APPLY_UPDATE、INSTALL_APP、REMOVE_APP、FORMAT_DRIVE）。拒否されたときの戻り値は各表の説明に書いた（<a href="permissions.html#confirm">ユーザーの確認</a>）。</li>
   <li>呼べる権限は、アプリが ALL、コネクタ経由のサービスが宣言した分だけ。UPDATE は検証済みの更新アプリだけ（<a href="permissions.html#tasks">タスクが持つ権限</a>）。</li>
   <li>ポインタは、ユーザー領域（アプリの先頭より後ろ、<code>0x0000_8000_0000_0000</code> より前）の、ページがある（RESERVE で予約した所を含む）場所を指していなければならない。外れていれば <code>ERROR</code>。</li>
   <li>「addr, len」の組は、バッファの先頭の番地と長さ（バイト）。</li>
-  <li>パス（path）は USB メモリのルートからの道すじ（<code>memo/a.txt</code>）。256 バイトまで。</li>
+  <li>パス（path）は USB メモリのルートからの道すじ（<code>memo/a.txt</code>）。1024 バイトまで。1 つの名前は UTF-16 で 255 文字まで。</li>
   <li>描画系は、ウィンドウの中の座標（左上が 0, 0）で指定する。範囲外は <code>ERROR</code>。</li>
   <li>画面を持たないタスク（コネクタ経由のサービス）は、描画系が <code>ERROR</code> になる。</li>
 </ul>
@@ -220,9 +220,24 @@ int 0x80
     <tr><th>ビット</th><th>内容</th></tr>
   </thead>
   <tbody>
-    <tr><td>48 以上</td><td>種類。0 = イベントなし、1 = Move、2 = Down、3 = Up、4 = Wheel、5 = Leave</td></tr>
+    <tr><td>48 以上</td><td>種類。0 = イベントなし、1 = Move、2 = Down、3 = Up、4 = Wheel、5 = Leave。下の 4 ビットが 6 なら Scroll（下の表）</td></tr>
     <tr><td>40〜47</td><td>Wheel のときは回転量（符号つき 8 ビット）。Down / Up のときはビット 41 が 1 なら右ボタン、0 なら左ボタン</td></tr>
     <tr><td>32〜33</td><td>押されているボタン。ビット 32 = 左、ビット 33 = 右</td></tr>
+    <tr><td>16〜31</td><td>x（符号つき 16 ビット）</td></tr>
+    <tr><td>0〜15</td><td>y（符号つき 16 ビット）</td></tr>
+  </tbody>
+</table>
+
+<p>Scroll はトラックパッドのスクロール。量は論理座標で、右・下の中身を見る向きが正。</p>
+
+<table border="1">
+  <thead>
+    <tr><th>ビット</th><th>内容</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>52〜63</td><td>縦の量（符号つき 12 ビット）</td></tr>
+    <tr><td>48〜51</td><td>6</td></tr>
+    <tr><td>36〜47</td><td>横の量（符号つき 12 ビット）</td></tr>
     <tr><td>16〜31</td><td>x（符号つき 16 ビット）</td></tr>
     <tr><td>0〜15</td><td>y（符号つき 16 ビット）</td></tr>
   </tbody>
@@ -268,6 +283,12 @@ int 0x80
       <td>消す。更新で管理されるファイルと <code>apps/</code> は <code>ERROR</code></td>
     </tr>
     <tr>
+      <td>113</td><td>RENAME_FILE</td><td>WRITE</td>
+      <td>from, from_len, to, to_len</td>
+      <td>0</td>
+      <td>ファイルを to に移す。to にファイルがあれば置き換える。フォルダ、別の USB メモリ、大文字と小文字だけの変更、更新で管理されるファイルと <code>apps/</code> は <code>ERROR</code></td>
+    </tr>
+    <tr>
       <td>24</td><td>READ_DIR</td><td>READ</td>
       <td>path, path_len, buf, buf_len</td>
       <td>書いた長さ</td>
@@ -278,6 +299,12 @@ int 0x80
       <td>path, path_len</td>
       <td>0</td>
       <td>ディレクトリを作る。更新で管理されるファイルと <code>apps/</code> の中は <code>ERROR</code></td>
+    </tr>
+    <tr>
+      <td>68</td><td>DRIVES</td><td>READ</td>
+      <td>buf, buf_len, all</td>
+      <td>全体の長さ</td>
+      <td>外部の USB メモリを探し直して、1 行に <code>usb1:&lt;タブ&gt;ラベル</code> の形で、buf に入るだけ書く。all が 0 以外なら、FAT32 でないものも含めて <code>usb1:&lt;タブ&gt;ラベル&lt;タブ&gt;製品名&lt;タブ&gt;大きさ（バイト）</code></td>
     </tr>
     <tr>
       <td>46</td><td>DISK_USAGE</td><td>READ</td>
@@ -332,9 +359,9 @@ int 0x80
     </tr>
     <tr>
       <td>10</td><td>TCP_SEND</td>
-      <td>handle, addr, len</td>
-      <td>送った量</td>
-      <td></td>
+      <td>handle, addr, len, no_wait</td>
+      <td>受け付けた量</td>
+      <td>送る。no_wait が 0 以外なら待たず、送信バッファに入る分だけ受け付ける（空きがなければ 0）。<code>ERROR</code> = 切れた</td>
     </tr>
     <tr>
       <td>11</td><td>TCP_RECV</td>
@@ -349,7 +376,7 @@ int 0x80
       <td>12</td><td>TCP_CLOSE</td>
       <td>handle</td>
       <td>0</td>
-      <td>閉じる。閉じ忘れた接続は、タスクが終わるときに切られる</td>
+      <td>閉じる。待たずに戻り、受け付けたデータの残りはその後に送る。閉じ忘れた接続は、タスクが終わるときに切られる</td>
     </tr>
   </tbody>
 </table>
@@ -574,6 +601,18 @@ int 0x80
       <td>書いた個数</td>
       <td>動いているアプリとサービスを 1 件 32 バイトで書く（下の表）</td>
     </tr>
+    <tr>
+      <td>115</td><td>TOUCHPAD</td><td>-</td>
+      <td>-</td>
+      <td>1 &lt;&lt; 17 | (タップでクリック &lt;&lt; 16) | (速さの最大 &lt;&lt; 8) | ポインターの速さ</td>
+      <td>トラックパッドの設定。トラックパッドがなければ 0</td>
+    </tr>
+    <tr>
+      <td>116</td><td>SET_TOUCHPAD</td><td>WRITE</td>
+      <td>speed, tap</td>
+      <td>0</td>
+      <td>トラックパッドの設定を変える。保存はしない（シェルが <code>system/config/touchpad.ini</code> を読んで渡す）</td>
+    </tr>
   </tbody>
 </table>
 
@@ -618,9 +657,9 @@ int 0x80
   <tbody>
     <tr>
       <td>47</td><td>DICTIONARY</td><td>-</td>
-      <td>kind, size</td>
+      <td>kind, size, nowait</td>
       <td>番地</td>
-      <td>かな漢字変換の辞書を、読み取り専用でアプリに写す。kind は 0 が語の辞書（system/dict.txt）、1 が文の変換の辞書（system/sentdict.bin）。大きさを size（8 バイト）に書く。中身はほかのアプリと共有する。引くのはアプリの側（apps/kingy）</td>
+      <td>かな漢字変換の辞書を、読み取り専用でアプリに写す。kind は 0 が語の辞書（system/dict.txt）、1 が文の変換の辞書（system/sentdict.bin）、2 が言語モデル（system/lm.bin）。大きさを size（8 バイト）に書く。中身はほかのアプリと共有する。引くのはアプリの側（apps/kingy）。1 と 2 は、カーネルが起動のあと少しずつ読んでおく。読んでいる途中に呼ぶと残りを読み終わるまで待つが、nowait が 1 なら待たずに 0 を返す</td>
     </tr>
     <tr>
       <td>99</td><td>USER_DICTIONARY</td><td>-</td>
@@ -663,6 +702,12 @@ int 0x80
       <td>署名を検証して、カーネルとユーザー領域を更新する。検証に通ったら、ユーザーに確認してから書き込み、再起動する</td>
     </tr>
     <tr>
+      <td>114</td><td>RESTART_INSTALLER</td><td>UPDATE</td>
+      <td>-</td>
+      <td>1 = インストーラーがない、2 = 書き込み失敗。成功したら戻らない</td>
+      <td>次の起動をインストーラーにして、再起動する</td>
+    </tr>
+    <tr>
       <td>102</td><td>INSTALL_APP</td><td>WRITE</td>
       <td>name, name_len, data, data_len</td>
       <td>0</td>
@@ -674,12 +719,18 @@ int 0x80
       <td>0</td>
       <td>ユーザーに確認してから、<code>apps/&lt;name&gt;</code> を消す。name の決まりと拒否は INSTALL_APP と同じ</td>
     </tr>
+    <tr>
+      <td>112</td><td>FORMAT_DRIVE</td><td>WRITE</td>
+      <td>path, path_len, label, label_len</td>
+      <td>0、1 = 小さすぎて FAT32 にできない、2 = ユーザーが取り消し、3 = 書き込み失敗、4 = 名前（ラベル。なければ製品名）と大きさが同じに見えるものがほかにある、5 = 2 TB 以上</td>
+      <td>ユーザーに確認してから、path（<code>usb1:</code> の形）の外部の USB メモリの中身をすべて消して、MBR のパーティション 1 つと空の FAT32 を作る。label は英数字・空白・<code>_</code>・<code>-</code> で 11 バイトまで（大文字になる。空ならラベルなし）。ほかの path や label、起動した USB メモリは <code>ERROR</code></td>
+    </tr>
   </tbody>
 </table>
 
 <p>
-  3 つとも、実行の前に画面で確認が出る。許可されなかったとき、
-  前面のアプリでないとき、ホーム画面のときは、ログは <code>ERROR</code>、更新は 2。
+  どれも、実行の前に画面で確認が出る。許可されなかったとき、
+  前面のアプリでないとき、ホーム画面のときは、更新と初期化は 2、ほかは <code>ERROR</code>。
 </p>
 
 <p>システムコールの記録は、番号・引数の先頭 3 つ・戻り値・回数・時刻をタスクごとに残す。描画・入力・時刻のように繰り返し呼ばれるものは、続けて届いた分を 1 件にまとめる。失敗と権限不足は、システムログにも 1 行出す。</p>

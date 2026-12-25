@@ -68,10 +68,13 @@ pub fn load(fs: &Fat32) {
     for index in 0.. {
         let mut file = None;
         let mut at = 0;
-        fs.read_dir(&dir, |entry| {
+        let (mut name, mut name_len) = ([0; 32], 0); // ログに出す、名前の始まり
+        fs.read_dir(&dir, |found, entry| {
             if !entry.dir {
                 if at == index {
                     file = Some(*entry);
+                    name_len = found.len().min(name.len());
+                    name[..name_len].copy_from_slice(&found[..name_len]);
                 }
                 at += 1;
             }
@@ -80,8 +83,10 @@ pub fn load(fs: &Fat32) {
         let Some(file) = file else {
             break;
         };
+        #[cfg(feature = "lab")]
+        log::line(&[log::Part::Text(b"lab: loading "), log::Part::Text(&name[..name_len])]);
         if start(fs, &file).is_none() {
-            log::line(&[log::Part::Text(b"driver: "), log::Part::Text(file.name()), log::Part::Text(b" rejected")]);
+            log::line(&[log::Part::Text(b"driver: "), log::Part::Text(&name[..name_len]), log::Part::Text(b" rejected")]);
         }
     }
 }
@@ -108,6 +113,8 @@ fn start(fs: &Fat32, file: &Entry) -> Option<()> {
         return Some(());
     }
     let (base, pages, entry) = place(fs, file)?;
+    #[cfg(feature = "lab")]
+    log::line(&[log::Part::Text(b"lab: probing at "), log::Part::Hex(base as u64)]);
     let entry: abi::Entry = unsafe { core::mem::transmute(entry) };
     // 機器を使えるようにしている途中で、タイマー割り込みがその機器を触らないようにする
     let started = io::without_interrupts(|| {

@@ -5,8 +5,11 @@
 //   転送リング     : 機器の口（エンドポイント）ごとに1本。データの送受信
 //   イベントリング : コントローラからの返事
 // TRB を並べたら「ドアベル」レジスタに書き込んで知らせ、イベントリングに返事が来るのを待つ
-use crate::{hid::{Attached, Mouse}, memory, paging, pci::Pci, timer, usb::{clear_page, read32, read64, wait_until, write32, write64, Endpoint, Host, GET_DESCRIPTOR, SET_CONFIGURATION, TIMEOUT}};
+use crate::{hid::{self, Attached, Inputs}, memory, paging, pci::Pci, timer, usb::{clear_page, read32, read64, wait_until, write32, write64, Endpoint, Host, GET_DESCRIPTOR, SET_CONFIGURATION, TIMEOUT}};
 use core::sync::atomic::{fence, Ordering};
+use hub::{Hubs, Path, Place};
+
+mod hub;
 
 pub const PCI_CLASS: u32 = 0x0C0330; // シリアルバス・USB・xHCI
 
@@ -37,6 +40,7 @@ const PORT_PRESERVE: u32 = 0x0E00_C3E0; // 書き込むときに残しておく�
 const FULL_SPEED: u32 = 1;
 const LOW_SPEED: u32 = 2;
 const HIGH_SPEED: u32 = 3;
+const SUPER_SPEED: u32 = 4;
 
 // TRB の種類
 const NORMAL: u32 = 1;
@@ -49,6 +53,8 @@ const DISABLE_SLOT: u32 = 10;
 const ADDRESS_DEVICE: u32 = 11;
 const CONFIGURE_ENDPOINT: u32 = 12;
 const EVALUATE_CONTEXT: u32 = 13;
+const RESET_ENDPOINT: u32 = 14;
+const SET_DEQUEUE: u32 = 16;
 const TRANSFER_EVENT: u32 = 32;
 const COMMAND_COMPLETION: u32 = 33;
 
@@ -67,8 +73,9 @@ const SHORT_PACKET: u32 = 13;
 
 // エンドポイントの種類
 const EP_CONTROL: u32 = 4;
+const EP_HALTED: u32 = 2; // エンドポイントの状態。断られて止まっている
 
-const MICE: usize = 8; // 同時に使えるマウスの数
+const INPUT_DEVICES: usize = 8; // 同時に使えるマウス・キーボードの数
 const RING_SIZE: usize = memory::PAGE_SIZE / 16; // 1ページに入る TRB の数（256）
 const BOUNDARY: usize = 0x1_0000;               // TRB 1つのデータは、64KB の境目をまたげない
 const MAX_TRANSFER: usize = (RING_SIZE - 3) * BOUNDARY; // 1回の transfer で送れる最大（TRB が転送リング1本に収まる量。約 15MB）
@@ -171,7 +178,8 @@ pub struct Xhci {
     event: usize,
     event_index: usize,
     event_cycle: u32,
-    mice: &'static mut [Option<Attached<Device>>; MICE],
+    inputs: &'static mut [Option<Attached<Device>>; INPUT_DEVICES],
+    hubs: Hubs,
 }
 
 impl Xhci {
@@ -234,7 +242,8 @@ impl Xhci {
             event,
             event_index: 0,
             event_cycle: 1,
-            mice: memory::alloc_table()?,
+            inputs: memory::alloc_table()?,
+            hubs: Hubs::new(),
         };
 
         for port in 1..=xhci.ports {
@@ -278,8 +287,7 @@ impl Xhci {
         Some(event)
     }
 
-    fn next_event(&mut self) -> Option<Event> {
-        let end = timer::ticks() + TIMEOUT;
+    fn next_event(&mut self, end: u64) -> Option<Event> {
         loop {
             if let Some(event) = self.take_event() {
                 return Some(event);
@@ -293,9 +301,10 @@ impl Xhci {
 
     // trb への返事を待つ。slot は転送している機器（コマンドなら 0）
     fn wait(&mut self, kind: u32, trb: usize, slot: usize) -> Option<Event> {
+        let end = timer::ticks() + TIMEOUT; // レポートが届き続けていても、ここで諦める
         loop {
-            let event = self.next_event()?;
-            if self.mouse_event(&event) {
+            let event = self.next_event(end)?;
+            if self.input_event(&event) {
                 continue;
             }
             if event.kind() == kind && event.param == trb as u64 {
@@ -338,7 +347,7 @@ impl Xhci {
         Some((value >> 10) & 0xF)
     }
 
-    fn address(&mut self, device: &mut Device, port: usize) -> Option<()> {
+    fn address(&mut self, device: &mut Device, path: Path) -> Option<()> {
         let speed = device.speed;
         write64(self.dcbaa + device.slot * 8, device.output as u64);
 
@@ -350,9 +359,13 @@ impl Xhci {
         let ring = Ring::new()?;
         let input = device.input;
         let cs = self.context_size;
+        clear_page(input);
         write32(input + 4, 0b11); // スロットとエンドポイント0を設定する
-        write32(input + cs, speed << 20 | 1 << 27); // スロット: 速度・使うエンドポイントは0まで
-        write32(input + cs + 4, (port as u32) << 16); // スロット: ポート番号
+        write32(input + cs, path.route | speed << 20 | 1 << 27); // スロット: ハブの下のポート・速度・使うエンドポイントは0まで
+        write32(input + cs + 4, (path.root as u32) << 16); // スロット: ルートのポート
+        if let Some((slot, port)) = path.tt {
+            write32(input + cs + 8, slot as u32 | (port as u32) << 8); // スロット: 通訳する TT
+        }
         write_endpoint(input + cs * 2, EP_CONTROL, max_packet, 8, &ring);
         device.rings[1] = Some(ring);
         self.command(input as u64, ADDRESS_DEVICE << 10 | (device.slot as u32) << 24)?;
@@ -369,106 +382,58 @@ impl Xhci {
         Some(())
     }
 
-    // マウスのレポートを1つ待ち始める
-    fn arm(&mut self, index: usize) {
-        let Some(attached) = &mut self.mice[index] else { return };
-        let target = dci(attached.mouse.endpoint.address);
-        let (slot, length) = (attached.device.slot, attached.mouse.report_size());
+    // index 番の機器の input 番の入力で、レポートを1つ待ち始める
+    fn arm(&mut self, index: usize, input: usize) {
+        let Some(attached) = &mut self.inputs[index] else { return };
+        let Some(Some(info)) = attached.inputs.get(input).copied() else { return };
+        let target = dci(info.endpoint.address);
+        let (slot, buffer) = (attached.device.slot, hid::report_buffer(attached.device.buffer, input));
         let Some(ring) = attached.device.rings[target].as_mut() else { return };
-        ring.push(attached.device.buffer as u64, length as u32, NORMAL << 10 | SHORT_OK | IOC);
+        ring.push(buffer as u64, info.report_size() as u32, NORMAL << 10 | SHORT_OK | IOC);
         self.ring_doorbell(slot, target);
     }
 
-    // マウスからの返事なら処理して true を返す
-    fn mouse_event(&mut self, event: &Event) -> bool {
+    // 機器が断ると、エンドポイント0は止まったままになる。続けて使えるように、次の TRB から動かし直す
+    fn recover_control(&mut self, device: &Device) {
+        let state = read32(device.output + self.context_size) & 0b111;
+        let Some(ring) = device.rings[1].as_ref().filter(|_| state == EP_HALTED) else { return };
+        let next = (ring.base + ring.index * 16) as u64 | ring.cycle as u64;
+        let target = 1 << 16 | (device.slot as u32) << 24;
+        if self.command(0, RESET_ENDPOINT << 10 | target).is_some() {
+            self.command(next, SET_DEQUEUE << 10 | target);
+        }
+    }
+
+    // マウス・キーボード・ハブからの知らせなら処理して true を返す
+    fn input_event(&mut self, event: &Event) -> bool {
         if event.kind() != TRANSFER_EVENT {
             return false;
         }
-        let Some(index) = self.mice.iter().position(|m| m.as_ref().is_some_and(|m| m.device.slot == event.slot())) else { return false };
-        let Some(attached) = &mut self.mice[index] else { return false };
-        if event.endpoint() != dci(attached.mouse.endpoint.address) {
+        if self.hub_event(event.slot(), event.endpoint(), event.ok()) {
             return true;
+        }
+        let Some(index) = self.inputs.iter().position(|m| m.as_ref().is_some_and(|m| m.device.slot == event.slot())) else { return false };
+        let Some(attached) = &mut self.inputs[index] else { return false };
+        let Some(input) = attached.inputs.iter().position(|i| i.is_some_and(|i| dci(i.endpoint.address) == event.endpoint())) else { return true };
+        if attached.dead {
+            return true; // つなぎ直すまで使わない
         }
         if !event.ok() {
             attached.dead = true;
             return true;
         }
-        let length = attached.mouse.report_size().saturating_sub((event.status & 0xFF_FFFF) as usize);
-        attached.report(attached.device.buffer, length);
-        self.arm(index);
+        let size = attached.inputs[input].map_or(0, |i| i.report_size());
+        let length = size.saturating_sub((event.status & 0xFF_FFFF) as usize);
+        attached.report(input, hid::report_buffer(attached.device.buffer, input), length);
+        if !attached.dead {
+            self.arm(index, input);
+        }
         true
     }
 
-    fn gone(&self, attached: &Attached<Device>) -> bool {
-        attached.dead || !self.connected(attached.port) || read32(self.portsc(attached.port)) & CONNECT_CHANGE != 0
-    }
-}
-
-impl Host for Xhci {
-    type Device = Device;
-
-    const MAX_TRANSFER: usize = MAX_TRANSFER;
-
-    fn ports(&self) -> usize {
-        self.ports
-    }
-
-    fn connected(&self, port: usize) -> bool {
-        read32(self.portsc(port)) & CONNECTED != 0
-    }
-
-    fn buffer(device: &Device) -> usize {
-        device.buffer
-    }
-
-    // ポートにつながっている機器に番号を振って、エンドポイント0（制御用）で話せるようにする
-    fn open_port(&mut self, port: usize) -> Option<Device> {
-        let speed = self.reset_port(port)?;
-        let slot = (self.command(0, ENABLE_SLOT << 10)?.control >> 24) as usize;
-        let mut device = Device::new(slot, speed)?;
-        if self.address(&mut device, port).is_none() {
-            self.close(device);
-            return None;
-        }
-        Some(device)
-    }
-
-    fn close(&mut self, device: Device) {
-        self.command(0, DISABLE_SLOT << 10 | (device.slot as u32) << 24);
-        write64(self.dcbaa + device.slot * 8, 0);
-        memory::free(device.output);
-        memory::free(device.input);
-        memory::free(device.buffer);
-        for ring in device.rings.iter().flatten() {
-            memory::free(ring.base);
-        }
-        memory::free(device.rings.as_ptr() as usize);
-    }
-
-    // エンドポイント0で、制御用のリクエストを送る。データは device.buffer に読み書きする
-    fn control(&mut self, device: &mut Device, request_type: u8, request: u8, value: u16, index: u16, length: u16) -> Option<()> {
-        let device_to_host = request_type & 0x80 != 0;
-        let ring = device.rings[1].as_mut()?;
-        let setup = request_type as u64 | (request as u64) << 8 | (value as u64) << 16 | (index as u64) << 32 | (length as u64) << 48;
-        let transfer_type = match (length, device_to_host) {
-            (0, _) => 0,
-            (_, false) => 2,
-            (_, true) => 3,
-        };
-        ring.push(setup, 8, SETUP << 10 | IMMEDIATE | transfer_type << 16);
-        if length > 0 {
-            ring.push(device.buffer as u64, length as u32, DATA << 10 | if device_to_host { DIR_IN } else { 0 });
-        }
-        // 最後は、データと逆向きで「終わり」を伝える
-        let status_in = length == 0 || !device_to_host;
-        let trb = ring.push(0, 0, STATUS << 10 | IOC | if status_in { DIR_IN } else { 0 });
-        self.ring_doorbell(device.slot, 1);
-        self.wait(TRANSFER_EVENT, trb, device.slot).filter(Event::ok)?;
-        Some(())
-    }
-
     // エンドポイントを使えるようにして、機器の設定（コンフィギュレーション）を選ぶ
-    fn configure(&mut self, device: &mut Device, configuration: u8, endpoints: &[Endpoint]) -> Option<()> {
+    //   hub はハブのとき（下のポートの数, TT が次の転送までに置く間）
+    fn configure_slot(&mut self, device: &mut Device, configuration: u8, endpoints: &[Endpoint], hub: Option<(u32, u32)>) -> Option<()> {
         let input = device.input;
         let cs = self.context_size;
         clear_page(input);
@@ -501,9 +466,102 @@ impl Host for Xhci {
         // スロットはコントローラが書いたものを写して、使うエンドポイントの数だけ変える
         unsafe { core::ptr::copy_nonoverlapping(device.output as *const u8, (input + cs) as *mut u8, cs) };
         write32(input + cs, (read32(input + cs) & !(0x1F << 27)) | (last as u32) << 27);
+        if let Some((ports, think_time)) = hub {
+            write32(input + cs, read32(input + cs) | 1 << 26); // ハブ
+            write32(input + cs + 4, read32(input + cs + 4) | ports << 24);
+            write32(input + cs + 8, read32(input + cs + 8) | think_time << 16);
+        }
 
         self.command(input as u64, CONFIGURE_ENDPOINT << 10 | (device.slot as u32) << 24)?;
         self.control(device, 0x00, SET_CONFIGURATION, configuration as u16, 0, 0)
+    }
+
+    fn gone(&self, attached: &Attached<Device>) -> bool {
+        attached.dead || !self.connected(attached.port) || self.replugged(attached.port)
+    }
+}
+
+impl Host for Xhci {
+    type Device = Device;
+
+    const MAX_TRANSFER: usize = MAX_TRANSFER;
+    const LONG_REPORTS: bool = true;
+
+    fn ports(&self) -> usize {
+        self.all_ports()
+    }
+
+    fn connected(&self, port: usize) -> bool {
+        match self.place(port) {
+            Some(Place::Root(port)) => read32(self.portsc(port)) & CONNECTED != 0,
+            Some(Place::Hub(index, port)) => self.hub_connected(index, port),
+            None => false,
+        }
+    }
+
+    fn buffer(device: &Device) -> usize {
+        device.buffer
+    }
+
+    // ポートにつながっている機器に番号を振って、エンドポイント0（制御用）で話せるようにする
+    //   ハブなら、ここで使い始めて None を返す（下のポートは、続きの番号で開く）
+    fn open_port(&mut self, port: usize) -> Option<Device> {
+        if self.hub_on(port) {
+            return None;
+        }
+        let (speed, path) = match self.place(port)? {
+            Place::Root(root) => (self.reset_port(root)?, Path::root(root)),
+            Place::Hub(index, hub_port) => self.reset_hub_port(index, hub_port)?,
+        };
+        let slot = (self.command(0, ENABLE_SLOT << 10)?.control >> 24) as usize;
+        let mut device = Device::new(slot, speed)?;
+        if self.address(&mut device, path).is_none() {
+            self.close(device);
+            return None;
+        }
+        self.take_hub(device, port, path)
+    }
+
+    fn close(&mut self, device: Device) {
+        self.command(0, DISABLE_SLOT << 10 | (device.slot as u32) << 24);
+        write64(self.dcbaa + device.slot * 8, 0);
+        memory::free(device.output);
+        memory::free(device.input);
+        memory::free(device.buffer);
+        for ring in device.rings.iter().flatten() {
+            memory::free(ring.base);
+        }
+        memory::free(device.rings.as_ptr() as usize);
+    }
+
+    // エンドポイント0で、制御用のリクエストを送る。データは device.buffer に読み書きする
+    fn control(&mut self, device: &mut Device, request_type: u8, request: u8, value: u16, index: u16, length: u16) -> Option<()> {
+        let device_to_host = request_type & 0x80 != 0;
+        let ring = device.rings[1].as_mut()?;
+        let setup = request_type as u64 | (request as u64) << 8 | (value as u64) << 16 | (index as u64) << 32 | (length as u64) << 48;
+        let transfer_type = match (length, device_to_host) {
+            (0, _) => 0,
+            (_, false) => 2,
+            (_, true) => 3,
+        };
+        ring.push(setup, 8, SETUP << 10 | IMMEDIATE | transfer_type << 16);
+        if length > 0 {
+            ring.push(device.buffer as u64, length as u32, DATA << 10 | if device_to_host { DIR_IN } else { 0 });
+        }
+        // 最後は、データと逆向きで「終わり」を伝える
+        let status_in = length == 0 || !device_to_host;
+        let trb = ring.push(0, 0, STATUS << 10 | IOC | if status_in { DIR_IN } else { 0 });
+        self.ring_doorbell(device.slot, 1);
+        if self.wait(TRANSFER_EVENT, trb, device.slot).filter(Event::ok).is_none() {
+            self.recover_control(device);
+            return None;
+        }
+        Some(())
+    }
+
+    // エンドポイントを使えるようにして、機器の設定（コンフィギュレーション）を選ぶ
+    fn configure(&mut self, device: &mut Device, configuration: u8, endpoints: &[Endpoint]) -> Option<()> {
+        self.configure_slot(device, configuration, endpoints, None)
     }
 
     // Bulk・Interrupt のエンドポイントで、addr から length バイトを送る（受け取る）。実際の量を返す
@@ -536,36 +594,46 @@ impl Host for Xhci {
         Some(length - (event.status & 0xFF_FFFF) as usize) // 下位24bit = 届かなかった量
     }
 
-    fn attach_mouse(&mut self, port: usize, device: Device, mouse: Mouse) {
-        let Some(index) = self.mice.iter().position(Option::is_none) else { return self.close(device) };
-        self.mice[index] = Some(Attached::new(port, device, mouse));
-        self.arm(index);
+    fn attach_input(&mut self, port: usize, device: Device, inputs: Inputs) {
+        let Some(index) = self.inputs.iter().position(Option::is_none) else { return self.close(device) };
+        self.inputs[index] = Some(Attached::new(port, device, inputs));
+        for input in 0..hid::MAX_INPUTS {
+            self.arm(index, input);
+        }
     }
 
-    fn has_mouse(&self, port: usize) -> bool {
-        self.mice.iter().flatten().any(|m| m.port == port)
+    fn has_input(&self, port: usize) -> bool {
+        self.inputs.iter().flatten().any(|m| m.port == port)
     }
 
-    fn mouse_gone(&self) -> bool {
-        self.mice.iter().flatten().any(|m| self.gone(m))
+    fn hub_changed(&self) -> bool {
+        self.hubs_changed()
     }
 
-    fn drop_mice(&mut self) {
-        for index in 0..MICE {
-            if self.mice[index].as_ref().is_some_and(|m| self.gone(m)) {
-                if let Some(attached) = self.mice[index].take() {
+    fn refresh_hubs(&mut self) -> u64 {
+        self.refresh()
+    }
+
+    fn input_gone(&self) -> bool {
+        self.inputs.iter().flatten().any(|m| self.gone(m))
+    }
+
+    fn drop_inputs(&mut self) {
+        for index in 0..INPUT_DEVICES {
+            if self.inputs[index].as_ref().is_some_and(|m| self.gone(m)) {
+                if let Some(attached) = self.inputs[index].take() {
                     self.close(attached.detach());
                 }
             }
         }
     }
 
-    fn poll_mice(&mut self) {
-        if self.mice.iter().all(Option::is_none) {
+    fn poll_inputs(&mut self) {
+        if self.inputs.iter().all(Option::is_none) && !self.has_hubs() {
             return;
         }
         while let Some(event) = self.take_event() {
-            self.mouse_event(&event);
+            self.input_event(&event);
         }
     }
 }

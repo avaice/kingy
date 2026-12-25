@@ -38,6 +38,7 @@ k-select > *, k-list > *, k-field > *, k-textarea > *, k-webview > * { display: 
 ";
 
 const COMPOSE: usize = 256; // 未確定の文字列と、確定した文字列を置く場所
+const CONTEXT: usize = 127; // 日本語入力に渡す、未確定の文字列の手前の文字数
 
 // 入力欄の右クリックメニューの項目
 const UNDO: u32 = 1;
@@ -90,6 +91,7 @@ pub struct Kit {
     showing: bool,                      // dialogs の先頭を出している
     answers: Vec<(api::DialogCallback, usize, String)>, // ダイアログの答え（callback, ボタンの番号, 入力欄の字）
     ime: kingy::ime::Ime,
+    candidate_box: Rect,
     compose: [u8; COMPOSE],
     bar: Option<(Id, [i32; 6])>, // ページのスクロールバーと、最後に渡した場所・total・page・top
     bar_moved: bool,             // スクロールバーが動かされた
@@ -216,7 +218,7 @@ impl Kit {
         let mut panel = Panel::new(look, ui::skin::FACE);
         let owner = panel.add(Rect::default(), Label::new(""));
         panel.hide(&fonts, owner, true);
-        Some(Kit { fonts, panel, slots: Vec::new(), owner, dialogs: Vec::new(), showing: false, answers: Vec::new(), ime: kingy::new_ime(), compose: [0; COMPOSE], bar: None, bar_moved: false, told: None, revealed: None, options: Vec::new(), menu: false })
+        Some(Kit { fonts, panel, slots: Vec::new(), owner, dialogs: Vec::new(), showing: false, answers: Vec::new(), ime: kingy::new_ime(), candidate_box: Rect::default(), compose: [0; COMPOSE], bar: None, bar_moved: false, told: None, revealed: None, options: Vec::new(), menu: false })
     }
 
     fn slot(&self, id: Id) -> Option<usize> {
@@ -240,6 +242,15 @@ impl Kit {
         }
         let index = self.slot(self.panel.hit(&self.fonts, at)?)?;
         matches!(self.slots[index].kind, Kind::Input | Kind::Textarea).then_some(self.slots[index].node)
+    }
+
+    // at にある入力欄を by 画素スクロールする（field_scrolls が場所を決める）
+    pub fn scroll_field(&mut self, at: Point, by: i32) {
+        if let Some(id) = self.panel.hit(&self.fonts, at)
+            && let Some(field) = self.panel.get_mut::<PageField>(id)
+        {
+            field.scroll_pixels(by);
+        }
     }
 
     // フォーカスのあるページの入力欄
@@ -292,7 +303,7 @@ impl Kit {
             let (node, id) = (slot.node, slot.id);
             let (x, y) = now(node);
             let Some(field) = self.panel.get_mut::<PageField>(id) else { continue };
-            let wheel = field.take_wheel();
+            let (wheel, pixels) = field.take_wheel();
             let (place, [left, top, width, height]) = (&field.place, field.place.inner);
             let (Some(first), Some(last)) = (place.lines.first(), place.lines.last()) else { continue };
             let cursor = field.caret_range().1;
@@ -301,7 +312,7 @@ impl Kit {
             let moved = focus == Some(id) && self.revealed != Some(state);
             let to = if field.multiline {
                 let most = (last.y - first.y + place.pitch - height).max(0);
-                let mut to = y + wheel * 3 * place.pitch;
+                let mut to = y + wheel * 3 * place.pitch + pixels;
                 if let Some((_, at, tall)) = caret.filter(|_| moved) {
                     let (above, below) = (at - top, at + tall - top - height);
                     to += if above < 0 { above } else { below.max(0) };
@@ -357,9 +368,10 @@ impl Kit {
         true
     }
 
-    // 描くもの（部品・ダイアログ）がない
+    // 描くもの（部品・ダイアログ）も、消すもの（前に描いた候補の一覧）もない
     pub fn is_empty(&self) -> bool {
         !self.slots.iter().any(|slot| slot.used) && !self.panel.dialog_open() && !self.panel.menu_open() && !self.menu && self.bar.is_none()
+            && self.candidate_box.w == 0
     }
 
     // ページのスクロールバーを rect に出す。total・page・top は同じ単位
@@ -641,6 +653,10 @@ impl Kit {
         self.show_dialog();
     }
 
+    pub fn menu_open(&self) -> bool {
+        self.panel.menu_open()
+    }
+
     pub fn dialog_open(&self) -> bool {
         self.panel.dialog_open()
     }
@@ -840,10 +856,10 @@ impl Kit {
     // 未確定の文字列を、そのまま確定する
     fn finish_compose(&mut self) -> Option<(Id, Message)> {
         let shown = self.ime.shown();
+        self.ime.reset();
         if shown == 0 {
             return None;
         }
-        self.ime.reset();
         self.panel.edit(&self.fonts, Edit::Compose("", None));
         let text = core::str::from_utf8(&self.compose[..shown]).unwrap_or("");
         self.panel.edit(&self.fonts, Edit::Insert(text))
@@ -866,23 +882,46 @@ impl Kit {
         (kingy::ime::on() && matches!(key, Key::Character(0x21..=0x7E))).then_some(false)
     }
 
-    // キー。フォーカスのある入力欄では、日本語入力を先に通す
-    pub fn key(&mut self, key: Key, shift: bool, ctrl: bool, doc: &Document) -> Vec<Effect> {
+    // 入力欄の手前の文字（変換の文脈）と、未確定の文字列を並べたもの。手前の文字の長さも返す
+    fn composition(&self) -> ([u8; 4 * CONTEXT + COMPOSE], usize) {
+        let mut buffer = [0; 4 * CONTEXT + COMPOSE];
+        let before = self.field().map_or("", |(_, field)| field.before());
+        let before = &before[before.char_indices().rev().nth(CONTEXT - 1).map_or(0, |(at, _)| at)..];
+        let context = before.len();
+        buffer[..context].copy_from_slice(before.as_bytes());
+        let shown = self.ime.shown();
+        buffer[context..context + shown].copy_from_slice(&self.compose[..shown]);
+        (buffer, context)
+    }
+
+    // キーを待つ間に呼ぶ。日本語入力の候補の一覧の続きを作る。一覧が変わったら true（描き直す）
+    pub fn ime_idle(&mut self) -> bool {
+        if !self.ime.pending() || self.panel.composing().is_none() {
+            return false;
+        }
+        let (buffer, context) = self.composition();
+        let end = context + self.ime.shown();
+        self.ime.idle(&buffer[..context + COMPOSE], end, end)
+    }
+
+    // キー。フォーカスのある入力欄では、日本語入力を先に通す。numpad は、テンキーのキー
+    pub fn key(&mut self, key: Key, numpad: bool, shift: bool, ctrl: bool, doc: &Document) -> Vec<Effect> {
         let mut out = Vec::new();
         if self.panel.composing().is_some() && !ctrl {
-            // compose の先頭に未確定の文字列を置いて渡す。確定した字は、その手前に入って返ってくる
+            // 確定した字は、手前の文字と未確定の文字列の間に入って返ってくる
+            let (mut buffer, context) = self.composition();
             let shown = self.ime.shown();
-            let (mut len, mut cursor) = (shown, shown);
-            if self.ime.handle_key(key, &mut self.compose, &mut len, &mut cursor) {
-                let shown = self.ime.shown().min(cursor);
-                let committed = cursor - shown;
+            let (mut len, mut cursor) = (context + shown, context + shown);
+            if self.ime.handle_key(key, numpad, &mut buffer[..context + COMPOSE], &mut len, &mut cursor) {
+                let shown = self.ime.shown().min(cursor - context);
+                let committed = cursor - shown - context;
                 if committed > 0 {
                     self.panel.edit(&self.fonts, Edit::Compose("", None));
-                    let text = core::str::from_utf8(&self.compose[..committed]).unwrap_or("");
+                    let text = core::str::from_utf8(&buffer[context..context + committed]).unwrap_or("");
                     let result = self.panel.edit(&self.fonts, Edit::Insert(text));
                     self.effect(result, doc, &mut out);
                 }
-                self.compose.copy_within(committed..cursor, 0);
+                self.compose[..shown].copy_from_slice(&buffer[cursor - shown..cursor]);
                 let text = core::str::from_utf8(&self.compose[..shown]).unwrap_or("");
                 let result = self.panel.edit(&self.fonts, Edit::Compose(text, self.ime.selected()));
                 self.effect(result, doc, &mut out);
@@ -910,14 +949,70 @@ impl Kit {
         self.panel.touch(Rect::new(rect[0], rect[1], rect[2], rect[3]));
     }
 
+    // 枠の上も背後にクリックを通さない。行の上だけ番号キーと同じ操作にする。
+    pub fn candidate_at(&self, at: Point) -> Option<Option<Key>> {
+        let rect = self.candidate_box;
+        if !rect.contains(at) {
+            return None;
+        }
+        let look = self.panel.look;
+        let row = (at.y - rect.y - look.line()).div_euclid(look.px(22).max(1));
+        Some((rect.inset(look.line()).contains(at) && (row as usize) < self.ime.candidates().rows().len())
+            .then(|| Key::Character(b'1' + row as u8)))
+    }
+
+    fn candidate_anchor(&self) -> Option<Rect> {
+        if self.panel.menu_open() || self.panel.dialog_open() || self.ime.candidates().rows().len() == 0 {
+            return None;
+        }
+        let id = self.panel.focused()?;
+        let rect = self.panel.rect(id);
+        if let Some(field) = self.panel.get::<PageField>(id) {
+            let at = field.caret_range().1.checked_sub(self.ime.shown())? + self.ime.selected()?.start;
+            let (x, y, h) = field.place.caret(field.text(), at)?;
+            return Some(Rect::new(rect.x + x, rect.y + y, 1, h));
+        }
+        Some(rect)
+    }
+
     // 変わった部品を描いて、描いた範囲を返す（何も描かなければ None）
     // under は、部品の下のページを描き直す
     pub fn paint(&mut self, pixels: &mut [u32], width: usize, height: usize, stride: usize, all: bool, mut under: impl FnMut(&mut [u32], [i32; 4])) -> Option<[i32; 4]> {
         let look = self.panel.look;
+        let anchor = self.candidate_anchor();
+        self.panel.damage(core::mem::take(&mut self.candidate_box));
         let mut canvas = Canvas::with_stride(pixels, width, height, stride, &mut self.fonts, look);
         let bounds = canvas.bounds();
         let mut under = |pixels: &mut [u32], rect: Rect| under(pixels, [rect.x, rect.y, rect.w, rect.h]);
-        let rect = self.panel.paint_over(&mut canvas, all, Some(&mut under)).intersect(bounds);
+        let mut rect = self.panel.paint_over(&mut canvas, all, Some(&mut under)).intersect(bounds);
+        if let Some(anchor) = anchor {
+            use ui::skin;
+            let list = self.ime.candidates();
+            let pad = look.px(8);
+            let number = look.px(18);
+            let row = look.px(22).max(1);
+            let edge = look.line();
+            let w = (list.rows().map(|(s, _)| canvas.text_width(s)).max().unwrap_or(0) + 2 * pad + number)
+                .max(look.px(96)).min(bounds.w);
+            let h = row * list.rows().len() as i32 + 2 * edge;
+            let below = anchor.bottom() + edge;
+            let top = if below + h <= bounds.h || bounds.h - below >= anchor.y { below } else { anchor.y - h - edge };
+            let popup = Rect::new(anchor.x.clamp(0, bounds.w - w), top.clamp(0, (bounds.h - h).max(0)), w, h);
+            canvas.set_clip(bounds);
+            canvas.fill(popup, skin::LINE);
+            canvas.fill(popup.inset(edge), skin::CONTENT);
+            for (i, (word, selected)) in list.rows().enumerate() {
+                let band = Rect::new(popup.x + edge, popup.y + edge + row * i as i32, w - 2 * edge, row);
+                if selected {
+                    canvas.fill(band, skin::SELECT);
+                }
+                let digit = &"123456789"[i..i + 1];
+                canvas.text(Rect { x: popup.x + pad, w: number, ..band }, ui::Align::Left, skin::SHORTCUT, digit);
+                canvas.text(Rect { x: popup.x + pad + number, w: w - 2 * pad - number, ..band }, ui::Align::Left, skin::INK, word);
+            }
+            self.candidate_box = popup.intersect(bounds);
+            rect = rect.union(self.candidate_box);
+        }
         self.menu = self.panel.menu_open() || self.panel.dialog_open();
         (rect.w > 0 && rect.h > 0).then_some([rect.x, rect.y, rect.w, rect.h])
     }

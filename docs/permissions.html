@@ -58,7 +58,7 @@
     <tr><td>READ</td><td>0x01</td><td>ファイルやログを読む</td><td>できる</td></tr>
     <tr><td>WRITE</td><td>0x02</td><td>ファイルや設定を書く</td><td>できる</td></tr>
     <tr><td>EXTERNAL</td><td>0x04</td><td>ネットワークを使う</td><td>できる</td></tr>
-    <tr><td>UPDATE</td><td>0x08</td><td>更新を適用する</td><td>できない</td></tr>
+    <tr><td>UPDATE</td><td>0x08</td><td>更新を適用する、インストーラーで再起動する</td><td>できない</td></tr>
     <tr><td>SYSTEM</td><td>0x10</td><td>電源を切る、再起動する</td><td>できない</td></tr>
     <tr><td>INTERACTIVE</td><td>0x80</td><td>アプリを開く、音を出す</td><td>できない</td></tr>
   </tbody>
@@ -105,6 +105,7 @@
     <tr><td>APPLY_UPDATE</td><td>更新の適用（カーネルとユーザー領域）</td><td>2</td></tr>
     <tr><td>INSTALL_APP</td><td>アプリのインストール・置き換え</td><td><code>ERROR</code></td></tr>
     <tr><td>REMOVE_APP</td><td>アプリの削除</td><td><code>ERROR</code></td></tr>
+    <tr><td>FORMAT_DRIVE</td><td>外部の USB メモリの初期化</td><td>2</td></tr>
   </tbody>
 </table>
 
@@ -204,6 +205,8 @@
   </thead>
   <tbody>
     <tr><td><code>system/KNGYUPD.SIG</code></td><td>更新アプリの署名</td></tr>
+    <tr><td><code>system/kernel.bin</code></td><td>内蔵ディスクから起動するカーネル</td></tr>
+    <tr><td><code>EFI/BOOT/BOOTX64.EFI</code></td><td>UEFI のローダー</td></tr>
   </tbody>
 </table>
 

@@ -78,6 +78,7 @@ fn draw_frame(draw: impl FnOnce()) {
     key_hints::clear_actions();
     CURSOR_DRAWN.store(false, Relaxed);
     draw();
+    ime::draw_candidates();
     if buffered {
         crate::syscall(crate::PRESENT_FRAME, [0; 6]);
     } else {
@@ -141,10 +142,18 @@ impl Blink {
     }
 }
 
+// poll_key が最後に返したキーは、テンキーのもの（入力欄が日本語入力に伝える）
+static NUMPAD: AtomicBool = AtomicBool::new(false);
+
+fn numpad() -> bool {
+    NUMPAD.load(Relaxed)
+}
+
 /// キーまたは左クリックを受け取ります。キーが無ければアプリの実行順を譲ります。
 pub fn poll_key(keyboard: &mut Keyboard) -> Option<Key> {
     while let Some(code) = crate::get_key_code() {
         if let Some(key) = keyboard.process(code) {
+            NUMPAD.store(keyboard.numpad(), Relaxed);
             return Some(key);
         }
     }
@@ -159,7 +168,7 @@ pub fn poll_key(keyboard: &mut Keyboard) -> Option<Key> {
         LAST_CLICK[1].store(u64::MAX, Relaxed); // 3回目を、次のダブルクリックにしない
     }
     DOUBLE_CLICK.store(double, Relaxed);
-    Some(Key::Click { x, y })
+    ime::click(x, y)
 }
 
 // 直前のクリックの時刻と位置

@@ -75,16 +75,29 @@ pub fn line(parts: &[Part]) {
             }
         }
         push(b"\n");
+        #[cfg(feature = "lab")]
+        for at in from..unsafe { WRITTEN } {
+            crate::lab::mirror(unsafe { *self::at(at) });
+        }
+        #[cfg(feature = "lab")]
+        crate::lab::show();
         if crate::qemu::serial_enabled() {
             for at in from..unsafe { WRITTEN } {
                 crate::qemu::serial_write(unsafe { *self::at(at) });
             }
         }
     });
+    #[cfg(feature = "lab")]
+    crate::lab::save_line();
 }
 
 pub fn text(text: &[u8]) {
     line(&[Part::Text(text)]);
+}
+
+// 起動してから書いた量
+pub fn written() -> usize {
+    unsafe { WRITTEN }
 }
 
 // cursor（これまでに読んだ量）から先を buf に写して、新しい cursor を返す。上書きされた分は飛ばす

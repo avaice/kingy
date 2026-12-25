@@ -3,11 +3,16 @@ name = "kernel"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+lab = [] # 実機テスト用の USB（lab/）から起動するカーネルとしてビルドする
+installer = [] # インストーラー（kernel/src/installer/mod.rs）としてビルドする
+
 [dependencies]
 ed25519-dalek = { version = "3.0.0", default-features = false }
 sha2 = { version = "0.11", default-features = false }
 driver = { path = "../crates/driver" }
 pixel = { path = "../crates/pixel" }
+touchpad = { path = "../crates/touchpad" }
 
 [profile.release]
 panic = "abort" # パニックしたらその場で止まる

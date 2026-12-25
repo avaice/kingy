@@ -20,7 +20,7 @@ kingy.connector("get_info", () => {
     `memory: ${usage(kingy.memory())}`,
     `storage: ${s.storage ? usage(s.storage) : "unknown"}`,
     `display: ${d.width}x${d.height}, scale ${d.scale}`,
-    `USB: ${s.usb}`,
+    `Boot disk: ${s.usb}`,
     `sound: ${s.sound || "none"}`,
     `network: ${s.network || "none"}${s.ip ? `, IP ${s.ip}` : ""}`,
   ].join("\n");

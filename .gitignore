@@ -6,3 +6,4 @@
 /custom_user_space/*
 !/custom_user_space/.gitkeep
 __pycache__/
+/bootloader/uefi/target

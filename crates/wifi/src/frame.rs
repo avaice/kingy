@@ -32,6 +32,7 @@ const IE_SSID: u8 = 0;
 const IE_RATES: u8 = 1;
 const IE_DS: u8 = 3;
 const IE_TIM: u8 = 5;
+const IE_ERP: u8 = 42;
 const IE_RSN: u8 = 48;
 const IE_EXT_RATES: u8 = 50;
 
@@ -76,6 +77,10 @@ pub struct Bss {
     pub dtim_period: u8,
     pub basic_rates: [u8; 12], // 基本レート（500kbps 単位）
     pub basic_rate_count: usize,
+    pub rates: [u8; 16],      // Supported + Extended Supported Rates（500kbps 単位、bit 7 = 基本レート）
+    pub rate_count: usize,
+    pub erp_protection: bool, // ERP 要素（IE 42）の bit 1
+    pub timestamp: u64,       // ビーコンの本体の先頭 8 byte（TSF）
 }
 
 impl Bss {
@@ -145,6 +150,10 @@ pub fn parse_beacon(frame: &[u8], channel: u8) -> Option<Bss> {
         dtim_period: 1,
         basic_rates: [0; 12],
         basic_rate_count: 0,
+        rates: [0; 16],
+        rate_count: 0,
+        erp_protection: false,
+        timestamp: u64::from_le_bytes(frame[HEADER_SIZE..HEADER_SIZE + 8].try_into().unwrap()),
     };
     let mut rsn = None;
     each_ie(&frame[HEADER_SIZE + 12..], |id, body| match id {
@@ -154,7 +163,14 @@ pub fn parse_beacon(frame: &[u8], channel: u8) -> Option<Bss> {
         }
         IE_DS if body.len() == 1 => bss.channel = body[0],
         IE_TIM if body.len() >= 2 => bss.dtim_period = body[1].max(1),
+        IE_ERP if !body.is_empty() => bss.erp_protection = body[0] & 2 != 0,
         IE_RATES | IE_EXT_RATES => {
+            for &rate in body {
+                if bss.rate_count < bss.rates.len() {
+                    bss.rates[bss.rate_count] = rate;
+                    bss.rate_count += 1;
+                }
+            }
             for &rate in body.iter().filter(|&&r| r & 0x80 != 0) {
                 if bss.basic_rate_count < bss.basic_rates.len() {
                     bss.basic_rates[bss.basic_rate_count] = rate & 0x7F;
@@ -197,6 +213,14 @@ pub fn probe_request(buf: &mut [u8], ssid: &[u8], me: &Mac) -> usize {
     let at = put_ie(buf, HEADER_SIZE, IE_SSID, ssid);
     let at = put_ie(buf, at, IE_RATES, &[0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24]);
     put_ie(buf, at, IE_EXT_RATES, &[0x30, 0x48, 0x60, 0x6C])
+}
+
+// プローブ要求（5GHz）。OFDM のレートの要素だけ
+pub fn probe_request_5g(buf: &mut [u8], ssid: &[u8], me: &Mac) -> usize {
+    const BROADCAST: Mac = [0xFF; 6];
+    header(buf, PROBE_REQ, 0, &BROADCAST, me, &BROADCAST);
+    let at = put_ie(buf, HEADER_SIZE, IE_SSID, ssid);
+    put_ie(buf, at, IE_RATES, &[0x8C, 0x12, 0x98, 0x24, 0xB0, 0x48, 0x60, 0x6C])
 }
 
 // 認証（Open System の1回目）
@@ -363,6 +387,34 @@ mod tests {
             at = put_ie(buf, at, IE_RSN, rsn);
         }
         at
+    }
+
+    #[test]
+    fn probe_request_5g_has_ofdm_rates_only() {
+        let mut buf = [0u8; 64];
+        let len = probe_request_5g(&mut buf, b"", &ME);
+        assert_eq!(buf[0], 0x40);
+        assert_eq!(buf[4..10], [0xFF; 6]);
+        assert_eq!(len, 24 + 2 + 10);
+        assert_eq!(buf[26], IE_RATES);
+        assert_eq!(buf[28..36], [0x8C, 0x12, 0x98, 0x24, 0xB0, 0x48, 0x60, 0x6C]);
+    }
+
+    #[test]
+    fn reads_rates_erp_and_timestamp() {
+        let mut buf = [0u8; 256];
+        let mut len = beacon(&mut buf, None);
+        buf[24..32].copy_from_slice(&0x0102_0304_0506_0708u64.to_le_bytes());
+        len = put_ie(&mut buf, len, IE_EXT_RATES, &[0x30, 0x48, 0x60, 0x6C]);
+        len = put_ie(&mut buf, len, IE_ERP, &[0x02]);
+        let bss = parse_beacon(&buf[..len], 1).unwrap();
+        assert_eq!(&bss.rates[..bss.rate_count], &[0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24, 0x30, 0x48, 0x60, 0x6C]);
+        assert!(bss.erp_protection);
+        assert_eq!(bss.timestamp, 0x0102_0304_0506_0708);
+        let len = beacon(&mut buf, None);
+        let bss = parse_beacon(&buf[..len], 1).unwrap();
+        assert!(!bss.erp_protection);
+        assert_eq!(bss.rate_count, 8);
     }
 
     #[test]

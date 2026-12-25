@@ -1,0 +1,10 @@
+[package]
+name = "imeeval"
+version = "0.1.0"
+edition = "2024"
+
+# かな漢字変換の正解率を Mac の上で測る
+[dependencies]
+
+[profile.release]
+opt-level = 3

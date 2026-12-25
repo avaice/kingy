@@ -214,12 +214,13 @@ fn error_page(url: &Url, message: &str) -> String {
 fn save_dialog(file: Download, head: Vec<u8>, slot: Rc<RefCell<Option<download::Saving>>>) -> DialogRequest {
     let size = file.size.map_or(String::new(), |size| format!(" ({})", download::size_text(size)));
     let japanese = kingy::language() == kingy::Language::Japanese;
+    let name = download::short(&file.name);
     let text = match (file.is_pdf(), japanese) {
         // 開けるのに聞くのは、大きすぎるときだけ
-        (true, true) => format!("{}{size} は大きいため、保存しないと開けません。保存しますか？", file.name),
-        (true, false) => format!("{}{size} is too large to open without saving. Save it?", file.name),
-        (false, true) => format!("{}{size} を保存しますか？", file.name),
-        (false, false) => format!("Save {}{size}?", file.name),
+        (true, true) => format!("{name}{size} は大きいため、保存しないと開けません。保存しますか？"),
+        (true, false) => format!("{name}{size} is too large to open without saving. Save it?"),
+        (false, true) => format!("{name}{size} を保存しますか？"),
+        (false, false) => format!("Save {name}{size}?"),
     };
     DialogRequest {
         title: "WebTraveler".into(),
@@ -680,8 +681,8 @@ pub mod message {
     pub const PRESSED: u8 = b'P';  // ページの中でボタンを押した（フォーカスを移す）
 }
 
-// キーと Shift・Ctrl・Alt を 3 byte にする（Click は送らない）
-pub fn encode_key(key: Key, mods: (bool, bool, bool)) -> Option<[u8; 3]> {
+// キーと Shift・Ctrl・Alt、テンキーのキーかどうかを 3 byte にする（Click は送らない）
+pub fn encode_key(key: Key, mods: (bool, bool, bool), numpad: bool) -> Option<[u8; 3]> {
     let (code, value) = match key {
         Key::Character(c) => (0, c),
         Key::Enter => (1, 0),
@@ -716,10 +717,10 @@ pub fn encode_key(key: Key, mods: (bool, bool, bool)) -> Option<[u8; 3]> {
         Key::Kana(Some(on)) => (30, on as u8),
         Key::Click { .. } | Key::Meta => return None, // Meta はシェルにだけ届く
     };
-    Some([code, value, mods.0 as u8 | (mods.1 as u8) << 1 | (mods.2 as u8) << 2])
+    Some([code, value, mods.0 as u8 | (mods.1 as u8) << 1 | (mods.2 as u8) << 2 | (numpad as u8) << 3])
 }
 
-pub fn decode_key(bytes: &[u8]) -> Option<(Key, (bool, bool, bool))> {
+pub fn decode_key(bytes: &[u8]) -> Option<(Key, (bool, bool, bool), bool)> {
     let [code, value, mods] = *bytes else { return None };
     const KEYS: [Key; 29] = [
         Key::Character(0), Key::Enter, Key::Backspace, Key::Delete, Key::Tab, Key::BackTab, Key::Escape, Key::Up, Key::Down,
@@ -732,7 +733,7 @@ pub fn decode_key(bytes: &[u8]) -> Option<(Key, (bool, bool, bool))> {
         30 => Key::Kana(Some(value != 0)),
         code => *KEYS.get(code as usize)?,
     };
-    Some((key, (mods & 1 != 0, mods & 2 != 0, mods & 4 != 0)))
+    Some((key, (mods & 1 != 0, mods & 2 != 0, mods & 4 != 0), mods & 8 != 0))
 }
 
 // アドレス欄・閉じる・新しいウィンドウ・戻る・進むは、アプリが先に受け取る
@@ -798,14 +799,24 @@ pub fn run() -> ! {
         while let Some(code) = kingy::get_key_code() {
             let Some(key) = keyboard.process(code) else { continue };
             let mods = (keyboard.shift_pressed(), keyboard.ctrl_pressed(), keyboard.alt_pressed());
-            if reserved(key, mods) || !page.frame.key(key, mods) {
-                if let Some(bytes) = encode_key(key, mods) {
+            let numpad = keyboard.numpad();
+            if reserved(key, mods) || !page.frame.key(key, mods, numpad) {
+                if let Some(bytes) = encode_key(key, mods, numpad) {
                     send(message::KEY, &bytes);
                 }
             }
         }
-        while let Some(pointer) = kingy::poll_pointer() {
+        while let Some(event) = kingy::poll_pointer_event() {
             let px = |v: i64| (v * surface.scale as i64 / 100) as i32;
+            if let Some(scroll) = kingy::scroll_event(event) {
+                if let Some((at, buttons)) = moved.take() {
+                    page.frame.pointer_move(Some(at), buttons);
+                }
+                let at = Point { x: px(scroll.x), y: px(scroll.y) };
+                page.frame.scroll_fine(at, (scroll.dx, scroll.dy), (keyboard.shift_pressed(), keyboard.ctrl_pressed()));
+                continue;
+            }
+            let Some(pointer) = kingy::pointer_event(event) else { break };
             let at = Point { x: px(pointer.x), y: px(pointer.y) };
             let buttons = i32::from(pointer.left) | i32::from(pointer.right) << 1;
             if pointer.kind == PointerKind::Move {

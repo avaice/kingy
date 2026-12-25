@@ -14,7 +14,11 @@ mod romaji;
 #[path = "../../../shared/ime.rs"]
 pub mod ime;
 
+use core::sync::atomic::{AtomicI32, Ordering};
+
 mod dictionary;
+mod lm;
+mod rerank;
 mod sentence;
 
 #[cfg(all(feature = "heap", not(feature = "host")))]
@@ -123,6 +127,7 @@ const WINDOWS: u64 = 93;
 const WINDOW: u64 = 94;
 const APPS: u64 = 95;
 const OPENERS: u64 = 111;
+const FORMAT_DRIVE: u64 = 112;
 const RESERVE_AREA: u64 = 96;
 const NET_LIGHTS: u64 = 97;
 const BATTERY: u64 = 98;
@@ -131,9 +136,13 @@ const FRAME: u64 = 100;
 const FRAME_STYLE: u64 = 101;
 const APPEARANCE: u64 = 105;
 const APPEND_FILE: u64 = 106;
+const RENAME_FILE: u64 = 113;
 const RUN_FOLDER: u64 = 107;
 const DROP_PERMISSIONS: u64 = 108;
 const LOG: u64 = 109;
+const RESTART_INSTALLER: u64 = 114;
+const TOUCHPAD: u64 = 115;
+const SET_TOUCHPAD: u64 = 116;
 const RESERVE: u64 = 70;
 const RELEASE: u64 = 71;
 const DISCARD: u64 = 72;
@@ -232,6 +241,7 @@ pub fn get_key_code() -> Option<u8> {
             if let Some((ns, _, _)) = unsafe { (*(&raw mut CLOCK)).as_mut() } {
                 *ns += CLOCK_STEP;
             }
+            dictionary::idle(); // キーを待つ間に、かな漢字変換の先読みを進める
             None
         }
         code => Some(code as u8),
@@ -286,8 +296,41 @@ pub struct Pointer {
 }
 
 /// 前面のウィンドウでのマウスの動きを、古い順に受け取ります。
+/// トラックパッドの縦のスクロールは、溜めてホイールの目盛りにします。
 pub fn poll_pointer() -> Option<Pointer> {
-    pointer_event(syscall(POLL_POINTER, [0; 6]))
+    static REST: AtomicI32 = AtomicI32::new(0); // 1 目盛りに満たない分
+    loop {
+        let event = poll_pointer_event()?;
+        let Some(scroll) = scroll_event(event) else { return pointer_event(event) };
+        let total = REST.load(Ordering::Relaxed) + scroll.dy;
+        REST.store(total % SCROLL_NOTCH, Ordering::Relaxed);
+        if total / SCROLL_NOTCH != 0 {
+            let notches = (total / SCROLL_NOTCH) as i8; // 1回の量は 2047 まで
+            return Some(Pointer { kind: PointerKind::Wheel(notches), x: scroll.x, y: scroll.y, left: false, right: false });
+        }
+    }
+}
+
+/// ホイール 1 目盛りにするスクロールの量（論理座標）
+pub const SCROLL_NOTCH: i32 = 60;
+
+/// トラックパッドのスクロール。量は論理座標で、右・下の中身を見る向きが正
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Scroll {
+    pub dx: i32,
+    pub dy: i32,
+    pub x: i64,
+    pub y: i64,
+}
+
+/// ポインタのイベントを、カーネルが渡す値のまま受け取ります。`scroll_event` か `pointer_event` で読みます。
+pub fn poll_pointer_event() -> Option<u64> {
+    Some(syscall(POLL_POINTER, [0; 6])).filter(|&event| event != 0 && event != ERROR)
+}
+
+pub fn scroll_event(event: u64) -> Option<Scroll> {
+    let part = |shift: u32| (event << (52 - shift)) as i64 >> 52;
+    (event >> 48 & 0xF == 6).then(|| Scroll { dx: part(36) as i32, dy: part(52) as i32, x: (event >> 16) as i16 as i64, y: event as i16 as i64 })
 }
 
 /// カーネルが渡すポインタのイベント（POLL_POINTER の値）を読みます。
@@ -394,6 +437,11 @@ pub fn tcp_send(handle: u64, data: &[u8]) -> Option<usize> {
     ok(syscall(TCP_SEND, [handle, data.as_ptr() as u64, data.len() as u64, 0, 0, 0])).map(|n| n as usize)
 }
 
+// 待たずに、送れる分だけ渡す。渡した量を返す（今は渡せなければ 0）。切れていたら None
+pub fn tcp_try_send(handle: u64, data: &[u8]) -> Option<usize> {
+    ok(syscall(TCP_SEND, [handle, data.as_ptr() as u64, data.len() as u64, 1, 0, 0])).map(|n| n as usize)
+}
+
 // 届いた分を buf に受け取る。Some(0) は相手が送り終わった
 pub fn tcp_recv(handle: u64, buf: &mut [u8]) -> Option<usize> {
     ok(syscall(TCP_RECV, [handle, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0])).map(|n| n as usize)
@@ -418,6 +466,7 @@ pub fn tcp_try_recv(handle: u64, buf: &mut [u8]) -> TcpRecv {
     }
 }
 
+// 待たずに戻る。渡したデータの残りは、閉じた後もカーネルが送る
 pub fn tcp_close(handle: u64) {
     syscall(TCP_CLOSE, [handle, 0, 0, 0, 0, 0]);
 }
@@ -480,6 +529,11 @@ pub fn apply_update(package: &[u8]) -> u64 {
     syscall(APPLY_UPDATE, [package.as_ptr() as u64, package.len() as u64, 0, 0, 0, 0])
 }
 
+/// インストーラーで再起動する。戻ったら 1: インストーラーがない、2: 印を書けなかった
+pub fn restart_installer() -> u64 {
+    syscall(RESTART_INSTALLER, [0; 6])
+}
+
 pub enum Power {
     Shutdown = 0,
     Restart = 1,
@@ -515,7 +569,7 @@ pub fn resident() -> usize {
     syscall(RESIDENT, [0; 6]) as usize * 4096
 }
 
-// ファイル。道すじは USB メモリのルートから（"memo/a.txt"）。名前は ASCII で 32 文字まで
+// ファイル。道すじは USB メモリのルートから（"memo/a.txt"）。名前は 255 文字（UTF-16）、道すじは 1024 バイトまで
 
 fn with_path(number: u64, path: &str, addr: u64, len: usize) -> Option<u64> {
     ok(syscall(number, [path.as_ptr() as u64, path.len() as u64, addr, len as u64, 0, 0]))
@@ -545,6 +599,11 @@ pub fn append_file(path: &str, data: &[u8]) -> Option<()> {
 // ファイルか、空のディレクトリを消す
 pub fn delete(path: &str) -> Option<()> {
     with_path(DELETE_FILE, path, 0, 0).map(|_| ())
+}
+
+// ファイルを to に移す。to にファイルがあれば置き換える。同じ USB メモリの中だけ
+pub fn rename(from: &str, to: &str) -> Option<()> {
+    with_path(RENAME_FILE, from, to.as_ptr() as u64, to.len()).map(|_| ())
 }
 
 pub fn create_dir(path: &str) -> Option<()> {
@@ -752,6 +811,7 @@ pub fn apply_settings() {
     if let Some(level) = read_config("system/config/audio.ini", &mut buf).and_then(|text| config_value(text, "volume")?.parse().ok()) {
         syscall(SET_VOLUME, [level, 0, 0, 0, 0, 0]);
     }
+    let _ = apply_touchpad();
     if read_config("system/config/wifi.ini", &mut buf).is_some_and(|text| !text.trim().is_empty()) {
         let _ = apply_wifi(); // 機器がなければ失敗するので、設定のあるときだけ
     }
@@ -850,15 +910,15 @@ pub fn dictionary(reading: &[u8], index: usize, word: &mut [u8]) -> Option<usize
 
 // 日本語入力
 pub fn new_ime() -> ime::Ime {
-    ime::Ime::new(dictionary, convert_sentence)
+    ime::Ime::new(dictionary, convert_sentence, dictionary::prepare, dictionary::ready)
 }
 
-pub(crate) fn convert_sentence(reading: &[u8], request: u64, out: &mut [u8]) -> Option<usize> {
+pub(crate) fn convert_sentence(context: &[u8], reading: &[u8], after: &[u8], request: u64, out: &mut [u8]) -> Option<usize> {
     use ime::protocol::MAX_READING;
     if reading.is_empty() || reading.len() > MAX_READING {
         return None;
     }
-    dictionary::convert(reading, request, out)
+    dictionary::convert(context, reading, after, request, out)
 }
 
 // 日本語入力の設定（system/config/ime.ini の toggle）を読み直し、ユーザー辞書（system/config/userdict.txt）を読み直させる
@@ -1031,6 +1091,43 @@ pub fn save_volume() -> Option<()> {
     write_file(PATH, &text[..len]).map(|_| ())
 }
 
+// トラックパッドの設定
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Touchpad {
+    pub speed: u8, // ポインターの速さ。1〜max
+    pub max: u8,
+    pub tap: bool, // タップでクリック
+}
+
+const TOUCHPAD_CONFIG: &str = "system/config/touchpad.ini";
+
+// 今の設定。トラックパッドがなければ None
+pub fn touchpad() -> Option<Touchpad> {
+    let state = syscall(TOUCHPAD, [0; 6]);
+    (state != ERROR && state >> 17 & 1 != 0).then_some(Touchpad { speed: state as u8, max: (state >> 8) as u8, tap: state >> 16 & 1 != 0 })
+}
+
+// 設定を変えて、system/config/touchpad.ini に書く（次の起動でも同じにする）
+pub fn set_touchpad(speed: u8, tap: bool) -> Option<()> {
+    let speed = speed.clamp(1, 9);
+    ok(syscall(SET_TOUCHPAD, [speed as u64, tap as u64, 0, 0, 0, 0]))?;
+    let mut text = *b"speed=0\ntap=0\n";
+    text[6] += speed;
+    text[12] += tap as u8;
+    create_dir("system"); // すでにあれば何も起きない
+    create_dir("system/config");
+    write_file(TOUCHPAD_CONFIG, &text).map(|_| ())
+}
+
+// 書いてある設定をカーネルに渡す（機器はあとから見つかることがある）
+fn apply_touchpad() -> Option<()> {
+    let mut buf = [0; 64];
+    let text = read_config(TOUCHPAD_CONFIG, &mut buf)?;
+    let speed = config_value(text, "speed")?.parse::<u8>().ok()?;
+    let tap = config_value(text, "tap") != Some("0");
+    ok(syscall(SET_TOUCHPAD, [speed as u64, tap as u64, 0, 0, 0, 0])).map(|_| ())
+}
+
 // シェル（デスクトップのアプリ）が使う
 
 // 窓を開いているアプリ（シェルを除く）
@@ -1161,7 +1258,7 @@ pub enum OpenError {
 // ショートカット（○○.link）は、1 行目に書いた指し先を開く。
 // 開いたアプリが前に出て、終わるとこのアプリが前に戻る
 pub fn open(path: &str) -> Result<(), OpenError> {
-    let mut link = [0; 512];
+    let mut link = [0; 1024 + 2]; // 道すじの上限と改行
     let path = if is_link(path) {
         let len = read_file(path, &mut link).ok_or(OpenError::Failed)?.min(link.len());
         let target = core::str::from_utf8(&link[..len]).ok().and_then(|text| text.lines().next()).map(str::trim);
@@ -1351,6 +1448,17 @@ pub fn read_clipboard_as(format: ClipFormat, buf: &mut [u8]) -> Option<usize> {
 // ファイルの関数に "usb1:/a.txt" のような道すじを渡すと、その USB メモリを読み書きする
 pub fn drives(buf: &mut [u8]) -> Option<usize> {
     ok(syscall(DRIVES, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0])).map(|n| n as usize)
+}
+
+// drives と同じ。FAT32 でない USB メモリも含めて、「usb1:<タブ>ラベル<タブ>製品名<タブ>大きさ（バイト）」の行を書く
+pub fn disks(buf: &mut [u8]) -> Option<usize> {
+    ok(syscall(DRIVES, [buf.as_mut_ptr() as u64, buf.len() as u64, 1, 0, 0, 0])).map(|n| n as usize)
+}
+
+// path（"usb1:"）の USB メモリの中身をすべて消して、空の FAT32 にする。カーネルがユーザーに確かめる（画面のあるときだけ）
+// 0: できた、1: 小さすぎる、2: 許されなかった、3: 書き込めなかった、4: 名前と大きさが同じものがほかにある、5: 2 TB 以上。None: その USB メモリがないか、label が使えない
+pub fn format_drive(path: &str, label: &str) -> Option<u64> {
+    with_path(FORMAT_DRIVE, path, label.as_ptr() as u64, label.len())
 }
 
 // 計測

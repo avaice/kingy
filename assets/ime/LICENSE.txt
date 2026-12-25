@@ -1,0 +1,7 @@
+Kingy の言語モデル（lm.bin）
+
+日本語版ウィキペディアの 2026-12-01 のダンプで学習した。
+https://dumps.wikimedia.org/jawiki/20261201/
+
+ウィキペディアの文章は CC BY-SA 4.0 で提供されている。
+https://creativecommons.org/licenses/by-sa/4.0/deed.ja

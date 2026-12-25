@@ -1,7 +1,7 @@
 // WPA2 の鍵の交換に使う暗号
 //   SHA-1 と HMAC-SHA1: パスワードから鍵を作る・フレームの改ざんを調べる（MIC）
-//   AES-128: アクセスポイントが暗号化して送ってくるグループ鍵を取り出す（AES Key Wrap）
-// 通信の中身の暗号化（CCMP）は機器がするので、ここにはない
+//   AES-128: アクセスポイントが暗号化して送ってくるグループ鍵を取り出す（AES Key Wrap。包む向きは試験の AP 用）
+// 通信の中身の暗号化（CCMP）は ccmp.rs がソフトウェアでする。ここにはない
 
 pub struct Sha1 {
     state: [u32; 5],
@@ -253,6 +253,33 @@ fn shift_rows(block: &mut [u8; 16], times: usize) {
     }
 }
 
+// AES Key Wrap（RFC 3394）で包む。data は 8byte の倍数で 16byte 以上。out の先頭 data.len() + 8 byte に入り、成功なら true。
+// 試験で AP の役をするためのもの
+pub fn aes_wrap(kek: &[u8; 16], data: &[u8], out: &mut [u8]) -> bool {
+    if data.len() % 8 != 0 || data.len() < 16 || out.len() < data.len() + 8 {
+        return false;
+    }
+    let n = data.len() / 8;
+    let aes = Aes128::new(kek);
+    let mut a = [0xA6u8; 8];
+    out[8..8 + data.len()].copy_from_slice(data);
+    for j in 0..6 {
+        for i in 1..=n {
+            let mut block = [0u8; 16];
+            block[..8].copy_from_slice(&a);
+            block[8..].copy_from_slice(&out[i * 8..i * 8 + 8]);
+            aes.encrypt(&mut block);
+            let t = ((n * j + i) as u64).to_be_bytes();
+            for k in 0..8 {
+                a[k] = block[k] ^ t[k];
+            }
+            out[i * 8..i * 8 + 8].copy_from_slice(&block[8..]);
+        }
+    }
+    out[..8].copy_from_slice(&a);
+    true
+}
+
 // AES Key Wrap（RFC 3394）を外す。data は 8byte の倍数で 24byte 以上。中身は out の先頭 data.len() - 8 byte に入る
 pub fn aes_unwrap(kek: &[u8; 16], data: &[u8], out: &mut [u8]) -> bool {
     if data.len() % 8 != 0 || data.len() < 24 || out.len() < data.len() - 8 {
@@ -340,6 +367,25 @@ mod tests {
         assert_eq!(block[..], hex("69c4e0d86a7b0430d8cdb78070b4c55a")[..16]);
         aes.decrypt(&mut block);
         assert_eq!(block[..], hex("00112233445566778899aabbccddeeff")[..16]);
+    }
+
+    // RFC 3394 の 4.1（128 bit の KEK で 128 bit の鍵）
+    #[test]
+    fn wrap_rfc3394() {
+        let kek: [u8; 16] = hex("000102030405060708090a0b0c0d0e0f")[..16].try_into().unwrap();
+        let data = hex("00112233445566778899aabbccddeeff");
+        let mut out = [0; 24];
+        assert!(aes_wrap(&kek, &data[..16], &mut out));
+        assert_eq!(out[..], hex("1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5")[..24]);
+        // 長い鍵は往復で確かめる
+        let data = hex("00112233445566778899aabbccddeeff000102030405060708090a0b0c0d0e0f");
+        let mut wrapped = [0; 40];
+        assert!(aes_wrap(&kek, &data[..32], &mut wrapped));
+        let mut back = [0; 32];
+        assert!(aes_unwrap(&kek, &wrapped, &mut back));
+        assert_eq!(back[..], data[..32]);
+        assert!(!aes_wrap(&kek, &data[..12], &mut wrapped));
+        assert!(!aes_wrap(&kek, &data[..16], &mut wrapped[..16]));
     }
 
     #[test]

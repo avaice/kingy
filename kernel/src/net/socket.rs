@@ -127,8 +127,12 @@ pub fn connect(task: usize, ip: Ip, port: u16) -> Option<usize> {
     Some(id)
 }
 
-pub fn send(task: usize, id: usize, data: &[u8]) -> Option<usize> {
-    (owns(task, id) && unmasked(|| tcp::send(id, data))).then_some(data.len())
+// 送信バッファに入れた量を返す。wait なら全部入るまで待つ
+pub fn send(task: usize, id: usize, data: &[u8], wait: bool) -> Option<usize> {
+    if !owns(task, id) {
+        return None;
+    }
+    unmasked(|| tcp::send(id, data, wait))
 }
 
 // 届いた分を buf に移す。wait なら届くまで待つ（時間切れは Empty）
