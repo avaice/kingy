@@ -18,7 +18,7 @@ use webview::hsts;
 use webview::guard::{self, Guard, Initiator, Visiting};
 use webview::net::{Batch, Url};
 use webview::page::Page;
-use webview::session::{FRAME_MAX, ORIGINS_MAX, SITES_MAX, SIZE_MAX, Sessions};
+use webview::session::{FRAME_SIZE, FRAMES_MAX, LEFT_TOP_SIZE, ORIGINS_MAX, Sessions, TOP_SIZE, TOPS_MAX};
 
 struct Hit {
     line: String, // "GET /path"
@@ -379,48 +379,64 @@ fn sessions(b: &mut Browser) {
 fn session_limits() {
     let items = |size: usize| vec![("k".to_string(), "x".repeat(size))];
     let has = |sessions: &Sessions, top: &str, origin: &str| !sessions.load(top, origin).is_empty();
-    let mut sessions = Sessions::default();
-    let (top, other) = ("https://www.a.test", "https://b.test");
+    let (top, other) = ("https://www.a.test", "https://pay.test");
     let sub = |n: usize| format!("https://{n}.a.test");
+    let frame = |n: usize| format!("https://ad{n}.test");
+    let page = |n: usize| format!("https://page{n}.test");
     let left = |sessions: &Sessions| (0..ORIGINS_MAX + 5).filter(|&n| has(sessions, top, &sub(n))).collect::<Vec<_>>();
-    sessions.save(top, other, &items(FRAME_MAX + 1));
-    assert!(!has(&sessions, top, other));
-    sessions.save(top, other, &items(FRAME_MAX / 2));
-    // 数と大きさ
+    let mut sessions = Sessions::default();
+    sessions.visit(top);
+    sessions.embed(top, other);
+    sessions.save(top, other, &items(1000));
+    // 1 つのサイトの、数と大きさ
     for n in 0..ORIGINS_MAX + 5 {
         sessions.save(top, &sub(n), &items(10));
     }
     assert_eq!(left(&sessions), (5..ORIGINS_MAX + 5).collect::<Vec<_>>());
     for n in 0..5 {
-        sessions.save(top, &sub(n), &items(SIZE_MAX / 4));
+        sessions.save(top, &sub(n), &items(TOP_SIZE / 4));
     }
     assert_eq!(left(&sessions), [2, 3, 4]);
     sessions.save(top, &sub(4), &[]);
     assert_eq!(left(&sessions), [2, 3]);
-    sessions.save(top, &sub(3), &items(SIZE_MAX));
+    sessions.save(top, &sub(3), &items(TOP_SIZE));
     assert_eq!(left(&sessions), [2]);
     // 短いキーは、使うメモリで数える
-    let short: Vec<_> = (0..SIZE_MAX / 40).map(|n| (n.to_string(), String::new())).collect();
+    let short: Vec<_> = (0..TOP_SIZE / 40).map(|n| (n.to_string(), String::new())).collect();
     sessions.save(top, &sub(2), &short);
     assert!(left(&sessions).is_empty());
-    // ほかのサイトの分は残る
-    assert!(has(&sessions, top, other));
 
-    // サイトの数。開いたページのものと iframe のものは、互いに消さない
-    let (page, frame) = (|n: usize| format!("https://page{n}.test"), |n: usize| format!("https://ad{n}.test"));
-    let pages = |sessions: &Sessions| (0..SITES_MAX + 5).filter(|&n| has(sessions, &page(n), &page(n))).collect::<Vec<_>>();
-    let frames = |sessions: &Sessions| (0..SITES_MAX + 5).filter(|&n| has(sessions, top, &frame(n))).collect::<Vec<_>>();
-    for n in 0..SITES_MAX {
-        sessions.save(&page(n), &page(n), &items(10));
+    // iframe のサイトが多すぎれば、後から開いたものを覚えない。書いたかどうかは関係ない
+    for n in 1..FRAMES_MAX + 5 {
+        sessions.embed(top, &frame(n));
     }
-    for n in 0..SITES_MAX + 5 {
-        sessions.save(top, &frame(n), &items(10));
+    for n in 1..FRAMES_MAX + 5 {
+        sessions.save(top, &frame(n), &items(FRAME_SIZE / 2));
     }
-    assert_eq!((pages(&sessions), frames(&sessions)), ((0..SITES_MAX).collect(), (5..SITES_MAX + 5).collect()));
-    sessions.save(&page(0), &page(0), &items(20));
-    sessions.save(&page(SITES_MAX), &page(SITES_MAX), &items(10));
-    assert_eq!((pages(&sessions), frames(&sessions)), ([0].into_iter().chain(2..SITES_MAX + 1).collect(), (5..SITES_MAX + 5).collect()));
+    assert_eq!((1..FRAMES_MAX + 5).filter(|&n| has(&sessions, top, &frame(n))).collect::<Vec<_>>(), (1..FRAMES_MAX).collect::<Vec<_>>());
+    sessions.save(top, &frame(1), &items(FRAME_SIZE));
+    assert!(!has(&sessions, top, &frame(1)) && has(&sessions, top, &frame(2)) && has(&sessions, top, other));
+
+    // ほかのサイトへ移ると、小さいものだけを残す
+    sessions.save(top, &sub(0), &items(LEFT_TOP_SIZE));
+    sessions.save(top, &sub(1), &items(LEFT_TOP_SIZE / 2));
+    sessions.visit(&sub(9));
+    assert_eq!(left(&sessions), [0, 1]);
+    sessions.visit(&page(0));
+    assert!(left(&sessions) == [1] && !has(&sessions, top, &frame(2)) && has(&sessions, top, other));
+    sessions.save(top, &sub(1), &items(LEFT_TOP_SIZE));
+    sessions.save(top, top, &items(10));
+    assert!(left(&sessions).is_empty());
+    for n in 1..TOPS_MAX - 1 {
+        sessions.visit(&page(n));
+    }
+    assert!(has(&sessions, top, top) && has(&sessions, top, other));
+    sessions.visit(&page(TOPS_MAX));
+    assert!(!has(&sessions, top, top) && !has(&sessions, top, other));
+
     // 出どころのない文書の中では、覚えない
+    sessions.visit("null");
+    sessions.embed("null", top);
     sessions.save("null", top, &items(10));
     assert!(!has(&sessions, "null", top));
 }

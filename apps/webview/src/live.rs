@@ -770,10 +770,13 @@ impl Live {
     // スクリプトを動かす前に、このウィンドウの sessionStorage を渡す。top は、iframe の中なら一番上の文書の出どころ
     pub fn use_sessions(&mut self, sessions: Rc<RefCell<Sessions>>, top: Option<&str>) {
         let mut shared = self.shared.borrow_mut();
-        shared.sessions = sessions;
         if let Some(top) = top {
+            sessions.borrow_mut().embed(top, &shared.top);
             shared.top = top.into();
+        } else {
+            sessions.borrow_mut().visit(&shared.top);
         }
+        shared.sessions = sessions;
     }
 
     // スクリプトを動かす前に、前からある履歴を渡す
