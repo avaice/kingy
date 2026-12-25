@@ -8,7 +8,7 @@ use crate::fat32::{self, Fat32};
 use crate::keyboard::{self, Key, Keyboard};
 use crate::language::{self, Language};
 use crate::remote_update::{INSTALL_FLAG_LBA, SECTOR};
-use crate::{desktop, disk, display, font, graphics, log, mouse, pci, power, process, usb_input};
+use crate::{desktop, disk, display, font, graphics, log, mouse, pci, power, process, timer, usb_input};
 use graphics::{color, Rect};
 use layout::{DiskMap, Kind, Layout, Part, Step};
 
@@ -28,6 +28,7 @@ const BAR_GAP: usize = 8; // 文字とバーの間
 const BAR_H: usize = 22;
 const OPTION_H: usize = option_height(2);
 const SMALL_LINE: usize = 22;
+const SCROLL_W: usize = 84; // 選択肢の一覧をめくるボタンの幅
 
 const TITLE_BAR: u32 = 0x1F4E8C;
 const BORDER: u32 = 0xA0A0A0;
@@ -60,6 +61,7 @@ enum Action {
     Install,
     Overwrite, // 消してよいと確かめた
     Restart,
+    Scroll(bool), // 選択肢の一覧をめくる。true なら次へ
 }
 
 // インストール方法の選択肢
@@ -70,7 +72,9 @@ enum Method {
     Erase,          // ディスク全体を使う
 }
 
-const MAX_METHODS: usize = 4;
+const MAX_METHODS: usize = layout::MAX_PARTS + 2;
+const METHODS_SHOWN: usize = 3; // 一度に見せる選択肢の数
+const QUIET: u64 = 500; // ページを替えてから、クリックを受け付けるまで（ms）。ダブルクリックで次のボタンまで押さないように
 
 struct Ui {
     page: Page,
@@ -79,6 +83,7 @@ struct Ui {
     count: usize,
     selected: usize,              // targets の番号
     method: Option<Method>,
+    first: usize,                 // 見せている選択肢の先頭（METHODS_SHOWN の倍数）
     need: u64,                    // 入れるのに要るセクタ数
     error: &'static [u8],
 }
@@ -92,6 +97,7 @@ static mut DISKS: [Option<Ahci>; MAX_DISKS] = [const { None }; MAX_DISKS];
 static mut MAPS: [Option<DiskMap>; MAX_DISKS] = [None; MAX_DISKS]; // GPT の中身
 static mut BLANK: [bool; MAX_DISKS] = [false; MAX_DISKS]; // GPT も MBR のパーティションもない
 static mut CLICK: Option<(usize, usize)> = None; // 左ボタンを押した場所
+static mut SHOWN: u64 = 0; // ページを替えた時刻
 static mut LOG_COPY: [u8; 16384] = [0; 16384];
 
 fn disks() -> &'static mut [Option<Ahci>; MAX_DISKS] {
@@ -123,7 +129,7 @@ pub fn run() -> ! {
         load_language(usb);
     }
     find_disks();
-    let mut ui = Ui { page: Page::Welcome, focus: 1, targets: [0; MAX_DISKS], count: 0, selected: 0, method: None, need: 0, error: b"" };
+    let mut ui = Ui { page: Page::Welcome, focus: 1, targets: [0; MAX_DISKS], count: 0, selected: 0, method: None, first: 0, need: 0, error: b"" };
     if let Some(usb) = usb.as_ref() {
         ui.need = layout::needed_sectors(usb);
         for (disk, ahci) in disks().iter().enumerate() {
@@ -150,6 +156,7 @@ pub fn run() -> ! {
             Action::ChooseDisk => show(&mut ui, Page::Target),
             Action::ChooseMethod => {
                 ui.method = methods(&ui).into_iter().flatten().find(|&m| preselected(&ui, m) && layout_for(&ui, m).is_ok());
+                show_selected(&mut ui);
                 show(&mut ui, Page::Method);
             }
             Action::Back => {
@@ -160,12 +167,19 @@ pub fn run() -> ! {
                 };
                 show(&mut ui, previous);
             }
+            Action::Scroll(next) => {
+                ui.first = if next { ui.first + METHODS_SHOWN } else { ui.first - METHODS_SHOWN };
+                draw(&ui);
+            }
             Action::Install if ui.method != Some(Method::Free) => show(&mut ui, Page::Confirm),
             Action::Install | Action::Overwrite => {
                 let disk = ui.targets[ui.selected];
                 let (Some(usb), Some(Ok(layout))) = (usb.as_ref(), ui.method.map(|method| layout_for(&ui, method))) else { continue };
                 show(&mut ui, Page::Installing);
-                match install(usb, disk, layout) {
+                let result = install(usb, disk, layout);
+                discard_input();
+                keyboard = Keyboard::new();
+                match result {
                     Ok(()) => show(&mut ui, Page::Done),
                     Err(reason) => {
                         ui.error = reason;
@@ -191,6 +205,13 @@ fn show(ui: &mut Ui, page: Page) {
     ui.page = page;
     ui.focus = default_focus(ui);
     draw(ui);
+    unsafe { SHOWN = timer::ticks() };
+}
+
+// 選んだ方法が見えるところまで、選択肢の一覧をめくる
+fn show_selected(ui: &mut Ui) {
+    let at = methods(ui).into_iter().position(|m| m.is_some() && m == ui.method).unwrap_or(0);
+    ui.first = at / METHODS_SHOWN * METHODS_SHOWN;
 }
 
 fn default_focus(ui: &Ui) -> usize {
@@ -209,8 +230,10 @@ fn click(ui: &mut Ui, x: usize, y: usize) -> Option<Action> {
         }
     }
     if ui.page == Page::Method {
-        let list = methods(ui);
-        if let Some(method) = list.into_iter().flatten().enumerate().find(|&(i, m)| option_rect(ui, i).contains(x, y) && layout_for(ui, m).is_ok()).map(|(_, m)| m) {
+        if let Some((next, _)) = scroll_buttons(ui).into_iter().flatten().find(|(_, area)| area.contains(x, y)) {
+            return Some(Action::Scroll(next));
+        }
+        if let Some(method) = shown_methods(ui).enumerate().find(|&(i, m)| option_rect(ui, i).contains(x, y) && layout_for(ui, m).is_ok()).map(|(_, m)| m) {
             choose_method(ui, method);
         }
     }
@@ -219,6 +242,7 @@ fn click(ui: &mut Ui, x: usize, y: usize) -> Option<Action> {
 
 fn choose_method(ui: &mut Ui, method: Method) {
     ui.method = Some(method);
+    show_selected(ui);
     ui.focus = default_focus(ui);
     draw(ui);
 }
@@ -287,6 +311,7 @@ fn label(action: Action) -> &'static [u8] {
         Action::Install => text("Install", "インストール開始"),
         Action::Overwrite => text("Erase and install", "消去してインストール"),
         Action::Restart => text("Restart", "再起動"),
+        Action::Scroll(_) => b"",
     }
 }
 
@@ -302,13 +327,13 @@ fn methods(ui: &Ui) -> [Option<Method>; MAX_METHODS] {
     let mut count = 0;
     let parts = map(ui.targets[ui.selected]).map_or(&[][..], |map| &map.parts[..]);
     // 上書きできるのは、前に入れた Kingy と、basic data のパーティション。Kingy を先に、あとは大きい順
-    let mut candidates = [None; MAX_METHODS];
+    let mut candidates = [None; layout::MAX_PARTS];
     let mut found = 0;
     if disk::uefi() {
         for kind in [Kind::Kingy, Kind::Data] {
             let first = found;
             for (i, part) in parts.iter().enumerate() {
-                if found < candidates.len() && part.is_some_and(|part| part.kind == kind) {
+                if part.is_some_and(|part| part.kind == kind) {
                     candidates[found] = Some(i);
                     found += 1;
                 }
@@ -322,13 +347,28 @@ fn methods(ui: &Ui) -> [Option<Method>; MAX_METHODS] {
         out[count] = Some(Method::Free);
         count += 1;
     }
-    // 窓に収まる数まで
-    for &i in candidates.iter().flatten().take(if free { 1 } else { 2 }) {
+    for &i in candidates.iter().flatten() {
         out[count] = Some(Method::Replace(i));
         count += 1;
     }
     out[count] = Some(Method::Erase);
     out
+}
+
+// 今見せている選択肢
+fn shown_methods(ui: &Ui) -> impl Iterator<Item = Method> + use<> {
+    methods(ui).into_iter().flatten().skip(ui.first).take(METHODS_SHOWN)
+}
+
+// 選択肢の一覧をめくるボタン（次へか, 場所）。めくれる向きだけ
+fn scroll_buttons(ui: &Ui) -> [Option<(bool, Rect)>; 2] {
+    let (x, y) = body();
+    let count = methods(ui).into_iter().flatten().count();
+    let right = x + content_width();
+    [
+        (ui.first > 0).then(|| (false, Rect::new(right - 2 * SCROLL_W - 6, y - 6, SCROLL_W, 28))),
+        (ui.first + METHODS_SHOWN < count).then(|| (true, Rect::new(right - SCROLL_W, y - 6, SCROLL_W, 28))),
+    ]
 }
 
 // 選んだディスクに、method で入れるときの並び。使えなければ、その理由
@@ -395,9 +435,18 @@ fn next_input(keyboard: &mut Keyboard) -> Option<Input> {
     }
 }
 
+// 溜まっているキーとクリックを捨てる
+fn discard_input() {
+    unsafe { core::arch::asm!("cli") };
+    mouse::poll();
+    unsafe { CLICK = None };
+    keyboard::clear();
+    unsafe { core::arch::asm!("sti") };
+}
+
 // マウスが動くたびに mouse.rs から呼ばれる（デスクトップの代わり）
 pub fn pointer(px: usize, py: usize, buttons: u8, before: u8) {
-    if buttons & desktop::LEFT != 0 && before & desktop::LEFT == 0 {
+    if buttons & desktop::LEFT != 0 && before & desktop::LEFT == 0 && timer::ticks() >= unsafe { SHOWN } + QUIET {
         unsafe { CLICK = Some((graphics::logical(px), graphics::logical(py))) };
     }
 }
@@ -564,8 +613,8 @@ const fn option_height(lines: usize) -> usize {
 fn option_rect(ui: &Ui, index: usize) -> Rect {
     let (x, y) = body();
     let height = |method: Method| option_height(if option_text(ui, method).1.len > 0 { 2 } else { 1 });
-    let above: usize = methods(ui).into_iter().flatten().take(index).map(|m| height(m) + 8).sum();
-    let method = methods(ui)[index].unwrap_or(Method::Erase);
+    let above: usize = shown_methods(ui).take(index).map(|m| height(m) + 8).sum();
+    let method = shown_methods(ui).nth(index).unwrap_or(Method::Erase);
     Rect::new(x, y + 32 + above, content_width(), height(method))
 }
 
@@ -696,6 +745,13 @@ fn paint_row(area: Rect, index: usize, disk: usize, selected: bool) {
     font::draw_small_text(area.right() - 12 - small_width(capacity.as_bytes()), area.y + 8, capacity.as_bytes(), color::BLACK);
     let mut contents = Text::new();
     summary(disk, &mut contents);
+    // 入りきらなければ、末尾を「...」にする
+    let width = area.w - 24;
+    if small_width(contents.as_bytes()) > width {
+        let (len, _) = font::fit(contents.as_bytes(), contents.len.min(contents.bytes.len() - 3), width - small_width(b"..."), true);
+        contents.len = len;
+        contents.push(b"...");
+    }
     font::draw_small_text(area.x + 12, area.y + 8 + SMALL_LINE, contents.as_bytes(), color::GRAY);
 }
 
@@ -740,7 +796,10 @@ fn paint_methods(ui: &Ui) {
     size(disks()[disk].as_ref().map_or(0, |ahci| ahci.sectors), &mut name);
     font::draw_small_text(x, y, name.as_bytes(), color::GRAY);
 
-    for (index, method) in methods(ui).into_iter().flatten().enumerate() {
+    for (next, area) in scroll_buttons(ui).into_iter().flatten() {
+        paint_button(area, if next { text("Next", "次へ") } else { text("Previous", "前へ") }, false, true);
+    }
+    for (index, method) in shown_methods(ui).enumerate() {
         let area = option_rect(ui, index);
         let layout = layout_for(ui, method);
         let usable = layout.is_ok();

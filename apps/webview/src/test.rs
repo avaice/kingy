@@ -3,6 +3,7 @@
 //   size: 画面の大きさ（画素。倍率は 100%）。省くと 800×600
 //   argument: 開くファイル（kingy.argument）。test.json の隣からの道すじ。どちらで流しても tests/<名前>/ に置かれる
 //   usb: true なら、64 MB の USB メモリ（usb1:）をつないでおく
+//   touchpad: true なら、apprun ではトラックパッドがあることにする（QEMU にはない）
 //   steps: apprun と同じ手順（script.rs）。押す所は座標のほか、要素でも書ける（click #save、click text=保存）。
 //     要素は 3 秒まで出てくるのを待ち、見つからない・画面の外にあるときは、そこで失敗にする。
 //     {"step": "key Enter", "only": "apprun"} は apprun でだけ流す（ユーザーの確認を待つものなど、QEMU では先に進めないもの）
@@ -33,6 +34,7 @@ pub struct Test {
     pub size: (usize, usize),
     argument: Option<String>,
     pub usb: bool,
+    pub touchpad: bool,
     steps: Vec<(Step, bool)>,   // 手順と、apprun でだけ流すか
     expects: Vec<(Expect, bool)>, // expect と、apprun でだけ確かめるか
 }
@@ -86,11 +88,12 @@ pub fn parse(text: &str) -> Result<Test, String> {
         None => None,
         Some(v) => Some(String::from(v.as_str().filter(|a| !a.is_empty() && !a.split('/').any(|p| p == "..")).ok_or(format!("{FILE}: argument must be a path next to {FILE}"))?)),
     };
-    let usb = match json.get("usb") {
-        None => false,
-        Some(ai::json::Value::Bool(usb)) => *usb,
-        Some(_) => return Err(format!("{FILE}: usb must be true or false")),
+    let flag = |name: &str| match json.get(name) {
+        None => Ok(false),
+        Some(ai::json::Value::Bool(on)) => Ok(*on),
+        Some(_) => Err(format!("{FILE}: {name} must be true or false")),
     };
+    let (usb, touchpad) = (flag("usb")?, flag("touchpad")?);
     let mut steps = Vec::new();
     for item in json.get("steps").map(|v| v.items()).unwrap_or(&[]) {
         let step = item.as_str().or_else(|| item.get("step").and_then(|v| v.as_str())).ok_or(format!("{FILE}: a step must be a string or {{\"step\": ..., \"only\": \"apprun\"}}"))?;
@@ -112,7 +115,7 @@ pub fn parse(text: &str) -> Result<Test, String> {
         };
         expects.push((parsed, only_apprun(expect)?));
     }
-    Ok(Test { size, argument, usb, steps, expects })
+    Ok(Test { size, argument, usb, touchpad, steps, expects })
 }
 
 fn user_path(path: &str) -> bool {

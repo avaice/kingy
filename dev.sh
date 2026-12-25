@@ -376,7 +376,7 @@ check_app() {
                 rm -f "$disk.usb"
                 truncate -s 64M "$disk.usb"
                 mformat -i "$disk.usb" -F -v KINGY :: || return 1
-                usb=(-drive "if=none,id=external,file=$disk.usb,format=raw" -device usb-storage,bus=usb.0,drive=external)
+                usb=(-drive "if=none,id=external,file=$disk.usb,format=raw" -device usb-storage,bus=usb.0,port=3,drive=external)
             fi
             check+=(--test)
         fi

@@ -1419,6 +1419,10 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
     e.preventDefault();
     return;
   }
+  if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+    e.preventDefault();
+    return e.key === "ArrowLeft" ? goBack() : goForward();
+  }
   switch (e.key) {
     case "ArrowUp": return move(cursor < 0 ? 0 : cursor - 1);
     case "ArrowDown": return move(cursor + 1);

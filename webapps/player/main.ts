@@ -147,6 +147,7 @@ seek.addEventListener("input", () => jump(seek.value / STEPS));
 volume.addEventListener("input", () => audio.setVolume(volume.value));
 
 document.addEventListener("keydown", (e: KeyboardEvent) => {
+  if (e.altKey) return;
   if (e.key === " " || e.key === "Space") toggle();
   else if (e.key === "ArrowLeft") actions.rewind();
   else if (e.key === "ArrowRight") actions.forward();

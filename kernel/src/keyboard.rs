@@ -109,7 +109,7 @@ enum Hotkey {
     Kana, // 日本語入力の切り替え
     Volume(isize), // 音量を変える段数（0 = 消音の切り替え）
     Screenshot(screenshot::Kind),
-    Repeat, // 撮ったキーの押しっぱなし。アプリにも渡さない
+    Repeat, // 撮ったキー・消音のキーの押しっぱなし。アプリにも渡さない
     Light(Light, isize), // 明るさを変える段数
 }
 
@@ -123,6 +123,7 @@ static mut SUPER: bool = false;
 static mut SUPER_ALONE: bool = false; // Super を押してから、ほかのキーを押していない
 static mut Y_DOWN: bool = false;
 static mut PRINT_DOWN: bool = false;
+static mut MUTE_DOWN: bool = false;
 static mut SELECT_DOWN: bool = false; // Super+Shift+S で撮ってから、S を離していない
 
 fn hotkey(code: u8) -> Option<Hotkey> {
@@ -162,7 +163,12 @@ fn hotkey(code: u8) -> Option<Hotkey> {
             (false, 0x3A) if matches!(TOGGLE, Toggle::CapsLock) => return Some(Hotkey::Kana),
             (true, 0x30) => return Some(Hotkey::Volume(1)),      // 音量+
             (true, 0x2E) => return Some(Hotkey::Volume(-1)),     // 音量-
-            (true, 0x20) => return Some(Hotkey::Volume(0)),      // ミュート
+            (true, 0x20) if MUTE_DOWN => return Some(Hotkey::Repeat),
+            (true, 0x20) => {
+                MUTE_DOWN = true;
+                return Some(Hotkey::Volume(0)); // ミュート
+            }
+            (true, 0xA0) => MUTE_DOWN = false,
             (true, 0x37) if !PRINT_DOWN => {
                 PRINT_DOWN = true; // 押しっぱなしで繰り返し届く分は数えない
                 return Some(Hotkey::Screenshot(screenshot::Kind::Screen)); // PrintScreen

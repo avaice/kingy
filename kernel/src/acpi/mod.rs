@@ -60,6 +60,8 @@ static mut DEVICES: Devices = Devices {
 static mut STACK_TOP: usize = 0;
 static mut READ_AT: u64 = 0;     // 次に状態を読み直す時刻
 static mut EC_COMMAND: u16 = 0;  // EC の命令ポート（知らせがあるかを見張る）。0 ならない
+static mut EC_BUSY: bool = false; // EC とやりとりしている途中
+static mut POWER_BUTTON: [u16; 2] = [0; 2]; // 電源ボタンが押されたことが分かる PM1 の状態レジスタ。0 ならない
 static mut LOADED: [(usize, usize); 17] = [(0, 0); 17]; // 読み込んだ表（先頭の番地、長さ）。最初は DSDT
 static mut PAGES: [(usize, usize); 3] = [(0, 0); 3]; // AML のために借りたページ（先頭、数）
 
@@ -70,6 +72,7 @@ pub fn power() -> Option<Power> {
 
 // ホームのループから呼ばれる（割り込みを止めた状態で）。時間になったか、EC に知らせがあれば、専用のタスクで読み直す
 pub fn poll() {
+    poll_power_button();
     unsafe {
         if WORKING || STATE == State::None {
             return;
@@ -90,6 +93,21 @@ pub fn poll() {
 }
 
 static mut NEXT_EVENT: u64 = 0;
+
+// ACPI モードでは、電源ボタンを短く押しても BIOS は電源を切らないので、ここで切る
+fn poll_power_button() {
+    let pressed = unsafe { POWER_BUTTON }.into_iter().any(|port| port != 0 && unsafe { io::inw(port) } & PWRBTN_STS != 0);
+    if pressed && !crate::disk::busy() {
+        log::text(b"ACPI: power button");
+        crate::disk::locked(crate::disk::sync);
+        crate::power::shutdown();
+    }
+}
+
+// EC とやりとりしている途中か（タイマー割り込みから EC を読むときに、割り込まないように調べる）
+pub fn ec_busy() -> bool {
+    unsafe { EC_BUSY }
+}
 
 extern "C" fn work() {
     process::on_stack(unsafe { STACK_TOP }, run);
@@ -243,7 +261,7 @@ struct Machine {
 }
 
 impl Machine {
-    // EC の状態が want になるまで待つ（割り込みは止めない。ほかに EC を使うものはない）
+    // EC の状態が want になるまで待つ（割り込みは止めない）
     fn ec_wait(&self, command: u16, mask: u8, want: u8) -> Option<()> {
         let end = timer::ticks() + EC_TIMEOUT;
         loop {
@@ -257,10 +275,18 @@ impl Machine {
         }
     }
 
+    // EC との 1 回のやりとり。その間は、割り込みから EC を読ませない
+    fn ec_exchange(f: impl FnOnce() -> Option<u8>) -> Option<u8> {
+        unsafe { (&raw mut EC_BUSY).write_volatile(true) };
+        let result = f();
+        unsafe { (&raw mut EC_BUSY).write_volatile(false) };
+        result
+    }
+
     // EC の命令（0x80 = 読む、0x81 = 書く）
     fn ec(&self, write: Option<u8>, addr: u8) -> Option<u8> {
         let (data, command) = self.ec?;
-        unsafe {
+        Self::ec_exchange(|| unsafe {
             self.ec_wait(command, 2, 0)?;
             io::outb(command, if write.is_some() { 0x81 } else { 0x80 });
             self.ec_wait(command, 2, 0)?;
@@ -277,7 +303,7 @@ impl Machine {
                     Some(io::inb(data))
                 }
             }
-        }
+        })
     }
 
     // EC が知らせたいことがあれば（ms ミリ秒までは立つのを待つ）、その番号を聞く（0x84 = QR_EC）。なければ None
@@ -290,12 +316,12 @@ impl Machine {
             }
             core::hint::spin_loop();
         }
-        unsafe {
+        Self::ec_exchange(|| unsafe {
             self.ec_wait(command, 2, 0)?;
             io::outb(command, 0x84);
             self.ec_wait(command, 1, 1)?;
             Some(io::inb(data)).filter(|&q| q != 0)
-        }
+        })
     }
 
     fn pci(addr: u64) -> u32 {
@@ -588,6 +614,7 @@ fn start() -> bool {
     }
     if let Some(fadt) = fadt() {
         enable(fadt);
+        watch_power_button(fadt);
     }
 
     if let Some(ec) = ec {
@@ -753,10 +780,12 @@ fn read() -> Option<Power> {
 // --- 電源を切る・再起動する ---
 
 const FIXED_STATUS: u16 = 0x8731; // PM1 の状態のうち、書いて消すもの（WAK_STS を含む）
+const PWRBTN_STS: u16 = 1 << 8;
 const SCI_EN: u16 = 1;
 const SLP_TYP: u16 = 7 << 10;
 const SLP_EN: u16 = 1 << 13;
 const RESET_REG_SUP: u64 = 1 << 10;
+const PWR_BUTTON: u64 = 1 << 4; // 電源ボタンは PM1 ではなく、ACPI の機器として扱う
 const HW_REDUCED: u64 = 1 << 20;
 
 fn fadt() -> Option<&'static [u8]> {
@@ -822,6 +851,25 @@ fn enable(fadt: &[u8]) {
         without_interrupts(|| unsafe { io::outb(smi, value) });
         wait(|| unsafe { io::inw(pm1a) } & SCI_EN != 0, 3000);
     }
+}
+
+// ACPI モードになっていて、電源ボタンが PM1 につながっていれば、見張り始める
+fn watch_power_button(fadt: &[u8]) {
+    let flags = u32_at(fadt, 112);
+    let enabled = port(fadt, 64, 172).is_some_and(|pm1a| unsafe { io::inw(pm1a) } & SCI_EN != 0);
+    if flags & (HW_REDUCED | PWR_BUTTON) != 0 || !enabled {
+        return;
+    }
+    let ports = [port(fadt, 56, 148), port(fadt, 60, 160)].map(|port| port.unwrap_or(0));
+    for port in ports.into_iter().filter(|&port| port != 0) {
+        // 電源を入れたときに押した分を消してから、許可する（割り込みは PIC で止めてあるので、届かない）
+        let enable = port + fadt[88] as u16 / 2;
+        unsafe {
+            io::outw(port, PWRBTN_STS);
+            io::outw(enable, io::inw(enable) | PWRBTN_STS);
+        }
+    }
+    unsafe { POWER_BUTTON = ports };
 }
 
 fn wait(f: impl Fn() -> bool, ms: u64) -> bool {
