@@ -87,6 +87,7 @@ struct Loaded {
     cascade: Option<Cascade<'static>>, // sheets を借りている。先に捨てる（宣言の順に捨てられる）。sheets を直す間は None
     sheets: Box<StyleSheets>,
     parts: style::Parts, // sheets に足したスタイルシートの記録
+    faces: Vec<engine::css::FontFaceRule>, // painter に渡した @font-face
     cache: style::Cache,
     styles: Styles,
     states: States,
@@ -100,6 +101,15 @@ struct Loaded {
 }
 
 impl Loaded {
+    // 変更に合わせてスタイルを直し、並べ直す要素を伝える
+    fn update_styles(&mut self, painter: &mut Painter, changes: &engine::Changes) {
+        let Some(cascade) = self.cascade.as_mut() else { return };
+        let scale = self.viewport.scale;
+        let update = cascade.with_dims(&mut layout::font_dims(&mut painter.measure(), scale), |c| c.update(&mut self.styles, self.doc.get(), &self.states, changes));
+        self.layouter.mark_changes(changes);
+        self.layouter.mark_update(&update);
+    }
+
     // スクロールに合わせて進むアニメーションに、今のスクロールの様子を伝える。進んだものがあれば true
     fn sync_spans(&mut self) -> bool {
         if !self.styles.scroll_driven() {
@@ -195,7 +205,8 @@ pub struct Screen {
     batch: net::Batch,    // 読んでいる途中の画像（番号は loads の位置）
     ready: Vec<net::Fetched>, // 読み終えて、まだ画素にしていない画像（後ろから順に）
     on_screen: bool,      // 最後に渡した画像が、見えている範囲に出るか
-    grew: bool,           // 読んだ画像で、並べ直しが要る
+    grew: bool,           // 全体を並べ直すのが要る（フォントが変わった）
+    fitted: bool,         // 大きさの分かった画像があり、それを使う要素を並べ直すのが要る
     refont: bool,         // Web フォントが変わった（ch などを使うページは、スタイルを計算し直す）
     pub loads: Vec<Load>, // 読み始めた画像ごとの時間
     last: Option<usize>,  // 最後に読み終えた画像（loads の位置）
@@ -282,7 +293,7 @@ fn font_faces(sheets: &StyleSheets, base: &Url) -> Vec<engine::css::FontFaceRule
 
 impl Screen {
     pub fn new() -> Screen {
-        Screen { context: Context::default(), painter: Painter::new(), page: None, stale: false, relayout: false, restate: false, inner: false, kit: false, updated: false, videos: Vec::new(), controls: Vec::new(), media_states: Vec::new(), media_fonts: font::Fonts::new(), media_visible: None, media_hover: None, media_pressed: None, media_scrub: None, media_dirty: false, canvas_dirty: false, canvases: Vec::new(), pending: Vec::new(), font_queue: Vec::new(), absent: Vec::new(), font_ids: Vec::new(), asked: Vec::new(), wanted: None, svgs: Vec::new(), batch: net::Batch::new(Initiator::default()), ready: Vec::new(), on_screen: false, grew: false, refont: false, loads: Vec::new(), last: None, encoded: Vec::new(), refetch: Vec::new(), redoing: Vec::new(), lost: Vec::new(), selection: None, field_selection: None, found: None, selected: Vec::new(), hold: false }
+        Screen { context: Context::default(), painter: Painter::new(), page: None, stale: false, relayout: false, restate: false, inner: false, kit: false, updated: false, videos: Vec::new(), controls: Vec::new(), media_states: Vec::new(), media_fonts: font::Fonts::new(), media_visible: None, media_hover: None, media_pressed: None, media_scrub: None, media_dirty: false, canvas_dirty: false, canvases: Vec::new(), pending: Vec::new(), font_queue: Vec::new(), absent: Vec::new(), font_ids: Vec::new(), asked: Vec::new(), wanted: None, svgs: Vec::new(), batch: net::Batch::new(Initiator::default()), ready: Vec::new(), on_screen: false, grew: false, fitted: false, refont: false, loads: Vec::new(), last: None, encoded: Vec::new(), refetch: Vec::new(), redoing: Vec::new(), lost: Vec::new(), selection: None, field_selection: None, found: None, selected: Vec::new(), hold: false }
     }
 
     // 足りないフォントを1つ読む。読めたら true
@@ -591,7 +602,8 @@ impl Screen {
         parts.later = Some(style::Later::default());
         let cascade = cascade_of(&sheets, &env);
         let states = States::default();
-        self.painter.set_font_faces(font_faces(&sheets, base));
+        let faces = font_faces(&sheets, base);
+        self.painter.set_font_faces(faces.clone());
         let styles = cascade.with_dims(&mut layout::font_dims(&mut self.painter.measure(), scale as i32), |c| c.compute_moving(doc.get(), &states, crate::live::now_ms(), None));
         self.painter.forget_images();
         if !self.inner {
@@ -602,12 +614,13 @@ impl Screen {
         self.loads.clear();
         self.last = None;
         self.grew = false;
+        self.fitted = false;
         self.relayout = false;
         let viewport = Viewport { width, height, scale: scale as i32 };
         let mut layouter = Layouter::new();
         layouter.bars = true;
         self.selection = None;
-        self.page = Some(Loaded { cascade: Some(cascade), sheets, parts, cache, styles, states, layouter, doc, base: base.clone(), viewport, env, script, time: crate::live::now_ms() });
+        self.page = Some(Loaded { cascade: Some(cascade), sheets, parts, faces, cache, styles, states, layouter, doc, base: base.clone(), viewport, env, script, time: crate::live::now_ms() });
         if let Some(page) = self.page.as_mut() {
             page.doc.get_mut().take_changes(); // 並べる前の変更は、もう入っている
         }
@@ -664,7 +677,7 @@ impl Screen {
         let refont = core::mem::take(&mut self.refont);
         let Some(page) = self.page.as_mut() else { return false };
         let restate = core::mem::take(&mut self.restate);
-        let changes = page.doc.get_mut().take_changes();
+        let mut changes = page.doc.get_mut().take_changes();
         page.sync_spans();
         let moving = page.styles.due();
         // 待たずに取っていたスタイルシートが届いた
@@ -676,28 +689,37 @@ impl Screen {
             // スタイルシートが増えた・減った・変わった。変わった所だけ解析し直す（取ってきたものは覚えている）
             page.cascade = None; // sheets を直す前に、借りているものを捨てる
             let extra = if self.kit { crate::kit::STYLE } else { "" };
+            let mut whole = false;
             if style::bloated(&page.sheets) {
                 // 外した分が溜まったので、古いものを先に捨てて作り直す
                 page.sheets = Box::new(style::fresh(page.doc.get(), page.script, extra));
                 let later = page.parts.later.take();
                 page.parts = style::Parts::default();
                 page.parts.later = later;
+                whole = true;
             }
             page.doc.update_sheets(&mut page.sheets, &mut page.parts, &page.base, &self.context, &mut page.cache);
-            self.painter.set_font_faces(font_faces(&page.sheets, &page.base));
-            restyle(page, &mut self.painter);
-            page.layouter.reset();
+            let faces = font_faces(&page.sheets, &page.base);
+            if faces != page.faces {
+                page.faces = faces.clone();
+                self.painter.set_font_faces(faces);
+                whole = true;
+            }
+            changes.sheets = true;
+            if whole {
+                restyle(page, &mut self.painter);
+                page.layouter.reset();
+            } else {
+                // スタイルが変わった要素だけを並べ直す
+                page.cascade = Some(cascade_of(&page.sheets, &page.env));
+                page.update_styles(&mut self.painter, &changes);
+            }
         } else if refont && page.styles.uses_font_units() {
             // 読めたフォントで ch などが変わる
             restyle(page, &mut self.painter);
             page.layouter.reset();
         } else {
-            if let Some(cascade) = page.cascade.as_mut() {
-                let scale = page.viewport.scale;
-                let update = cascade.with_dims(&mut layout::font_dims(&mut self.painter.measure(), scale), |c| c.update(&mut page.styles, page.doc.get(), &page.states, &changes));
-                page.layouter.mark_changes(&changes);
-                page.layouter.mark_update(&update);
-            }
+            page.update_styles(&mut self.painter, &changes);
         }
         if relayout {
             page.layouter.reset();
@@ -706,12 +728,9 @@ impl Screen {
         // 並べて分かった大きさで、スクロールに合わせるものを進める
         if let Some(page) = self.page.as_mut()
             && page.sync_spans()
-            && let Some(cascade) = page.cascade.as_mut()
         {
             let changes = page.doc.get_mut().take_changes();
-            let scale = page.viewport.scale;
-            let update = cascade.with_dims(&mut layout::font_dims(&mut self.painter.measure(), scale), |c| c.update(&mut page.styles, page.doc.get(), &page.states, &changes));
-            page.layouter.mark_update(&update);
+            page.update_styles(&mut self.painter, &changes);
             self.lay();
         }
         self.updated = true;
@@ -1133,8 +1152,8 @@ impl Screen {
 
     // 届いたフレームを、置く大きさの画素にして painter に渡す。文書から消えたものは捨てる
     fn feed_live(&mut self) {
-        let Screen { videos, canvases, page, painter, grew, .. } = self;
-        let Some(page) = page.as_ref() else { return };
+        let Screen { videos, canvases, page, painter, fitted, .. } = self;
+        let Some(page) = page.as_mut() else { return };
         let mut keep = |node: NodeId| {
             let alive = page.doc.get().is_alive(node);
             if !alive {
@@ -1168,7 +1187,10 @@ impl Screen {
             pixels.resize(size.0 * size.1, 0);
             video.converter.convert(&video.frame.yuv(), &mut pixels, size.0, size.0, size.1, Filter::Nearest);
             (video.size, video.natural) = (size, natural);
-            *grew |= !known;
+            if !known {
+                page.layouter.mark(video.node);
+                *fitted = true;
+            }
             painter.add_image(&name, paint::Image { pixels, width: size.0 as u32, height: size.1 as u32, natural, opaque: true });
         }
     }
@@ -1223,7 +1245,7 @@ impl Screen {
 
     // 届いている画像をまとめて画素にしてから、並べ直す
     pub fn needs_settle(&self) -> bool {
-        self.grew && self.ready.is_empty()
+        (self.grew || self.fitted) && self.ready.is_empty()
     }
 
     // 今のページを捨てる。次のページを作る前に呼ぶ
@@ -1417,6 +1439,14 @@ impl Screen {
         placed
     }
 
+    // 画像 src の大きさが分かったので、それを使う要素を次の settle で並べ直す
+    fn sized(&mut self, src: &str) {
+        if let Some(page) = self.page.as_mut() {
+            page.layouter.image_ready(src);
+            self.fitted = true;
+        }
+    }
+
     // 読んだ画像を画素にして、painter に渡す
     fn place(&mut self, bytes: Vec<u8>, load: &mut Load) -> Result<(), &'static str> {
         let Some(page) = &self.page else {
@@ -1473,7 +1503,7 @@ impl Screen {
             load.decode = start - decoding;
             self.want_fonts();
             if added && needs_size {
-                self.grew = true; // 大きさが分かったので、場所を決め直す
+                self.sized(&src); // 大きさが分かったので、場所を決め直す
             }
             if let Some((scroll, height)) = self.wanted {
                 self.painter.trim_images(image_budget(), scroll, scroll + height, &src);
@@ -1515,7 +1545,7 @@ impl Screen {
         let start = kingy::ticks();
         load.decode = start - decoding;
         if self.painter.add_image(&src, image) && needs_size {
-            self.grew = true; // 大きさが分かったので、場所を決め直す
+            self.sized(&src); // 大きさが分かったので、場所を決め直す
         }
         if let Some((scroll, height)) = self.wanted {
             self.painter.trim_images(image_budget(), scroll, scroll + height, &src);
@@ -1592,9 +1622,13 @@ impl Screen {
 
     // 読んだ画像の大きさに合わせて、並べ直す（要るときだけ）
     pub fn settle(&mut self) {
-        if core::mem::take(&mut self.grew) {
-            self.relayout = true;
-            self.refresh();
+        let grew = core::mem::take(&mut self.grew);
+        if core::mem::take(&mut self.fitted) || grew {
+            self.relayout |= grew;
+            if !self.refresh() {
+                self.lay();
+                self.updated = true;
+            }
             self.sync();
         }
     }
