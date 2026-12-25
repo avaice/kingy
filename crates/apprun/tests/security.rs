@@ -11,7 +11,7 @@ use web::net::Credentials;
 use web::security::Context;
 use webview::cookie::{self, Scope};
 use webview::frame::Viewport;
-use webview::guard::{Guard, Initiator, Visiting};
+use webview::guard::{self, Guard, Initiator, Visiting};
 use webview::net::Url;
 use webview::page::Page;
 
@@ -174,6 +174,7 @@ fn security() {
     b.open("/csp");
     assert_eq!(b.results(), ["inline undefined", "blocked"]);
     address(&mut b);
+    suffixes();
     cookies();
     mixed();
 }
@@ -231,12 +232,31 @@ fn address(b: &mut Browser) {
     assert_eq!(b.page.state().url, slow);
 }
 
+// https://github.com/publicsuffix/list の tests/test_psl.txt から
+fn suffixes() {
+    for shared in ["com", "biz", "uk.com", "mm", "c.mm", "jp", "ac.jp", "kyoto.jp", "ide.kyoto.jp", "c.kobe.jp", "ck", "test.ck", "k12.ak.us", "xn--55qx5d.cn", "xn--fiqs8s", "example", "github.io", "com."] {
+        assert!(guard::public_suffix(shared), "{shared}");
+        assert_eq!(guard::site(shared), shared);
+    }
+    for (host, site) in [
+        ("a.b.example.com", "example.com"), ("a.b.example.uk.com", "example.uk.com"), ("test.ac", "test.ac"), ("a.b.c.mm", "b.c.mm"), ("www.test.jp", "test.jp"),
+        ("www.test.ac.jp", "test.ac.jp"), ("a.b.ide.kyoto.jp", "b.ide.kyoto.jp"), ("a.b.c.kobe.jp", "b.c.kobe.jp"), ("www.city.kobe.jp", "city.kobe.jp"),
+        ("a.b.test.ck", "b.test.ck"), ("www.www.ck", "www.ck"), ("www.test.k12.ak.us", "test.k12.ak.us"), ("www.xn--85x722f.xn--55qx5d.cn", "xn--85x722f.xn--55qx5d.cn"),
+        ("a.b.example.example", "example.example"), ("a.b.github.io", "b.github.io"), ("www.example.com.", "example.com."), ("192.168.0.1", "192.168.0.1"),
+    ] {
+        assert_eq!(guard::site(host), site);
+        assert!(!guard::public_suffix(site), "{site}");
+    }
+}
+
 fn cookies() {
     let url = |text: &str| Url::parse(text, None).unwrap();
     let get = |text: &str| cookie::get(&url(text), true, Scope::ALL);
     let set = |text: &str, header: &str| cookie::set(&url(text), header, true, Scope::ALL);
     set("https://a.example.co.jp/", "wide=1; Domain=co.jp");
     set("https://a.example.co.jp/", "wide=1; Domain=jp");
+    set("https://a.city.shibuya.tokyo.jp/", "wide=1; Domain=shibuya.tokyo.jp");
+    assert_eq!(get("https://b.shibuya.tokyo.jp/"), "");
     set("https://a.example.co.jp/", "__Host-a=1; Secure; Path=/; Domain=example.co.jp");
     set("https://a.example.co.jp/", "__Secure-a=1");
     set("http://a.example.co.jp/", "plain=1; Secure");
