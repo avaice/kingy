@@ -309,7 +309,7 @@ fn device_path(boot: &BootServices, handle: Handle) -> Option<*const u8> {
     protocol::<u8>(boot, handle, &DEVICE_PATH).map(|path| path as *const u8)
 }
 
-// パーティションの device path の最後のノード（HardDrive）。GPT なら（ノードの位置, 開始位置, GUID）
+// パーティションの device path の最後のノード（HardDrive）。GPT なら（ノードの位置, 開始位置（ブロック単位）, GUID）
 fn gpt_partition(path: *const u8) -> Option<(usize, u64, [u8; 16])> {
     let at = last_node(path)?;
     let node = unsafe { core::slice::from_raw_parts(path.add(at), 42) };
@@ -342,11 +342,14 @@ fn boot_disk(boot: &BootServices, image: Handle) -> Option<(*mut BlockIo, &'stat
     }
     let io = protocol::<BlockIo>(boot, handle, &BLOCK_IO)?;
     let media = unsafe { &*(*io).media };
-    (media.logical_partition == 0 && media.block_size as usize == SECTOR).then(|| (io, &disk[..start]))
+    (media.logical_partition == 0).then(|| (io, &disk[..start]))
 }
 
 // ディスクの MBR に KNGY がある（USB メモリの並び）
 fn kingy_mbr(boot: &BootServices, io: *mut BlockIo) -> bool {
+    if unsafe { (*(*io).media).block_size } as usize != SECTOR {
+        return false;
+    }
     let mbr = allocate(boot, SECTOR);
     read(io, 0, mbr, SECTOR);
     let mbr = unsafe { core::slice::from_raw_parts(mbr, SECTOR) };
@@ -554,7 +557,7 @@ fn file_systems(boot: &BootServices) -> &'static [Handle] {
     unsafe { core::slice::from_raw_parts(handles, count) }
 }
 
-// system/kernel.bin のある GPT のパーティションを探してカーネルを読み、パーティションの（開始位置, GUID）を返す。
+// system/kernel.bin のある GPT のパーティションを探してカーネルを読み、パーティションの（開始位置（512 バイト単位）, GUID）を返す。
 // disk（起動したディスクの device path）と同じディスクのものを先に選ぶ
 fn load_from_partition(boot: &BootServices, disk: Option<&[u8]>) -> Option<(u64, [u8; 16])> {
     let handles = file_systems(boot);
@@ -564,7 +567,9 @@ fn load_from_partition(boot: &BootServices, disk: Option<&[u8]>) -> Option<(u64,
             let Some((at, start, guid)) = gpt_partition(path) else { continue };
             let on_disk = disk.is_some_and(|disk| disk.len() == at && unsafe { core::slice::from_raw_parts(path, at) } == disk);
             if on_disk == same_disk && read_kernel_file(boot, handle) {
-                return Some((start, guid));
+                let io = protocol::<BlockIo>(boot, handle, &BLOCK_IO)?;
+                let block = unsafe { (*(*io).media).block_size } as u64;
+                return Some((start * (block / SECTOR as u64), guid));
             }
         }
     }

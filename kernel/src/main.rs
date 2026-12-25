@@ -61,6 +61,8 @@ mod usb_keyboard;
 mod usb_touchpad;
 mod usb_storage;
 mod ahci;
+mod nvme;
+mod internal;
 mod disk;
 mod gpt;
 mod drives;

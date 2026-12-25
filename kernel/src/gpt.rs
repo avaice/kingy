@@ -26,14 +26,15 @@ pub fn is_header(sector: &[u8; SECTOR]) -> bool {
 }
 
 // 使っているパーティションを並び順に f に渡し、f が Some を返したら、それを返す。read(lba, buf) で1セクタずつ読む。
+// GPT の位置はディスクのブロック単位なので、unit（1 ブロックが 512 バイトのセクタ何個分か）を掛けてセクタにする。
 // GPT でないか、読めなければ外側が None
-pub fn find<T>(mut read: impl FnMut(u64, &mut [u8]) -> Option<()>, mut f: impl FnMut(Partition) -> Option<T>) -> Option<Option<T>> {
+pub fn find<T>(unit: u64, mut read: impl FnMut(u64, &mut [u8]) -> Option<()>, mut f: impl FnMut(Partition) -> Option<T>) -> Option<Option<T>> {
     let mut sector = [0u8; SECTOR];
-    read(1, &mut sector)?;
+    read(unit, &mut sector)?;
     if !is_header(&sector) {
         return None;
     }
-    let table = u64_at(&sector, 72);
+    let table = u64_at(&sector, 72).checked_mul(unit)?;
     let count = u32_at(&sector, 80).min(MAX_ENTRIES);
     let size = u32_at(&sector, 84);
     if !(128..=SECTOR).contains(&size) || SECTOR % size != 0 {
@@ -48,7 +49,7 @@ pub fn find<T>(mut read: impl FnMut(u64, &mut [u8]) -> Option<()>, mut f: impl F
         if entry[..16] == [0; 16] {
             continue; // 使っていない行
         }
-        let found = f(Partition { kind: core::array::from_fn(|i| entry[i]), start: u64_at(entry, 32), guid: core::array::from_fn(|i| entry[16 + i]) });
+        let found = f(Partition { kind: core::array::from_fn(|i| entry[i]), start: u64_at(entry, 32).saturating_mul(unit), guid: core::array::from_fn(|i| entry[16 + i]) });
         if found.is_some() {
             return Some(found);
         }
