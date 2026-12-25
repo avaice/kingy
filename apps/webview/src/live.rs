@@ -25,6 +25,7 @@ use web::host::Point;
 use web::location::{Environment, HistoryEntry, HistoryStep};
 use web::media::Autoplay;
 use web::net::NetRequest;
+use web::permissions::Feature;
 use web::security::{Context, Kind};
 
 // JS のヒープの上限。番地を予約するだけでメモリは使わない（さわったページだけが物理メモリになる）ので、空きを見ずに固定にする
@@ -128,7 +129,6 @@ struct Shared {
     view: (f64, f64),          // ビューポートの大きさ（CSS px）
     outer: Option<(f64, f64)>, // ウィンドウの外側の大きさ（CSS px）。なければ view
     resize_to: Option<(f64, f64)>, // JS が頼んだウィンドウの外側の大きさ（CSS px）
-    alike: bool,     // 外の文書すべてと出どころが同じ
     used: Rc<Cell<bool>>, // この文書か中の iframe か、同じサイトの前の文書が、操作を受けている
     outer_used: Vec<Rc<Cell<bool>>>, // 外の文書それぞれの used
     site: Rules,     // 利用者がサイトごとに変えた権限
@@ -294,11 +294,11 @@ impl web::Embedder for Host {
     // 利用者の操作の直後かどうかは、エンジンが確かめている。
     // スクリプトが動いている間は、ほかへ移った知らせが届かないので、カーネルにも聞く
     fn clipboard_write(&mut self, text: &str) -> bool {
-        self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.alike && shared.focused && shared.site.get().clipboard) && kingy::focused() && kingy::write_clipboard(text)
+        self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.focused && shared.site.get().clipboard) && kingy::focused() && kingy::write_clipboard(text)
     }
 
     fn has_clipboard_write(&mut self) -> Option<bool> {
-        Some(self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.alike && shared.site.get().clipboard))
+        Some(self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.site.get().clipboard))
     }
 
     fn autoplay(&mut self) -> Autoplay {
@@ -306,10 +306,11 @@ impl web::Embedder for Host {
         if shared.context.app {
             return Autoplay::Allowed;
         }
+        let delegated = shared.context.permissions.allows(Feature::Autoplay);
         match shared.site.get().autoplay {
             Autoplay::Blocked => Autoplay::Blocked,
-            Autoplay::Allowed if shared.alike => Autoplay::Allowed,
-            _ if shared.used.get() || shared.alike && shared.outer_used.iter().any(|used| used.get()) => Autoplay::Allowed,
+            Autoplay::Allowed if delegated => Autoplay::Allowed,
+            _ if shared.used.get() || delegated && shared.outer_used.iter().any(|used| used.get()) => Autoplay::Allowed,
             _ => Autoplay::AfterActivation,
         }
     }
@@ -828,7 +829,6 @@ impl Live {
             view: (1024.0, 768.0),
             outer: None,
             resize_to: None,
-            alike: false,
             used: Rc::default(),
             outer_used: Vec::new(),
             site: Rules::default(),
@@ -1302,10 +1302,6 @@ impl Live {
     // url: 一番外の文書の URL
     pub fn set_site(&mut self, url: &str) {
         self.shared.borrow_mut().site = Rules::new(url);
-    }
-
-    pub fn set_alike(&mut self, alike: bool) {
-        self.shared.borrow_mut().alike = alike;
     }
 
     // before: 同じサイトの前の文書が、操作を受けている。outer: 外の文書それぞれの used
