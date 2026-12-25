@@ -3,7 +3,7 @@
 //   そこで、ネットワークを使う間だけ割り込みを受け付ける。その間も他のアプリは動ける
 //   DHCP は UDP の窓口（1つしかない）を使うので、BUSY で順番待ちする。
 //   DNS の問い合わせは同時に進む。TCP の接続は番号ごとに持ち主（OWNERS）のタスクだけが使う
-use super::{Ip, dhcp, dns, tcp};
+use super::{Ip, dhcp, dns, ntp, tcp};
 use crate::{process, timer};
 pub use tcp::Recv;
 
@@ -188,6 +188,14 @@ pub fn resolve(name: &[u8], wait: bool) -> Option<Result<Ip, ResolveError>> {
         dns::Answer::Found(ip) => Some(Ok(ip)),
         dns::Answer::Waiting if !wait => None,
         _ => Some(Err(ResolveError::DnsFailed)),
+    }
+}
+
+// NTP サーバーに今の時刻（1970年からの ms）を聞く。待たず、まだ分からなければ None（呼び直すと続きを見る）
+pub fn network_time(server: &[u8]) -> Option<Result<u64, ()>> {
+    match resolve(server, false)? {
+        Ok(ip) => ntp::ask(ip),
+        Err(_) => Some(Err(())),
     }
 }
 

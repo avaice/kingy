@@ -28,6 +28,8 @@ declare const kingy: {
   timeZone: string;
   timeZones(): Zone[];
   setTimeZone(id: string): boolean;
+  setTime(ms: number): boolean;
+  networkTime(server: string): Promise<number | null>;
   touchpad: { settings(): Touchpad | null; set(changes: { speed?: number; tap?: boolean }): boolean };
   keyboard: { settings(): Keyboard; set(changes: Partial<Keyboard>): boolean };
   wifi: { status(): Wifi; scan(): boolean; connect(ssid: string, password: string): boolean; disconnect(): boolean };
@@ -48,6 +50,7 @@ const AI = `${CONFIG}/ai.ini`;
 const PROMPT = `${CONFIG}/ai_prompt.txt`;
 const TOOLS = `${CONFIG}/ai_tools.ini`; // 権限ごとに always / ask / restrict
 const ACCESS = ["always", "ask", "restrict"];
+const NTP_SERVER = "time.cloudflare.com";
 const WALLPAPERS = "system/wallpapers";
 const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
 const DEFAULT_ACCESS: Record<string, string> = { read: "always", write: "ask", external: "ask" }; // apps/kingy の default_access と同じ
@@ -75,6 +78,9 @@ const lang = $("lang") as Value;
 const volume = $("volume") as Slider;
 const wallpaper = $("wallpaper") as List;
 const timezone = $("timezone") as List;
+const dateField = $("date") as Value;
+const timeField = $("time") as Value;
+const networkTime = $("network-time");
 const network = $("network") as List;
 const password = $("password") as Value & { disabled: boolean };
 const aiFields = all<Value>(".ai");
@@ -210,6 +216,8 @@ function show(): void {
   wallpaper.selected = Math.max(0, wallpapers.indexOf(saved.wallpaper));
   lang.value = saved.language;
   timezone.selected = zones.findIndex((zone: Zone): boolean => zone.id === saved.timeZone);
+  clockEdits.clear();
+  showClock();
   apiClaude.checked = saved.api === "claude";
   apiOpenai.checked = !apiClaude.checked;
   aiFields.forEach((field: Value, i: number) => (field.value = saved.ai[i]));
@@ -242,6 +250,84 @@ function timeZoneChanged(): boolean {
   return id !== null && id !== saved.timeZone;
 }
 
+// ---- 時計 ----
+const clockEdits = new Set<Value>(); // 書き換えた欄。ほかは今の日時を出し続ける
+let clockTimer = 0;
+
+function two(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+// typing: 入力中の欄は、カーソルが動かないようにそのままにする
+function showClock(typing = false): void {
+  const now = new Date();
+  const shown: [Value, string][] = [
+    [dateField, `${now.getFullYear()}/${two(now.getMonth() + 1)}/${two(now.getDate())}`],
+    [timeField, `${two(now.getHours())}:${two(now.getMinutes())}:${two(now.getSeconds())}`],
+  ];
+  for (const [field, text] of shown) {
+    if (!clockEdits.has(field) && field.value !== text && !(typing && document.activeElement === field)) field.value = text;
+  }
+}
+
+// タブを開いている間は、秒が変わるたびに出し直す
+function watchClock(on: boolean): void {
+  clearTimeout(clockTimer);
+  if (!on) return;
+  showClock(true);
+  clockTimer = setTimeout(() => watchClock(true), 1000 - (Date.now() % 1000));
+}
+
+// 欄に出ている日時。正しくなければ null
+function chosenTime(): number | null {
+  const read = (field: Value, form: RegExp): number[] => form.exec(field.value.normalize("NFKC").trim())?.slice(1).map((n: string | undefined): number => Number(n ?? 0)) ?? [NaN, NaN, NaN];
+  const [year, month, date] = read(dateField, /^(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})$/);
+  const [hour, minute, second] = read(timeField, /^(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?$/);
+  const days = new Date(year, month, 0).getDate();
+  const valid = year >= 2000 && year <= 2099 && month >= 1 && month <= 12 && date >= 1 && date <= days && hour <= 23 && minute <= 59 && second <= 59;
+  return valid ? new Date(year, month - 1, date, hour, minute, second).getTime() : null;
+}
+
+function applyTime(): string | null {
+  const time = chosenTime();
+  fetching = null; // 取得中の時刻で上書きしない
+  networkTime.textContent = t("networkTime");
+  return time !== null && kingy.setTime(time) ? null : t("applyFailed");
+}
+
+for (const field of [dateField, timeField]) {
+  field.addEventListener("input", () => {
+    clockEdits.add(field);
+    update();
+  });
+}
+
+let fetches = 0;
+let fetching: Promise<boolean> | null = null; // NTP サーバーからの取得。時計を合わせられたら true
+
+async function fetchTime(): Promise<boolean> {
+  const id = ++fetches;
+  const time = await kingy.networkTime(NTP_SERVER);
+  if (fetching === null || id !== fetches) return true; // 待っている間に、手動で合わせた
+  fetching = null;
+  networkTime.textContent = t("networkTime");
+  if (time !== null && kingy.setTime(time)) {
+    showClock();
+    return true;
+  }
+  if (!answering) await message(t(time === null ? "networkTimeFailed" : "applyFailed"));
+  return false;
+}
+
+networkTime.addEventListener("click", () => {
+  if (fetching !== null) return;
+  networkTime.textContent = t("fetching");
+  clockEdits.clear();
+  showClock();
+  update();
+  fetching = fetchTime();
+});
+
 // パスワードを入れ直したときも、同じネットワークにつなぎ直す
 function wifiChanged(): boolean {
   const chosen = networks[network.selected];
@@ -260,7 +346,7 @@ function update(): void {
   $("tint-value").textContent = tint.value + "%";
   switches[2].disabled = quality.value === "basic";
   $("quality-note").textContent = switches[2].disabled ? t("basicNote") : "";
-  apply.disabled = !(glassValues() !== saved.glass || displayChanged() || wallpaperChanged() || lang.value !== saved.language || timeZoneChanged() || wifiChanged() || aiChanged() || toolsChanged());
+  apply.disabled = !(glassValues() !== saved.glass || displayChanged() || wallpaperChanged() || lang.value !== saved.language || timeZoneChanged() || clockEdits.size > 0 || wifiChanged() || aiChanged() || toolsChanged());
 }
 
 for (const e of [resolution, scale, wallpaper, lang, timezone, ...access]) e.addEventListener("change", update);
@@ -420,6 +506,7 @@ function select(tab: HTMLElement): void {
   for (const panel of all<HTMLElement>(".panel")) panel.className = panel.dataset.panel === tab.dataset.tab ? "panel on" : "panel";
   if (tab.dataset.tab === "sound") showVolume(); // 開いている間に、音量キーで変わっているかもしれない
   watchWifi(tab.dataset.tab === "wifi");
+  watchClock(tab.dataset.tab === "language");
 }
 
 function step(by: number): void {
@@ -502,6 +589,11 @@ let busy = false;
 async function run(): Promise<boolean> {
   if (apply.disabled) return true;
   busy = true;
+  if (clockEdits.size > 0 && chosenTime() === null) {
+    await message(t("badTime"));
+    busy = false;
+    return false;
+  }
   if (lang.value !== saved.language || Number(scale.value) !== saved.display.scale) {
     const answer = await message(t("restartWarning"), [{ label: t("apply"), value: "apply" }, { label: t("cancel"), value: "" }]);
     if (answer !== "apply") {
@@ -509,11 +601,13 @@ async function run(): Promise<boolean> {
       return false;
     }
   }
+  showClock(); // 書き換えていない欄は、ダイアログに答えた後の今の日時にする
   const errors: (string | null)[] = [];
   const scaleBefore = kingy.display().scale;
   const language = lang.value !== saved.language ? applyLanguage() : undefined;
   if (language !== undefined) errors.push(language);
   if (timeZoneChanged()) errors.push(applyTimeZone());
+  if (clockEdits.size > 0) errors.push(applyTime()); // 選んだタイムゾーンでの日時
   if (wifiChanged()) errors.push(applyWifi());
   if (aiChanged()) errors.push(applyAi());
   if (toolsChanged()) errors.push(applyTools());
@@ -538,7 +632,8 @@ apply.addEventListener("click", () => {
   if (!busy) void run();
 });
 $("ok").addEventListener("click", async () => {
-  if (!busy && (await run())) kingy.exit();
+  if (busy || (fetching !== null && !(await fetching)) || busy) return;
+  if (await run()) kingy.exit();
 });
 $("cancel").addEventListener("click", () => {
   if (!busy) kingy.exit();

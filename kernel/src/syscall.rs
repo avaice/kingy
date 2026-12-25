@@ -172,8 +172,10 @@ const RESTART_INSTALLER: u64 = 114;
 const TOUCHPAD: u64 = 115;
 const SET_TOUCHPAD: u64 = 116;
 const WAIT: u64 = 117;
+const SET_TIME: u64 = 118;
 const KEYBOARD: u64 = 119;
 const SET_KEYBOARD: u64 = 120;
+const NETWORK_TIME: u64 = 121;
 const EXIT: u64 = u64::MAX - 1;
 const ERROR: u64 = u64::MAX;
 
@@ -189,8 +191,8 @@ const IMAGE_MAX: u64 = 8 << 20; // シェルが渡す枠の絵の大きさの上
 fn needs(number: u64) -> u8 {
     match number {
         READ_FILE | READ_FILE_AT | READ_DIR | DISK_USAGE | READ_SYSTEM_LOG | READ_SYSCALL_LOG | DRIVES | WIFI_STATUS | WIFI_SCAN => user::READ,
-        WRITE_FILE | APPEND_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE | SET_DISPLAY | SET_LANGUAGE | SET_IME | SET_VOLUME | SET_TOUCHPAD | SET_KEYBOARD | APPLY_WALLPAPER | SET_TIMEZONE | SET_WIFI | RESTART_SHELL => user::WRITE,
-        DNS_RESOLVE | TCP_CONNECT | TCP_SEND | TCP_RECV | TCP_CLOSE => user::EXTERNAL,
+        WRITE_FILE | APPEND_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE | SET_DISPLAY | SET_LANGUAGE | SET_IME | SET_VOLUME | SET_TOUCHPAD | SET_KEYBOARD | APPLY_WALLPAPER | SET_TIME | SET_TIMEZONE | SET_WIFI | RESTART_SHELL => user::WRITE,
+        DNS_RESOLVE | TCP_CONNECT | TCP_SEND | TCP_RECV | TCP_CLOSE | NETWORK_TIME => user::EXTERNAL,
         APPLY_UPDATE | RESTART_INSTALLER => user::UPDATE,
         PROFILE_STOP => user::WRITE,
         LAUNCH | RUN_FOLDER | AUDIO_WRITE | AUDIO_STOP | KILL | CLIPBOARD_WRITE | CLIPBOARD_READ => user::INTERACTIVE,
@@ -215,6 +217,7 @@ pub fn name(number: u64) -> &'static [u8] {
         AUDIO_QUEUED => b"AUDIO_QUEUED", AUDIO_STOP => b"AUDIO_STOP", VOLUME => b"VOLUME",
         SET_VOLUME => b"SET_VOLUME", DISK_USAGE => b"DISK_USAGE", DICTIONARY => b"DICTIONARY", SET_IME => b"SET_IME",
         TOUCHPAD => b"TOUCHPAD", SET_TOUCHPAD => b"SET_TOUCHPAD", KEYBOARD => b"KEYBOARD", SET_KEYBOARD => b"SET_KEYBOARD", WAIT => b"WAIT",
+        SET_TIME => b"SET_TIME", NETWORK_TIME => b"NETWORK_TIME",
         PANIC => b"PANIC", CONNECTORS => b"CONNECTORS", READ_SYSTEM_LOG => b"READ_SYSTEM_LOG",
         READ_SYSCALL_LOG => b"READ_SYSCALL_LOG", APPLY_UPDATE => b"APPLY_UPDATE",
         POLL_CLOSE_REQUEST => b"POLL_CLOSE_REQUEST", POLL_CLICK => b"POLL_CLICK",
@@ -241,7 +244,7 @@ pub fn logged_name(number: u8) -> &'static [u8] {
 
 // 描画・入力・時刻取得のように繰り返し呼ばれるものは、ログでは続けて届いた分をまとめる
 fn noisy(number: u64) -> bool {
-    matches!(number, WRITE | PRINT | RECT | CLEAR | DRAW_KBMP | PRINT_SMALL | FIT_TEXT | BEGIN_FRAME | PRESENT_FRAME | SURFACE | PRESENT | SCREEN_SIZE | DISPLAY | LANGUAGE | REVISION | FOCUSED | GET_KEY_CODE | TIME | POLL_CLOSE_REQUEST | POLL_CLICK | POLL_POINTER | POLL_MOTION | SEND | RECEIVE | PLACE_CHILD | WIFI_STATUS | WINDOWS | NET_LIGHTS | SCREENSHOT | WAIT)
+    matches!(number, WRITE | PRINT | RECT | CLEAR | DRAW_KBMP | PRINT_SMALL | FIT_TEXT | BEGIN_FRAME | PRESENT_FRAME | SURFACE | PRESENT | SCREEN_SIZE | DISPLAY | LANGUAGE | REVISION | FOCUSED | GET_KEY_CODE | TIME | POLL_CLOSE_REQUEST | POLL_CLICK | POLL_POINTER | POLL_MOTION | SEND | RECEIVE | PLACE_CHILD | WIFI_STATUS | WINDOWS | NET_LIGHTS | SCREENSHOT | WAIT | NETWORK_TIME)
 }
 
 // ログに残す。戻り値が ERROR なら（GET_KEY_CODE は、キーがないときの普通の返事）、イベントのログにも書く
@@ -277,6 +280,9 @@ extern "C" fn syscall_handler(frame: &Frame) -> u64 {
 
 // ファイルや背景、音量が変わるたびに増える。デスクトップが読み直すかを調べる
 static mut CHANGES: u64 = 0;
+
+// 時計やタイムゾーンを変えるたびに増える
+static mut CLOCK_CHANGES: u64 = 0;
 
 pub fn changed() {
     unsafe { CHANGES += 1 };
@@ -324,7 +330,20 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
             let (width, height) = crate::desktop::client_size(process::current());
             ((width as u64) << 32) | height as u64
         }
+        TIME if args[0] != 0 => unsafe { CLOCK_CHANGES },
         TIME => rtc::now(),
+        SET_TIME => {
+            if !rtc::set(args[0]) {
+                return ERROR;
+            }
+            unsafe { CLOCK_CHANGES += 1 };
+            0
+        }
+        NETWORK_TIME => match user_slice(args[0], args[1]).map(net::socket::network_time) {
+            Some(None) => NET_NOT_YET,
+            Some(Some(Ok(time))) => time,
+            _ => ERROR,
+        },
         ENTROPY => read_entropy(args[0], args[1]),
         GROW => grow(args[0]),
         RESERVE => crate::reserve::reserve(process::current(), args[0] as usize).map_or(ERROR, |addr| addr as u64),
@@ -423,6 +442,7 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         TIMEZONE => timezone_name(args[0], args[1]),
         SET_TIMEZONE => user_slice(args[0], args[1]).map_or(ERROR, |name| {
             timezone::set(name);
+            unsafe { CLOCK_CHANGES += 1 };
             0
         }),
         WIFI_STATUS => wifi_status(args[0], args[1]),
