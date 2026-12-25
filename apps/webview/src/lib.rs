@@ -44,5 +44,6 @@ pub mod unpack;
 pub mod update;
 mod video_controls;
 pub mod view;
+pub mod websocket;
 pub mod wire;
 pub mod workers;
