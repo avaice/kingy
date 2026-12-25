@@ -11,22 +11,22 @@ use crate::{Mac, be16};
 pub const ETHERTYPE_EAPOL: u16 = 0x888E;
 
 // EAPOL-Key の中の位置（EAPOL の4byteのヘッダから数える）
-const DESCRIPTOR: usize = 4;
-const KEY_INFO: usize = 5;
-#[cfg(test)]
-const KEY_LENGTH: usize = 7;
-const REPLAY: usize = 9;
-const NONCE: usize = 17;
+pub(crate) const DESCRIPTOR: usize = 4;
+pub(crate) const KEY_INFO: usize = 5;
+#[cfg(any(test, feature = "testing"))]
+pub(crate) const KEY_LENGTH: usize = 7;
+pub(crate) const REPLAY: usize = 9;
+pub(crate) const NONCE: usize = 17;
 const RSC: usize = 65; // グループ鍵で最後に使われた通し番号（下位の byte から 6 つ）
-const MIC: usize = 81;
-const DATA_LENGTH: usize = 97;
-const DATA: usize = 99;
+pub(crate) const MIC: usize = 81;
+pub(crate) const DATA_LENGTH: usize = 97;
+pub(crate) const DATA: usize = 99;
 
-const DESCRIPTOR_RSN: u8 = 2;
-const TYPE_KEY: u8 = 3;
+pub(crate) const DESCRIPTOR_RSN: u8 = 2;
+pub(crate) const TYPE_KEY: u8 = 3;
 
 // Key Information の bit
-const VERSION_AES: u16 = 2; // MIC は HMAC-SHA1、鍵の暗号化は AES Key Wrap
+pub(crate) const VERSION_AES: u16 = 2; // MIC は HMAC-SHA1、鍵の暗号化は AES Key Wrap
 const PAIRWISE: u16 = 1 << 3;
 const INSTALL: u16 = 1 << 6;
 const ACK: u16 = 1 << 7;
@@ -234,75 +234,10 @@ fn reply(ptk: &[u8; 48], out: &mut [u8], version: u8, info: u16, replay: u64, no
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::Aes128;
+    use crate::testing::{Authenticator, key_frame};
 
     const AP: Mac = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
     const ME: Mac = [0x02, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE];
-
-    // テスト用の AP 側。鍵の計算は子機側と同じ式で、別に書く
-    struct Ap {
-        ptk: [u8; 48],
-    }
-
-    fn wrap(kek: &[u8; 16], plain: &[u8], out: &mut [u8]) -> usize {
-        let n = plain.len() / 8;
-        let aes = Aes128::new(kek);
-        let mut a = [0xA6u8; 8];
-        out[8..8 + plain.len()].copy_from_slice(plain);
-        for j in 0..6 {
-            for i in 1..=n {
-                let mut block = [0u8; 16];
-                block[..8].copy_from_slice(&a);
-                block[8..].copy_from_slice(&out[i * 8..i * 8 + 8]);
-                aes.encrypt(&mut block);
-                let t = ((n * j + i) as u64).to_be_bytes();
-                for k in 0..8 {
-                    a[k] = block[k] ^ t[k];
-                }
-                out[i * 8..i * 8 + 8].copy_from_slice(&block[8..]);
-            }
-        }
-        out[..8].copy_from_slice(&a);
-        plain.len() + 8
-    }
-
-    fn key_frame(buf: &mut [u8], info: u16, replay: u64, nonce: &[u8; 32], data: &[u8]) -> usize {
-        let len = DATA + data.len();
-        buf[..len].fill(0);
-        buf[0] = 2;
-        buf[1] = TYPE_KEY;
-        buf[2..4].copy_from_slice(&((len - 4) as u16).to_be_bytes());
-        buf[DESCRIPTOR] = DESCRIPTOR_RSN;
-        buf[KEY_INFO..KEY_INFO + 2].copy_from_slice(&(info | VERSION_AES).to_be_bytes());
-        buf[KEY_LENGTH..KEY_LENGTH + 2].copy_from_slice(&16u16.to_be_bytes());
-        buf[REPLAY..REPLAY + 8].copy_from_slice(&replay.to_be_bytes());
-        buf[NONCE..NONCE + 32].copy_from_slice(nonce);
-        buf[DATA_LENGTH..DATA].copy_from_slice(&(data.len() as u16).to_be_bytes());
-        buf[DATA..len].copy_from_slice(data);
-        len
-    }
-
-    impl Ap {
-        fn sign(&self, frame: &mut [u8]) {
-            let digest = hmac_sha1(&self.ptk[..16], &[frame]);
-            frame[MIC..MIC + 16].copy_from_slice(&digest[..16]);
-        }
-
-        fn mic_ok(&self, frame: &[u8]) -> bool {
-            let digest = hmac_sha1(&self.ptk[..16], &[&frame[..MIC], &[0; 16], &frame[MIC + 16..]]);
-            digest[..16] == frame[MIC..MIC + 16]
-        }
-
-        fn gtk_data(&self, index: u8, gtk: &[u8; 16], out: &mut [u8]) -> usize {
-            let mut plain = [0u8; 48];
-            plain[..RSN_IE.len()].copy_from_slice(&RSN_IE);
-            let at = RSN_IE.len();
-            plain[at..at + 8].copy_from_slice(&[0xDD, 22, 0x00, 0x0F, 0xAC, 1, index, 0]);
-            plain[at + 8..at + 24].copy_from_slice(gtk);
-            plain[at + 24] = 0xDD; // 埋め草
-            wrap(&self.ptk[16..32].try_into().unwrap(), &plain, out)
-        }
-    }
 
     #[test]
     fn four_way_handshake() {
@@ -324,13 +259,7 @@ mod tests {
         // AP も同じ鍵を計算できて、2 の MIC が合う
         let mut pmk = [0u8; 32];
         pbkdf2_sha1(b"correct horse", ssid, 4096, &mut pmk);
-        let mut seed = [0u8; 76];
-        seed[..6].copy_from_slice(&AP);
-        seed[6..12].copy_from_slice(&ME);
-        seed[12..44].copy_from_slice(&anonce);
-        seed[44..].copy_from_slice(&snonce);
-        let mut ap = Ap { ptk: [0; 48] };
-        prf(&pmk, b"Pairwise key expansion", &seed, &mut ap.ptk);
+        let ap = Authenticator::new(&pmk, &AP, &ME, &anonce, &snonce);
         assert!(ap.mic_ok(msg2));
 
         // 3
@@ -394,7 +323,7 @@ mod tests {
         let len = key_frame(&mut buf, PAIRWISE | ACK, 1, &[0x11; 32], &[]);
         sta.receive(&buf[..len], &[0x22; 32], &mut out).unwrap();
         // AP 側は別のパスワードの鍵で 3 を作る
-        let mut ap = Ap { ptk: [0x55; 48] };
+        let mut ap = Authenticator { ptk: [0x55; 48] };
         ap.ptk[16..32].fill(0x66);
         let mut data = [0u8; 64];
         let data_len = ap.gtk_data(1, &[0x33; 16], &mut data);

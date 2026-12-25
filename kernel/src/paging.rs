@@ -134,31 +134,40 @@ fn map_framebuffer(pdpt: usize) {
     }
 }
 
+// 同じ番地のまま写せない機器のレジスタを写す場所（x86 はアプリの範囲と重なることがある。x86_64 は USER_BASE の近くより上の機器）
+#[cfg(target_arch = "x86")]
+const MMIO_WINDOW: usize = 0xD000_0000;
+#[cfg(target_arch = "x86_64")]
+const MMIO_WINDOW: usize = USER_BASE - (4 << 30); // カーネルの範囲の上の端の 4GiB
+
 // 機器のレジスタはキャッシュしない。ドライバの初期化時にだけ割り当てる。
 pub fn map_mmio(addr: usize, size: usize) -> Option<usize> {
-    if addr == 0 || size == 0 || (addr as u64).checked_add(size as u64)? > 512u64 << 30 {
+    if addr == 0 || size == 0 {
         return None;
     }
     let pdpt = unsafe { KERNEL_PDPT };
     let flags = PRESENT | WRITABLE | NO_CACHE;
     #[cfg(target_arch = "x86_64")]
-    {
+    if addr.checked_add(size - 1)? < MMIO_WINDOW {
         map_range(pdpt, addr, addr + size, flags);
-        Some(addr)
+        return Some(addr);
     }
     #[cfg(target_arch = "x86")]
-    {
-        static mut NEXT: usize = 0xD000_0000;
-        let offset = addr % HUGE_SIZE;
-        let base = unsafe { NEXT };
-        let bytes = offset.checked_add(size)?.checked_next_multiple_of(HUGE_SIZE)?;
-        addr.checked_add(size - 1)?;
-        unsafe { NEXT = base.checked_add(bytes)? };
-        for i in (0..bytes).step_by(HUGE_SIZE) {
-            map_huge(pdpt, base + i, addr - offset + i, flags);
-        }
-        Some(base + offset)
+    addr.checked_add(size - 1)?;
+    static mut NEXT: usize = MMIO_WINDOW;
+    let offset = addr % HUGE_SIZE;
+    let base = unsafe { NEXT };
+    let bytes = offset.checked_add(size)?.checked_next_multiple_of(HUGE_SIZE)?;
+    let next = base.checked_add(bytes)?;
+    #[cfg(target_arch = "x86_64")]
+    if next > USER_BASE {
+        return None;
     }
+    unsafe { NEXT = next };
+    for i in (0..bytes).step_by(HUGE_SIZE) {
+        map_huge(pdpt, base + i, addr - offset + i, flags);
+    }
+    Some(base + offset)
 }
 
 // start〜end を同じ番地のまま 2MB ずつ登録する

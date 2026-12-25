@@ -36,6 +36,7 @@ static mut TOOL_COUNT: usize = 0;
 type Table = [u8; user::HEADER_SIZE + TABLE_CONNECTORS * user::CONNECTOR_SIZE];
 static mut TABLE: usize = 0; // アプリの先頭（ヘッダとコネクタの表）を読む場所（Table の大きさ。カーネルに置くと大きすぎるので借りる）
 static mut ERROR: &[u8] = b""; // ダイアログに出しているエラー（空なら出していない）
+static mut BOOT_FAILED: bool = false; // 起動したディスクが読めなかった（画面の上にログを出す）
 static mut BINARY: usize = 0; // 読み込んだアプリを置く場所（APP_SIZE の大きさ。カーネルに置くと大きすぎるので借りる）
 
 // HTML アプリの中身を動かすアプリ（user::WEB_RUNTIME）。開くたびに読み直さないように残しておき、読み取り専用の部分はタスクどうしで共有する
@@ -72,7 +73,11 @@ pub fn init() -> Option<Fat32> {
     let fs = match disk::init().and_then(|()| fat32::mount(0).ok_or(b"FAT32 not found".as_slice())) {
         Ok(fs) => fs,
         Err(error) => {
-            unsafe { ERROR = error };
+            log_error(error);
+            unsafe {
+                ERROR = error;
+                BOOT_FAILED = true;
+            }
             return None;
         }
     };
@@ -247,7 +252,25 @@ fn text_y(height: usize) -> usize {
 pub fn draw() {
     let error = unsafe { ERROR };
     if !error.is_empty() {
+        if unsafe { BOOT_FAILED } {
+            draw_log();
+        }
         draw_dialog(error);
+    }
+}
+
+// 画面の上に、ログの最後の数行を出す（起動したディスクが読めなかったとき、実機で原因を調べられるように）
+pub fn draw_log() {
+    const LINES: usize = 16;
+    const LINE: usize = 20;
+    static mut COPY: [u8; 4096] = [0; 4096];
+    let copy = unsafe { &mut *(&raw mut COPY) };
+    let (_, len) = crate::log::read(crate::log::written().saturating_sub(copy.len()), copy);
+    let lines = copy[..len].split(|&c| c == b'\n').filter(|line| !line.is_empty());
+    let skip = lines.clone().count().saturating_sub(LINES);
+    graphics::rect(0, 0, graphics::width(), LINES * LINE + 16, color::BLACK);
+    for (i, line) in lines.skip(skip).enumerate() {
+        font::draw_small_text(16, 8 + i * LINE, line, color::WHITE);
     }
 }
 
@@ -271,8 +294,12 @@ pub fn out_of_memory() {
     fail(language::text(b"Out of memory", "メモリ不足です".as_bytes()));
 }
 
-fn fail(error: &'static [u8]) {
+fn log_error(error: &[u8]) {
     crate::log::line(&[crate::log::Part::Text(b"home: "), crate::log::Part::Text(error)]);
+}
+
+fn fail(error: &'static [u8]) {
+    log_error(error);
     unsafe { ERROR = error };
     if !process::at_home() {
         process::show_home(); // ホームを描き直すときに、ダイアログも描く

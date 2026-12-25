@@ -1,13 +1,14 @@
 // 無線LAN。シェルが設定を読んで SET_WIFI で渡したネットワークにつなぐ
 //
 // 探すのもつなぐのも時間がかかるので、専用のタスク（process::spawn_worker）でする。アプリは頼んで、様子を見にくる
-use crate::{log, process, timer};
+use crate::{log, memory, process, timer};
 use driver::abi::WifiOps;
 pub use driver::{Network, Security, WifiError as Error};
 
 const MAX_NETWORKS: usize = 32;
 const PASSWORD_MAX: usize = 64; // WPA のパスフレーズは 63 文字まで、16 進の鍵は 64 文字
 const RETRY: u64 = 30_000; // つなげなかったとき、次に試すまでの時間（ms）
+const STACK_PAGES: usize = 16; // 機器の接続や立て直しは深く呼ぶので、タスクのスタック（16KB）とは別の 64KB で動かす
 
 #[derive(Clone, Copy, PartialEq)]
 enum State {
@@ -36,6 +37,7 @@ static mut CONNECT: bool = false;
 static mut SCAN: bool = false;
 static mut JOINED: bool = false; // 今の設定でつながったことがある
 static mut WORKING: bool = false; // 専用のタスクが動いている
+static mut STACK_TOP: usize = 0;
 
 pub fn register(device: &'static WifiOps, name: &'static [u8]) {
     unsafe {
@@ -106,6 +108,21 @@ pub fn poll() {
 }
 
 extern "C" fn work() {
+    unsafe {
+        if STACK_TOP == 0 {
+            if let Some(stack) = memory::alloc_contiguous(STACK_PAGES) {
+                STACK_TOP = stack + STACK_PAGES * memory::PAGE_SIZE;
+            }
+        }
+        if STACK_TOP == 0 {
+            run();
+        } else {
+            process::on_stack(STACK_TOP, run);
+        }
+    }
+}
+
+extern "C" fn run() {
     unsafe {
         while CONNECT || SCAN {
             if core::mem::take(&mut *(&raw mut CONNECT)) {

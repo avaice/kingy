@@ -3,12 +3,15 @@
 //   frame: 802.11 のフレームを作る・読む
 //   wpa:   WPA2-PSK の鍵の交換（4-way handshake）
 //   ccmp:  CCMP（データの暗号）をソフトウェアで行う
+//   testing: 試験で AP の役をする部品（feature "testing" か cfg(test)）
 //   crypto: SHA-1 / HMAC / PBKDF2 / AES（鍵の交換に使う）
 #![no_std]
 
 pub mod ccmp;
 pub mod crypto;
 pub mod frame;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod ucode;
 pub mod wpa;
 

@@ -124,6 +124,30 @@ pub extern "C" fn _start() -> ! {
     uhci::release_ps2();
     mouse::init();
     timer::init();
+    // ローダーのスタックは 0x7000 から下。無線の初期化から USB の読み書きまで
+    // 呼び出しが重なるので、割り込みを受け付ける前に専用のスタックに移る。
+    unsafe {
+        let base = (&raw mut BOOT_STACK.0).cast::<u8>();
+        let top = base.add(BOOT_STACK_SIZE);
+        core::arch::asm!(
+            #[cfg(target_arch = "x86_64")]
+            "mov rsp, {top}",
+            #[cfg(target_arch = "x86")]
+            "mov esp, {top}",
+            "call {entry}",
+            top = in(reg) top,
+            entry = sym run,
+            options(noreturn),
+        );
+    }
+}
+
+const BOOT_STACK_SIZE: usize = 64 * 1024;
+#[repr(align(16))]
+struct BootStack([u8; BOOT_STACK_SIZE]);
+static mut BOOT_STACK: BootStack = BootStack([0; BOOT_STACK_SIZE]);
+
+extern "C" fn run() -> ! {
     unsafe { core::arch::asm!("sti") }; // 割り込みを受け付ける
     timer::sleep(200); // 残りの演出はデスクトップの準備ができてから
 
@@ -144,6 +168,8 @@ pub extern "C" fn _start() -> ! {
     }
     unsafe { core::arch::asm!("sti") };
     audio::chime(); // コーデックの電源を入れた直後は音が出ないので、ホーム画面が出てから鳴らす
+    const STALLED: u64 = 20_000; // デスクトップを開いてから、これだけたっても出なければログを出す（ms）
+    let mut stalled_at = timer::ticks() + STALLED;
 
     // ここから下はホーム画面（タスク0）。画面を触っている間は、他のタスクに切り替わらないように割り込みを止める
     let mut keyboard = Keyboard::new();
@@ -158,6 +184,10 @@ pub extern "C" fn _start() -> ! {
         }
         mouse::poll();
         process::settle();
+        if system_ui::booting() && timer::ticks() >= stalled_at {
+            system_ui::show_stalled_boot();
+            stalled_at = timer::ticks() + 1000;
+        }
         if was_home && !process::at_home() {
             keyboard = Keyboard::new();
         }
@@ -205,11 +235,17 @@ fn panic(info: &PanicInfo) -> ! {
         }
         qemu::serial_text(b"\n");
     }
+    graphics::reset_target();
     graphics::clear(0);
     
     let left = (graphics::width() - 320) / 2;
     graphics::rect(left, 160, 320, font::LINE + 20, graphics::color::YELLOW);
     font::draw_text(left + 20, 170, b"Kingy has PANIC!", graphics::color::BLACK);
+    font::draw_text(left, 240, info.message().as_str().unwrap_or("").as_bytes(), graphics::color::WHITE);
+    if let Some(at) = info.location() {
+        font::draw_text(left, 240 + font::LINE, at.file().as_bytes(), graphics::color::WHITE);
+        font::draw_number(left, 240 + 2 * font::LINE, at.line() as u64, graphics::color::WHITE);
+    }
     
     loop {
         unsafe { core::arch::asm!("hlt") }

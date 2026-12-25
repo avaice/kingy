@@ -87,6 +87,11 @@ pub fn text(text: &[u8]) {
     line(&[Part::Text(text)]);
 }
 
+// 起動してから書いた量
+pub fn written() -> usize {
+    unsafe { WRITTEN }
+}
+
 // cursor（これまでに読んだ量）から先を buf に写して、新しい cursor を返す。上書きされた分は飛ばす
 pub fn read(cursor: usize, buf: &mut [u8]) -> (usize, usize) {
     let written = unsafe { WRITTEN };

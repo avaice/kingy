@@ -25,6 +25,7 @@ BAD = [
     re.compile(r"^crash "),
     re.compile(r"^exit "),
     re.compile(r"^out of memory "),
+    re.compile(r"^process: kernel stack overflow "),
     re.compile(r"^driver: .* rejected$"),
     re.compile(r"^home: (?!ready$)"),  # アプリを開けなかった（launcher.rs の fail）
     re.compile(r"^autorun: "),

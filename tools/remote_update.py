@@ -128,6 +128,12 @@ def package(binary, data):
     return b"".join((header, sign(binary, header), data))
 
 
+def runs_here(driver):
+    """Whether a driver file (crates/driver/src/abi.rs) is for the CPU being built."""
+    with driver.open("rb") as file:
+        return file.read(12)[8:] == struct.pack("<I", 32 if X86 else 64)
+
+
 def user_area():
     """Yield (action, destination, source) in installation order."""
     for main in sorted((ROOT / "apps").glob("*/src/main.rs")):
@@ -163,6 +169,8 @@ def user_area():
             if source.is_dir():
                 yield DIRECTORY, path, None
             elif source.is_file():
+                if path.startswith(DRIVERS) and not runs_here(source):
+                    continue
                 yield SEED, path, source
 
 
