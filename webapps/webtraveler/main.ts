@@ -238,10 +238,14 @@ let panelSite = ""; // 開いているパネルのサイト
 
 const loadSites = (): ReturnType<typeof parseSites> => parseSites(kingy.readFile(SITES) ?? "");
 
+function renderSecure(): void {
+  $("site-secure").textContent = panelSite === "file://" || page.loading ? "" : t(page.secure === "secure" ? "encrypted" : "notEncrypted");
+}
+
 function renderPanel(): void {
   const rules = loadSites().get(panelSite);
   $("site-name").textContent = panelSite === "file://" ? t("localFiles") : panelSite;
-  $("site-secure").textContent = panelSite === "file://" ? "" : t(page.secure === "secure" ? "encrypted" : "notEncrypted");
+  renderSecure();
   for (const select of selects) select.value = rules?.get(select.dataset.rule!) ?? "";
   ($("site-reset") as Button).disabled = !rules?.size;
 }
@@ -252,9 +256,9 @@ function openPanel(): void {
   closeMenu();
   renderPanel();
   const rect = $("site").getBoundingClientRect();
-  panel.style.left = `${rect.left}px`;
-  panel.style.top = `${rect.bottom}px`;
   panel.className = "open";
+  panel.style.left = `${Math.max(0, Math.min(rect.left, window.innerWidth - panel.offsetWidth))}px`;
+  panel.style.top = `${rect.bottom}px`;
   selects[0].focus();
 }
 
@@ -342,6 +346,8 @@ function menuItems(name: string): MenuItem[] {
       { label: t("bookmarkBar"), key: "Ctrl+Shift+B", on: barShown, run: toggleBar },
       "-",
       { label: page.loading ? t("stop") : t("reload"), key: page.loading ? "Esc" : "F5", run: reloadOrStop },
+      "-",
+      { label: t("siteSettings"), key: "Ctrl+I", off: site() === "", run: openPanel },
     ];
   }
   if (name === "go") {
@@ -403,7 +409,10 @@ urlField.addEventListener("submit", () => go(toUrl(urlField.value)));
 
 page.addEventListener("change", renderAll);
 page.addEventListener("linkhover", renderStatus);
-page.addEventListener("change", () => { if (panelSite && site() !== panelSite) closePanel(); });
+page.addEventListener("change", () => {
+  if (panelSite && site() !== panelSite) closePanel();
+  else renderSecure();
+});
 page.addEventListener("focus", () => { closeMenu(); closePanel(); });
 page.addEventListener("crash", async () => {
   const answer = await kingy.dialog({ text: t("crashed"), icon: "warning", buttons: [{ label: t("reload"), value: "reload" }, { label: t("cancel"), value: "" }] });
@@ -423,6 +432,7 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
     if (key === "w") kingy.exit();
     else if (key === "l") urlField.focus();
     else if (key === "f") openFind();
+    else if (key === "i") togglePanel();
     else if (key === "d") toggleBookmark();
     else if (key === "b" && e.shiftKey) toggleBar();
     else return;

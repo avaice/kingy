@@ -636,8 +636,9 @@ impl View {
             shown = union(shown, drawn);
         }
         // 部品の下を描き直した所は、ページも描き直す（部品が変わった所をまとめて描き直すので、ページにかかることがある）
+        let covers: Vec<[i32; 4]> = self.pages.iter().filter(|embed| matches!(embed.kind, Kind::Local(_))).flat_map(|embed| embed.covers.iter().copied()).collect();
         let pages = &mut self.pages;
-        let kit = self.app.draw_kit_over(pixels, width, height, stride, |pixels, rect| {
+        let kit = self.app.draw_kit_over(&covers, pixels, width, height, stride, |pixels, rect| {
             for page in pages.iter_mut().filter_map(Embed::local) {
                 page.frame.repaint(pixels, rect);
             }
@@ -837,7 +838,7 @@ impl View {
     }
 }
 
-fn intersect(a: [i32; 4], b: [i32; 4]) -> Option<[i32; 4]> {
+pub(crate) fn intersect(a: [i32; 4], b: [i32; 4]) -> Option<[i32; 4]> {
     let (x0, y0) = (a[0].max(b[0]), a[1].max(b[1]));
     let (x1, y1) = ((a[0] + a[2]).min(b[0] + b[2]), (a[1] + a[3]).min(b[1] + b[3]));
     (x1 > x0 && y1 > y0).then_some([x0, y0, x1 - x0, y1 - y0])

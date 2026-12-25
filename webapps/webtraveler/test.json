@@ -7,7 +7,7 @@
     "key Alt+Left", "wait 1000", "click 25 354", "wait 1000",
     "click 60 97", "key Convert", "text k", "wait 100", "text a", "wait 100", "text n", "wait 100", "text ji", "key Enter", "wait 100",
     "click 60 138", "key NonConvert", "text abc", "key Left", "key Convert", "text ka", "wait 100", "key Ctrl+z", "wait 100", "shot input", "key Ctrl+z", "wait 100", "key NonConvert", "key Ctrl+d",
-    "key Ctrl+l", "key Ctrl+a", "text file:///tests/webtraveler/test/site.html", "key Enter", "wait 1000", "click #site", "key Down", "key Tab", "key Down", "wait 100", "shot site", "key Escape",
+    "key Ctrl+l", "key Ctrl+a", "text file:///tests/webtraveler/test/site.html", "key Enter", "wait 1000", "key Ctrl+i", "key Down", "key Tab", "key Down", "wait 100", "shot site", "key Escape",
     "click 30 143", "click 85 143", "wait 1000", "shot blocked", "key Ctrl+d", "click #blocked", "click #site-reset", "key Escape", "key Alt+Left", "wait 1000",
     "key Alt+Left", "wait 1000", "click 60 175", "click 60 175", "click #menubar>:nth-child(2)", "click #popup>.item:nth-child(2)", "key Ctrl+f", "key Ctrl+v", "wait 1000", "shot copy", "move 60 393", "wait 300", "shot link"],
   "expect": [{"text": "#back:not(.off)", "is": ""}, {"text": "#bookmarks", "is": "Sample PDFかんじ, abcsite false true"}, {"text": "#found", "is": "1/1"}, {"text": "#s-text", "is": "https://example.com/"}]

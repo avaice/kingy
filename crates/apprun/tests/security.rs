@@ -60,6 +60,9 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         "OPTIONS /allowed" => (204, "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: PUT", ""),
         "PUT /allowed" => (200, "Content-Type: text/plain\r\nAccess-Control-Allow-Origin: *", "put"),
         "GET /copies" => (200, HTML, include_str!("security/copies.html")),
+        // 新しいウィンドウで開くリンク。下の 2 つは別のサイトの iframe で、一番上のページを移せるのは、あとの方だけ
+        "GET /links" => (200, HTML, "<style>* { margin: 0; border: 0 } a, iframe { display: block; height: 50px }</style><a id=a target=_blank href=/shown>x</a><a target=_blank rel=noreferrer href=/shown>x</a><iframe sandbox='allow-scripts allow-popups allow-popups-to-escape-sandbox' src=%other%/link></iframe><iframe sandbox='allow-scripts allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation' src=%other%/link></iframe>"),
+        "GET /link" => (200, HTML, "<style>* { margin: 0 }</style><a target=_blank href=/shown style='display:block;height:50px'>x</a>"),
         "GET /copy" => (200, HTML, COPY),
         "GET /sandboxed" => (200, "Content-Type: text/html\r\nContent-Security-Policy: sandbox allow-scripts", COPY),
         "GET /home" | "GET /home?q=1" | "POST /home" => (200, HTML, "<title>home</title>home"),
@@ -358,6 +361,24 @@ fn sites(b: &mut Browser) {
     b.step();
     assert_eq!((b.page.state().blocked, b.page.popups.len()), (false, 1));
     b.page.popups.clear();
+    write(&format!("{own}\tpopups=block\n"));
+    links(b);
+    write("");
+}
+
+// 新しいウィンドウを断ったサイトの _blank のリンクは、利用者が押したときだけ、同じ場所で開く
+fn links(b: &mut Browser) {
+    let shown = |b: &mut Browser, y: i32| {
+        b.open("/links");
+        b.until("load", |b| b.eval("document.readyState") == "complete");
+        b.log.lock().unwrap().clear();
+        if y < 0 { drop(b.eval("a.click()")) } else { b.click(50, y) }
+        b.wait(300);
+        assert!(b.page.popups.is_empty());
+        let log = b.log.lock().unwrap();
+        log.iter().find(|hit| hit.line == "GET /shown").map(|hit| hit.headers.contains_key("referer"))
+    };
+    assert_eq!([-1, 25, 75, 125, 175].map(|y| shown(b, y)), [None, Some(true), Some(false), None, Some(true)]);
 }
 
 fn address(b: &mut Browser) {

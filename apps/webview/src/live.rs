@@ -101,6 +101,7 @@ struct Shared {
     ratio: f64,                // 1 CSS px の画素数
     posts: Vec<(u32, Packet)>,     // 別のフレームへの知らせ
     opens: Vec<(u32, String)>,     // 別のフレームの移動
+    in_place: Option<(String, bool)>, // 新しいウィンドウの代わりに、一番上のページの場所で開く URL と、Referer を送るか
     windows: Vec<(String, bool)>,  // 新しいウィンドウで開く URL と、Referer を送るか
     worker_ops: Vec<crate::workers::Op>, // Worker への頼み
     console: String,
@@ -614,12 +615,13 @@ impl web::Embedder for Host {
     }
 
     // アプリの文書（kingy を使える）は、ウィンドウを開くのに kingy.launch を使う
-    // サイトの設定で断っていれば、window.open は null を返し、リンクは同じ場所で開く
     fn has_windows(&mut self) -> bool {
+        self.shared.try_borrow().is_ok_and(|shared| !shared.context.app)
+    }
+
+    // サイトの設定で断っていれば、window.open は null を返し、利用者が押したリンクだけ同じ場所で開く
+    fn allows_windows(&mut self) -> bool {
         let Ok(mut shared) = self.shared.try_borrow_mut() else { return false };
-        if shared.context.app {
-            return false;
-        }
         let allowed = shared.site.get().popups;
         shared.blocked |= !allowed;
         allowed
@@ -628,6 +630,12 @@ impl web::Embedder for Host {
     fn open_window(&mut self, url: &str, referrer: bool) {
         if let Ok(mut shared) = self.shared.try_borrow_mut() {
             shared.windows.push((String::from(url), referrer));
+        }
+    }
+
+    fn open_in_place(&mut self, url: &str, referrer: bool) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.in_place = Some((String::from(url), referrer));
         }
     }
 
@@ -667,6 +675,7 @@ pub struct Requests {
     pub posts: Vec<(u32, Packet)>,     // 別のフレームへの知らせ
     pub opens: Vec<(u32, String)>,     // 別のフレームの移動
     pub open: Option<Visiting>, // iframe の中から頼まれた、ページの移動
+    pub in_place: Option<(String, bool)>, // 新しいウィンドウの代わりに、一番上のページの場所で開く URL と、Referer を送るか
     pub windows: Vec<(String, bool)>, // 新しいウィンドウで開く URL と、Referer を送るか
     pub popups: Vec<Visiting>,        // iframe の中の分も合わせたもの
     pub blocked: bool, // サイトの設定で、新しいウィンドウを開かなかった（iframe の中の分も）
@@ -738,6 +747,7 @@ impl Live {
             ratio: 1.0,
             posts: Vec::new(),
             opens: Vec::new(),
+            in_place: None,
             windows: Vec::new(),
             worker_ops: Vec::new(),
             console: String::new(),
@@ -934,6 +944,7 @@ impl Live {
             posts: core::mem::take(&mut shared.posts),
             opens: core::mem::take(&mut shared.opens),
             open: None,
+            in_place: shared.in_place.take(),
             windows: core::mem::take(&mut shared.windows),
             popups: Vec::new(),
             blocked: core::mem::take(&mut shared.blocked),
