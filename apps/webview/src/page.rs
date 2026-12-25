@@ -4,7 +4,7 @@ use crate::download;
 use crate::form;
 use crate::frame::{Frame, Viewport};
 use crate::guard::Visiting;
-use crate::live::{HEAP_LIMIT, Requests};
+use crate::live::{self, HEAP_LIMIT, Requests};
 use crate::net::{self, Download, Opened, Url};
 use crate::pdf_view::{self, Viewer};
 use alloc::boxed::Box;
@@ -18,13 +18,16 @@ use engine::{Document, NodeKind, names};
 use kingy::ui::{Key, Keyboard};
 use kingy::{PointerKind, Received, Surface};
 use ui::Point;
+use web::location::{HistoryEntry, HistoryStep};
 
 // 戻る・進むの 1 つ分
-#[derive(Clone)]
 struct Entry {
+    document: u32, // 同じ文書の項目は同じ番号
     url: Url,
     title: String,
-    scroll: Option<u32>, // 戻す位置。まだ決まっていなければ None
+    state: String,       // history.state（web::location::HistoryEntry の形）
+    manual: bool,        // history.scrollRestoration が manual
+    scroll: Option<u32>, // 戻す位置。まだ離れていなければ None
 }
 
 // ページの状態のうち、<k-webview> の属性に書くもの
@@ -79,11 +82,27 @@ impl State {
     }
 }
 
+// 読み込んだ文書を、履歴のどこに入れるか
+#[derive(Clone, Copy)]
+enum Place {
+    Push,
+    Replace,
+    Traverse(usize),
+    Reload,
+}
+
 // ページの移動
 struct Go {
     to: Visiting,
-    scroll: Option<u32>, // 戻したときのスクロール
-    asked: bool,         // 出ているページが頼んだ（出るまでは、行き先を見せない）
+    place: Place,
+    asked: bool, // 出ているページが頼んだ（出るまでは、行き先を見せない）
+}
+
+// 開いた文書のスクロール位置を決める途中。文書が伸びるのを、読み終わるまで待つ
+struct Restore {
+    to: Option<u32>, // None なら、URL の # が指すところ
+    found: bool,     // # が指すところに、一度は合わせた
+    at: Option<u32>, // 今までに戻せた位置。ほかから動かされたらやめる
 }
 
 // 読み込みの途中
@@ -109,17 +128,14 @@ impl Receiving {
     }
 }
 
-// 読み込みを始める前の履歴（読み込みをやめたら戻す）
-type History = (Option<Entry>, Vec<Entry>, Vec<Entry>);
-
 // <k-webview> の中のページ。戻る・進むの履歴を持つ
 pub struct Page {
     pub frame: Frame,
-    current: Option<Entry>,
-    past: Vec<Entry>,
-    future: Vec<Entry>,
+    entries: Vec<Entry>, // 履歴。まだ何も出していなければ空
+    index: usize,        // 出しているもの
+    documents: u32,      // 使った文書の番号の数
     load: Option<Load>,
-    before: Option<History>,
+    restore: Option<Restore>,
     pdf: Option<Rc<Viewer>>, // 出している PDF
     failed: bool,            // 出しているのは、読み込めなかったことを伝えるページ
     secure: bool,            // 出している文書を https で取った
@@ -273,11 +289,11 @@ impl Page {
         let blank = Url::parse("about:blank", None).expect("about:blank");
         Page {
             frame: Frame::new(blank, [0, 0, 0, 0], scale, None),
-            current: None,
-            past: Vec::new(),
-            future: Vec::new(),
+            entries: Vec::new(),
+            index: 0,
+            documents: 0,
             load: None,
-            before: None,
+            restore: None,
             pdf: None,
             failed: false,
             secure: false,
@@ -293,16 +309,13 @@ impl Page {
     }
 
     pub fn state(&self) -> State {
-        let shown = match self.going() {
-            Some(go) if go.asked => self.before.as_ref().and_then(|(current, ..)| current.as_ref()),
-            _ => self.current.as_ref(),
-        };
         let going = self.going().filter(|go| !go.asked);
-        let url = going.map(|go| &go.to.url).or(shown.map(|entry| &entry.url)).map_or(String::new(), |url| String::from(url.as_str()));
+        let url = going.map(|go| &go.to.url).or(self.entries.get(self.index).map(|entry| &entry.url)).map_or(String::new(), |url| String::from(url.as_str()));
         let secure = String::from(if self.secure && going.is_none() { "secure" } else { "none" });
         let link = link_under(self.frame.innermost()).unwrap_or_default();
+        let position = self.position();
         State {
-            title: shown.map_or(String::new(), |entry| entry.title.clone()),
+            title: self.entries.get(self.index).filter(|_| going.is_none()).map_or(String::new(), |entry| entry.title.clone()),
             loading: self.load.is_some(),
             progress: match self.load {
                 Some(Load::Waiting(..)) => 0,
@@ -311,8 +324,8 @@ impl Page {
                 Some(Load::Images) => 60,
                 None => 100,
             },
-            back: !self.past.is_empty(),
-            forward: !self.future.is_empty(),
+            back: position > 0,
+            forward: position + 1 < self.entries.len(),
             secure,
             link,
             url,
@@ -345,106 +358,198 @@ impl Page {
     }
 
     pub fn history_json(&self) -> String {
-        let entry = |e: &Entry, current: bool| format!("{{\"url\":{},\"title\":{},\"current\":{current}}}", json_str(e.url.as_str()), json_str(&e.title));
-        let mut items: Vec<String> = self.past.iter().map(|e| entry(e, false)).collect();
-        if let Some(e) = &self.current {
-            items.push(entry(e, true));
-        }
-        items.extend(self.future.iter().rev().map(|e| entry(e, false)));
+        let entry = |(i, e): (usize, &Entry)| format!("{{\"url\":{},\"title\":{},\"current\":{}}}", json_str(e.url.as_str()), json_str(&e.title), i == self.index);
+        let items: Vec<String> = self.entries.iter().enumerate().map(entry).collect();
         format!("[{}]", items.join(","))
     }
 
-    // 今のページを履歴に入れる形にする
-    fn leave(&mut self) -> Option<Entry> {
-        let mut entry = self.current.take()?;
-        if !self.failed {
-            entry.scroll = self.pdf.as_ref().map_or(Some(self.frame.scroll), |pdf| pdf.place.get());
+    // 戻る・進むの起点（戻っている途中なら、その行き先）
+    fn position(&self) -> usize {
+        match self.going() {
+            Some(Go { place: Place::Traverse(to), .. }) => *to,
+            _ => self.index,
         }
-        Some(entry)
     }
 
-    // 履歴を変える前に呼ぶ。続けて移ったときは、最初の前を覚えておく
-    fn remember(&mut self) {
-        if self.before.is_none() {
-            self.before = Some((self.current.clone(), self.past.clone(), self.future.clone()));
+    // スクロール位置を戻す途中で、scroll がまだ戻しかけの位置か（文書が縮んで切り詰めた分は、動いたとみなさない）
+    fn restoring(&self, scroll: u32) -> bool {
+        self.restore.as_ref().is_some_and(|restore| restore.at.is_none_or(|at| at.min(self.frame.max_scroll()).abs_diff(scroll) <= 1))
+    }
+
+    // 今の項目に、離れるときのスクロール位置を覚える。戻す途中なら、前に覚えた位置を残す
+    fn leave(&mut self) {
+        if self.pdf.is_none() && self.restoring(self.frame.scroll) {
+            return;
         }
+        let scroll = self.pdf.as_ref().map_or(Some(self.frame.scroll), |pdf| pdf.place.get());
+        if let Some(entry) = self.entries.get_mut(self.index).filter(|_| !self.failed) {
+            entry.scroll = scroll;
+        }
+    }
+
+    fn go(&mut self, to: Visiting, place: Place, asked: bool) {
+        self.load = Some(Load::Waiting(Go { to, place, asked }));
     }
 
     pub fn navigate(&mut self, to: Visiting, replace: bool) {
         if !to.allowed() {
             return;
         }
-        self.remember();
-        if let Some(entry) = self.leave() {
-            if !replace {
-                self.past.push(entry);
+        let asked = to.from.is_some();
+        let same = !asked && self.entries.get(self.index).is_some_and(|entry| entry.url == to.url);
+        self.go(to, if replace || same { Place::Replace } else { Place::Push }, asked);
+    }
+
+    // 履歴を delta だけたどる。asked は、ページが頼んだとき
+    fn traverse(&mut self, delta: i32, asked: bool) {
+        self.catch_up();
+        let Some(to) = self.position().checked_add_signed(delta as isize).filter(|&to| to < self.entries.len()) else { return };
+        if to == self.index {
+            return self.stop_document();
+        }
+        if !self.failed && self.entries[to].document == self.entries[self.index].document {
+            let delta = to as i32 - self.index as i32;
+            if self.frame.live.as_mut().is_some_and(|live| live.traverse(delta)) {
+                self.stop_document();
+                self.catch_up();
+                self.frame.screen.borrow_mut().refresh(); // popstate で変わった高さに合わせて戻す
+                return self.restore_scroll();
             }
         }
-        self.future.clear();
-        let asked = to.from.is_some();
-        self.load = Some(Load::Waiting(Go { to, scroll: None, asked }));
-    }
-
-    // asked は、ページが頼んだとき
-    fn back(&mut self, asked: bool) {
-        if self.past.is_empty() {
-            return;
-        }
-        self.remember();
-        let Some(entry) = self.past.pop() else { return };
-        if let Some(now) = self.leave() {
-            self.future.push(now);
-        }
-        self.load = Some(Load::Waiting(Go { to: Visiting::user(entry.url), scroll: entry.scroll, asked }));
-    }
-
-    fn forward(&mut self, asked: bool) {
-        if self.future.is_empty() {
-            return;
-        }
-        self.remember();
-        let Some(entry) = self.future.pop() else { return };
-        if let Some(now) = self.leave() {
-            self.past.push(now);
-        }
-        self.load = Some(Load::Waiting(Go { to: Visiting::user(entry.url), scroll: entry.scroll, asked }));
+        self.go(Visiting::user(self.entries[to].url.clone()), Place::Traverse(to), asked);
     }
 
     fn reload(&mut self, asked: bool) {
-        if self.current.is_none() {
-            return;
+        self.catch_up();
+        if let Some(entry) = self.entries.get(self.index) {
+            self.go(Visiting::user(entry.url.clone()), Place::Reload, asked);
         }
-        self.remember();
-        let Some(entry) = self.leave() else { return };
-        self.load = Some(Load::Waiting(Go { to: Visiting::user(entry.url), scroll: entry.scroll, asked }));
     }
 
     fn stop(&mut self) {
-        match self.load.take() {
-            Some(Load::Waiting(go) | Load::Fetching(_, go) | Load::Receiving(_, go)) => {
-                self.stop_document_at(go.to.url);
-            }
-            Some(Load::Images) => self.frame.screen.borrow_mut().stop_images(),
-            _ => {}
+        if let (Some(go), true) = (self.going(), self.entries.is_empty()) {
+            // まだ何も出していない。行き先だけ覚えておく
+            let url = go.to.url.clone();
+            self.commit(url, Place::Push);
+        }
+        if matches!(self.load, Some(Load::Images)) {
+            self.frame.screen.borrow_mut().stop_images();
+            self.load = None;
+        }
+        self.stop_document();
+    }
+
+    // 文書の読み込みをやめる。履歴は、文書を出すまで変わっていない
+    fn stop_document(&mut self) {
+        if self.loading_document() {
+            net::forget_ahead();
+            self.load = None;
         }
     }
 
-    // 文書の読み込みをやめて、出ている前のページに履歴を戻す
-    fn stop_document_at(&mut self, url: Url) {
-        net::forget_ahead();
-        if let Some((current, past, future)) = self.before.take() {
-            (self.current, self.past, self.future) = (current, past, future);
+    // これから出す文書を履歴に入れる
+    fn commit(&mut self, url: Url, place: Place) {
+        match place {
+            Place::Push | Place::Replace => {
+                self.documents += 1;
+                let entry = Entry { document: self.documents, url, title: String::new(), state: String::new(), manual: false, scroll: None };
+                if matches!(place, Place::Push) || self.entries.is_empty() {
+                    self.push(entry);
+                } else {
+                    self.entries[self.index] = entry;
+                }
+            }
+            Place::Traverse(_) | Place::Reload => {
+                if let Place::Traverse(to) = place {
+                    self.index = to;
+                }
+                let entry = &mut self.entries[self.index];
+                if !entry.url.same_origin(&url) {
+                    // 別の出どころへ転送された。前の文書の状態は渡さない
+                    self.documents += 1;
+                    (entry.document, entry.state, entry.manual) = (self.documents, String::new(), false);
+                }
+                entry.url = url;
+            }
         }
-        if self.current.is_none() {
-            // まだ何も出していない。行き先だけ覚えておく
-            self.current = Some(Entry { url, title: String::new(), scroll: None });
+    }
+
+    // 今の項目の次に足す。その先にあった項目は消える
+    fn push(&mut self, entry: Entry) {
+        self.entries.truncate(self.index + 1);
+        self.entries.push(entry);
+        self.index = self.entries.len() - 1;
+    }
+
+    // 出す文書に渡す履歴
+    fn document_history(&self) -> live::History {
+        let document = self.entries[self.index].document;
+        let start = self.entries[..self.index].iter().rposition(|entry| entry.document != document).map_or(0, |i| i + 1);
+        let entries: Vec<HistoryEntry> = self.entries[start..]
+            .iter()
+            .take_while(|entry| entry.document == document)
+            .map(|entry| HistoryEntry { url: entry.url.as_str().into(), state: entry.state.clone(), manual: entry.manual })
+            .collect();
+        live::History { before: start, at: self.index - start, after: self.entries.len() - start - entries.len(), entries }
+    }
+
+    // ページが変えた履歴のうち、まだ受け取っていないものを写す
+    fn catch_up(&mut self) {
+        let changes = self.frame.live.as_mut().map(|live| live.take_history()).unwrap_or_default();
+        self.follow_history(changes);
+    }
+
+    fn follow_history(&mut self, changes: Vec<live::HistoryChange>) {
+        let opening = self.frame.live.as_mut().is_some_and(|live| live.opening());
+        let opened = self.frame.url.clone();
+        for live::HistoryChange { step, entry: HistoryEntry { url, state, manual }, scroll } in changes {
+            let scroll = (scroll * self.frame.ratio() + 0.5) as u32;
+            let restoring = self.restoring(scroll);
+            let (Ok(url), Some(now)) = (Url::parse(&url, None), self.entries.get_mut(self.index)) else { continue };
+            let scroll = if restoring { now.scroll } else { Some(scroll) };
+            match step {
+                HistoryStep::Push => {
+                    now.scroll = scroll;
+                    let entry = Entry { document: now.document, url: url.clone(), title: now.title.clone(), state, manual, scroll: None };
+                    // 進んでいる途中なら、その行き先の項目は消える
+                    if let Some(Load::Waiting(go) | Load::Fetching(_, go) | Load::Receiving(_, go)) = &mut self.load
+                        && matches!(go.place, Place::Traverse(to) if to > self.index)
+                    {
+                        go.place = Place::Push;
+                    }
+                    self.push(entry);
+                    self.restore = None;
+                }
+                HistoryStep::Replace => (now.url, now.state, now.manual) = (url.clone(), state, manual),
+                HistoryStep::Traverse(delta) => {
+                    now.scroll = scroll;
+                    let Some(to) = self.index.checked_add_signed(delta as isize).filter(|&to| to < self.entries.len()) else { continue };
+                    self.index = to;
+                    self.restore();
+                }
+                HistoryStep::Restoration => now.manual = manual,
+            }
+            self.frame.url = url;
         }
+        if opening && self.frame.url.fragment() != opened.fragment() && self.entries[self.index].scroll.is_none() {
+            self.restore(); // 解析中に変えた # は、開くときの行き先になる
+        }
+    }
+
+    // 今の項目のスクロール位置に戻し始める
+    fn restore(&mut self) {
+        let entry = &self.entries[self.index];
+        self.restore = match entry.scroll {
+            Some(_) if entry.manual => None,
+            None if entry.url.fragment().is_none() => None,
+            to => Some(Restore { to, found: false, at: None }),
+        };
     }
 
     pub fn op(&mut self, op: WebviewOp) {
         match op {
             WebviewOp::Navigate(text) => {
-                let base = self.current.as_ref().map(|entry| entry.url.clone());
+                let base = self.entries.get(self.index).map(|entry| entry.url.clone());
                 let url = match &base {
                     Some(base) => net::join(base, &text),
                     None => net::parse(&text),
@@ -453,8 +558,8 @@ impl Page {
                     self.navigate(Visiting::user(url), false);
                 }
             }
-            WebviewOp::Back => self.back(false),
-            WebviewOp::Forward => self.forward(false),
+            WebviewOp::Back => self.traverse(-1, false),
+            WebviewOp::Forward => self.traverse(1, false),
             WebviewOp::Reload => self.reload(false),
             WebviewOp::Stop => self.stop(),
             WebviewOp::CancelDownload => {
@@ -503,10 +608,10 @@ impl Page {
                 Some(result) => {
                     let Receiving { file, body, .. } = *receiving;
                     let (shown, name) = (file.url().clone(), file.name.clone());
-                    let (url, scroll) = (go.to.url, go.scroll);
+                    let (url, place) = (go.to.url, go.place);
                     match file.finish(result) {
-                        Ok(()) => self.open_pdf(view, shown, &name, pdf::Source::whole(body), Some(name.clone()), scroll),
-                        Err(message) => self.show_error(view, url.clone(), &error_page(&url, &message), scroll),
+                        Ok(()) => self.open_pdf(view, shown, &name, pdf::Source::whole(body), Some(name.clone()), place),
+                        Err(message) => self.show_error(view, url.clone(), &error_page(&url, &message), place),
                     }
                 }
                 None => self.load = Some(Load::Receiving(receiving, go)),
@@ -515,20 +620,27 @@ impl Page {
         }
     }
 
-    fn open_pdf(&mut self, view: &Viewport, url: Url, name: &str, source: pdf::Source, save: Option<String>, scroll: Option<u32>) {
+    fn open_pdf(&mut self, view: &Viewport, url: Url, name: &str, source: pdf::Source, save: Option<String>, place: Place) {
+        self.leave();
+        let at = match place {
+            Place::Push | Place::Replace => None,
+            Place::Traverse(to) => Some(to),
+            Place::Reload => Some(self.index),
+        };
+        let scroll = at.and_then(|at| self.entries.get(at)?.scroll);
         let viewer = Viewer::open(source, save, scroll);
         self.frame.pdf = Some(viewer.clone());
-        self.show(view, url, &[], viewer.page(name).as_bytes(), None);
+        self.show(view, url, &[], viewer.page(name).as_bytes(), place);
+        self.restore = None; // PDF を見る画面が自分で戻す
         self.pdf = Some(viewer);
     }
 
     // ページは変えずに、保存するか聞く
     fn ask_to_save(&mut self, view: &Viewport, url: Url, file: Download, head: Vec<u8>) {
-        let first = self.before.as_ref().map_or(&self.current, |before| &before.0).is_none();
-        self.stop_document_at(url.clone());
-        if first {
+        self.stop_document();
+        if self.entries.is_empty() {
             // ダイアログは文書の上に出す
-            self.show(view, url, &[], b"", None);
+            self.show(view, url, &[], b"", Place::Push);
         }
         let dialog = if self.saving.borrow().is_some() {
             save_failed(String::from(kingy::tr("Another file is being downloaded.", "ほかのファイルをダウンロードしています")))
@@ -547,7 +659,7 @@ impl Page {
 
     // 取ってきた結果を出す。result が None なら動画の再生ページ
     fn open(&mut self, view: &Viewport, go: Go, result: Option<Result<Opened, String>>) {
-        let (url, scroll) = (go.to.url.clone(), go.scroll);
+        let (url, place) = (go.to.url.clone(), go.place);
         let mut headers = Vec::new();
         let preview = local_preview(&url);
         let (shown_url, html) = if let (Some((_, name)), None) = (&preview, &result) {
@@ -560,7 +672,7 @@ impl Page {
                 }
                 Ok(Opened::Page(response)) => {
                     if let Some(("application/pdf", name)) = &preview {
-                        return self.open_pdf(view, response.url, name, pdf::Source::whole(response.body), None, scroll);
+                        return self.open_pdf(view, response.url, name, pdf::Source::whole(response.body), None, place);
                     }
                     let html = if let Some((_, name)) = &preview {
                         image_page(&response.url, name, &response.body)
@@ -577,26 +689,27 @@ impl Page {
                 Ok(Opened::File(file)) => return self.ask_to_save(view, url, file, Vec::new()),
                 Ok(Opened::Pdf(shown, source)) => {
                     let name = preview.map_or(String::new(), |(_, name)| name);
-                    return self.open_pdf(view, shown, &name, source, None, scroll);
+                    return self.open_pdf(view, shown, &name, source, None, place);
                 }
-                Err(message) => return self.show_error(view, url.clone(), &error_page(&url, &message), scroll),
+                Err(message) => return self.show_error(view, url.clone(), &error_page(&url, &message), place),
             }
         };
-        self.show(view, shown_url, &headers, &html, scroll);
+        self.show(view, shown_url, &headers, &html, place);
     }
 
     // 読み込めなかったことを伝えるページ。戻す位置は、読み込めたときのために残す
-    fn show_error(&mut self, view: &Viewport, url: Url, html: &str, scroll: Option<u32>) {
-        self.show(view, url, &[], html.as_bytes(), None);
+    fn show_error(&mut self, view: &Viewport, url: Url, html: &str, place: Place) {
+        self.show(view, url, &[], html.as_bytes(), place);
         self.failed = true;
         self.secure = false;
-        if let Some(entry) = &mut self.current {
-            entry.scroll = scroll;
-        }
+        self.restore = None;
     }
 
     // headers は文書の応答のヘッダー（CSP などを読む）
-    fn show(&mut self, view: &Viewport, shown_url: Url, headers: &[(String, String)], html: &[u8], scroll: Option<u32>) {
+    fn show(&mut self, view: &Viewport, shown_url: Url, headers: &[(String, String)], html: &[u8], place: Place) {
+        self.leave();
+        self.commit(shown_url.clone(), place);
+        self.frame.history = Some(self.document_history());
         self.pdf = None;
         self.failed = false;
         self.secure = shown_url.scheme() == "https";
@@ -604,13 +717,12 @@ impl Page {
             self.secure = false;
             let _ = self.frame.show(shown_url.clone(), &[], error_page(&shown_url, &message).as_bytes(), HEAP_LIMIT, view);
         }
-        if let Some(scroll) = scroll {
-            self.frame.scroll = scroll;
+        self.restore();
+        if let Some(live) = self.frame.live.as_mut() {
+            live.update_target();
         }
         net::forget_ahead();
-        let title = self.frame.screen.borrow().doc().map(title).unwrap_or_default();
-        self.current = Some(Entry { url: shown_url, title, scroll: None });
-        self.before = None;
+        self.entries[self.index].title = self.frame.screen.borrow().doc().map(title).unwrap_or_default();
         self.load = Some(Load::Images);
     }
 
@@ -619,17 +731,7 @@ impl Page {
         if let Some(dialog) = requests.link_dialog {
             self.frame.dialogs(vec![dialog]);
         }
-        // 次の文書を取っている間は、前のページの履歴の書き換えは受けない
-        if let Some((url, scroll)) = requests.pushed.filter(|_| !self.loading_document()).and_then(|(url, scroll)| Some((Url::parse(&url, None).ok()?, scroll))) {
-            let ratio = self.frame.screen.borrow().scale64() as f64 / 64.0;
-            if let Some(mut entry) = self.leave() {
-                entry.scroll = entry.scroll.map(|_| (scroll * ratio + 0.5) as u32); // 今の位置は、もう # の指すところに動いている
-                self.past.push(entry);
-            }
-            self.future.clear();
-            self.frame.url = url.clone();
-            self.current = Some(Entry { url, title: String::new(), scroll: None });
-        }
+        self.follow_history(requests.changes);
         if let Some(to) = requests.open {
             return self.navigate(to, false);
         }
@@ -652,20 +754,34 @@ impl Page {
         if requests.reload {
             return self.reload(true);
         }
-        if requests.history < 0 {
-            self.back(true);
-        } else if requests.history > 0 {
-            self.forward(true);
+        for delta in requests.traverse {
+            self.traverse(delta, true);
         }
     }
 
-    // 題名と、読み込みの終わりを見る
+    fn restore_scroll(&mut self) {
+        let restoring = self.restoring(self.frame.scroll);
+        if let Some(Restore { to, found, .. }) = self.restore.take().filter(|_| restoring) {
+            let ratio = self.frame.ratio();
+            let place = to.or_else(|| self.frame.live.as_mut()?.fragment_position(found).map(|y| (y * ratio) as u32));
+            if let Some(place) = place {
+                self.frame.scroll_to(place);
+            }
+            let loading = self.load.is_some() || self.frame.live.as_ref().is_some_and(|live| live.stats.loaded_ms.is_none());
+            if to.is_none_or(|to| self.frame.scroll != to) && loading {
+                self.restore = Some(Restore { to, found: found || place.is_some(), at: Some(self.frame.scroll) });
+            }
+        }
+    }
+
+    // 題名と、読み込みの終わりを見る。スクロール位置を戻す
     pub fn follow(&mut self) {
         if matches!(self.load, Some(Load::Images)) && !self.frame.busy() {
             self.load = None;
         }
+        self.restore_scroll();
         let title = self.frame.screen.borrow().doc().map(title);
-        if let (Some(entry), Some(title)) = (self.current.as_mut(), title) {
+        if let (Some(entry), Some(title)) = (self.entries.get_mut(self.index), title) {
             entry.title = title;
         }
     }
