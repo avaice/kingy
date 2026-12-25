@@ -801,8 +801,10 @@ pub fn present(task: usize) {
     }
     let desktop = desktop();
     let Some(i) = desktop.order.iter().position(|&id| id == task) else { return };
-    if let Some(area) = desktop.outline.filter(|_| flush_window(desktop, i, task)) {
-        paint_outline(area);
+    if flush_window(desktop, i, task) {
+        if let Some(area) = desktop.outline {
+            paint_outline(area);
+        }
     }
 }
 
