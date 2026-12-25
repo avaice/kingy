@@ -495,6 +495,11 @@ impl Frame {
         self.kit.as_ref().and_then(|kit| kit.dialog_rect())
     }
 
+    // 出ている変換の候補の [x, y, 幅, 高さ]（画素）
+    pub fn candidate_rect(&self) -> Option<[i32; 4]> {
+        self.kit.as_ref().and_then(|kit| kit.candidate_rect())
+    }
+
     // 出しているダイアログを、もう描いたか
     pub fn dialog_drawn(&self) -> bool {
         self.kit.as_ref().is_some_and(Kit::dialog_drawn)

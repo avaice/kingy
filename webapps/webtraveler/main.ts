@@ -242,9 +242,15 @@ function toggleBookmark(): void {
   renderBookmarks();
 }
 
-// ダイアログは折り返さないので、長いサイト名は「.」の後で行を分ける
-function wrapped(name: string): string {
-  return name.match(/.{1,72}$|.{1,71}\.|.{72}/g)?.join("\n") ?? "";
+// ダイアログは折り返さないので、幅に収まらないサイト名は先頭を省く（本当のドメインは末尾にある）
+function fitEnd(name: string): string {
+  const context = document.createElement("canvas").getContext("2d")!;
+  context.font = "12px sans-serif"; // ダイアログの字
+  const room = Math.min(window.innerWidth - 64, 400);
+  if (context.measureText(name).width <= room) return name;
+  let start = 1;
+  while (start < name.length && context.measureText(`…${name.slice(start)}`).width > room) start++;
+  return `…${name.slice(start)}`;
 }
 
 async function setHome(): Promise<void> {
@@ -261,7 +267,7 @@ async function setHome(): Promise<void> {
     field = answer.text.trim();
     name = "";
     if (answer.button === "here") { // 出している間にページが移れるので、入れる URL を見せてから決めてもらう
-      name = wrapped(siteName(site()));
+      name = fitEnd(siteName(site()));
       if (name) field = shownUrl(page.url);
       continue;
     }
