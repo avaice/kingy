@@ -1,6 +1,6 @@
 // DHCP: 自分のIPアドレス・ルーター・DNSサーバーを、LANのDHCPサーバーに教えてもらう
 //   DISCOVER（誰かIPちょうだい）→ OFFER（これどう？）→ REQUEST（それください）→ ACK（どうぞ）
-use super::{Config, Ip, Mac, timer_seed, udp};
+use super::{Config, Ip, Mac, udp};
 use crate::timer;
 
 const CLIENT_PORT: u16 = 68;
@@ -126,7 +126,7 @@ fn exchange(
         // REQUEST は OFFER を得たときの DISCOVER と同じ secs で送る。
         let secs = offer.map_or(((now - start) / 1000) as u16, |(_, _, secs)| secs);
         sent |= send(xid, mac, secs, requested);
-        let end = now + delay + u64::from(timer_seed() % 501);
+        let end = now + delay + u64::from(super::random() % 501);
         match wait_reply(xid, mac, requested, end, buf, &mut invalid_offer) {
             Some((NAK, _)) => return Err(Error::Rejected),
             Some((_, len)) => return Ok((len, secs)),
@@ -143,10 +143,10 @@ fn exchange(
 
 pub fn run() -> Result<Config, Error> {
     let mac = super::mac().ok_or(Error::Send)?;
-    let xid = timer_seed();
+    let xid = super::random();
     let start = timer::ticks();
     let mut buf = [0u8; 576];
-    udp::listen(CLIENT_PORT);
+    udp::listen(CLIENT_PORT, None, SERVER_PORT);
     // 以前の通信を除き、DISCOVER の間に LAN コントローラが数えたフレームを見る。
     let _ = super::take_frame_counts();
     let (len, secs) = match exchange(xid, mac, start, None, &mut buf) {

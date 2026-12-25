@@ -253,7 +253,8 @@ pub fn checksum(acc: u32) -> u16 {
     !(acc as u16)
 }
 
-// 毎回ちがう番号（DHCPやDNSの問い合わせ番号、TCPの最初の番号）を作る
-pub fn timer_seed() -> u32 {
-    (timer::ticks() as u32).wrapping_mul(2_654_435_761) ^ 0x4B49_4E47
+// 外から予測できない番号（DHCPやDNSの問い合わせ番号、TCPの最初の番号）を作る
+pub fn random() -> u32 {
+    let [a, b, c, d, ..] = crate::entropy::random();
+    u32::from_le_bytes([a, b, c, d])
 }

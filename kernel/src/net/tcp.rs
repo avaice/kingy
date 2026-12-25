@@ -5,7 +5,7 @@
 //   残りは ack が届くたびに送る。同じ ack が続くか、ack が来なければ送り直す（NewReno）
 //   アプリが閉じた後も、残りを送り終えるまで接続を残す（left）
 //   フレームはタイマー割り込みの中で届くので、接続（Conn）は割り込みを止めている間だけ触る
-use super::{Ip, Mac, ipv4, timer_seed};
+use super::{Ip, Mac, ipv4};
 use crate::{entropy, memory};
 
 const FIN: u8 = 0x01; // もう送るものはない
@@ -810,7 +810,7 @@ fn take(ip: Ip, port: u16, mac: Mac, iss: u32) -> Option<usize> {
 pub fn connect(ip: Ip, port: u16) -> Option<usize> {
     // 次に渡す相手は先に調べておく（割り込みの中から ack を返すときは、ARP の返事を待てない）
     let mac = ipv4::route(ip)?;
-    let iss = timer_seed();
+    let iss = super::random();
     let id = super::critical(|| take(ip, port, mac, iss))?;
     for _ in 0..3 {
         with(id, |c| c.send_segment(SYN, iss, &[]));

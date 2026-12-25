@@ -1,8 +1,11 @@
 // DNS: 名前（example.com）からIPアドレスを、DNSサーバーに聞く
-use super::{Ip, timer_seed, udp};
+use super::{Ip, udp};
+use crate::timer;
 
 const SERVER_PORT: u16 = 53;
-const CLIENT_PORT: u16 = 50053;
+const FIRST_PORT: u16 = 1024; // こちら側のポートは、ここから上の中から毎回選ぶ
+const TIMEOUT: u64 = 2000;    // 返事を待つ時間（ms）。過ぎたら聞き直す
+const HEADER_SIZE: usize = 12;
 const TYPE_A: u16 = 1; // IPv4アドレス
 const CLASS_IN: u16 = 1;
 
@@ -21,13 +24,16 @@ fn skip_name(msg: &[u8], mut i: usize) -> Option<usize> {
 }
 
 pub fn resolve(name: &str) -> Option<Ip> {
-    let id = timer_seed() as u16;
+    // 問い合わせ番号とポートは毎回変える
+    let random = super::random();
+    let id = random as u16;
+    let port = FIRST_PORT + ((random >> 16) % (0x10000 - FIRST_PORT as u32)) as u16;
     let mut query = [0u8; 300];
     super::put16(&mut query[0..], id);
     super::put16(&mut query[2..], 0x0100); // 再帰的に調べて
     super::put16(&mut query[4..], 1);      // 質問は1つ
     // example.com → 7 example 3 com 0
-    let mut i = 12;
+    let mut i = HEADER_SIZE;
     for label in name.split('.') {
         let label = label.as_bytes();
         if label.is_empty() || label.len() > 63 || i + 1 + label.len() + 5 > query.len() {
@@ -43,27 +49,36 @@ pub fn resolve(name: &str) -> Option<Ip> {
     let query = &query[..i + 5];
 
     let mut buf = [0u8; 512];
+    let server = super::config().dns;
+    udp::listen(port, Some(server), SERVER_PORT);
     for _ in 0..3 {
-        udp::listen(CLIENT_PORT);
-        udp::send(CLIENT_PORT, super::config().dns, SERVER_PORT, query);
-        while let Some(len) = udp::recv(&mut buf, 2000) {
-            let msg = &buf[..len];
-            if len < 12 || super::get16(msg) != id {
-                continue; // 別の質問への返事
+        udp::send(port, server, SERVER_PORT, query);
+        let end = timer::ticks() + TIMEOUT;
+        while let Some(rest) = end.checked_sub(timer::ticks()).filter(|&ms| ms > 0) {
+            let Some(len) = udp::recv(&mut buf, rest) else {
+                break;
+            };
+            if answers(&buf[..len], query) {
+                return parse(&buf[..len], query.len());
             }
-            return parse(msg);
         }
     }
     None
 }
 
-fn parse(msg: &[u8]) -> Option<Ip> {
-    let questions = super::get16(&msg[4..]);
+// query への返事か。番号と、書き写された質問（大文字と小文字は区別しない）が同じものだけ
+fn answers(msg: &[u8], query: &[u8]) -> bool {
+    const RESPONSE: u16 = 0xF800; // 返事の印と、問い合わせの種類
+    msg.len() >= query.len()
+        && msg[..2] == query[..2]
+        && super::get16(&msg[2..]) & RESPONSE == 0x8000
+        && super::get16(&msg[4..]) == 1
+        && msg[HEADER_SIZE..query.len()].eq_ignore_ascii_case(&query[HEADER_SIZE..])
+}
+
+// 返事の中のIPアドレス。i は質問の次の位置
+fn parse(msg: &[u8], mut i: usize) -> Option<Ip> {
     let answers = super::get16(&msg[6..]);
-    let mut i = 12;
-    for _ in 0..questions {
-        i = skip_name(msg, i)? + 4;
-    }
     for _ in 0..answers {
         i = skip_name(msg, i)?;
         let record = msg.get(i..i + 10)?;
