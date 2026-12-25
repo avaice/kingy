@@ -38,9 +38,11 @@ function load(name: string): Record<string, unknown> {
 }
 
 function save(name: string, value: unknown): void {
+  const text = JSON.stringify(value);
+  if (kingy.writeFile(`${DIR}/${name}.json`, text)) return;
   kingy.createDir("appdata");
   kingy.createDir(DIR);
-  kingy.writeFile(`${DIR}/${name}.json`, JSON.stringify(value));
+  kingy.writeFile(`${DIR}/${name}.json`, text);
 }
 
 function count(value: unknown): number {
