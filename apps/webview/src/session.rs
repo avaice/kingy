@@ -56,6 +56,11 @@ pub fn site(origin: &str) -> Option<String> {
     (host.len() <= HOST_MAX).then(|| format!("{}://{}", url.scheme(), guard::site(host)))
 }
 
+// site の返す名前の、:// より後ろ
+pub fn host(site: &str) -> &str {
+    site.split_once("://").map_or("", |(_, host)| host)
+}
+
 // 使うメモリ。String の分と、確保のたびに要る分も数える
 fn size(items: &[(String, String)]) -> usize {
     items.iter().map(|(key, value)| key.len() + value.len() + size_of::<(String, String)>() + 32).sum()
@@ -117,6 +122,12 @@ impl Sessions {
         if top.sites.iter().all(|site| site.name != name) {
             top.sites.push(Site::new(name));
         }
+    }
+
+    // url と同じサイト（http と https を分けない）の分を、どのサイトの中で使ったものも消す。opened は数の上限に使うので残す
+    pub fn forget(&mut self, url: &str) {
+        let Some(name) = site(url) else { return };
+        self.tops.iter_mut().flat_map(|top| &mut top.sites).filter(|site| host(&site.name) == host(&name)).for_each(|site| site.areas.clear());
     }
 
     // top は一番上の文書、origin は使う文書の出どころ
