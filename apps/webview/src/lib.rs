@@ -41,4 +41,5 @@ pub mod unpack;
 pub mod update;
 mod video_controls;
 pub mod view;
+mod wire;
 pub mod workers;

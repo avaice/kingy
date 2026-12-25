@@ -67,8 +67,13 @@ function argumentUrl(text: string): string {
   return toUrl(text);
 }
 
+// 見せる URL。ホストと見間違えないように、ユーザー名とパスワードを除く
+function shownUrl(url: string): string {
+  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, "$1");
+}
+
 function hostOf(url: string): string {
-  const m = /^[a-z]+:\/\/([^/?#]+)/.exec(url);
+  const m = /^[a-z]+:\/\/([^/?#]+)/.exec(shownUrl(url));
   return m ? m[1] : url;
 }
 
@@ -104,7 +109,7 @@ function renderToolbar(): void {
   $("reload-i").setAttribute("src", `icons/${page.loading ? "stop" : "reload"}-16.png`);
   $("reload").setAttribute("title", t(page.loading ? "stop" : "reload"));
   $("site-i").setAttribute("src", `icons/${page.secure === "secure" ? "lock" : "globe"}-16.png`);
-  if (document.activeElement !== urlField) urlField.value = isHome() ? "" : page.url;
+  if (document.activeElement !== urlField) urlField.value = isHome() ? "" : shownUrl(page.url);
   $("star-i").setAttribute("src", `icons/${marked() ? "star-on" : "star"}-16.png`);
   $("star").setAttribute("title", t(marked() ? "removeBookmark" : "addBookmark"));
   document.title = page.pageTitle || hostOf(page.url) || t("home");
@@ -131,7 +136,7 @@ function setStatus(text: string): void {
 }
 
 function renderStatus(): void {
-  $("s-text").textContent = hint || page.link || (page.loading ? t("loading", { host: hostOf(page.url) }) : "");
+  $("s-text").textContent = hint || shownUrl(page.link) || (page.loading ? t("loading", { host: hostOf(page.url) }) : "");
   progress.className = page.loading ? "" : "hide";
   progress.value = page.progress;
 }

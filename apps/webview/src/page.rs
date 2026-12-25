@@ -7,11 +7,12 @@ use crate::guard::Visiting;
 use crate::live::{self, HEAP_LIMIT, Requests};
 use crate::net::{self, Download, Opened, Url};
 use crate::pdf_view::{self, Viewer};
+use crate::wire::{self, Fields, Reader};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use core::cell::RefCell;
 use alloc::format;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use engine::{Document, NodeKind, names};
@@ -50,34 +51,35 @@ pub struct State {
 }
 
 impl State {
-    // 子のタスクから親へ送る形（\0 で区切る）
+    // 子のタスクから親へ送る形
     fn encode(&self) -> Vec<u8> {
-        let flag = |b: bool| if b { "1" } else { "0" };
-        let progress = self.progress.to_string();
-        let (downloaded, size, rate) = (self.downloaded.to_string(), self.download_size.to_string(), self.download_rate.to_string());
-        let fields = [self.url.as_str(), &self.title, flag(self.loading), &progress, flag(self.back), flag(self.forward), &self.secure, &self.link, &self.download, &downloaded, &size, &rate, flag(self.findable), &self.found];
-        fields.join("\0").into_bytes()
+        let mut out = Fields::default();
+        for text in [&self.url, &self.title, &self.secure, &self.link, &self.download, &self.found] {
+            out.text(text);
+        }
+        for number in [self.loading.into(), self.progress.into(), self.back.into(), self.forward.into(), self.downloaded, self.download_size, self.download_rate, self.findable.into()] {
+            out.number(number);
+        }
+        out.0
     }
 
     pub fn decode(bytes: &[u8]) -> Option<State> {
-        let text = core::str::from_utf8(bytes).ok()?;
-        let f: Vec<&str> = text.split('\0').collect();
-        let [url, title, loading, progress, back, forward, secure, link, download, downloaded, size, rate, findable, found] = f[..] else { return None };
+        let mut from = Reader(bytes);
         Some(State {
-            url: url.into(),
-            title: title.into(),
-            loading: loading == "1",
-            progress: progress.parse().unwrap_or(0),
-            back: back == "1",
-            forward: forward == "1",
-            secure: secure.into(),
-            link: link.into(),
-            download: download.into(),
-            downloaded: downloaded.parse().unwrap_or(0),
-            download_size: size.parse().unwrap_or(0),
-            download_rate: rate.parse().unwrap_or(0),
-            findable: findable == "1",
-            found: found.into(),
+            url: from.text()?,
+            title: from.text()?,
+            secure: from.text()?,
+            link: from.text()?,
+            download: from.text()?,
+            found: from.text()?,
+            loading: from.number()? != 0,
+            progress: from.number()? as u32,
+            back: from.number()? != 0,
+            forward: from.number()? != 0,
+            downloaded: from.number()?,
+            download_size: from.number()?,
+            download_rate: from.number()?,
+            findable: from.number()? != 0,
         })
     }
 }
@@ -872,18 +874,6 @@ pub fn reserved(key: Key, mods: (bool, bool, bool)) -> bool {
     ctrl && matches!(key, Key::Character(b'l' | b'w' | b'n' | b'L' | b'W' | b'N')) || alt && matches!(key, Key::Left | Key::Right)
 }
 
-fn send(kind: u8, body: &[u8]) {
-    let mut data = Vec::with_capacity(1 + body.len());
-    data.push(kind);
-    data.extend_from_slice(body);
-    // 親の受け取りが追いつくまで待つ
-    while !kingy::send(0, &data) {
-        if kingy::parent().is_none() {
-            kingy::exit(0);
-        }
-    }
-}
-
 // 子のタスクとして、親の <k-webview> の中のページを動かす（親が終われば、カーネルが終わらせる）
 pub fn run() -> ! {
     let Some(mut surface) = kingy::surface() else { kingy::exit(1) };
@@ -937,7 +927,7 @@ pub fn run() -> ! {
             let numpad = keyboard.numpad();
             if reserved(key, mods) || !page.frame.key(key, mods, numpad) {
                 if let Some(bytes) = encode_key(key, mods, numpad) {
-                    send(message::KEY, &bytes);
+                    wire::tell(message::KEY, &bytes);
                 }
             }
         }
@@ -962,7 +952,7 @@ pub fn run() -> ! {
                 page.frame.pointer_move(Some(at), buttons);
             }
             if matches!(pointer.kind, PointerKind::Down(_)) {
-                send(message::PRESSED, &[]);
+                wire::tell(message::PRESSED, &[]);
             }
             let mods = (keyboard.shift_pressed(), keyboard.ctrl_pressed());
             page.frame.pointer(pointer.kind, at, mods);
@@ -997,12 +987,12 @@ pub fn run() -> ! {
         page.follow();
         let state = page.state();
         if state != told {
-            send(message::STATE, &state.encode());
+            wire::tell(message::STATE, &state.encode());
             told = state;
         }
         let history = page.history_json();
         if history != told_history {
-            send(message::HISTORY, history.as_bytes());
+            wire::tell(message::HISTORY, history.as_bytes());
             told_history = history;
         }
         if page.frame.needs_draw() && !draw(&mut page, &mut surface) {

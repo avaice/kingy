@@ -6,6 +6,7 @@ use crate::guard::Visiting;
 use crate::live::HEAP_LIMIT;
 use crate::net::{self, Url};
 use crate::page::{self, Page, State, message};
+use crate::wire::Joiner;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::collections::VecDeque;
@@ -23,6 +24,7 @@ struct Remote {
     size: (i32, i32, u32), // 最後に伝えた大きさと倍率
     state: State,          // 子から届いた状態
     history: String,
+    joiner: Joiner,
 }
 
 enum Kind {
@@ -74,7 +76,7 @@ fn send(child: u64, kind: u8, body: &[u8]) -> bool {
 impl Remote {
     fn spawn() -> Option<Remote> {
         let child = kingy::spawn_child("")?;
-        Some(Remote { child: Some(child), placed: Vec::new(), size: (0, 0, 0), state: State::default(), history: String::from("[]") })
+        Some(Remote { child: Some(child), placed: Vec::new(), size: (0, 0, 0), state: State::default(), history: String::from("[]"), joiner: Joiner::default() })
     }
 
     fn send(&self, kind: u8, body: &[u8]) {
@@ -377,8 +379,8 @@ impl View {
                     return;
                 }
                 Some(Received::Message(n)) => {
-                    let data = self.buf[..n.min(self.buf.len())].to_vec();
-                    let Some((&kind, body)) = data.split_first() else { continue };
+                    let Some((kind, body)) = remote.joiner.push(&self.buf[..n.min(self.buf.len())]) else { continue };
+                    let body = &body[..];
                     match kind {
                         message::STATE => {
                             if let Some(state) = State::decode(body) {
