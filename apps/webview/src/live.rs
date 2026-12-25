@@ -1083,12 +1083,7 @@ impl Live {
 
     // 入力欄の値を書き換える前（beforeinput）。キャンセルされたら false
     pub fn before_input(&mut self, node: NodeId, data: Option<&str>, kind: &str) -> bool {
-        let vm = &mut *self.vm;
-        vm.note_stack();
-        let ok = !web::page(vm).doc.is_alive(node) || events::fire_input(vm, Target::Node(node), "beforeinput", data, kind);
-        events::checkpoint(vm);
-        // 未確定の文字列は、キャンセルできない
-        ok || kind == "insertCompositionText"
+        web::host::before_input(&mut self.vm, node, data, kind)
     }
 
     // 入力欄に打った（値は先に文書に入れておく）

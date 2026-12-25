@@ -294,6 +294,11 @@ impl Kit {
         self.field()?.1.selection().map(String::from)
     }
 
+    // フォーカスのあるページの入力欄に書き込めるか
+    pub fn writable(&self) -> bool {
+        self.field().is_some_and(|(_, field)| !field.disabled && !field.read_only)
+    }
+
     // ページの入力欄で選んでいる範囲（UTF-16）
     pub fn field_selection(&self) -> Option<(NodeId, u32, u32)> {
         let (node, field) = self.field()?;
@@ -942,6 +947,13 @@ impl Kit {
         self.panel.edit(&self.fonts, Edit::Compose("", None));
         let text = core::str::from_utf8(&self.compose[..shown]).unwrap_or("");
         self.panel.edit(&self.fonts, Edit::Insert(text))
+    }
+
+    // 変換を終えて、確定したことをページに伝える
+    pub fn finish(&mut self, doc: &Document) -> Vec<Effect> {
+        let mut out = Vec::new();
+        self.finish_compose_into(doc, &mut out);
+        out
     }
 
     fn finish_compose_into(&mut self, doc: &Document, out: &mut Vec<Effect>) {

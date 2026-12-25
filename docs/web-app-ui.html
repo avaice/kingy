@@ -77,6 +77,7 @@
 <tr><td><code>loading</code>、<code>progress</code></td><td>読み込み中か、および段階を表す数値。0（開始待ち）、30（取得中）、60（画像等の読み込み）、100（終了）。受信バイトの百分率ではない。</td></tr>
 <tr><td><code>canGoBack</code>（<code>cangoback</code>）、<code>canGoForward</code>（<code>cangoforward</code>）</td><td>戻る・進む履歴があるか。</td></tr>
 <tr><td><code>secure</code>、<code>link</code></td><td><code>secure</code> は HTTPS URL なら <code>&quot;secure&quot;</code>、それ以外は <code>&quot;none&quot;</code>。ポインター下の URL が <code>link</code>（なければ空文字）。</td></tr>
+<tr><td><code>canFind</code>（<code>canfind</code>）</td><td>ページ内検索ができるか。PDF ではできない。</td></tr>
 <tr><td><code>found</code></td><td>ページ内検索の「何番目/いくつ」。探していなければ空文字。</td></tr>
 <tr><td><code>download</code>、<code>downloaded</code>、<code>downloadSize</code>（<code>downloadsize</code>）、<code>downloadRate</code>（<code>downloadrate</code>）</td><td>ファイル名、受信バイト数、総バイト数（不明なら 0）、毎秒バイト数。ダウンロードがなければ空文字・0。</td></tr>
 </tbody>
@@ -86,7 +87,7 @@
 <li><code>src</code> 以外はホストが更新する状態として読みます。</li>
 <li><code>navigate(url)</code>・<code>back()</code>・<code>forward()</code>・<code>reload()</code>・<code>stop()</code>（読み込みの停止）・<code>cancelDownload()</code>（ダウンロードの中止）は処理を予約し、値を返しません。</li>
 <li><code>edit(command)</code> は、ページのフォーカスのある所で <code>undo</code>・<code>redo</code>・<code>cut</code>・<code>copy</code>・<code>paste</code>・<code>selectAll</code> をします。</li>
-<li><code>find(text)</code>・<code>findNext(text)</code>・<code>findPrevious(text)</code> はページの中の字を探し、結果を <code>found</code> に出します。空文字で終えます。</li>
+<li><code>find(text)</code>・<code>findNext(text)</code>・<code>findPrevious(text)</code> はページと、その中の iframe の字を探し、結果を <code>found</code> に出します。空文字で終えます。</li>
 <li><code>history()</code> は過去・現在・将来の順で <code>[{url, title, current}]</code> を返します。履歴がなければ <code>[]</code>。</li>
 <li><code>change</code> は <code>link</code> を除く状態の変化、<code>linkhover</code> はポインター下のリンクの変化、<code>crash</code> は別タスクで動くページのタスクが失われたことを表します。</li>
 </ul>

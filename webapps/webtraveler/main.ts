@@ -7,7 +7,7 @@ interface Webview extends HTMLElement {
   src: string; url: string; pageTitle: string; loading: boolean; progress: number;
   canGoBack: boolean; canGoForward: boolean; secure: string; link: string;
   download: string; downloaded: number; downloadSize: number; downloadRate: number;
-  found: string;
+  canFind: boolean; found: string;
   navigate(url: string): void; back(): void; forward(): void; reload(): void; stop(): void; cancelDownload(): void;
   edit(command: string): void; find(text: string): void; findNext(text: string): void; findPrevious(text: string): void;
   history(): { url: string; title: string; current: boolean }[];
@@ -164,11 +164,22 @@ function renderAll(): void {
   renderBookmarks();
   renderStatus();
   renderDownload();
+  renderFind();
+}
+
+function renderFind(): void {
+  if (!page.canFind && finding()) closeFind();
   $("found").textContent = page.found;
+  const on = page.found !== "" && !page.found.startsWith("0/");
+  tool("previous", on, on ? "up" : "up-off");
+  tool("next", on, on ? "down" : "down-off");
 }
 
 // ---- 操作 ----
+const finding = (): boolean => !$("findbar").className;
+
 function openFind(): void {
+  if (!page.canFind) return;
   $("findbar").className = "";
   query.focus();
   page.find(query.value);
@@ -261,7 +272,7 @@ function menuItems(name: string): MenuItem[] {
       { label: t("paste"), key: "Ctrl+V", off: inField, run: () => edit("paste") },
       { label: t("selectAll"), key: "Ctrl+A", off: inField, run: () => edit("selectAll") },
       "-",
-      { label: t("find"), key: "Ctrl+F", run: openFind },
+      { label: t("find"), key: "Ctrl+F", off: !page.canFind, run: openFind },
     ];
   }
   if (name === "view") {
@@ -357,11 +368,12 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
   }
   if (e.key === "Escape") {
     if (popup.className) return closeMenu();
-    if (!$("findbar").className) return closeFind();
+    if (finding()) return closeFind();
     if (page.loading) return page.stop();
     return;
   }
-  if (e.key === "Enter" && document.activeElement === query || e.key === "F3" && query.value) {
+  if (e.key === "Enter" && document.activeElement === query || e.key === "F3" && query.value && page.canFind) {
+    $("findbar").className = "";
     if (e.shiftKey) page.findPrevious(query.value);
     else page.findNext(query.value);
     return done();

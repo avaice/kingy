@@ -89,7 +89,7 @@ impl Frames {
         (self.over, self.grab, self.keyed) = (None, None, None);
     }
 
-    fn frame(&mut self, node: NodeId) -> Option<&mut Frame> {
+    pub(crate) fn frame(&mut self, node: NodeId) -> Option<&mut Frame> {
         self.list.iter_mut().find(|child| child.node == node)?.frame.as_deref_mut()
     }
 
@@ -636,9 +636,17 @@ impl Frame {
         }
         self.frames.grab = Some(node);
         if let Some(frame) = self.frames.frame(node) {
+            if frame.asleep {
+                frame.refocus();
+            }
             frame.pointer(kind, to, mods);
         }
         true
+    }
+
+    // 中を探せる iframe と、親のページの中の場所（画素）
+    pub(crate) fn frames_shown(&self) -> Vec<(NodeId, [i32; 4])> {
+        self.frames.list.iter().filter(|child| child.frame.is_some() && child.place[2] > 0 && child.place[3] > 0).map(|child| (child.node, child.place)).collect()
     }
 
     pub(crate) fn frames_up(&mut self, kind: kingy::PointerKind, at: Point, mods: (bool, bool)) -> bool {

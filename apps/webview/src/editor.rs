@@ -67,7 +67,7 @@ impl Frame {
             }
             return;
         };
-        let lit = ((live::now_ms() - self.editor.shown_at) / BLINK_MS) as i64 % 2 == 0;
+        let lit = !self.asleep && ((live::now_ms() - self.editor.shown_at) / BLINK_MS) as i64 % 2 == 0;
         if !(moved || self.editor.stale || lit != self.editor.lit) {
             return;
         }

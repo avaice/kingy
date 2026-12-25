@@ -1,5 +1,6 @@
 // <input>・<textarea> の、字を打つ所。字・枠・プレースホルダーはページのレイアウトが描くので、ここでは
 // 編集（文字列・カーソル・選択・取り消し・未確定の文字列）と、カーソルの表示だけを受け持つ
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -172,8 +173,8 @@ struct Change {
 struct Before {
     text: String,
     range: (usize, usize),
-    undo: (usize, Option<Change>), // 取り消せる数と、最後の 1 つ（続けて打つと書き足される）
-    redo: Vec<Change>,
+    undo: Vec<Rc<Change>>,
+    redo: Vec<Rc<Change>>,
 }
 
 pub struct PageField {
@@ -188,8 +189,8 @@ pub struct PageField {
     cursor: usize,
     compose: Range<usize>, // 未確定の文字列
     segment: Option<Range<usize>>,
-    undo: Vec<Change>,
-    redo: Vec<Change>,
+    undo: Vec<Rc<Change>>,
+    redo: Vec<Rc<Change>>,
     version: u32,
     before: Option<Before>,
     action: (&'static str, Option<String>), // 最後の書き換え（InputEvent の inputType と data）
@@ -283,7 +284,7 @@ impl PageField {
     }
 
     fn keep(&mut self) {
-        self.before = Some(Before { text: self.text.clone(), range: (self.anchor, self.cursor), undo: (self.undo.len(), self.undo.last().cloned()), redo: self.redo.clone() });
+        self.before = Some(Before { text: self.text.clone(), range: (self.anchor, self.cursor), undo: self.undo.clone(), redo: self.redo.clone() });
     }
 
     // 最後の編集をなかったことにする
@@ -292,11 +293,7 @@ impl PageField {
         self.text = before.text;
         (self.anchor, self.cursor) = before.range;
         (self.compose, self.segment) = (0..0, None);
-        self.undo.truncate(before.undo.0);
-        if let (Some(last), Some(change)) = (self.undo.last_mut(), before.undo.1) {
-            *last = change;
-        }
-        self.redo = before.redo;
+        (self.undo, self.redo) = (before.undo, before.redo);
         self.version += 1;
     }
 
@@ -337,9 +334,9 @@ impl PageField {
         let removed: String = self.text[range.clone()].into();
         let typing = typing && with != "\n";
         match self.undo.last_mut().filter(|last| typing && last.typing && removed.is_empty() && last.at + last.inserted.len() == range.start) {
-            Some(last) => last.inserted.push_str(with),
+            Some(last) => Rc::make_mut(last).inserted.push_str(with),
             None => {
-                self.undo.push(Change { at: range.start, removed, inserted: with.into(), range: (self.anchor, self.cursor), typing });
+                self.undo.push(Rc::new(Change { at: range.start, removed, inserted: with.into(), range: (self.anchor, self.cursor), typing }));
                 if self.undo.len() > UNDO {
                     self.undo.remove(0);
                 }
@@ -408,7 +405,7 @@ impl PageField {
     fn commit(&mut self) {
         if !self.compose.is_empty() {
             let at = self.compose.start;
-            self.undo.push(Change { at, removed: String::new(), inserted: self.text[self.compose.clone()].into(), range: (at, at), typing: false });
+            self.undo.push(Rc::new(Change { at, removed: String::new(), inserted: self.text[self.compose.clone()].into(), range: (at, at), typing: false }));
             self.redo.clear();
         }
         (self.compose, self.segment) = (0..0, None);

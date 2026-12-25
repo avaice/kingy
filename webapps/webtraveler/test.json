@@ -2,6 +2,7 @@
   "argument": "test/page.html",
   "steps": ["wait 1000", "shot page", "key Ctrl+F", "text page", "wait 1000", "shot find", "key Escape", "click 35 175", "wait 1000", "click 30 236", "wait 1000", "shot pdf", "click 48 91", "wait 1000",
     "key Alt+Left", "wait 1000", "click 30 268", "wait 1000", "shot drawing", "key Ctrl+0", "key Ctrl+=", "key Ctrl+=", "key Ctrl+=", "key Ctrl+=", "wait 1000", "shot enlarged",
-    "key Alt+Left", "wait 1000", "click 30 315", "wait 1000", "shot password", "text secret", "key Enter", "wait 1000", "shot unlocked"],
-  "expect": [{"text": "#back:not(.off)", "is": ""}, {"text": "title", "is": "Sample PDF"}]
+    "key Alt+Left", "wait 1000", "click 30 315", "wait 1000", "shot password", "text secret", "key Enter", "wait 1000", "shot unlocked", "key Ctrl+d",
+    "key Alt+Left", "wait 1000", "click 60 175", "click 60 175", "click 56 11", "click 60 58", "key Ctrl+f", "key Ctrl+v", "wait 1000", "shot copy"],
+  "expect": [{"text": "#back:not(.off)", "is": ""}, {"text": "#bookmarks", "is": "Sample PDF"}, {"text": "#found", "is": "1/1"}]
 }

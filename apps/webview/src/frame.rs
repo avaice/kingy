@@ -77,6 +77,7 @@ pub struct Frame {
     clicks: (f64, Point, i32), // 最後に左を押した時刻・場所・続けて押した回数
     pub(crate) editor: Editor,
     pub(crate) finder: Finder,
+    pub(crate) asleep: bool, // キーを受けていない（アプリのほかの所にフォーカスがある）
     pub(crate) glides: Vec<crate::glide::Glide>, // なめらかにスクロールしている所
     selection_version: u32,     // 画面に写した、文書の選択の版
     pub(crate) frames: Frames,
@@ -142,6 +143,7 @@ impl Frame {
             clicks: (f64::MIN, Point { x: 0, y: 0 }, 0),
             editor: Editor::default(),
             finder: Finder::default(),
+            asleep: false,
             glides: Vec::new(),
             selection_version: 0,
             frames: Frames::new(),
@@ -516,12 +518,13 @@ impl Frame {
 
     // JS が focus() で動かしたフォーカスを、部品に伝える
     pub(crate) fn follow_focus(&mut self) {
-        let (Some(live), Some(kit)) = (self.live.as_ref(), self.kit.as_mut()) else { return };
-        let focus = live.focused();
+        let Some(focus) = self.live.as_ref().map(Live::focused) else { return };
         if focus == self.kit_focus {
             return;
         }
-        match focus {
+        self.finish_field();
+        let (Some(live), Some(kit)) = (self.live.as_ref(), self.kit.as_mut()) else { return };
+        match live.focused() {
             Some(node) if kit.focus(node) => self.kit_focus = Some(node),
             _ if self.kit_focus.is_some() => {
                 kit.blur();
@@ -549,6 +552,7 @@ impl Frame {
 
     // ページのフォーカスを node に移す（部品でない要素にも）
     pub fn focus_node(&mut self, node: Option<NodeId>) {
+        self.finish_field();
         if let Some(kit) = self.kit.as_mut() {
             kit.blur();
         }
@@ -558,10 +562,35 @@ impl Frame {
         }
     }
 
-    // 部品から外す（ほかのフレームを触った）
+    // 部品の未確定の文字列を、そのまま確定する
+    fn finish_field(&mut self) {
+        let effects = match (self.kit.as_mut(), self.screen.borrow().doc()) {
+            (Some(kit), Some(doc)) => kit.finish(doc),
+            _ => return,
+        };
+        self.apply(effects);
+    }
+
+    // またキーを受ける（blur で外したフォーカスを戻す）
+    pub fn refocus(&mut self) {
+        self.asleep = false;
+        if let Some(frame) = self.frames_key() {
+            return frame.refocus();
+        }
+        if let (Some(node), Some(kit)) = (self.focused(), self.kit.as_mut()) {
+            kit.focus(node);
+        }
+        self.touch_caret(false);
+    }
+
+    // キーを受けなくなる（ほかのフレームを触った）。文書のフォーカスは残す
     pub fn blur(&mut self) {
+        self.asleep = true;
         self.finish_editor();
-        self.frames_blur();
+        self.finish_field();
+        if let Some(frame) = self.frames_key() {
+            frame.blur();
+        }
         self.media_press = None;
         self.update_media_pointer(None, true);
         if let Some(kit) = self.kit.as_mut() {

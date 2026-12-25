@@ -4,7 +4,6 @@ use engine::{Document, NodeId, NodeKind};
 use kingy::ui::Key;
 use web::host::{self, Point};
 
-
 use crate::frame::Frame;
 use crate::kit;
 
@@ -24,9 +23,7 @@ impl Frame {
             _ => return,
         };
         // メニューを押したときに、部品のフォーカスは外れている
-        if let (Some(node), Some(kit)) = (self.focused(), self.kit.as_mut()) {
-            kit.focus(node);
-        }
+        self.refocus();
         self.shortcut(key, false);
         self.dirty = true;
     }
@@ -45,9 +42,11 @@ impl Frame {
                 let field = self.kit.as_ref().and_then(|kit| kit.selected_text());
                 if !(widget && field.is_none()) {
                     let text = field.unwrap_or_else(|| self.screen.borrow().selected_text());
+                    // 編集できない所の切り取りは、ページが中身を入れたときだけ書く
+                    let writes = c == b'c' || if widget { self.kit.as_ref().is_some_and(|kit| kit.writable()) } else { self.editing_host().is_some() };
                     let Some(live) = self.live.as_mut() else { return false };
                     let (out, prevented) = host::copy(live.vm(), c == b'x', &text);
-                    if let Some(out) = out {
+                    if let Some(out) = out.filter(|_| writes || prevented) {
                         kingy::write_clipboard(&out);
                     }
                     self.edited();

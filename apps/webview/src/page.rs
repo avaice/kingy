@@ -42,6 +42,7 @@ pub struct State {
     pub downloaded: u64,
     pub download_size: u64, // 分からなければ 0
     pub download_rate: u64, // byte/秒
+    pub findable: bool, // ページ内検索ができる
     pub found: String, // ページ内検索の「何番目/いくつ」（探していなければ空）
 }
 
@@ -51,14 +52,14 @@ impl State {
         let flag = |b: bool| if b { "1" } else { "0" };
         let progress = self.progress.to_string();
         let (downloaded, size, rate) = (self.downloaded.to_string(), self.download_size.to_string(), self.download_rate.to_string());
-        let fields = [self.url.as_str(), &self.title, flag(self.loading), &progress, flag(self.back), flag(self.forward), &self.secure, &self.link, &self.download, &downloaded, &size, &rate, &self.found];
+        let fields = [self.url.as_str(), &self.title, flag(self.loading), &progress, flag(self.back), flag(self.forward), &self.secure, &self.link, &self.download, &downloaded, &size, &rate, flag(self.findable), &self.found];
         fields.join("\0").into_bytes()
     }
 
     pub fn decode(bytes: &[u8]) -> Option<State> {
         let text = core::str::from_utf8(bytes).ok()?;
         let f: Vec<&str> = text.split('\0').collect();
-        let [url, title, loading, progress, back, forward, secure, link, download, downloaded, size, rate, found] = f[..] else { return None };
+        let [url, title, loading, progress, back, forward, secure, link, download, downloaded, size, rate, findable, found] = f[..] else { return None };
         Some(State {
             url: url.into(),
             title: title.into(),
@@ -72,6 +73,7 @@ impl State {
             downloaded: downloaded.parse().unwrap_or(0),
             download_size: size.parse().unwrap_or(0),
             download_rate: rate.parse().unwrap_or(0),
+            findable: findable == "1",
             found: found.into(),
         })
     }
@@ -314,6 +316,7 @@ impl Page {
             secure,
             link,
             url,
+            findable: self.pdf.is_none(),
             found: self.frame.found(),
             ..self.download_state()
         }
@@ -807,6 +810,7 @@ pub fn run() -> ! {
                 message::FIND_NEXT => page.op(WebviewOp::Find(Find::Next, String::from(text))),
                 message::FIND_PREVIOUS => page.op(WebviewOp::Find(Find::Previous, String::from(text))),
                 message::BLUR => page.frame.blur(),
+                message::FOCUS => page.frame.refocus(),
                 _ => {}
             }
         }

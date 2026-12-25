@@ -206,6 +206,7 @@ pub struct Screen {
     selection: Option<(Point, Point)>, // 文書の選択（始まり, 終わり）
     field_selection: Option<(NodeId, u32, u32)>, // 入力欄の中の選択（UTF-16 の範囲）
     found: Option<(Point, Point)>, // ページ内検索で見つけた所
+    selected: Vec<(u32, u32)>,     // 選んでいる字（DisplayList::text の範囲）
     hold: bool, // 届いた画像を、まだ画素にしない（操作している間）
 }
 
@@ -256,7 +257,7 @@ fn font_faces(sheets: &StyleSheets, base: &Url) -> Vec<engine::css::FontFaceRule
 
 impl Screen {
     pub fn new() -> Screen {
-        Screen { context: Context::default(), painter: Painter::new(), page: None, stale: false, relayout: false, restate: false, inner: false, kit: false, updated: false, videos: Vec::new(), controls: Vec::new(), media_states: Vec::new(), media_fonts: font::Fonts::new(), media_visible: None, media_hover: None, media_pressed: None, media_scrub: None, media_dirty: false, canvas_dirty: false, canvases: Vec::new(), pending: Vec::new(), font_queue: Vec::new(), absent: Vec::new(), font_ids: Vec::new(), asked: Vec::new(), wanted: None, svgs: Vec::new(), batch: net::Batch::new(Initiator::default()), ready: Vec::new(), on_screen: false, grew: false, refont: false, loads: Vec::new(), last: None, encoded: Vec::new(), refetch: Vec::new(), redoing: Vec::new(), lost: Vec::new(), selection: None, field_selection: None, found: None, hold: false }
+        Screen { context: Context::default(), painter: Painter::new(), page: None, stale: false, relayout: false, restate: false, inner: false, kit: false, updated: false, videos: Vec::new(), controls: Vec::new(), media_states: Vec::new(), media_fonts: font::Fonts::new(), media_visible: None, media_hover: None, media_pressed: None, media_scrub: None, media_dirty: false, canvas_dirty: false, canvases: Vec::new(), pending: Vec::new(), font_queue: Vec::new(), absent: Vec::new(), font_ids: Vec::new(), asked: Vec::new(), wanted: None, svgs: Vec::new(), batch: net::Batch::new(Initiator::default()), ready: Vec::new(), on_screen: false, grew: false, refont: false, loads: Vec::new(), last: None, encoded: Vec::new(), refetch: Vec::new(), redoing: Vec::new(), lost: Vec::new(), selection: None, field_selection: None, found: None, selected: Vec::new(), hold: false }
     }
 
     // 足りないフォントを1つ読む。読めたら true
@@ -380,12 +381,23 @@ impl Screen {
 
     fn paint_selection(&mut self) {
         let field = self.page.as_ref().zip(self.field_selection).map(|(_, (node, start, end))| select::field_ranges(self.painter.page(), node, start, end));
-        let ranges = match (self.page.as_ref(), self.found.or(self.selection)) {
-            _ if field.is_some() && self.found.is_none() => field.unwrap_or_default(),
+        let ranges = |range: Option<(Point, Point)>| match (self.page.as_ref(), range) {
             (Some(page), Some((start, end))) => select::ranges(self.painter.page(), page.doc.get(), &page.styles, start, end),
             _ => Vec::new(),
         };
-        self.painter.set_selection(ranges);
+        let found = ranges(self.found);
+        self.selected = field.unwrap_or_else(|| ranges(self.selection));
+        // 選んだ字と見つけた字を合わせて塗る
+        let mut both = [&self.selected[..], &found].concat();
+        both.sort_unstable();
+        both.dedup_by(|next, last| {
+            let joined = next.0 <= last.1;
+            if joined {
+                last.1 = last.1.max(next.1);
+            }
+            joined
+        });
+        self.painter.set_selection(both);
     }
 
     // ページの中の query を、文書の順に全部探す
@@ -395,7 +407,7 @@ impl Screen {
         select::find(self.painter.page(), page.doc.get(), &page.styles, query)
     }
 
-    // 見つけた所を、選んだ字のように描く（None なら、選択に戻す）
+    // 見つけた所を、選んだ字のように描く
     pub fn set_found(&mut self, found: Option<(Point, Point)>) {
         if self.found != found {
             self.found = found;
@@ -422,7 +434,7 @@ impl Screen {
     // 選んで描いている字
     pub fn selected_text(&self) -> String {
         let Some(page) = self.page.as_ref() else { return String::new() };
-        select::text_of(self.painter.page(), page.doc.get(), &page.styles, self.painter.selection())
+        select::text_of(self.painter.page(), page.doc.get(), &page.styles, &self.selected)
     }
 
     // 変換した箱の上の点を、並べたときの位置にする
@@ -1195,6 +1207,8 @@ impl Screen {
         self.absent.clear();
         self.selection = None;
         self.field_selection = None;
+        self.found = None;
+        self.selected.clear();
         self.stale = false;
         self.videos = Vec::new();
         self.svgs = Vec::new();

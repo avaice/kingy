@@ -60,9 +60,6 @@ impl Frame {
         for (node, x, y) in asked {
             self.glide_to(node, (x, y), SMOOTH_MS);
         }
-        if self.glides.is_empty() {
-            return;
-        }
         let now = live::now_ms();
         for mut glide in core::mem::take(&mut self.glides) {
             let Some([at, ..]) = self.scroll_range(glide.node) else { continue };
