@@ -55,6 +55,7 @@ function icon(src: string): HTMLElement {
 // 打った字の URL。URL らしくなければ ""
 function typedUrl(text: string): string {
   const s = text.trim();
+  if (/^(localhost|[^\s/:]*\.[^\s/:]*):\d+([/?#]|$)/i.test(s)) return `https://${s}`; // ポート付きのホスト
   if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return s;
   return !/\s/.test(s) && (s.includes(".") || s.startsWith("localhost")) ? `https://${s}` : "";
 }
