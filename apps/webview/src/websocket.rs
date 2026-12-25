@@ -20,7 +20,7 @@ use web::security::Client;
 const MAX_OPEN: usize = 6; // 1 つのタスクで同時に開く数（iframe と Worker の分も合わせる。カーネルの枠は全部のアプリで 24 本）
 const MAX_THIRD: usize = 4; // そのうち、別のサイトの iframe などが開ける数
 const CHUNK: usize = 64 << 10; // 1 回に受け取る最大
-const MAX_SENDING: usize = 32 << 20; // 相手が受け取るのを待って、ためておく量の上限。超えたら切る（仕様の full）
+const MAX_SENDING: usize = 16 << 20; // 相手が受け取るのを待って、1 本にためておく量の上限。超えたら切る（仕様の full）
 const OPEN_MS: f64 = 30_000.0; // 空きを待つ時間と、つなぎ始めてから答えの頭が届くまでを待つ時間
 const STEP_MS: f64 = 8.0; // 1 回の poll で進める時間（画面を止めないため）
 const CLOSE_MS: f64 = 5_000.0; // 閉じるときに、残りを送るのを待つ時間
@@ -84,6 +84,7 @@ pub enum Event {
     Data(Vec<u8>),
     Sent(usize),
     Closed(String),
+    Failed(&'static str), // つながった後でも、error を起こす
 }
 
 #[derive(Default)]
@@ -169,7 +170,7 @@ impl From<Trouble> for String {
 
 impl Wire {
     fn push(&mut self, mut data: Vec<u8>) {
-        self.full |= data.len() > MAX_SENDING - self.left;
+        self.full |= self.left > 0 && self.left + data.len() > MAX_SENDING; // 大きな 1 通だけなら受け付ける
         if self.full {
             (self.sending, self.at, self.left) = (VecDeque::new(), 0, 0);
             return;
@@ -198,7 +199,10 @@ impl Wire {
             return Ok(true);
         }
         if self.full {
-            return Err("net::ERR_CONNECTION_CLOSED".into());
+            if !self.closing {
+                events.push((self.id, Event::Failed("Too much data is waiting to be sent")));
+            }
+            return Ok(false);
         }
         if !self.closing && self.answered < 4 && now_ms() - self.since >= OPEN_MS {
             return Err("net::ERR_CONNECTION_TIMED_OUT".into());
@@ -315,6 +319,7 @@ pub fn deliver(vm: &mut Vm, events: Vec<(u32, Event)>) {
             Event::Data(data) => web::websocket::received(vm, id, &data),
             Event::Sent(n) => web::websocket::sent(vm, id, n),
             Event::Closed(why) => web::websocket::closed(vm, id, &why),
+            Event::Failed(why) => web::websocket::failed(vm, id, why),
         }
     }
 }

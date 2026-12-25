@@ -722,7 +722,7 @@ fn history(b: &mut Browser, outside: &str, home: &str) {
 
 fn websocket(b: &mut Browser) {
     b.open("/websocket");
-    let expected = ["own: やあ 1005 true", "cookie: seen=1", "again: 1005 true", "other: 1005 true", "big: 3000000 1005 true true", "refused: 1006 false", "many: 1", "full: 1006 false 40", "small: true", "last: bye 4001 true", "worker: w"];
+    let expected = ["own: やあ 1005 true", "cookie: seen=1", "again: 1005 true", "other: 1005 true", "big: 3000000 1005 true true", "refused: 1006 false", "many: 1", "large: bye 4001 true", "full: 1006 false 40 1", "small: true", "last: bye 4001 true", "worker: w"];
     assert_eq!(b.results(), expected);
     assert_eq!(b.header("GET /ws-own", "origin"), Some(b.own.clone()));
     assert_eq!(b.header("GET /ws-own", "cookie").as_deref(), Some("seen=1"));
