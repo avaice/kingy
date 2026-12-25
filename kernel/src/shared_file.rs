@@ -47,12 +47,12 @@ pub fn pending(path: &[u8]) -> bool {
     AHEAD.iter().skip(unsafe { NEXT }).any(|ahead| ahead.eq_ignore_ascii_case(path))
 }
 
-// 手の空いているときに呼ぶ。AHEAD のファイルを少しずつ読む（割り込みを止めた状態で呼ぶ）
-pub fn step() {
+// 手の空いているときに呼ぶ。AHEAD のファイルを少しずつ読む。読んだら true（割り込みを止めた状態で呼ぶ）
+pub fn step() -> bool {
     let next = unsafe { NEXT };
-    let (Some(path), Some(fs)) = (AHEAD.get(next), launcher::fs()) else { return };
+    let (Some(path), Some(fs)) = (AHEAD.get(next), launcher::fs()) else { return false };
     if disk::busy() {
-        return; // ほかのタスクが読み書きしている間は、待たない
+        return false; // ほかのタスクが読み書きしている間は、待たない
     }
     // 読めないファイルは飛ばす（使うときに map がもう一度試す）
     let done = disk::locked(|| {
@@ -62,6 +62,7 @@ pub fn step() {
     if done {
         unsafe { NEXT = next + 1 };
     }
+    true
 }
 
 fn find(path: &[u8]) -> Option<usize> {

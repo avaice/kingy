@@ -156,6 +156,16 @@ impl Workers {
         }
     }
 
+    // 次に tick が要るまでの時間（ms）
+    pub fn rest(&self) -> f64 {
+        let now = now_ms();
+        self.list.iter().fold(f64::INFINITY, |rest, w| {
+            let timer = web::Page::next_deadline(&w.vm).map_or(f64::INFINITY, |due| due - now);
+            let net = w.shared.borrow().streams.as_ref().map_or(f64::INFINITY, Streams::rest);
+            rest.min(timer).min(net)
+        })
+    }
+
     // 時間を進める。親へ渡すもの（知らせ・エラー・console）は返す
     pub fn tick(&mut self, parent: &mut Vm) -> Vec<(u8, String)> {
         let mut console = Vec::new();

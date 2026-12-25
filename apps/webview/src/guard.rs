@@ -198,7 +198,7 @@ pub struct Visiting {
     pub body: Option<String>, // POST の中身
     pub form: bool,
     pub from: Option<Initiator>,
-    limit: Option<Client>, // 前にページが移した所へ戻るとき、つなぐ相手を制限する文書
+    pub limit: Option<Client>, // 前にページが移した所へ戻るとき、つなぐ相手を制限する文書
 }
 
 impl Visiting {
@@ -231,20 +231,20 @@ impl Visiting {
         Visiting { body, form: true, ..Visiting::asked(from, url) }
     }
 
-    // 新しいウィンドウの引数にする: URL、頼んだ文書の出どころ、Referrer Policy、Referer を 1 行ずつ。max byte に収まらなければ None
+    // 新しいウィンドウの引数にする: URL、頼んだ文書の場所と出どころ（encode_limit）、Referrer Policy、Referer を 1 行ずつ。max byte に収まらなければ None
     pub fn encode(&self, max: usize) -> Option<String> {
         let from = self.from.as_ref()?;
         let referrer = from.referrer(&self.url).unwrap_or_default();
         let short = Url::parse(&referrer, None).map_or(String::new(), |url| format!("{}/", origin_of(&url)));
-        let text = |referrer: &str| format!("{}\n{}\n{}\n{referrer}", self.url.as_str(), from.client.origin, from.policy);
+        let text = |referrer: &str| format!("{}\n{}\n{}\n{referrer}", self.url.as_str(), encode_limit(Some(&from.client)), from.policy);
         [text(&referrer), text(&short)].into_iter().find(|text| text.len() <= max)
     }
 
     pub fn decode(text: &str) -> Option<Visiting> {
         let mut lines = text.split('\n');
-        let (url, origin, policy, referrer) = (lines.next()?, lines.next()?, lines.next()?, lines.next()?);
+        let (url, client, policy, referrer) = (lines.next()?, lines.next()?, lines.next()?, lines.next()?);
         let url = Url::parse(url, None).ok().filter(|url| matches!(url.scheme(), "http" | "https"))?;
-        let client = Client { url: referrer.into(), origin: origin.into(), ..Client::default() };
+        let client = Client { url: referrer.into(), ..decode_limit(client)? };
         Some(Visiting::asked(Initiator::new(client, policy), url))
     }
 }

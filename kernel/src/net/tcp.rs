@@ -732,10 +732,11 @@ pub fn receive(src: Ip, packet: &[u8]) {
     if super::checksum(super::sum(packet, acc)) != 0 {
         return; // 壊れている
     }
-    match conns().iter_mut().find(|c| c.owns(src, packet)) {
-        Some(c) => {
+    match conns().iter_mut().enumerate().find(|(_, c)| c.owns(src, packet)) {
+        Some((id, c)) => {
             c.moved_at = crate::timer::ticks();
             c.receive(packet);
+            super::socket::wake(id);
         }
         None => reset(src, packet),
     }
@@ -772,13 +773,17 @@ fn reset(src: Ip, packet: &[u8]) {
 // まだ返していない ack を返して、ack が来ないデータを送り直し、アプリが閉じて送り終えた接続を空きにする（割り込みを止めた状態で呼ぶ）
 pub fn flush() {
     let now = crate::timer::ticks();
-    for c in conns() {
+    for (id, c) in conns().iter_mut().enumerate() {
+        let before = c.state;
         if c.unacked > 0 && c.state == State::Established {
             c.ack();
         }
         c.dial(now);
         c.resend(now);
         c.push();
+        if c.state != before {
+            super::socket::wake(id);
+        }
         if c.finished() {
             c.release();
         }

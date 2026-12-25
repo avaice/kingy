@@ -25,6 +25,7 @@ const STREAM_CHUNK: usize = 256 << 10; // JS の通信で、一度に渡す量�
 const MAX_STREAMS: usize = 12;         // JS の通信を同時にいくつまで開くか
 const MAX_PER_HOST: usize = 6;         // そのうち、同じつなぎ先へのもの
 const TEXT_RECV_TIMEOUT_SECS: u64 = 10; // 待つ受信と同じ、データが来ない時間の上限
+pub const REST_MS: f64 = 20.0; // 通信を待つ間に眠る時間の上限。届いたらカーネルが起こす
 pub const MAX_IMAGES: usize = 6; // 画像やフォントを同時にいくつまで読むか
 const MAX_CONNS: usize = 18; // 同時に開く接続の数の上限（カーネルの枠は全部のアプリで 24 本）
 
@@ -200,9 +201,9 @@ pub struct Blocked {
 }
 
 impl Blocked {
-    // 移そうとした文書やサーバーの URL
+    // 移そうとした文書か、転送したサーバーの URL
     pub fn from(&self) -> &str {
-        self.job.client.as_ref().map_or("", |client| &client.url)
+        self.job.mover.as_deref().or(self.job.client.as_ref().map(|client| &*client.url)).unwrap_or("")
     }
 
     pub fn to(&self) -> &Url {
@@ -222,6 +223,7 @@ impl Blocked {
     pub fn allow(self) -> Visit {
         let mut job = self.job;
         job.granted = job.ip.take();
+        core::mem::replace(&mut job.conn, Conn::None).close();
         let opened = job.to.clone().ok_or_else(|| String::from(FAILED)).and_then(|(tls, host, port)| Conn::open(&host, port, tls, &mut job.timing));
         match opened {
             Ok(conn) => {
@@ -483,10 +485,10 @@ struct Job {
     stopped: bool,                   // リダイレクトをたどらずに終えた（redirect: "manual"）
     at: Url,                         // いまリクエストしている場所（リダイレクトでも変わる）
     file: Option<(String, Option<u64>)>, // ファイルとして受け取る（名前、大きさ）
-    patient: bool, // つながるまでは待つ
     client: Option<Client>, // つなぐ相手を制限する文書
     visits: bool,           // ページの移動
     granted: Option<Ip>,    // 制限があっても、利用者が移ってよいとした相手
+    mover: Option<String>, // 最後に転送したサーバーの URL
     conn: Conn,
     ip: Option<Ip>, // conn の相手
     to: Option<Target>,
@@ -530,7 +532,7 @@ impl Job {
         if bytes {
             loader.body_mode = BodyMode::Bytes;
         }
-        let mut job = Job { loader, bytes, limited: !bytes, preview: None, body: Vec::new(), head: None, hold: false, stream: false, guard: None, scope: Cell::new(scope), preflight: None, stopped: false, at, file: None, patient: false, client, visits: false, granted: None, conn: Conn::None, ip: None, to: None, reused: false, untouched: true, sent: None, recv_deadline: None, shaking: None, start: kingy::ticks(), timing: Timing::default() };
+        let mut job = Job { loader, bytes, limited: !bytes, preview: None, body: Vec::new(), head: None, hold: false, stream: false, guard: None, scope: Cell::new(scope), preflight: None, stopped: false, at, file: None, client, visits: false, granted: None, mover: None, conn: Conn::None, ip: None, to: None, reused: false, untouched: true, sent: None, recv_deadline: None, shaking: None, start: kingy::ticks(), timing: Timing::default() };
         job.take_idle();
         job
     }
@@ -604,6 +606,7 @@ impl Job {
         }
         if let Some(space) = space.filter(|_| self.visits) {
             self.client = Some(guard::moved(self.client.take(), &self.at, space));
+            self.mover = Some(self.at.as_str().into());
             self.granted = self.granted.filter(|_| self.granted == self.ip); // 許した機器から離れたら、聞き直す
         }
         self.at = request.url.clone();
@@ -632,7 +635,7 @@ impl Job {
 
     // リダイレクトされるか、読み終えるまで進める。リダイレクトなら true
     fn run(&mut self, wait: bool, buf: &mut [u8], progress: &mut dyn FnMut(&str)) -> Option<Result<bool, String>> {
-        let Job { loader, bytes, limited, preview, body, head, hold, stream, guard, scope, at, file, patient, client, granted, conn, ip, to, reused, untouched, sent, recv_deadline, shaking, timing, .. } = self;
+        let Job { loader, bytes, limited, preview, body, head, hold, stream, guard, scope, at, file, client, granted, conn, ip, to, reused, untouched, sent, recv_deadline, shaking, timing, .. } = self;
         let (paused, overflow, redirected, refused, grown) = (Cell::new(false), Cell::new(false), Cell::new(false), Cell::new(false), Cell::new(0usize));
         let accepts = |response: &HttpResponse| {
             let ok = guard.as_ref().is_none_or(|guard| guard.borrow().accepts(response));
@@ -690,7 +693,7 @@ impl Job {
                 return Some(Ok(false));
             }
             if let Conn::Opening(_) = conn {
-                match conn.connect(wait || *patient, (client.as_ref(), *granted), ip, timing) {
+                match conn.connect(wait, (client.as_ref(), *granted), ip, timing) {
                     Ok(true) => *shaking = matches!(conn, Conn::Tls(_)).then(kingy::ticks),
                     Ok(false) => return None,
                     Err(message) => return Some(Err(message)),
@@ -1272,7 +1275,6 @@ fn text_response((url, body, html, text, status): Loaded) -> Result<Response, St
 // CSS などをいくつかずつ並行して読み、指定順に返す
 pub fn fetch_texts(from: Initiator, mut sheets: impl Iterator<Item = Option<Sheet>>) -> impl Iterator<Item = Option<String>> {
     let mut batch = Batch::new(from);
-    batch.patient = true; // 全部届くまで繰り返すので、相手の返事がない間は CPU を譲る
     let mut ready = Vec::new().into_iter();
     core::iter::from_fn(move || {
         if let Some(text) = ready.next() {
@@ -1300,7 +1302,6 @@ pub fn fetch_texts(from: Initiator, mut sheets: impl Iterator<Item = Option<Shee
 // 画像や CSS などをいくつも同時に取ってくる
 pub struct Batch {
     ahead: bool, // 文書を出す前に読んでいる（読んだスタイルシートを、文書を出すまで覚えておく）
-    patient: bool, // つながるまでは待つ
     jobs: Vec<Reading>,
     pub from: Initiator,
     shared: Vec<Joined>, // JS が取っているもの
@@ -1331,7 +1332,7 @@ pub struct Fetched {
 
 impl Batch {
     pub fn new(from: Initiator) -> Batch {
-        Batch { ahead: false, patient: false, from, jobs: Vec::new(), shared: Vec::new(), ready: Vec::new(), buf: Vec::new() }
+        Batch { ahead: false, from, jobs: Vec::new(), shared: Vec::new(), ready: Vec::new(), buf: Vec::new() }
     }
 
     // 読んでいる途中の数
@@ -1414,7 +1415,6 @@ impl Batch {
         request.headers.set("Accept", ACCEPT_CSS);
         let mut job = Job::new(request, true, Some(guard));
         job.limited = true;
-        job.patient = self.patient;
         self.jobs.push(Reading { id, job, sheet: Some(sheet.clone()) });
     }
 
@@ -1838,6 +1838,15 @@ impl Streams {
     // 終わっていない通信があるか
     pub fn busy(&self) -> bool {
         !self.waiting.is_empty() || !self.jobs.is_empty() || !self.ready.is_empty()
+    }
+
+    // 次に poll が要るまでの時間（ms）
+    pub fn rest(&self) -> f64 {
+        match self.busy() {
+            _ if !self.ready.is_empty() => 0.0,
+            true => REST_MS,
+            false => f64::INFINITY,
+        }
     }
 
     // 始められなかった

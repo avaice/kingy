@@ -147,7 +147,9 @@ enum Load {
 
 struct Asking {
     blocked: net::Blocked,
-    shown: Option<(u64, Rc<Cell<Option<bool>>>)>, // ダイアログを出した時刻と、答え
+    shown: Option<Rc<Cell<Option<bool>>>>, // 出したダイアログの答え
+    seen: u64, // ダイアログが見えていた時間
+    last: u64, // 前に確かめた時刻
 }
 
 struct Receiving {
@@ -174,7 +176,7 @@ pub struct Page {
     load: Option<Load>,
     restore: Option<Restore>,
     pdf: Option<Rc<Viewer>>, // 出している PDF
-    declined: bool,          // 出している文書がしようとした LAN などへの移動を、利用者がやめた
+    declined: bool,          // LAN などへの移動を利用者がやめた。操作なしで移った先でも残る
     failed: bool,            // 出しているのは、読み込めなかったことを伝えるページ
     secure: bool,            // 出している文書を https で取った
     saving: Rc<RefCell<Option<download::Saving>>>, // 受け取っているファイル（保存するか聞いたダイアログからも置く）
@@ -502,6 +504,17 @@ impl Page {
         self.load = Some(Load::Waiting(Go { to, place, asked, active }));
     }
 
+    // 新しいウィンドウで開けなかったものを、ここで開く。操作の記録は頼んだときに消えているので、利用者の操作による移動とする
+    pub fn open_here(&mut self, to: Visiting) {
+        if !to.allowed() {
+            return;
+        }
+        self.navigate(to, false);
+        if let Some(Load::Waiting(go)) = &mut self.load {
+            go.active = true;
+        }
+    }
+
     pub fn navigate(&mut self, to: Visiting, replace: bool) {
         if !to.allowed() {
             return;
@@ -528,7 +541,13 @@ impl Page {
             }
         }
         let entry = &self.entries[to];
-        self.go(Visiting::again(entry.url.clone(), entry.limit.clone()), Place::Traverse(to), asked);
+        let limit = if asked {
+            let own = self.frame.initiator().client;
+            Some(entry.limit.iter().fold(own, outer))
+        } else {
+            entry.limit.clone()
+        };
+        self.go(Visiting::again(entry.url.clone(), limit), Place::Traverse(to), asked);
     }
 
     fn reload(&mut self, asked: bool) {
@@ -626,7 +645,7 @@ impl Page {
             let (Ok(url), Some(now)) = (Url::parse(&url, None), self.entries.get_mut(self.index)) else { continue };
             let scroll = if restoring { now.scroll } else { Some(scroll) };
             // 文書が決めた URL は、その文書がする移動とみなす
-            let limit = now.limit.clone().or_else(|| own.clone());
+            let limit = now.limit.iter().cloned().chain(own.clone()).reduce(|one, other| outer(one, &other));
             match step {
                 HistoryStep::Push => {
                     now.scroll = scroll;
@@ -709,6 +728,19 @@ impl Page {
         matches!(self.load, Some(Load::Waiting(..) | Load::Fetching(..) | Load::Receiving(..) | Load::Asking(..)))
     }
 
+    // 次に進めるまでの時間（ms）
+    pub fn rest(&self) -> f64 {
+        let load = match self.load {
+            Some(Load::Waiting(..)) => 0.0,
+            Some(Load::Fetching(..) | Load::Receiving(..)) => net::REST_MS,
+            Some(Load::Asking(ref asking, _)) if asking.shown.is_none() => 0.0,
+            Some(Load::Asking(ref asking, _)) if asking.seen < kingy::ticks_per_second() / 2 => live::FRAME_MS, // 見えていた時間を数える
+            _ if self.saving.borrow().is_some() => net::REST_MS,
+            _ => f64::INFINITY,
+        };
+        self.frame.rest().min(load)
+    }
+
     // 待っていた読み込みをする（終わるまで戻らない）
     pub fn fetch(&mut self, view: &Viewport) {
         self.fetch_with(view, |to| net::visit(to, |_| {}));
@@ -785,25 +817,30 @@ impl Page {
 
     // LAN などへ移ってよいか聞く。やめたあとに、操作なしで繰り返すものは聞かない
     fn ask_to_open(&mut self, view: &Viewport, go: Go, blocked: net::Blocked) {
-        let repeated = go.asked && self.declined && !go.active;
         if self.entries.is_empty() {
             // ダイアログは文書の上に出す
             let _ = self.frame.show(go.to.url.clone(), &[], b"", HEAP_LIMIT, view);
         }
-        self.load = Some(Load::Asking(Box::new(Asking { blocked, shown: None }), go));
-        if repeated {
+        self.load = Some(Load::Asking(Box::new(Asking { blocked, shown: None, seen: 0, last: 0 }), go));
+        if self.declined {
             self.stop();
         }
     }
 
     fn wait_answer(&mut self, mut asking: Box<Asking>, go: Go) {
         let now = kingy::ticks();
-        let answer = asking.shown.as_ref().and_then(|(since, answer)| {
-            // 出た直後や、手前のダイアログを閉じた直後の操作は、ほかに向けたものかもしれない
-            let late = now - (*since).max(modal::closed()) >= kingy::ticks_per_second() / 2;
-            answer.take().map(|open| (open, late))
-        });
-        match answer {
+        let second = kingy::ticks_per_second();
+        if modal::closed() > asking.last {
+            asking.seen = 0;
+        }
+        // 出た直後や、手前のダイアログを閉じた直後の操作は、ほかに向けたものかもしれない
+        let late = asking.seen >= second / 2;
+        // JS が長く動いた間の操作は、いつのものか分からないので、1 周を 0.1 秒までに数える
+        if self.frame.dialog_drawn() {
+            asking.seen += (now - asking.last).min(second / 10);
+        }
+        asking.last = now;
+        match asking.shown.as_ref().and_then(|answer| answer.take()).map(|open| (open, late)) {
             Some((true, true)) => return self.load = Some(Load::Fetching(asking.blocked.allow(), go)),
             Some((true, false)) => asking.shown = None,
             Some((false, _)) => {
@@ -817,7 +854,7 @@ impl Page {
         // ほかのダイアログが閉じてから出す
         if asking.shown.is_none() && self.frame.dialog_rect().is_none() {
             let answer = Rc::new(Cell::new(None));
-            asking.shown = Some((now, answer.clone()));
+            (asking.shown, asking.seen) = (Some(answer.clone()), 0);
             self.frame.dialogs(vec![open_dialog(&mut asking.blocked, answer)]);
         }
         self.load = Some(Load::Asking(asking, go));
@@ -826,7 +863,7 @@ impl Page {
     // 出している質問を閉じる
     fn close_question(&mut self) {
         if let Some(Load::Asking(asking, _)) = &self.load
-            && asking.shown.as_ref().is_some_and(|(_, answer)| answer.get().is_none())
+            && asking.shown.as_ref().is_some_and(|answer| answer.get().is_none())
         {
             self.frame.key(Key::Escape, (false, false, false), false);
         }
@@ -842,6 +879,7 @@ impl Page {
     // 取ってきた結果を出す。result が None なら動画の再生ページ
     fn open(&mut self, view: &Viewport, go: Go, result: Option<Result<Opened, String>>) {
         let (mut source, place) = (Source::of(&go.to), go.place);
+        self.declined &= go.asked && !go.active;
         let preview = local_preview(&source.url);
         let html = if let (Some((_, name)), None) = (&preview, &result) {
             video_page(name).into_bytes()
@@ -898,7 +936,6 @@ impl Page {
         self.pdf = None;
         self.failed = false;
         self.blocked = false;
-        self.declined = false;
         self.secure = shown_url.scheme() == "https";
         if let Err(message) = self.frame.show(shown_url.clone(), headers, html, HEAP_LIMIT, view) {
             self.secure = false;
@@ -926,7 +963,7 @@ impl Page {
         for to in requests.popups {
             match to.encode(LAUNCH_MAX) {
                 Some(text) => self.popups.push(text),
-                None => return self.navigate(to, false),
+                None => return self.open_here(to),
             }
         }
         if let Some(to) = requests.open {
@@ -1128,7 +1165,7 @@ pub fn run() -> ! {
                 message::NAVIGATE => page.op(WebviewOp::Navigate(String::from(text))),
                 message::VISIT => {
                     if let Some(to) = Visiting::decode(text) {
-                        page.navigate(to, false);
+                        page.open_here(to);
                     }
                 }
                 message::REOPEN => {
@@ -1195,6 +1232,7 @@ pub fn run() -> ! {
             page.frame.pointer_move(Some(at), buttons);
         }
         if size.0 == 0 || size.1 == 0 {
+            kingy::wait(kingy::IDLE_MS);
             continue; // 場所が決まるまで待つ
         }
         let view = Viewport { screen: (surface.width as u64, surface.height as u64), outer: None };
@@ -1245,5 +1283,6 @@ pub fn run() -> ! {
                 page.frame.invalidate();
             }
         }
+        live::sleep(page.rest());
     }
 }

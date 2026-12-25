@@ -90,6 +90,7 @@ pub struct Kit {
     slots: Vec<Slot>,
     owner: Id,                          // ダイアログの持ち主（隠した部品）
     dialogs: Vec<api::DialogRequest>,   // 出す順に並べたダイアログ。先頭が出ているもの
+    drawn: bool,                        // 出しているダイアログを、もう描いた
     showing: bool,                      // dialogs の先頭を出している
     answers: Vec<(api::DialogCallback, usize, String)>, // ダイアログの答え（callback, ボタンの番号, 入力欄の字）
     ime: kingy::ime::Ime,
@@ -234,7 +235,7 @@ impl Kit {
         let mut panel = Panel::new(look, ui::skin::FACE);
         let owner = panel.add(Rect::default(), Label::new(""));
         panel.hide(&fonts, owner, true);
-        Some(Kit { fonts, absent: Vec::new(), panel, slots: Vec::new(), owner, dialogs: Vec::new(), showing: false, answers: Vec::new(), ime: kingy::new_ime(), candidate_box: Rect::default(), compose: [0; COMPOSE], editing: false, marks: Vec::new(), marked: Vec::new(), anchor: None, bar: None, bar_moved: false, told: None, revealed: None, options: Vec::new(), menu: false, painted: Vec::new(), moved: Vec::new() })
+        Some(Kit { fonts, absent: Vec::new(), panel, slots: Vec::new(), owner, dialogs: Vec::new(), drawn: false, showing: false, answers: Vec::new(), ime: kingy::new_ime(), candidate_box: Rect::default(), compose: [0; COMPOSE], editing: false, marks: Vec::new(), marked: Vec::new(), anchor: None, bar: None, bar_moved: false, told: None, revealed: None, options: Vec::new(), menu: false, painted: Vec::new(), moved: Vec::new() })
     }
 
     // text の字を部品で描けるようにする。幅を測る前と、部品に渡す前に呼ぶ
@@ -782,6 +783,10 @@ impl Kit {
         format!("…{}", &text[cut.unwrap_or(text.len())..])
     }
 
+    pub fn dialog_drawn(&self) -> bool {
+        self.drawn
+    }
+
     // kingy.dialog のダイアログを出す（出ているものがあれば、閉じてから）
     pub fn dialog(&mut self, request: api::DialogRequest) {
         self.dialogs.push(request);
@@ -835,7 +840,7 @@ impl Kit {
             dialog = dialog.field(&self.fonts, text);
         }
         self.panel.dialog(&self.fonts, self.owner, dialog);
-        self.showing = true;
+        (self.showing, self.drawn) = (true, false);
     }
 
     // 部品で起きたことを、文書への変更とイベントにする
@@ -1231,6 +1236,7 @@ impl Kit {
             rect = rect.union(self.candidate_box);
         }
         self.menu = self.panel.menu_open() || self.panel.dialog_open();
+        self.drawn = self.panel.dialog_open();
         let margin = 2 * look.line(); // フォーカスの枠が出る分
         self.painted = self.slots.iter().filter(|slot| slot.used && slot.rect.w > 0).map(|slot| slot.rect.inset(-margin)).collect();
         (rect.w > 0 && rect.h > 0).then_some([rect.x, rect.y, rect.w, rect.h])

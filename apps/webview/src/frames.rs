@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use engine::{NodeId, names};
 use fetch::encoding::{Encoding, TextDecoder};
 use ui::Point;
-use web::frames::{self, PARENT, POPUP, Packet, Source, TOP};
+use web::frames::{self, Link, PARENT, POPUP, Packet, Source, TOP};
 use web::host::Destination;
 use web::security::{Context, Sandbox, Space};
 
@@ -25,7 +25,8 @@ pub struct Outside {
     pub referrer: String,
     pub name: String,
     pub origins: Vec<String>, // 親から順に、外の文書の出どころ
-    pub urls: Vec<String>,      // 同じく URL（# より後ろを除く）
+    pub urls: Vec<String>,    // 同じく URL（# より後ろを除く）
+    pub parent: (Link, NodeId), // 外の文書と、その中の iframe
 }
 
 // 取りに行っている文書
@@ -80,6 +81,13 @@ impl Frames {
 
     pub fn each(&mut self, f: &mut dyn FnMut(&mut Frame)) {
         self.list.iter_mut().filter_map(|child| child.frame.as_deref_mut()).for_each(f);
+    }
+
+    // 次に進めるまでの時間（ms）
+    pub fn rest(&self) -> f64 {
+        // pixels が空なのは、見えている所から離れていて描かないもの
+        let rest = |child: &Child| child.frame.as_deref().map(|frame| if child.pixels.is_empty() { frame.rest_unseen() } else { frame.rest() });
+        self.list.iter().filter_map(rest).fold(self.streams.rest(), f64::min)
     }
 
     // 文書を替えるときに、中のものを捨てる
@@ -440,8 +448,12 @@ impl Frame {
             urls.extend(outside.urls.iter().cloned());
         }
         let referrer = from.referrer(&url).unwrap_or_default();
-        let outside = Outside { referrer, name, origins: self.frame_origins(), urls };
-        let (scale, used) = (self.scale, self.used());
+        let used = self.used();
+        let Some(live) = self.live.as_mut() else { return };
+        // SAFETY: Vm は Live の Box の中にあり、中の文書（self.frames）は、スクリプトの外でだけ捨てる
+        let parent = (unsafe { frames::link(live.vm()) }, node);
+        let outside = Outside { referrer, name, origins: self.frame_origins(), urls, parent };
+        let scale = self.scale;
         let Some(child) = self.frames.list.iter_mut().find(|child| child.node == node) else { return };
         child.frame = None;
         let size = [0, 0, child.place[2], child.place[3]];
@@ -469,6 +481,7 @@ impl Frame {
             }
         }
         if let Some(live) = self.live.as_mut() {
+            self.stirred = true;
             frames::loaded(live.vm(), node);
         }
     }
@@ -558,6 +571,7 @@ impl Frame {
             if to == TOP && outer {
                 self.frames.up.push(Outgoing { to, packet, direct: false });
             } else if let Some(live) = self.live.as_mut() {
+                self.stirred = true;
                 frames::message(live.vm(), Some(Some(node).filter(|_| direct)), &packet);
             }
         }

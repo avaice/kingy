@@ -541,7 +541,10 @@ impl Reply {
         loop {
             match self.poll()? {
                 Event::Done => return Ok(core::mem::take(&mut self.answer.text)),
-                Event::Pending | Event::Thinking => drop(kingy::get_key_code()), // 他のタスクに順番を譲る
+                Event::Pending | Event::Thinking => {
+                    let _ = kingy::get_key_code();
+                    kingy::wait(kingy::IDLE_MS);
+                }
                 Event::Text(_) => {}
             }
         }
