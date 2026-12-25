@@ -1282,11 +1282,12 @@ pub fn net_lights() -> [u8; 8] {
 pub struct Battery {
     pub ac: bool,             // AC アダプターにつながっている
     pub percent: u8,
+    pub minutes: Option<u16>, // 使える残り時間。AC につながっているか、分からなければ None
 }
 
 pub fn battery() -> Option<Battery> {
     let value = ok(syscall(BATTERY, [0; 6]))?;
-    (value >> 9 & 1 != 0).then_some(Battery { ac: value >> 8 & 1 != 0, percent: value as u8 })
+    (value >> 9 & 1 != 0).then_some(Battery { ac: value >> 8 & 1 != 0, percent: value as u8, minutes: Some((value >> 16) as u16).filter(|&m| m != 0) })
 }
 
 // ファイルを開く
