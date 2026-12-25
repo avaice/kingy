@@ -1867,7 +1867,7 @@ export function* searchBestMove(state: BoardState, level: LevelConfig): Steps<Se
     const beta = exact ? 65 : 1;
     let alpha = -beta;
     let solved = root[0];
-    let solvedScore = -65;
+    let solvedScore = -beta; // 負けと分かった手どうしは比べられないので、反復深化の手を残す
     searchAborted = false;
     searchDeadline = finish;
     for (const r of root) {
