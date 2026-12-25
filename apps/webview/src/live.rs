@@ -1,4 +1,5 @@
 // JS が動くページ。web::Page と、その Embedder（通信・時計・cookie・localStorage・レイアウトの問い合わせ）
+use crate::sites::Rules;
 use crate::cookie::{self, Scope};
 use crate::guard::{Guard, Visiting};
 use crate::net::{Delivery, Streams, Url};
@@ -85,6 +86,8 @@ struct Shared {
     outer: Option<(f64, f64)>, // ウィンドウの外側の大きさ（CSS px）。なければ view
     resize_to: Option<(f64, f64)>, // JS が頼んだウィンドウの外側の大きさ（CSS px）
     clipboard: bool, // クリップボードに書いてよい文書
+    site: Rules,     // 利用者がサイトごとに変えた権限
+    blocked: bool,   // その設定で、新しいウィンドウを開かなかった
     focused: bool,   // キーを受けている
     screen_size: (f64, f64),
     ratio: f64,                // 1 CSS px の画素数
@@ -238,7 +241,7 @@ impl web::Embedder for Host {
     // 利用者の操作の直後かどうかは、エンジンが確かめている。
     // スクリプトが動いている間は、ほかへ移った知らせが届かないので、カーネルにも聞く
     fn clipboard_write(&mut self, text: &str) -> bool {
-        self.shared.try_borrow().is_ok_and(|shared| shared.clipboard && shared.focused) && kingy::focused() && kingy::write_clipboard(text)
+        self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.clipboard && shared.focused && shared.site.get().clipboard) && kingy::focused() && kingy::write_clipboard(text)
     }
 
     fn text_metrics(&mut self, font: &str, text: &str) -> (f64, f64, f64) {
@@ -592,8 +595,15 @@ impl web::Embedder for Host {
     }
 
     // アプリの文書（kingy を使える）は、ウィンドウを開くのに kingy.launch を使う
+    // サイトの設定で断っていれば、window.open は null を返し、リンクは同じ場所で開く
     fn has_windows(&mut self) -> bool {
-        self.shared.try_borrow().is_ok_and(|shared| !shared.context.app)
+        let Ok(mut shared) = self.shared.try_borrow_mut() else { return false };
+        if shared.context.app {
+            return false;
+        }
+        let allowed = shared.site.get().popups;
+        shared.blocked |= !allowed;
+        allowed
     }
 
     fn open_window(&mut self, url: &str, referrer: bool) {
@@ -640,6 +650,7 @@ pub struct Requests {
     pub open: Option<Visiting>, // iframe の中から頼まれた、ページの移動
     pub windows: Vec<(String, bool)>, // 新しいウィンドウで開く URL と、Referer を送るか
     pub popups: Vec<Visiting>,        // iframe の中の分も合わせたもの
+    pub blocked: bool, // サイトの設定で、新しいウィンドウを開かなかった（iframe の中の分も）
 }
 
 // 計測
@@ -700,6 +711,8 @@ impl Live {
             outer: None,
             resize_to: None,
             clipboard: false,
+            site: Rules::default(),
+            blocked: false,
             focused: false,
             screen_size: (1024.0, 768.0),
             ratio: 1.0,
@@ -901,6 +914,7 @@ impl Live {
             open: None,
             windows: core::mem::take(&mut shared.windows),
             popups: Vec::new(),
+            blocked: core::mem::take(&mut shared.blocked),
         }
     }
 
@@ -1121,6 +1135,11 @@ impl Live {
     // (x, y)（CSS px）から、中でスクロールできる要素を (dx, dy)（CSS px）動かす。動けば true
     pub fn take_smooth(&mut self) -> Vec<(Option<NodeId>, i32, i32)> {
         core::mem::take(&mut self.shared.borrow_mut().smooth)
+    }
+
+    // url: 一番外の文書の URL
+    pub fn set_site(&mut self, url: &str) {
+        self.shared.borrow_mut().site = Rules::new(url);
     }
 
     pub fn set_clipboard(&mut self, allowed: bool) {

@@ -25,5 +25,16 @@
  "saveFailed": "ブックマークを保存できませんでした",
  "crashed": "ページが止まりました",
  "cancel": "キャンセル",
- "cancelDownload": "ダウンロードを中止"
+ "cancelDownload": "ダウンロードを中止",
+ "siteSettings": "サイトの設定",
+ "popupBlocked": "新しいウィンドウを開きませんでした",
+ "localFiles": "このコンピューターのファイル",
+ "encrypted": "接続は暗号化されています",
+ "notEncrypted": "接続は暗号化されていません",
+ "clipboard": "クリップボード:",
+ "popups": "新しいウィンドウ:",
+ "afterAction": "操作の後だけ",
+ "block": "拒否",
+ "reset": "既定に戻す",
+ "settingsFailed": "設定を保存できませんでした"
 }

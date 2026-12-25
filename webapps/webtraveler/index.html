@@ -10,7 +10,7 @@
     <div class="tool" id="reload"><img class="icon" id="reload-i" src="icons/reload-16.png" width="16" height="16" alt=""></div>
     <div class="tool" id="home"><img class="icon" src="icons/home-16.png" width="16" height="16" alt=""></div>
     <i class="sep"></i>
-    <div id="address"><img class="icon" id="site-i" src="icons/globe-16.png" width="16" height="16" alt=""><k-field id="url"></k-field></div>
+    <div id="address"><div class="tool" id="site"><img class="icon" id="site-i" src="icons/globe-16.png" width="16" height="16" alt=""></div><k-field id="url"></k-field><div class="tool hide" id="blocked"><img class="icon" src="icons/blocked-16.png" width="16" height="16" alt=""></div></div>
     <div class="tool" id="star"><img class="icon" id="star-i" src="icons/star-16.png" width="16" height="16" alt=""></div>
   </div>
   <div id="bookmarks"></div>
@@ -27,4 +27,11 @@
   </div>
 </div>
 <div id="popup"></div>
+<div id="panel">
+  <div id="site-name"></div>
+  <div id="site-secure"></div>
+  <div class="row"><span class="name" data-t="clipboard"></span><k-select data-rule="clipboard"><option value="" data-t="afterAction"></option><option value="block" data-t="block"></option></k-select></div>
+  <div class="row"><span class="name" data-t="popups"></span><k-select data-rule="popups"><option value="" data-t="afterAction"></option><option value="block" data-t="block"></option></k-select></div>
+  <div class="buttons"><k-button id="site-reset" data-t="reset"></k-button></div>
+</div>
 <script type="module" src="main.ts"></script>

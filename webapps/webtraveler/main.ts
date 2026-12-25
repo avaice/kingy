@@ -1,13 +1,15 @@
 import { BOOKMARKS, type Bookmark, formatBookmarks, parseBookmarks } from "./bookmarks.ts";
+import { SITES, formatSites, parseSites, siteOf } from "./sites.ts";
 
 type Vars = Record<string, string | number>;
 interface Field extends HTMLElement { value: string }
 interface Progress extends HTMLElement { value: number }
+interface Button extends HTMLElement { disabled: boolean }
 interface Webview extends HTMLElement {
   src: string; url: string; pageTitle: string; loading: boolean; progress: number;
   canGoBack: boolean; canGoForward: boolean; secure: string; link: string;
   download: string; downloaded: number; downloadSize: number; downloadRate: number;
-  canFind: boolean; found: string;
+  canFind: boolean; found: string; blocked: boolean;
   navigate(url: string): void; back(): void; forward(): void; reload(): void; stop(): void; cancelDownload(): void;
   edit(command: string): void; find(text: string): void; findNext(text: string): void; findPrevious(text: string): void;
   history(): { url: string; title: string; current: boolean }[];
@@ -96,6 +98,7 @@ const progress = $("s-progress") as Progress;
 const query = $("query") as Field;
 
 const isHome = (): boolean => page.url === HOME;
+const site = (): string => isHome() ? "" : siteOf(page.url); // 設定を変えられるページでなければ ""
 const marked = (): boolean => bookmarks.some(b => b.url === page.url);
 
 // ---- 描く ----
@@ -110,6 +113,8 @@ function renderToolbar(): void {
   $("reload-i").setAttribute("src", `icons/${page.loading ? "stop" : "reload"}-16.png`);
   $("reload").setAttribute("title", t(page.loading ? "stop" : "reload"));
   $("site-i").setAttribute("src", `icons/${page.secure === "secure" ? "lock" : "globe"}-16.png`);
+  tool("site", site() !== "");
+  $("blocked").className = page.blocked ? "tool" : "tool hide";
   if (document.activeElement !== urlField) urlField.value = isHome() ? "" : shownUrl(page.url);
   $("star-i").setAttribute("src", `icons/${marked() ? "star-on" : "star"}-16.png`);
   $("star").setAttribute("title", t(marked() ? "removeBookmark" : "addBookmark"));
@@ -226,6 +231,57 @@ function toggleBar(): void {
   renderBookmarks();
 }
 
+// ---- サイトの設定 ----
+const panel = $("panel");
+const selects = Array.from(panel.querySelectorAll("k-select")) as Field[];
+let panelSite = ""; // 開いているパネルのサイト
+
+const loadSites = (): ReturnType<typeof parseSites> => parseSites(kingy.readFile(SITES) ?? "");
+
+function renderPanel(): void {
+  const rules = loadSites().get(panelSite);
+  $("site-name").textContent = panelSite === "file://" ? t("localFiles") : panelSite;
+  $("site-secure").textContent = panelSite === "file://" ? "" : t(page.secure === "secure" ? "encrypted" : "notEncrypted");
+  for (const select of selects) select.value = rules?.get(select.dataset.rule!) ?? "";
+  ($("site-reset") as Button).disabled = !rules?.size;
+}
+
+function openPanel(): void {
+  panelSite = site();
+  if (!panelSite) return;
+  closeMenu();
+  renderPanel();
+  const rect = $("site").getBoundingClientRect();
+  panel.style.left = `${rect.left}px`;
+  panel.style.top = `${rect.bottom}px`;
+  panel.className = "open";
+  selects[0].focus();
+}
+
+function closePanel(): void {
+  panel.className = "";
+  panelSite = "";
+}
+
+const togglePanel = (): void => panelSite ? closePanel() : openPanel();
+
+// ほかのウィンドウが書いたものを消さないように、読み直してから書く
+function changeSite(change: (rules: Map<string, string>) => void): void {
+  const sites = loadSites();
+  const rules = sites.get(panelSite) ?? new Map<string, string>();
+  change(rules);
+  sites.set(panelSite, rules);
+  if (!kingy.writeFile(SITES, formatSites(sites))) void kingy.dialog({ text: t("settingsFailed"), icon: "warning", buttons: [{ label: "OK", value: "" }] });
+  renderPanel();
+}
+
+for (const select of selects) {
+  const name = select.dataset.rule!;
+  select.addEventListener("change", () => changeSite(rules => { if (select.value) rules.set(name, select.value); else rules.delete(name); }));
+}
+$("site-reset").addEventListener("click", () => changeSite(rules => rules.clear()));
+for (const e of Array.from(panel.querySelectorAll("[data-t]")) as HTMLElement[]) e.textContent = t(e.dataset.t!);
+
 // ---- メニュー ----
 const popup = $("popup");
 let menuOpen = "";
@@ -331,6 +387,10 @@ $("forward").addEventListener("click", () => page.forward());
 $("reload").addEventListener("click", reloadOrStop);
 $("home").addEventListener("click", () => go(HOME));
 $("star").addEventListener("click", toggleBookmark);
+for (const [id, label] of [["site", "siteSettings"], ["blocked", "popupBlocked"]]) {
+  $(id).addEventListener("click", togglePanel);
+  $(id).setAttribute("title", t(label));
+}
 $("d-cancel").addEventListener("click", () => page.cancelDownload());
 $("previous").addEventListener("click", () => page.findPrevious(query.value));
 $("next").addEventListener("click", () => page.findNext(query.value));
@@ -343,14 +403,17 @@ urlField.addEventListener("submit", () => go(toUrl(urlField.value)));
 
 page.addEventListener("change", renderAll);
 page.addEventListener("linkhover", renderStatus);
-page.addEventListener("focus", closeMenu);
+page.addEventListener("change", () => { if (panelSite && site() !== panelSite) closePanel(); });
+page.addEventListener("focus", () => { closeMenu(); closePanel(); });
 page.addEventListener("crash", async () => {
   const answer = await kingy.dialog({ text: t("crashed"), icon: "warning", buttons: [{ label: t("reload"), value: "reload" }, { label: t("cancel"), value: "" }] });
   if (answer.button === "reload") page.reload();
 });
 
 document.addEventListener("mousedown", (e: MouseEvent) => {
-  if (!popup.contains(e.target as Node)) closeMenu();
+  const target = e.target as Node;
+  if (!popup.contains(target)) closeMenu();
+  if (![panel, $("site"), $("blocked")].some(part => part.contains(target))) closePanel();
 });
 
 document.addEventListener("keydown", (e: KeyboardEvent) => {
@@ -374,6 +437,7 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
   }
   if (e.key === "Escape") {
     if (popup.className) return closeMenu();
+    if (panelSite) return closePanel(), page.focus();
     if (finding()) return closeFind();
     if (page.loading) return page.stop();
     return;

@@ -25,7 +25,7 @@ pub struct Outside {
     pub referrer: String,
     pub name: String,
     pub origins: Vec<String>, // 親から順に、外の文書の出どころ
-    urls: Vec<String>,        // 同じく URL（# より後ろを除く）
+    pub urls: Vec<String>,      // 同じく URL（# より後ろを除く）
 }
 
 // 取りに行っている文書
@@ -492,6 +492,7 @@ impl Frame {
                 requests.open = Some(open);
             }
             requests.popups.extend(asked.popups);
+            requests.blocked |= asked.blocked;
             if let Some(url) = asked.changes.last().and_then(|change| Url::parse(&change.entry.url, None).ok()) {
                 frame.url = url;
             }

@@ -558,7 +558,7 @@ impl View {
         let progress = state.progress.to_string();
         let downloading = !state.download.is_empty();
         let (downloaded, size, rate) = (state.downloaded.to_string(), state.download_size.to_string(), state.download_rate.to_string());
-        let attrs: [(&str, Option<&str>); 14] = [
+        let attrs: [(&str, Option<&str>); 15] = [
             ("url", Some(&state.url)),
             ("pagetitle", Some(&state.title)),
             ("loading", state.loading.then_some("")),
@@ -569,6 +569,7 @@ impl View {
             ("link", (!state.link.is_empty()).then_some(state.link.as_str())),
             ("download", downloading.then_some(state.download.as_str())),
             ("canfind", state.findable.then_some("")),
+            ("blocked", state.blocked.then_some("")),
             ("found", Some(state.found.as_str()).filter(|found| !found.is_empty())),
             ("downloaded", downloading.then_some(downloaded.as_str())),
             ("downloadsize", downloading.then_some(size.as_str())),

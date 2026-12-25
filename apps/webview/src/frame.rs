@@ -244,6 +244,8 @@ impl Frame {
                 let alike = self.frames.outside.as_ref().is_none_or(|outside| outside.origins.iter().all(|origin| *origin == own && own != "null"));
                 live.set_clipboard(alike && !sandbox.blocks(Sandbox::ORIGIN));
                 live.set_focused(!self.asleep);
+                let top = self.frames.outside.as_ref().and_then(|outside| outside.urls.last());
+                live.set_site(top.map_or(url.as_str(), String::as_str));
                 if let Some(history) = self.history.take() {
                     live.set_history(&history);
                 }
