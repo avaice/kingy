@@ -39,6 +39,7 @@ k-select > *, k-list > *, k-field > *, k-textarea > *, k-webview > * { display: 
 
 const COMPOSE: usize = 256; // 未確定の文字列と、確定した文字列を置く場所
 const CONTEXT: usize = 127; // 日本語入力に渡す、未確定の文字列の手前の文字数
+const LINE: usize = 512; // ダイアログの文の 1 行に入れる文字数の上限
 
 // 入力欄の右クリックメニューの項目
 const UNDO: u32 = 1;
@@ -730,39 +731,38 @@ impl Kit {
 
     // text を幅 width（論理）で折り返す。rows 行より多ければ、残りを省く
     pub fn wrap(&mut self, text: &str, width: i32, rows: usize) -> String {
-        self.prepare(text);
         let look = self.panel.look;
         let room = look.px(width) * font::UNIT;
         let mut out: Vec<String> = Vec::new();
-        for line in text.split('\n') {
-            let (mut row, mut used, mut space) = (String::new(), 0, None);
-            for c in line.chars().map(|c| if c.is_control() { ' ' } else { c }) {
-                let wide = self.fonts.width(look.font, c.encode_utf8(&mut [0; 4]));
-                if used + wide > room && !row.is_empty() {
-                    // 単語の途中なら、その前の空白で折る
-                    let rest = match space.filter(|_| c != ' ' && c.is_ascii()) {
-                        Some(at) => row.split_off(at),
-                        None => String::new(),
-                    };
-                    out.push(core::mem::replace(&mut row, rest));
-                    (used, space) = (self.fonts.width(look.font, &row), None);
-                    if out.len() > rows {
-                        break;
+        'lines: for line in text.split('\n') {
+            let mut rest = line;
+            loop {
+                // 1 行に入るのは多くても LINE 字。長い文でも、測るのは見せる分だけにする
+                let head = rest.char_indices().nth(LINE).map_or(rest, |(end, _)| &rest[..end]);
+                let head: String = head.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+                self.prepare(&head);
+                // 前後の字で幅が変わる字もあるので、続けて書いたときの幅で決める
+                let (fits, _) = self.fonts.fit(look.font, &head, room);
+                let mut cut = fits.max(head.chars().next().map_or(0, char::len_utf8));
+                if head[cut..].starts_with(|c: char| c != ' ' && c.is_ascii()) {
+                    // 単語の途中なら、その前の空白か、折れる字の後で折る
+                    let after = head[..cut].char_indices().rev().find(|&(_, c)| c == ' ' || !c.is_ascii());
+                    cut = after.map_or(cut, |(at, c)| at + c.len_utf8());
+                }
+                out.push(head[..cut].into());
+                // 制御文字は空白 1 つに替えたので、字の数で進める
+                let taken = head[..cut].chars().count();
+                rest = rest.char_indices().nth(taken).map_or("", |(at, _)| &rest[at..]);
+                if out.len() > rows {
+                    out.truncate(rows);
+                    if let Some(last) = out.last_mut() {
+                        last.push('…');
                     }
+                    break 'lines;
                 }
-                row.push(c);
-                used += wide;
-                if c == ' ' || !c.is_ascii() {
-                    space = Some(row.len());
+                if rest.is_empty() {
+                    break;
                 }
-            }
-            out.push(row);
-            if out.len() > rows {
-                out.truncate(rows);
-                if let Some(last) = out.last_mut() {
-                    last.push('…');
-                }
-                break;
             }
         }
         out.join("\n")
@@ -770,10 +770,12 @@ impl Kit {
 
     // text を幅 width（論理）に収める。長ければ頭を省く（ホスト名は後ろが大事）
     pub fn fit_end(&mut self, text: &str, width: i32) -> String {
+        let whole = text;
+        let text = text.char_indices().rev().nth(LINE - 1).map_or(text, |(at, _)| &text[at..]);
         self.prepare(text);
         let look = self.panel.look;
         let room = look.px(width) * font::UNIT;
-        if self.fonts.width(look.font, text) <= room {
+        if text.len() == whole.len() && self.fonts.width(look.font, text) <= room {
             return text.into();
         }
         let cut = text.char_indices().map(|(at, _)| at).find(|&at| self.fonts.width(look.font, &text[at..]) + self.fonts.width(look.font, "…") <= room);

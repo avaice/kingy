@@ -244,12 +244,18 @@ pub(crate) fn fill_fonts(fonts: &mut font::Fonts, absent: &mut Vec<&'static str>
     if text.is_ascii() {
         return;
     }
-    loop {
-        fonts.width(font, text);
-        let Some(file) = fonts.missing().map(|missing| missing.file()).filter(|file| !absent.contains(file)) else { return };
-        if !read_font(file).is_some_and(|data| fonts.add(data).is_ok()) {
-            absent.push(file);
+    // 長い文は区切って測る（測るときの作業用のメモリは、渡した長さに比例する）
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (part, next) = rest.split_at(rest.char_indices().nth(4096).map_or(rest.len(), |(at, _)| at));
+        loop {
+            fonts.width(font, part);
+            let Some(file) = fonts.missing().map(|missing| missing.file()).filter(|file| !absent.contains(file)) else { break };
+            if !read_font(file).is_some_and(|data| fonts.add(data).is_ok()) {
+                absent.push(file);
+            }
         }
+        rest = next;
     }
 }
 
