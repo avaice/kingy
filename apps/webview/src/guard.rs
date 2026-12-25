@@ -10,6 +10,7 @@ use web::net::{Credentials, NetRequest, Redirect, Tainting};
 use web::security::{self, Client, Context, Kind, Policies, ScriptMeta};
 
 use crate::cookie::Scope;
+use crate::hsts;
 
 pub const FAILED: &str = "net::ERR_FAILED";
 
@@ -317,6 +318,8 @@ impl Guard {
         if !self.navigates() || self.embedder.is_some() {
             security::check(client, self.kind, self.script.as_ref(), self.cors(), &url, redirected)?;
         }
+        hsts::upgrade(&mut request.url);
+        url = web_url(&request.url).ok_or(FAILED)?;
         if let Some(last) = &self.at
             && !last.same_origin(&request.url)
             && relation(&self.from.client, last) != Relation::SameOrigin

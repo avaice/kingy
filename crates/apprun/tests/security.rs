@@ -11,6 +11,7 @@ use web::net::Credentials;
 use web::security::Context;
 use webview::cookie::{self, Scope};
 use webview::frame::Viewport;
+use webview::hsts;
 use webview::guard::{self, Guard, Initiator, Visiting};
 use webview::net::Url;
 use webview::page::Page;
@@ -179,6 +180,7 @@ fn security() {
     cookie_dates();
     cookie_limits();
     mixed();
+    strict_transport();
 }
 
 fn attack(b: &mut Browser) {
@@ -310,6 +312,48 @@ fn cookies() {
     assert_eq!(get("https://a.example.co.jp/"), "site=1; __Host-b=1");
     assert_eq!(get("https://b.example.co.jp/"), "site=1");
     assert_eq!(get("http://a.example.co.jp/"), "");
+}
+
+fn strict_transport() {
+    let url = |text: &str| Url::parse(text, None).unwrap();
+    let answer = |at: &str, values: &[&str]| {
+        let mut headers = fetch::http::Headers::new();
+        for value in values {
+            headers.append("Strict-Transport-Security", value.as_bytes());
+        }
+        hsts::store(&url(at), &headers);
+    };
+    let to = |text: &str| {
+        let mut url = url(text);
+        hsts::upgrade(&mut url);
+        url.as_str().to_string()
+    };
+    // 受け取らないもの
+    for (at, values) in [
+        ("http://strict.example/", ["max-age=60"].as_slice()), ("https://192.0.2.1/", &["max-age=60"]), ("https://strict.example/", &["includeSubDomains"]), ("https://strict.example/", &["max-age=x"]),
+        ("https://strict.example/", &["max-age=60; max-age=60"]), ("https://strict.example/", &["x", "max-age=60"]),
+    ] {
+        answer(at, values);
+    }
+    assert_eq!(to("http://strict.example/"), "http://strict.example/");
+    assert_eq!(to("http://192.0.2.1/"), "http://192.0.2.1/");
+    answer("https://strict.example/", &["Max-Age=\"60\"; future"]);
+    assert_eq!(to("http://strict.example/a?b#c"), "https://strict.example/a?b#c");
+    assert_eq!(to("http://strict.example:8080/"), "https://strict.example:8080/");
+    assert_eq!(to("http://strict.example:80/"), "https://strict.example/");
+    assert_eq!(to("http://a.strict.example/"), "http://a.strict.example/");
+    answer("https://strict.example/", &["max-age=60; includeSubDomains"]);
+    assert_eq!(to("http://a.b.strict.example/"), "https://a.b.strict.example/");
+    assert_eq!(to("http://unstrict.example/"), "http://unstrict.example/");
+    // ページが頼んだ通信も変わり、行き先は変えた後の URL で見分ける
+    let from = Initiator::new(Context::default().client("http://strict.example/"), "");
+    let mut request = fetch::http::Request::get(url("http://strict.example/a"));
+    let mut guard = Guard::new(from, "", "cors", Credentials::SameOrigin);
+    guard.admit(&mut request).unwrap();
+    assert_eq!(request.url.as_str(), "https://strict.example/a");
+    assert_eq!(guard.tainting, web::net::Tainting::Cors);
+    answer("https://strict.example/", &["max-age=0"]);
+    assert_eq!(to("http://strict.example/"), "http://strict.example/");
 }
 
 fn mixed() {
