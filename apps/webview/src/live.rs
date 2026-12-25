@@ -1,10 +1,11 @@
 // JS が動くページ。web::Page と、その Embedder（通信・時計・cookie・localStorage・レイアウトの問い合わせ）
 use crate::sites::Rules;
 use crate::cookie::{self, Scope};
+use crate::files;
 use crate::guard::{Guard, Visiting};
 use crate::websocket::Wires;
 use crate::net::{Delivery, Streams, Url};
-use crate::session::Sessions;
+use crate::session::{self, Sessions};
 use crate::styled::Screen;
 use alloc::boxed::Box;
 use alloc::format;
@@ -32,8 +33,6 @@ pub const FRAME_MS: f64 = 16.0;        // requestAnimationFrame の間隔
 const MEDIA_MS: f64 = 8.0;         // 動画を進める間隔
 const PCM_MS: f64 = 10.0;          // 音の機器が空くのを待つ間隔
 const CONSOLE_MAX: usize = 64 << 10;
-const CONSOLE_FILE: &str = "console.txt";
-const STORAGE_DIR: &str = "system/storage";
 
 // 起動してからのミリ秒
 pub fn now_ms() -> f64 {
@@ -42,7 +41,7 @@ pub fn now_ms() -> f64 {
 
 // することがなければ、ms 経つまで眠る。その前に入力や通信があれば起きる
 pub(crate) fn sleep(ms: f64) {
-    if ms > 0.0 {
+    if ms > 0.0 && !crate::wire::take_paused() {
         kingy::wait(ms.min(kingy::IDLE_MS as f64).max(1.0) as u64);
     }
 }
@@ -188,6 +187,11 @@ impl Host {
         if self.shared.try_borrow().is_ok_and(|shared| !shared.context.third_party) { Scope::ALL } else { Scope::CROSS }
     }
 
+    // origin の文書が、別のサイトの中の iframe か
+    fn framed(&self, origin: &str) -> bool {
+        self.shared.try_borrow().is_ok_and(|shared| session::site(&shared.top) != session::site(origin))
+    }
+
     fn dialog_title(&self) -> String {
         let Ok(shared) = self.shared.try_borrow() else { return String::new() };
         let app = || self.screen.try_borrow().ok().and_then(|screen| screen.doc().map(crate::page::title)).unwrap_or_default();
@@ -208,15 +212,6 @@ impl Host {
         crate::styled::fill_fonts(&mut self.fonts, &mut self.absent, found, text);
         Some(found)
     }
-}
-
-fn storage_path(origin: &str) -> String {
-    // 名前に使えない文字があるので、ハッシュにする
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in origin.bytes() {
-        h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
-    }
-    format!("{STORAGE_DIR}/{h:016x}.txt")
 }
 
 fn escape(out: &mut String, text: &str) {
@@ -424,15 +419,7 @@ impl web::Embedder for Host {
     }
 
     fn storage_load(&mut self, origin: &str) -> Vec<(String, String)> {
-        if !crate::api::allowed(kingy::Permission::Read) {
-            return Vec::new();
-        }
-        let path = storage_path(origin);
-        let Some(size) = kingy::read_file(&path, &mut []) else { return Vec::new() };
-        let mut data = alloc::vec![0u8; size];
-        if kingy::read_file(&path, &mut data).is_none() {
-            return Vec::new();
-        }
+        let data = files::load_storage(origin, self.framed(origin));
         let text = String::from_utf8_lossy(&data);
         let mut lines = text.lines();
         if lines.next() != Some(origin) {
@@ -442,9 +429,6 @@ impl web::Embedder for Host {
     }
 
     fn storage_save(&mut self, origin: &str, items: &[(String, String)]) {
-        if !crate::api::allowed(kingy::Permission::Write) {
-            return;
-        }
         let mut text = String::from(origin);
         text.push('\n');
         for (k, v) in items {
@@ -453,11 +437,11 @@ impl web::Embedder for Host {
             escape(&mut text, v);
             text.push('\n');
         }
-        let path = storage_path(origin);
-        if kingy::write_file(&path, text.as_bytes()).is_none() {
-            kingy::create_dir("system");
-            kingy::create_dir(STORAGE_DIR);
-            kingy::write_file(&path, text.as_bytes());
+        let framed = self.framed(origin);
+        if !files::save_storage(origin, if items.is_empty() { &[] } else { text.as_bytes() }, framed)
+            && let Ok(mut shared) = self.shared.try_borrow_mut()
+        {
+            shared.log(1, "localStorage could not be saved");
         }
     }
 
@@ -1137,8 +1121,8 @@ impl Live {
 
     fn flush_console(&mut self) {
         let mut shared = self.shared.borrow_mut();
-        if core::mem::take(&mut shared.console_dirty) && crate::api::allowed(kingy::Permission::Write) && !crate::api::previewing() {
-            kingy::write_file(CONSOLE_FILE, shared.console.as_bytes());
+        if core::mem::take(&mut shared.console_dirty) {
+            files::save_console(&shared.console);
         }
     }
 

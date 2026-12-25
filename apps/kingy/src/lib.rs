@@ -1043,6 +1043,9 @@ impl Surface {
     }
 }
 
+/// 開発用のコンピューターで動かしている（apprun）。子のタスクは作れない
+pub const HOST: bool = cfg!(feature = "host");
+
 // 子のタスク。窓を持たず、親の窓の一部に絵を出す（surface に描いて present すると、親が決めた場所に出る）。
 // 親と子は send・receive で知らせを送り合う。親から見た子は spawn_child が返す番号、子から見た親は 0
 

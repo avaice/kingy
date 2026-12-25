@@ -978,7 +978,31 @@ fn argument(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
 
 fn exit(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     web::Page::flush_storage(vm);
+    if *EXIT.get() == Exit::Later {
+        *EXIT.get() = Exit::Asked;
+        return Ok(Value::UNDEFINED);
+    }
     kingy::exit(0)
+}
+
+// 子のタスクがあれば、書いている途中のものを受け取ってから終わる（view.rs）
+#[derive(PartialEq)]
+enum Exit {
+    Now,
+    Later,
+    Asked,
+}
+
+static EXIT: Static<Exit> = Static(UnsafeCell::new(Exit::Now));
+
+pub(crate) fn exit_later() {
+    if *EXIT.get() == Exit::Now {
+        *EXIT.get() = Exit::Later;
+    }
+}
+
+pub(crate) fn exiting() -> bool {
+    *EXIT.get() == Exit::Asked
 }
 
 pub(crate) struct Static<T>(pub(crate) UnsafeCell<T>);
