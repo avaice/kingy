@@ -16,6 +16,7 @@
   "evalLabel": "評価:",
   "evalBook": "定石",
   "evalEven": "互角",
+  "evalSide": "{side} +{value}",
   "evalExact": "{side} +{diff} (完全読み)",
   "evalWdlWin": "{side} 勝勢",
   "evalWdlDraw": "引分読み",

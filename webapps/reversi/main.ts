@@ -13,13 +13,13 @@ import {
   staticEval,
   WHITE,
 } from "./engine.ts";
-import type { BoardState, Color, SearchResult } from "./engine.ts";
+import type { BoardState, Color, LevelConfig, SearchResult } from "./engine.ts";
+import { addResult, loadGame, loadSettings, loadStats, saveGame, saveSettings } from "./storage.ts";
+import type { PlayerKind } from "./storage.ts";
 
 declare const kingy: {
   t(key: string, vars?: Record<string, string | number>): string;
 };
-
-type PlayerKind = "human" | "ai";
 
 interface HistoryEntry {
   state: BoardState;
@@ -46,18 +46,13 @@ interface FlipAnim {
   durationMs: number;
 }
 
-interface Stats {
-  w: number;
-  l: number;
-  d: number;
-}
-
 const BOARD_SIZE = 384;
 const PAD_LEFT = 20;
 const PAD_TOP = 20;
 const CELL = 44; // 8 * 44 = 352, 20 + 352 + 12 = 384
 const GRID_PX = CELL * 8;
-const STATS_KEY = "kingy.reversi.stats.v1";
+const FLIP_MS = 160;
+const PASS_MS = 1200; // パスの表示を読める時間
 
 function $(id: string): HTMLElement {
   return document.getElementById(id) as HTMLElement;
@@ -81,73 +76,49 @@ let lastEval: EvalInfo | null = null;
 let hoverSq = -1;
 let cursorSq = 28;
 let cursorVisible = false;
-let recordedCurrentGame = false;
+let rated = true; // 終局したら戦績に数える。数えた後と、途中で強さや担当を変えた後は false
 let animations: FlipAnim[] = [];
 let rafId: number | null = null;
 
-// 設定
-let blackPlayer: PlayerKind = "human";
-let whitePlayer: PlayerKind = "ai";
-let levelIdx = 3; // 0..3 (最強 = 3)
-let showMoves = true;
-let showEval = true;
-
-// 戦績（難易度ごと）
-let stats: Record<string, Stats> = loadStats();
-
-function loadStats(): Record<string, Stats> {
-  try {
-    const raw = localStorage.getItem(STATS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === "object") return parsed as Record<string, Stats>;
-    }
-  } catch { /* ignore */ }
-  return {};
-}
-
-function saveStats(): void {
-  try {
-    localStorage.setItem(STATS_KEY, JSON.stringify(stats));
-  } catch { /* ignore */ }
-}
-
-function getLevelStats(lv: number): Stats {
-  const k = String(lv);
-  if (!stats[k]) stats[k] = { w: 0, l: 0, d: 0 };
-  return stats[k];
-}
+const settings = loadSettings();
+let stats = loadStats(settings.level);
 
 function currentKind(): PlayerKind {
-  return state.turn === BLACK ? blackPlayer : whitePlayer;
+  return state.turn === BLACK ? settings.black : settings.white;
 }
 
 function isHumanVsAi(): boolean {
-  return (blackPlayer === "human" && whitePlayer === "ai") || (blackPlayer === "ai" && whitePlayer === "human");
+  return settings.black !== settings.white;
 }
 
 function recordResultIfNeeded(): void {
-  if (recordedCurrentGame || !gameOver || !isHumanVsAi()) return;
-  recordedCurrentGame = true;
+  if (!rated || !gameOver || !isHumanVsAi()) return;
+  rated = false;
   const { black, white } = countDiscs(state);
-  const humanColor = blackPlayer === "human" ? BLACK : WHITE;
-  const diff = humanColor === BLACK ? black - white : white - black;
-  const st = getLevelStats(levelIdx + 1);
-  if (diff > 0) st.w++;
-  else if (diff < 0) st.l++;
-  else st.d++;
-  saveStats();
+  const diff = settings.black === "human" ? black - white : white - black;
+  addResult(settings.level, diff > 0 ? "w" : diff < 0 ? "l" : "d");
+  stats = loadStats(settings.level);
+}
+
+function saveCurrentGame(): void {
+  // 直前手は、その次の履歴に入っている
+  const moves = [...history.slice(1).map(h => h.lastMove), lastMove].filter(sq => sq >= 0);
+  saveGame({ moves, rated });
 }
 
 // ---- Canvas 描画 ----
 const canvas = $("board") as HTMLCanvasElement;
 const ctx = canvas.getContext("2d") as CanvasRenderingContext2D;
 
+const DISC_R = CELL * 0.41;
+let discImages: Record<Color, HTMLCanvasElement> | null = null;
+
 function setupCanvasDpr(): void {
   const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
-  if (canvas.width !== BOARD_SIZE * dpr || canvas.height !== BOARD_SIZE * dpr) {
+  if (discImages === null || canvas.width !== BOARD_SIZE * dpr || canvas.height !== BOARD_SIZE * dpr) {
     canvas.width = BOARD_SIZE * dpr;
     canvas.height = BOARD_SIZE * dpr;
+    discImages = { [BLACK]: discImage(BLACK, dpr), [WHITE]: discImage(WHITE, dpr) };
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
@@ -158,39 +129,60 @@ function nowTime(): number {
     : Date.now();
 }
 
-function drawDisc(cx: number, cy: number, radius: number, color: Color, scaleX: number): void {
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.scale(Math.max(0.06, scaleX), 1);
+const DISC_COLORS = {
+  [BLACK]: { light: "#4a515e", body: "#1b1e25", edge: "#07080b", line: "#050608", gloss: 0.8, rim: 0.3 },
+  [WHITE]: { light: "#ffffff", body: "#dde2ea", edge: "#a9b3c1", line: "#6e7782", gloss: 1, rim: 0.85 },
+};
 
+// 左上から光が当たる、ふくらんだ石
+function discImage(color: Color, dpr: number): HTMLCanvasElement {
+  const image = document.createElement("canvas");
+  image.width = image.height = CELL * dpr;
+  const ctx = image.getContext("2d") as CanvasRenderingContext2D;
+  const radius = DISC_R;
+  const colors = DISC_COLORS[color];
+  ctx.scale(dpr, dpr);
+  ctx.translate(CELL / 2, CELL / 2);
+
+  const body = ctx.createRadialGradient(-radius * 0.35, -radius * 0.4, 0, -radius * 0.1, -radius * 0.12, radius * 1.15);
+  body.addColorStop(0, colors.light);
+  body.addColorStop(0.55, colors.body);
+  body.addColorStop(1, colors.edge);
   ctx.beginPath();
   ctx.arc(0, 0, radius, 0, Math.PI * 2);
-  if (color === BLACK) {
-    ctx.fillStyle = "#1d2026";
-    ctx.fill();
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = "#0a0c10";
-    ctx.stroke();
+  ctx.fillStyle = body;
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = colors.line;
+  ctx.stroke();
 
-    ctx.beginPath();
-    ctx.arc(-radius * 0.2, -radius * 0.22, radius * 0.52, Math.PI * 0.9, Math.PI * 1.85);
-    ctx.strokeStyle = "rgba(255,255,255,0.22)";
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
-  } else {
-    ctx.fillStyle = "#f4f6f9";
-    ctx.fill();
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = "#6e7782";
-    ctx.stroke();
+  // 上を光の方向に向ける
+  ctx.rotate(-Math.PI / 5);
 
-    ctx.beginPath();
-    ctx.arc(-radius * 0.16, -radius * 0.2, radius * 0.56, Math.PI * 0.9, Math.PI * 1.85);
-    ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = 1.8;
-    ctx.stroke();
-  }
-  ctx.restore();
+  // 下のふちの照り返し
+  const rim = ctx.createLinearGradient(0, radius * 0.45, 0, radius * 0.9);
+  rim.addColorStop(0, "rgba(255,255,255,0)");
+  rim.addColorStop(1, `rgba(255,255,255,${colors.rim})`);
+  ctx.beginPath();
+  ctx.arc(0, 0, radius * 0.88, Math.PI * 0.15, Math.PI * 0.85);
+  ctx.strokeStyle = rim;
+  ctx.lineWidth = radius * 0.09;
+  ctx.stroke();
+
+  // 映り込んだ光
+  const gloss = ctx.createLinearGradient(0, -radius * 0.88, 0, -radius * 0.2);
+  gloss.addColorStop(0, `rgba(255,255,255,${colors.gloss})`);
+  gloss.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.beginPath();
+  ctx.ellipse(0, -radius * 0.52, radius * 0.6, radius * 0.36, 0, 0, Math.PI * 2);
+  ctx.fillStyle = gloss;
+  ctx.fill();
+  return image;
+}
+
+function drawDisc(cx: number, cy: number, color: Color, scaleX: number): void {
+  const w = CELL * Math.max(0.06, scaleX);
+  if (discImages) ctx.drawImage(discImages[color], cx - w / 2, cy - CELL / 2, w, CELL);
 }
 
 function drawBoard(): void {
@@ -257,7 +249,7 @@ function drawBoard(): void {
   }
 
   // 合法手マーカー
-  if (showMoves && legal.length > 0) {
+  if (settings.moves && legal.length > 0) {
     for (const sq of legal) {
       const r = sq >>> 3;
       const c = sq & 7;
@@ -287,7 +279,6 @@ function drawBoard(): void {
   }
 
   // 石の描画
-  const discR = CELL * 0.41;
   for (let sq = 0; sq < 64; sq++) {
     const d = discAt(state, sq);
     if (d === 0) continue;
@@ -299,12 +290,12 @@ function drawBoard(): void {
     if (anim) {
       const p = Math.min(1, Math.max(0, (tNow - anim.startMs) / anim.durationMs));
       if (p < 0.5) {
-        drawDisc(cx, cy, discR, anim.fromColor, 1 - p * 2);
+        drawDisc(cx, cy, anim.fromColor, 1 - p * 2);
       } else {
-        drawDisc(cx, cy, discR, anim.toColor, (p - 0.5) * 2);
+        drawDisc(cx, cy, anim.toColor, (p - 0.5) * 2);
       }
     } else {
-      drawDisc(cx, cy, discR, d as Color, 1);
+      drawDisc(cx, cy, d as Color, 1);
     }
 
     // 直前手マーク
@@ -350,17 +341,19 @@ function hitTestSquare(clientX: number, clientY: number): number {
 
 // ---- UI 更新 ----
 
+function formatScore(blackScore: number): { text: string; fillPct: number } {
+  const value = Math.abs(blackScore) / 100;
+  const side = blackScore > 0 ? kingy.t("black") : kingy.t("white");
+  return {
+    text: value < 0.05 ? kingy.t("evalEven") : kingy.t("evalSide", { side, value: value.toFixed(1) }),
+    fillPct: Math.max(5, Math.min(95, 50 + (blackScore / 1800) * 45)),
+  };
+}
+
 function formatEvalText(info: EvalInfo | null): { text: string; detail: string; fillPct: number } {
   if (!info) {
     const raw = state.turn === BLACK ? staticEval(state) : -staticEval(state);
-    const pawns = raw / 100;
-    const sign = pawns > 0.05 ? "+" : "";
-    const pct = Math.max(5, Math.min(95, 50 + (raw / 1800) * 45));
-    return {
-      text: Math.abs(pawns) < 0.05 ? kingy.t("evalEven") : `${sign}${pawns.toFixed(1)}`,
-      detail: "",
-      fillPct: pct,
-    };
+    return { ...formatScore(raw), detail: "" };
   }
   if (info.exact) {
     const side = info.blackScore > 0 ? kingy.t("black") : kingy.t("white");
@@ -383,13 +376,9 @@ function formatEvalText(info: EvalInfo | null): { text: string; detail: string; 
   if (info.fromBook) {
     return { text: kingy.t("evalBook"), detail: "", fillPct: 50 };
   }
-  const pawns = info.blackScore / 100;
-  const sign = pawns > 0.05 ? "+" : "";
-  const pct = Math.max(5, Math.min(95, 50 + (info.blackScore / 1800) * 45));
   return {
-    text: Math.abs(pawns) < 0.05 ? kingy.t("evalEven") : `${sign}${pawns.toFixed(1)}`,
+    ...formatScore(info.blackScore),
     detail: info.nodes > 0 ? kingy.t("evalNodes", { n: info.nodes.toLocaleString() }) : "",
-    fillPct: pct,
   };
 }
 
@@ -406,12 +395,12 @@ function updateUI(): void {
     if (black > white) statusText = kingy.t("winBlack", { b: black, w: white });
     else if (white > black) statusText = kingy.t("winWhite", { b: black, w: white });
     else statusText = kingy.t("draw", { b: black, w: white });
-  } else if (thinking) {
-    statusText = kingy.t("thinking");
   } else if (lastPass === BLACK) {
     statusText = kingy.t("passBlack");
   } else if (lastPass === WHITE) {
     statusText = kingy.t("passWhite");
+  } else if (thinking) {
+    statusText = kingy.t("thinking");
   } else {
     statusText = state.turn === BLACK ? kingy.t("turnBlack") : kingy.t("turnWhite");
   }
@@ -425,8 +414,8 @@ function updateUI(): void {
   $("meta").textContent = parts.join(" / ");
 
   // 評価値表示
-  $("eval-box").hidden = !showEval;
-  if (showEval) {
+  $("eval-box").hidden = !settings.eval;
+  if (settings.eval) {
     const ev = formatEvalText(lastEval);
     $("eval-text").textContent = ev.text;
     $("eval-detail").textContent = ev.detail;
@@ -434,9 +423,8 @@ function updateUI(): void {
   }
 
   // 戦績表示（人対 AI のとき）
-  const st = getLevelStats(levelIdx + 1);
-  if (isHumanVsAi() && (st.w + st.l + st.d > 0)) {
-    $("record").textContent = kingy.t("record", { w: st.w, l: st.l, d: st.d });
+  if (isHumanVsAi() && stats.w + stats.l + stats.d > 0) {
+    $("record").textContent = kingy.t("record", { w: stats.w, l: stats.l, d: stats.d });
   } else {
     $("record").textContent = "";
   }
@@ -484,57 +472,63 @@ function commitMove(sq: number, fromAiResult?: SearchResult): boolean {
     fromColor: (prevTurn === BLACK ? WHITE : BLACK) as Color,
     toColor: prevTurn,
     startMs: tStart,
-    durationMs: 160,
+    durationMs: FLIP_MS,
   }));
 
-  const nt = nextTurnState(res.state);
-  state = nt.state;
-  lastMove = sq;
-  moveCount++;
-  hintMove = -1;
-  lastPass = nt.passed ? (prevTurn === BLACK ? WHITE : BLACK) : 0;
-  gameOver = nt.over;
+  advance(res.state, sq);
 
-  if (fromAiResult) {
-    recordEvalFromResult(prevTurn, fromAiResult);
-  } else if (gameOver) {
+  if (gameOver) {
     const { black, white } = countDiscs(state);
-    lastEval = { blackScore: black - white, exact: true, wdl: false, fromBook: false, depth: 0, nodes: 0 };
+    lastEval = { blackScore: black - white, exact: true, wdl: false, fromBook: false, depth: 0, nodes: fromAiResult?.nodes ?? 0 };
+  } else if (fromAiResult) {
+    recordEvalFromResult(prevTurn, fromAiResult);
   } else {
     lastEval = null;
   }
 
-  if (gameOver) recordResultIfNeeded();
-  updateUI();
-  scheduleAiIfNeeded();
+  recordResultIfNeeded();
+  saveCurrentGame();
+  scheduleAi();
   return true;
 }
 
-function scheduleAiIfNeeded(): void {
-  cancelAi();
-  if (gameOver || currentKind() !== "ai") return;
-  thinking = true;
-  updateUI();
-  aiTimer = setTimeout(() => {
-    aiTimer = null;
-    if (gameOver || currentKind() !== "ai") {
+// 石を置いた後の盤 next を、今の局面にする
+function advance(next: BoardState, sq: number): void {
+  const mover = state.turn;
+  const nt = nextTurnState(next);
+  state = nt.state;
+  lastMove = sq;
+  moveCount++;
+  hintMove = -1;
+  lastPass = nt.passed ? (mover === BLACK ? WHITE : BLACK) : 0;
+  gameOver = nt.over;
+}
+
+// 画面の処理をはさみながら探索し、終わったら done を呼ぶ。その間の入力は thinking を見て捨てる
+function think(level: LevelConfig, done: (result: SearchResult) => void): void {
+  const search = searchBestMove(state, level);
+  const step = (): void => {
+    const next = search.next();
+    aiTimer = setTimeout(next.done ? () => {
+      aiTimer = null;
       thinking = false;
-      updateUI();
-      return;
-    }
-    const lv = LEVELS[levelIdx];
-    const result = searchBestMove(state, lv);
-    thinking = false;
-    if (result.move >= 0) {
-      commitMove(result.move, result);
-    } else {
-      const nt = nextTurnState(state);
-      state = nt.state;
-      gameOver = nt.over;
-      if (gameOver) recordResultIfNeeded();
-      updateUI();
-    }
-  }, 24) as unknown as number;
+      done(next.value);
+    } : step, 0) as unknown as number;
+  };
+  step();
+}
+
+// 画面を更新し、AI の番なら考え始める
+function scheduleAi(): void {
+  cancelAi();
+  thinking = !gameOver && currentKind() === "ai";
+  updateUI();
+  if (!thinking) return;
+  // 石を返し終わるまで待つ。パスのときは、表示を読めるまで待つ
+  aiTimer = setTimeout(() => {
+    drawBoard();
+    think(LEVELS[settings.level - 1], result => { commitMove(result.move, result); });
+  }, lastPass !== 0 ? PASS_MS : FLIP_MS) as unknown as number;
 }
 
 function newGame(): void {
@@ -549,10 +543,10 @@ function newGame(): void {
   hintMove = -1;
   lastEval = null;
   animations = [];
-  recordedCurrentGame = false;
+  rated = true;
   cursorSq = 28;
-  updateUI();
-  scheduleAiIfNeeded();
+  saveCurrentGame();
+  scheduleAi();
 }
 
 function undoMove(): void {
@@ -560,7 +554,6 @@ function undoMove(): void {
   cancelAi();
   hintMove = -1;
   animations = [];
-  recordedCurrentGame = false;
 
   // 人対 AI のときは、人間の手番まで巻き戻す
   do {
@@ -574,19 +567,36 @@ function undoMove(): void {
     gameOver = false;
   } while (history.length > 0 && isHumanVsAi() && currentKind() === "ai");
 
-  updateUI();
-  scheduleAiIfNeeded();
+  saveCurrentGame();
+  scheduleAi();
 }
 
 function requestHint(): void {
   if (gameOver || thinking || currentKind() !== "human") return;
-  const lv = LEVELS[Math.max(levelIdx, 2)];
-  const result = searchBestMove(state, { ...lv, timeMs: Math.min(lv.timeMs, 900) });
-  if (result.move >= 0) {
+  const lv = LEVELS[Math.max(settings.level - 1, 2)];
+  thinking = true;
+  updateUI();
+  think({ ...lv, timeMs: Math.min(lv.timeMs, 900) }, result => {
     hintMove = result.move;
     cursorSq = result.move;
     recordEvalFromResult(state.turn, result);
     updateUI();
+  });
+}
+
+// 前回の対局を打ち直して、続きから始める
+function restoreGame(): void {
+  const game = loadGame();
+  rated = game.rated;
+  for (const sq of game.moves) {
+    const res = Number.isInteger(sq) && !gameOver ? applyMove(state, sq) : null;
+    if (!res) break;
+    history.push({ state, lastMove, lastPass, moveCount, evalInfo: null });
+    advance(res.state, sq);
+  }
+  if (gameOver) {
+    const { black, white } = countDiscs(state);
+    lastEval = { blackScore: black - white, exact: true, wdl: false, fromBook: false, depth: 0, nodes: 0 };
   }
 }
 
@@ -642,31 +652,43 @@ canvas.addEventListener("click", (e: MouseEvent) => {
   }
 });
 
-$("sel-black").addEventListener("change", () => {
-  blackPlayer = ($("sel-black") as KSelect).value === "ai" ? "ai" : "human";
-  updateUI();
-  scheduleAiIfNeeded();
-});
+// 担当か強さを変える。途中で変えた対局は、戦績に数えない
+function changeRules(change: () => void): void {
+  change();
+  if (history.some(h => (h.state.turn === BLACK ? settings.black : settings.white) === "human")) rated = false;
+  stats = loadStats(settings.level);
+  saveSettings(settings);
+  saveCurrentGame();
+  hintMove = -1;
+  scheduleAi();
+}
 
-$("sel-white").addEventListener("change", () => {
-  whitePlayer = ($("sel-white") as KSelect).value === "ai" ? "ai" : "human";
-  updateUI();
-  scheduleAiIfNeeded();
-});
+function onSelect(id: string, change: (value: string) => void): void {
+  const select = $(id) as KSelect;
+  let stepping = false; // 閉じたまま矢印キーで選んでいる
+  select.addEventListener("mousedown", () => { stepping = false; });
+  select.addEventListener("keydown", (e: KeyboardEvent) => {
+    stepping = ["ArrowUp", "ArrowDown", "Home", "End"].includes(e.key);
+  });
+  select.addEventListener("change", () => {
+    changeRules(() => change(select.value));
+    if (!stepping) canvas.focus();
+  });
+}
 
-$("sel-level").addEventListener("change", () => {
-  const n = Number(($("sel-level") as KSelect).value);
-  levelIdx = Math.max(0, Math.min(LEVELS.length - 1, (isNaN(n) ? 4 : n) - 1));
-  updateUI();
-});
+onSelect("sel-black", value => { settings.black = value === "ai" ? "ai" : "human"; });
+onSelect("sel-white", value => { settings.white = value === "ai" ? "ai" : "human"; });
+onSelect("sel-level", value => { settings.level = Number(value); });
 
 $("chk-moves").addEventListener("change", () => {
-  showMoves = ($("chk-moves") as KCheckbox).checked;
+  settings.moves = ($("chk-moves") as KCheckbox).checked;
+  saveSettings(settings);
   drawBoard();
 });
 
 $("chk-eval").addEventListener("change", () => {
-  showEval = ($("chk-eval") as KCheckbox).checked;
+  settings.eval = ($("chk-eval") as KCheckbox).checked;
+  saveSettings(settings);
   updateUI();
 });
 
@@ -685,14 +707,6 @@ $("btn-new").addEventListener("click", () => {
   canvas.focus();
 });
 
-$("btn-new").addEventListener("keydown", (e: KeyboardEvent) => {
-  if (e.key === "Enter" || e.key === " ") {
-    e.preventDefault();
-    newGame();
-    canvas.focus();
-  }
-});
-
 document.addEventListener("keydown", (e: KeyboardEvent) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
     e.preventDefault();
@@ -705,6 +719,10 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
     return;
   }
   if (e.ctrlKey || e.altKey || e.metaKey) return;
+  if (e.key === "Escape") {
+    canvas.focus();
+    return;
+  }
   if (e.target !== canvas && e.target !== document.body && e.target !== document.documentElement) return;
 
   if (e.key === "ArrowLeft") {
@@ -738,12 +756,15 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
   } else if (e.key.toLowerCase() === "h") {
     e.preventDefault();
     requestHint();
-  } else if (e.key.toLowerCase() === "n") {
-    e.preventDefault();
-    newGame();
   }
 });
 
 applyStrings();
-updateUI();
-scheduleAiIfNeeded();
+($("sel-black") as KSelect).value = settings.black;
+($("sel-white") as KSelect).value = settings.white;
+($("sel-level") as KSelect).value = String(settings.level);
+($("chk-moves") as KCheckbox).checked = settings.moves;
+($("chk-eval") as KCheckbox).checked = settings.eval;
+restoreGame();
+scheduleAi();
+canvas.focus();

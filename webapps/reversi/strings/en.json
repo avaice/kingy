@@ -16,6 +16,7 @@
   "evalLabel": "Eval:",
   "evalBook": "Book",
   "evalEven": "Even",
+  "evalSide": "{side} +{value}",
   "evalExact": "{side} +{diff} (exact)",
   "evalWdlWin": "{side} winning",
   "evalWdlDraw": "Draw line",

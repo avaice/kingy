@@ -2,6 +2,7 @@
   "name": { "en": "Reversi", "ja": "リバーシ" },
   "icon": "icon.png",
   "small_icon": "small_icon.png",
+  "permissions": ["Read", "Write"],
   "resizable": false,
   "min_width": 600,
   "min_height": 404,

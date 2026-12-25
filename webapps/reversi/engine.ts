@@ -39,8 +39,8 @@ export interface LevelConfig {
 export const LEVELS: readonly LevelConfig[] = [
   { id: 1, midDepth: 2, wdlDepth: 0, exactDepth: 0, timeMs: 120, book: 0, randomness: 420 },
   { id: 2, midDepth: 4, wdlDepth: 0, exactDepth: 6, timeMs: 250, book: 1, randomness: 140 },
-  { id: 3, midDepth: 7, wdlDepth: 12, exactDepth: 10, timeMs: 650, book: 2, randomness: 25 },
-  { id: 4, midDepth: 12, wdlDepth: 18, exactDepth: 14, timeMs: 1600, book: 2, randomness: 0 },
+  { id: 3, midDepth: 7, wdlDepth: 12, exactDepth: 9, timeMs: 650, book: 2, randomness: 25 },
+  { id: 4, midDepth: 12, wdlDepth: 14, exactDepth: 11, timeMs: 1600, book: 2, randomness: 0 },
 ];
 
 // ---- 盤面ユーティリティ ----
@@ -462,8 +462,9 @@ const Z_O_HI = new Uint32Array(64);
   for (let i = 0; i < 64; i++) {
     Z_P_LO[i] = next();
     Z_P_HI[i] = next();
-    Z_O_LO[i] = next();
-    Z_O_HI[i] = next();
+    // 自分と相手を入れ替えた盤のハッシュは、上下の 32 bit を入れ替えた値になる
+    Z_O_LO[i] = Z_P_HI[i];
+    Z_O_HI[i] = Z_P_LO[i];
   }
 })();
 
@@ -917,7 +918,7 @@ function evaluate(pLo: number, pHi: number, oLo: number, oHi: number, myMob: num
   if (opCount === 0) return 30000;
   if (empties === 0 || (myMob === 0 && opMob === 0)) {
     const diff = myCount - opCount;
-    return diff > 0 ? 15000 + diff * 100 : diff < 0 ? -15000 + diff * 100 : 0;
+    return diff > 0 ? MATE + diff * 100 : diff < 0 ? -MATE + diff * 100 : 0;
   }
 
   // ステージ判定: 0=序盤(44+), 1=中盤(19..43), 2=終盤手前(1..18)
@@ -1160,7 +1161,11 @@ function probeBook(pLo: number, pHi: number, oLo: number, oHi: number, maxPly: n
 
 const MAX_PLY = 64;
 const INF = 32000;
-const TIME_CHECK_MASK = 2047;
+const TIME_CHECK_NODES = 64; // 時刻を確認する間隔
+const SLICE_MS = 25;         // 続けて探索する時間。過ぎたら、画面の処理に戻る
+const SPLIT_DEPTH = 4;       // 残りの深さがこれ以上の所で中断できる
+const SPLIT_EMPTIES = 8;     // 終盤は、空きがこれ以上の所で中断できる
+const MATE = 15000;          // 終局まで読めた評価値は ±(MATE + 石差 × 100)
 
 // プライごとの事前確保バッファ（ゼロ GC）
 const moveBuf = Array.from({ length: MAX_PLY + 2 }, () => new Int8Array(36));
@@ -1172,7 +1177,9 @@ const historyTbl = new Int32Array(64);
 let searchNodes = 0;
 let searchDeadline = 0;
 let searchAborted = false;
-let searchCheckTime = true;
+let nextCheck = 0;
+let sliceEnd = 0;
+let slicePaused = false;
 
 function nowMs(): number {
   return typeof performance !== "undefined" && typeof performance.now === "function"
@@ -1181,9 +1188,16 @@ function nowMs(): number {
 }
 
 function checkTimeout(): void {
-  if (searchCheckTime && (searchNodes & TIME_CHECK_MASK) === 0 && nowMs() >= searchDeadline) {
-    searchAborted = true;
-  }
+  if (searchNodes < nextCheck) return;
+  nextCheck = searchNodes + TIME_CHECK_NODES;
+  const now = nowMs();
+  if (now >= searchDeadline) searchAborted = true;
+  if (now >= sliceEnd) slicePaused = true;
+}
+
+function beginSlice(): void {
+  slicePaused = false;
+  sliceEnd = nowMs() + SLICE_MS;
 }
 
 // ---- 超高速終盤ソルバー（残り 1〜3 空き専用 + Fastest-First + 確定石枝刈り） ----
@@ -1251,6 +1265,73 @@ function solve2(
   return best;
 }
 
+// 合法手を endMoves[ply] に良さそうな順で並べ、数を返す
+function orderEnd(
+  pLo: number, pHi: number, oLo: number, oHi: number,
+  mvLo: number, mvHi: number, empties: number, ttBest: number, ply: number
+): number {
+  const moves = endMoves[ply];
+  let n = 0;
+  let t = mvLo;
+  while (t !== 0) { const b = t & -t; moves[n++] = 31 - Math.clz32(b); t ^= b; }
+  t = mvHi;
+  while (t !== 0) { const b = t & -t; moves[n++] = 32 + 31 - Math.clz32(b); t ^= b; }
+
+  // 並べ替え（残り 5 空き以上: TT 手 + Fastest-First 相手着手数最小 + 角優先）
+  if (n > 1 && empties >= 5) {
+    const scores = endScores[ply];
+    for (let i = 0; i < n; i++) {
+      const sq = moves[i];
+      if (sq === ttBest) {
+        scores[i] = 100000;
+        continue;
+      }
+      computeFlips(sq, pLo, pHi, oLo, oHi);
+      const mLo = sq < 32 ? ((1 << sq) >>> 0) : 0;
+      const mHi = sq >= 32 ? ((1 << (sq - 32)) >>> 0) : 0;
+      const npLo = (pLo | mLo | _flLo) >>> 0;
+      const npHi = (pHi | mHi | _flHi) >>> 0;
+      const noLo = (oLo & ~_flLo) >>> 0;
+      const noHi = (oHi & ~_flHi) >>> 0;
+      genMoves(noLo, noHi, npLo, npHi);
+      const opMob = popcnt32(_mvLo) + popcnt32(_mvHi);
+      // Fastest-First + 象限偶奇 + 角ボーナス
+      let sc = -opMob * 64 + (SQ_ORDER_WEIGHT[sq] >> 3);
+      if (sq === 0 || sq === 7 || sq === 56 || sq === 63) sc += 320;
+      scores[i] = sc;
+    }
+    for (let i = 1; i < n; i++) {
+      const cm = moves[i];
+      const cs = scores[i];
+      let j = i - 1;
+      while (j >= 0 && scores[j] < cs) {
+        moves[j + 1] = moves[j];
+        scores[j + 1] = scores[j];
+        j--;
+      }
+      moves[j + 1] = cm;
+      scores[j + 1] = cs;
+    }
+  } else if (n > 1) {
+    // 浅い終盤は静的重みで簡易並び替え
+    const scores = endScores[ply];
+    for (let i = 0; i < n; i++) scores[i] = SQ_ORDER_WEIGHT[moves[i]];
+    for (let i = 1; i < n; i++) {
+      const cm = moves[i];
+      const cs = scores[i];
+      let j = i - 1;
+      while (j >= 0 && scores[j] < cs) {
+        moves[j + 1] = moves[j];
+        scores[j + 1] = scores[j];
+        j--;
+      }
+      moves[j + 1] = cm;
+      scores[j + 1] = cs;
+    }
+  }
+  return n;
+}
+
 // 終盤完全読み（石差または WDL）
 function solveEndgame(
   pLo: number, pHi: number, oLo: number, oHi: number,
@@ -1258,7 +1339,7 @@ function solveEndgame(
   empties: number, alpha: number, beta: number, passed: boolean, ply: number
 ): number {
   searchNodes++;
-  if (empties > 5) checkTimeout();
+  checkTimeout();
   if (searchAborted) return 0;
 
   if (empties === 0) {
@@ -1319,7 +1400,7 @@ function solveEndgame(
     if (passed) {
       return popcnt32(pLo) + popcnt32(pHi) - popcnt32(oLo) - popcnt32(oHi);
     }
-    return -solveEndgame(oLo, oHi, pLo, pHi, hLo, hHi, empties, -beta, -alpha, true, ply + 1);
+    return -solveEndgame(oLo, oHi, pLo, pHi, hHi, hLo, empties, -beta, -alpha, true, ply + 1);
   }
 
   // 確定石上限カット（深い枝では十分効く）
@@ -1330,65 +1411,7 @@ function solveEndgame(
   }
 
   const moves = endMoves[ply];
-  let n = 0;
-  let t = mvLo;
-  while (t !== 0) { const b = t & -t; moves[n++] = 31 - Math.clz32(b); t ^= b; }
-  t = mvHi;
-  while (t !== 0) { const b = t & -t; moves[n++] = 32 + 31 - Math.clz32(b); t ^= b; }
-
-  // 並べ替え（残り 5 空き以上: TT 手 + Fastest-First 相手着手数最小 + 角優先）
-  if (n > 1 && empties >= 5) {
-    const scores = endScores[ply];
-    for (let i = 0; i < n; i++) {
-      const sq = moves[i];
-      if (sq === ttBest) {
-        scores[i] = 100000;
-        continue;
-      }
-      computeFlips(sq, pLo, pHi, oLo, oHi);
-      const mLo = sq < 32 ? ((1 << sq) >>> 0) : 0;
-      const mHi = sq >= 32 ? ((1 << (sq - 32)) >>> 0) : 0;
-      const npLo = (pLo | mLo | _flLo) >>> 0;
-      const npHi = (pHi | mHi | _flHi) >>> 0;
-      const noLo = (oLo & ~_flLo) >>> 0;
-      const noHi = (oHi & ~_flHi) >>> 0;
-      genMoves(noLo, noHi, npLo, npHi);
-      const opMob = popcnt32(_mvLo) + popcnt32(_mvHi);
-      // Fastest-First + 象限偶奇 + 角ボーナス
-      let sc = -opMob * 64 + (SQ_ORDER_WEIGHT[sq] >> 3);
-      if (sq === 0 || sq === 7 || sq === 56 || sq === 63) sc += 320;
-      scores[i] = sc;
-    }
-    for (let i = 1; i < n; i++) {
-      const cm = moves[i];
-      const cs = scores[i];
-      let j = i - 1;
-      while (j >= 0 && scores[j] < cs) {
-        moves[j + 1] = moves[j];
-        scores[j + 1] = scores[j];
-        j--;
-      }
-      moves[j + 1] = cm;
-      scores[j + 1] = cs;
-    }
-  } else if (n > 1) {
-    // 浅い終盤は静的重みで簡易並び替え
-    const scores = endScores[ply];
-    for (let i = 0; i < n; i++) scores[i] = SQ_ORDER_WEIGHT[moves[i]];
-    for (let i = 1; i < n; i++) {
-      const cm = moves[i];
-      const cs = scores[i];
-      let j = i - 1;
-      while (j >= 0 && scores[j] < cs) {
-        moves[j + 1] = moves[j];
-        scores[j + 1] = scores[j];
-        j--;
-      }
-      moves[j + 1] = cm;
-      scores[j + 1] = cs;
-    }
-  }
-
+  const n = orderEnd(pLo, pHi, oLo, oHi, mvLo, mvHi, empties, ttBest, ply);
   let bestScore = -65;
   let bestMove = moves[0];
 
@@ -1413,7 +1436,7 @@ function solveEndgame(
       while (ft !== 0) { const b = ft & -ft; const k = 32 + 31 - Math.clz32(b); nhLo ^= Z_P_LO[k] ^ Z_O_LO[k]; nhHi ^= Z_P_HI[k] ^ Z_O_HI[k]; ft ^= b; }
     }
 
-    const sc = -solveEndgame(noLo, noHi, npLo, npHi, nhLo >>> 0, nhHi >>> 0, empties - 1, -beta, -alpha, false, ply + 1);
+    const sc = -solveEndgame(noLo, noHi, npLo, npHi, nhHi >>> 0, nhLo >>> 0, empties - 1, -beta, -alpha, false, ply + 1);
     if (searchAborted) return 0;
 
     if (sc > bestScore) {
@@ -1437,64 +1460,11 @@ function solveEndgame(
 
 // ---- 中盤 PVS（Principal Variation Search） ----
 
-function negamax(
+// 合法手を moveBuf[ply] に良さそうな順で並べ、数を返す
+function orderMid(
   pLo: number, pHi: number, oLo: number, oHi: number,
-  hLo: number, hHi: number,
-  depth: number, empties: number, alpha: number, beta: number,
-  passed: boolean, ply: number
+  mvLo: number, mvHi: number, depth: number, ttBest: number, ply: number
 ): number {
-  searchNodes++;
-  if (depth >= 2) checkTimeout();
-  if (searchAborted) return 0;
-
-  if (empties === 0) {
-    const diff = popcnt32(pLo) + popcnt32(pHi) - popcnt32(oLo) - popcnt32(oHi);
-    return diff > 0 ? 15000 + diff * 100 : diff < 0 ? -15000 + diff * 100 : 0;
-  }
-
-  const origAlpha = alpha;
-  const isPv = beta - alpha > 1;
-  let ttBest = -1;
-
-  // TT 参照
-  if (depth >= 2) {
-    const idx = hLo & TT_MASK;
-    const rawFlag = ttFlag[idx];
-    if (rawFlag !== TT_NONE && ttKeyLo[idx] === (hLo >>> 0) && ttKeyHi[idx] === (hHi >>> 0)) {
-      ttBest = ttMove[idx];
-      if (!isPv && (rawFlag & TT_END_BIT) === 0 && ttDepth[idx] >= depth) {
-        const s = ttScore[idx];
-        const f = rawFlag & 3;
-        if (f === TT_EXACT) return s;
-        if (f === TT_LOWER && s >= beta) return s;
-        if (f === TT_UPPER && s <= alpha) return s;
-      }
-    }
-  }
-
-  genMoves(pLo, pHi, oLo, oHi);
-  const mvLo = _mvLo;
-  const mvHi = _mvHi;
-  const myMob = popcnt32(mvLo) + popcnt32(mvHi);
-
-  if (myMob === 0) {
-    genMoves(oLo, oHi, pLo, pHi);
-    const opMob = popcnt32(_mvLo) + popcnt32(_mvHi);
-    if (passed || opMob === 0) {
-      const diff = popcnt32(pLo) + popcnt32(pHi) - popcnt32(oLo) - popcnt32(oHi);
-      return diff > 0 ? 15000 + diff * 100 : diff < 0 ? -15000 + diff * 100 : 0;
-    }
-    return -negamax(oLo, oHi, pLo, pHi, hLo, hHi, depth, empties, -beta, -alpha, true, ply + 1);
-  }
-
-  if (depth <= 0) {
-    genMoves(oLo, oHi, pLo, pHi);
-    const opMob = popcnt32(_mvLo) + popcnt32(_mvHi);
-    const opCanCorner = popcnt32(_mvLo & CORNER_MASK_LO) + popcnt32(_mvHi & CORNER_MASK_HI);
-    return evaluate(pLo, pHi, oLo, oHi, myMob, opMob, opCanCorner, empties);
-  }
-
-  // 合法手展開
   const moves = moveBuf[ply];
   const scores = scoreBuf[ply];
   let n = 0;
@@ -1544,7 +1514,68 @@ function negamax(
     moves[j + 1] = cm;
     scores[j + 1] = cs;
   }
+  return n;
+}
 
+function negamax(
+  pLo: number, pHi: number, oLo: number, oHi: number,
+  hLo: number, hHi: number,
+  depth: number, empties: number, alpha: number, beta: number,
+  passed: boolean, ply: number
+): number {
+  searchNodes++;
+  checkTimeout();
+  if (searchAborted) return 0;
+
+  if (empties === 0) {
+    const diff = popcnt32(pLo) + popcnt32(pHi) - popcnt32(oLo) - popcnt32(oHi);
+    return diff > 0 ? MATE + diff * 100 : diff < 0 ? -MATE + diff * 100 : 0;
+  }
+
+  const origAlpha = alpha;
+  const isPv = beta - alpha > 1;
+  let ttBest = -1;
+
+  // TT 参照
+  if (depth >= 2) {
+    const idx = hLo & TT_MASK;
+    const rawFlag = ttFlag[idx];
+    if (rawFlag !== TT_NONE && ttKeyLo[idx] === (hLo >>> 0) && ttKeyHi[idx] === (hHi >>> 0)) {
+      ttBest = ttMove[idx];
+      if (!isPv && (rawFlag & TT_END_BIT) === 0 && ttDepth[idx] >= depth) {
+        const s = ttScore[idx];
+        const f = rawFlag & 3;
+        if (f === TT_EXACT) return s;
+        if (f === TT_LOWER && s >= beta) return s;
+        if (f === TT_UPPER && s <= alpha) return s;
+      }
+    }
+  }
+
+  genMoves(pLo, pHi, oLo, oHi);
+  const mvLo = _mvLo;
+  const mvHi = _mvHi;
+  const myMob = popcnt32(mvLo) + popcnt32(mvHi);
+
+  if (myMob === 0) {
+    genMoves(oLo, oHi, pLo, pHi);
+    const opMob = popcnt32(_mvLo) + popcnt32(_mvHi);
+    if (passed || opMob === 0) {
+      const diff = popcnt32(pLo) + popcnt32(pHi) - popcnt32(oLo) - popcnt32(oHi);
+      return diff > 0 ? MATE + diff * 100 : diff < 0 ? -MATE + diff * 100 : 0;
+    }
+    return -negamax(oLo, oHi, pLo, pHi, hHi, hLo, depth, empties, -beta, -alpha, true, ply + 1);
+  }
+
+  if (depth <= 0) {
+    genMoves(oLo, oHi, pLo, pHi);
+    const opMob = popcnt32(_mvLo) + popcnt32(_mvHi);
+    const opCanCorner = popcnt32(_mvLo & CORNER_MASK_LO) + popcnt32(_mvHi & CORNER_MASK_HI);
+    return evaluate(pLo, pHi, oLo, oHi, myMob, opMob, opCanCorner, empties);
+  }
+
+  const moves = moveBuf[ply];
+  const n = orderMid(pLo, pHi, oLo, oHi, mvLo, mvHi, depth, ttBest, ply);
   let bestScore = -INF;
   let bestMove = moves[0];
 
@@ -1569,16 +1600,16 @@ function negamax(
 
     let sc: number;
     if (i === 0) {
-      sc = -negamax(noLo, noHi, npLo, npHi, nhLo >>> 0, nhHi >>> 0, depth - 1, empties - 1, -beta, -alpha, false, ply + 1);
+      sc = -negamax(noLo, noHi, npLo, npHi, nhHi >>> 0, nhLo >>> 0, depth - 1, empties - 1, -beta, -alpha, false, ply + 1);
     } else {
       // LMR（深い非 PV の後方手のみ軽く短縮し、fail-high 時は必ずフル再探索）
       let reduce = 0;
       if (!isPv && depth >= 4 && i >= 4 && sq !== 0 && sq !== 7 && sq !== 56 && sq !== 63) {
         reduce = i >= 8 ? 2 : 1;
       }
-      sc = -negamax(noLo, noHi, npLo, npHi, nhLo >>> 0, nhHi >>> 0, depth - 1 - reduce, empties - 1, -alpha - 1, -alpha, false, ply + 1);
+      sc = -negamax(noLo, noHi, npLo, npHi, nhHi >>> 0, nhLo >>> 0, depth - 1 - reduce, empties - 1, -alpha - 1, -alpha, false, ply + 1);
       if (!searchAborted && sc > alpha && (reduce > 0 || sc < beta)) {
-        sc = -negamax(noLo, noHi, npLo, npHi, nhLo >>> 0, nhHi >>> 0, depth - 1, empties - 1, -beta, -alpha, false, ply + 1);
+        sc = -negamax(noLo, noHi, npLo, npHi, nhHi >>> 0, nhLo >>> 0, depth - 1, empties - 1, -beta, -alpha, false, ply + 1);
       }
     }
 
@@ -1606,27 +1637,169 @@ function negamax(
   return bestScore;
 }
 
-// ---- ルート探索 ----
+// ---- 中断できる探索 ----
+// 浅い所は negamax・solveEndgame に任せ、深い所だけをジェネレーターにする
 
-export function searchBestMove(state: BoardState, level: LevelConfig): SearchResult {
-  const [pLo, pHi, oLo, oHi] = getBitboards(state);
-  const { empty } = countDiscs(state);
+type Steps<T> = Generator<undefined, T, undefined>;
+
+interface Child {
+  pLo: number; pHi: number; oLo: number; oHi: number; // 相手の番から見た盤
+  hLo: number; hHi: number;
+}
+
+function play(pLo: number, pHi: number, oLo: number, oHi: number, hLo: number, hHi: number, sq: number): Child {
+  computeFlips(sq, pLo, pHi, oLo, oHi);
+  const fLo = _flLo;
+  const fHi = _flHi;
+  const mLo = sq < 32 ? (1 << sq) : 0;
+  const mHi = sq >= 32 ? (1 << (sq - 32)) : 0;
+  let nhLo = hLo ^ Z_P_LO[sq];
+  let nhHi = hHi ^ Z_P_HI[sq];
+  for (let t = fLo; t !== 0; t &= t - 1) { const k = ctz32(t); nhLo ^= Z_P_LO[k] ^ Z_O_LO[k]; nhHi ^= Z_P_HI[k] ^ Z_O_HI[k]; }
+  for (let t = fHi; t !== 0; t &= t - 1) { const k = 32 + ctz32(t); nhLo ^= Z_P_LO[k] ^ Z_O_LO[k]; nhHi ^= Z_P_HI[k] ^ Z_O_HI[k]; }
+  return {
+    pLo: (oLo & ~fLo) >>> 0, pHi: (oHi & ~fHi) >>> 0,
+    oLo: (pLo | mLo | fLo) >>> 0, oHi: (pHi | mHi | fHi) >>> 0,
+    hLo: nhHi >>> 0, hHi: nhLo >>> 0,
+  };
+}
+
+// 置換表にあれば、その位置。なければ -1
+function ttFind(hLo: number, hHi: number): number {
+  const idx = hLo & TT_MASK;
+  return ttFlag[idx] !== TT_NONE && ttKeyLo[idx] === hLo && ttKeyHi[idx] === hHi ? idx : -1;
+}
+
+function* solveSteps(
+  pLo: number, pHi: number, oLo: number, oHi: number, hLo: number, hHi: number,
+  empties: number, alpha: number, beta: number, passed: boolean, ply: number
+): Steps<number> {
+  if (empties < SPLIT_EMPTIES) return solveEndgame(pLo, pHi, oLo, oHi, hLo, hHi, empties, alpha, beta, passed, ply);
+  searchNodes++;
+  checkTimeout();
+  if (slicePaused) { yield; beginSlice(); }
+  if (searchAborted) return 0;
+
+  const origAlpha = alpha;
+  const idx = ttFind(hLo, hHi);
+  const ttBest = idx >= 0 ? ttMove[idx] : -1;
+  if (idx >= 0 && (ttFlag[idx] & TT_END_BIT) !== 0 && ttDepth[idx] >= empties) {
+    const s = ttScore[idx];
+    const f = ttFlag[idx] & 3;
+    if (f === TT_EXACT) return s;
+    if (f === TT_LOWER && s > alpha) alpha = s;
+    else if (f === TT_UPPER && s < beta) beta = s;
+    if (alpha >= beta) return s;
+  }
 
   genMoves(pLo, pHi, oLo, oHi);
   const mvLo = _mvLo;
   const mvHi = _mvHi;
-
-  const rootMoves: number[] = [];
-  let t = mvLo;
-  while (t !== 0) { const b = t & -t; rootMoves.push(31 - Math.clz32(b)); t ^= b; }
-  t = mvHi;
-  while (t !== 0) { const b = t & -t; rootMoves.push(32 + 31 - Math.clz32(b)); t ^= b; }
-
-  if (rootMoves.length === 0) {
-    return { move: -1, score: 0, depth: 0, exact: false, wdl: false, nodes: 0, fromBook: false };
+  if ((mvLo | mvHi) === 0) {
+    if (passed) return popcnt32(pLo) + popcnt32(pHi) - popcnt32(oLo) - popcnt32(oHi);
+    return -(yield* solveSteps(oLo, oHi, pLo, pHi, hHi, hLo, empties, -beta, -alpha, true, ply + 1));
   }
-  if (rootMoves.length === 1) {
-    return { move: rootMoves[0], score: 0, depth: 1, exact: empty <= 1, wdl: false, nodes: 1, fromBook: false };
+  if (((oLo & CORNER_MASK_LO) | (oHi & CORNER_MASK_HI)) !== 0) {
+    const upper = 64 - 2 * stableDiscs(oLo, oHi);
+    if (upper <= alpha) return upper;
+  }
+
+  const moves = endMoves[ply];
+  const n = orderEnd(pLo, pHi, oLo, oHi, mvLo, mvHi, empties, ttBest, ply);
+  let bestScore = -65;
+  let bestMove = moves[0];
+  for (let i = 0; i < n; i++) {
+    const c = play(pLo, pHi, oLo, oHi, hLo, hHi, moves[i]);
+    const sc = -(yield* solveSteps(c.pLo, c.pHi, c.oLo, c.oHi, c.hLo, c.hHi, empties - 1, -beta, -alpha, false, ply + 1));
+    if (searchAborted) return 0;
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestMove = moves[i];
+      if (sc > alpha) alpha = sc;
+      if (alpha >= beta) break;
+    }
+  }
+  const flag = bestScore >= beta ? TT_LOWER : bestScore <= origAlpha ? TT_UPPER : TT_EXACT;
+  ttStore(hLo, hHi, empties, flag | TT_END_BIT, bestScore, bestMove);
+  return bestScore;
+}
+
+function* negamaxSteps(
+  pLo: number, pHi: number, oLo: number, oHi: number, hLo: number, hHi: number,
+  depth: number, empties: number, alpha: number, beta: number, passed: boolean, ply: number
+): Steps<number> {
+  if (depth < SPLIT_DEPTH) return negamax(pLo, pHi, oLo, oHi, hLo, hHi, depth, empties, alpha, beta, passed, ply);
+  searchNodes++;
+  checkTimeout();
+  if (slicePaused) { yield; beginSlice(); }
+  if (searchAborted) return 0;
+
+  const origAlpha = alpha;
+  const isPv = beta - alpha > 1;
+  const idx = ttFind(hLo, hHi);
+  const ttBest = idx >= 0 ? ttMove[idx] : -1;
+  if (idx >= 0 && !isPv && (ttFlag[idx] & TT_END_BIT) === 0 && ttDepth[idx] >= depth) {
+    const s = ttScore[idx];
+    const f = ttFlag[idx] & 3;
+    if (f === TT_EXACT || (f === TT_LOWER && s >= beta) || (f === TT_UPPER && s <= alpha)) return s;
+  }
+
+  genMoves(pLo, pHi, oLo, oHi);
+  const mvLo = _mvLo;
+  const mvHi = _mvHi;
+  if ((mvLo | mvHi) === 0) {
+    // 終局の判定は negamax に任せる
+    if (passed) return negamax(pLo, pHi, oLo, oHi, hLo, hHi, depth, empties, alpha, beta, true, ply);
+    return -(yield* negamaxSteps(oLo, oHi, pLo, pHi, hHi, hLo, depth, empties, -beta, -alpha, true, ply + 1));
+  }
+
+  const moves = moveBuf[ply];
+  const n = orderMid(pLo, pHi, oLo, oHi, mvLo, mvHi, depth, ttBest, ply);
+  let bestScore = -INF;
+  let bestMove = moves[0];
+  for (let i = 0; i < n; i++) {
+    const sq = moves[i];
+    const c = play(pLo, pHi, oLo, oHi, hLo, hHi, sq);
+    const corner = sq === 0 || sq === 7 || sq === 56 || sq === 63;
+    const reduce = !isPv && i >= 4 && !corner ? (i >= 8 ? 2 : 1) : 0;
+    let sc = 0;
+    if (i > 0) {
+      sc = -(yield* negamaxSteps(c.pLo, c.pHi, c.oLo, c.oHi, c.hLo, c.hHi, depth - 1 - reduce, empties - 1, -alpha - 1, -alpha, false, ply + 1));
+    }
+    if (i === 0 || (!searchAborted && sc > alpha && (reduce > 0 || sc < beta))) {
+      sc = -(yield* negamaxSteps(c.pLo, c.pHi, c.oLo, c.oHi, c.hLo, c.hHi, depth - 1, empties - 1, -beta, -alpha, false, ply + 1));
+    }
+    if (searchAborted) return 0;
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestMove = sq;
+      if (sc > alpha) alpha = sc;
+      if (alpha >= beta) {
+        if (sq !== killer1[ply]) {
+          killer2[ply] = killer1[ply];
+          killer1[ply] = sq;
+        }
+        historyTbl[sq] += depth * depth;
+        break;
+      }
+    }
+  }
+  const flag = bestScore >= beta ? TT_LOWER : bestScore <= origAlpha ? TT_UPPER : TT_EXACT;
+  ttStore(hLo, hHi, depth, flag, bestScore, bestMove);
+  return bestScore;
+}
+
+// ---- ルート探索 ----
+
+// SLICE_MS ごとに yield する。続けるときは next() を呼ぶ。同時に進められる探索は 1 つだけ
+export function* searchBestMove(state: BoardState, level: LevelConfig): Steps<SearchResult> {
+  const [pLo, pHi, oLo, oHi] = getBitboards(state);
+  const { empty } = countDiscs(state);
+  const moves = legalMovesList(state);
+
+  if (moves.length < 2) {
+    const score = moves.length === 1 ? staticEval(state) : 0;
+    return { move: moves[0] ?? -1, score, depth: 0, exact: false, wdl: false, nodes: 0, fromBook: false };
   }
 
   // 定石ブック参照
@@ -1644,204 +1817,99 @@ export function searchBestMove(state: BoardState, level: LevelConfig): SearchRes
   killer2.fill(-1);
   for (let i = 0; i < 64; i++) historyTbl[i] >>>= 2;
 
+  const start = nowMs();
+  const finish = level.timeMs > 0 ? start + level.timeMs : Infinity;
   searchNodes = 0;
+  nextCheck = 0;
   searchAborted = false;
-  searchCheckTime = level.timeMs > 0;
-  searchDeadline = nowMs() + level.timeMs;
+  beginSlice();
 
   const [hLo, hHi] = computeHash(pLo, pHi, oLo, oHi);
+  const root = moves.map(sq => ({ sq, score: SQ_ORDER_WEIGHT[sq] as number, child: play(pLo, pHi, oLo, oHi, hLo, hHi, sq) }));
+  root.sort((a, b) => b.score - a.score);
+  const search = (c: Child, depth: number, alpha: number, beta: number): Steps<number> =>
+    negamaxSteps(c.pLo, c.pHi, c.oLo, c.oHi, c.hLo, c.hHi, depth - 1, empty - 1, -beta, -alpha, false, 1);
 
-  let bestMove = rootMoves[0];
-  let bestScore = -INF;
+  // 1. 反復深化。終盤は、完全読みの時間を残す
+  const solve = empty <= Math.max(level.exactDepth, level.wdlDepth);
+  const midFinish = solve ? start + level.timeMs * 0.4 : finish;
+  const maxDepth = Math.min(level.midDepth, solve ? Math.max(1, empty - 2) : empty);
+  let best = root[0];
+  let bestScore = 0;
   let reachedDepth = 0;
-  let isExact = false;
-  let isWdl = false;
-
-  // 1. まず低〜中深度の反復深化（終盤でも TT を温め、時間切れ時の保険にする）
-  const warmDepth = empty <= level.exactDepth ? Math.min(4, empty) : Math.min(level.midDepth, empty);
-
-  const rootScores = new Int32Array(rootMoves.length);
-  for (let i = 0; i < rootMoves.length; i++) rootScores[i] = SQ_ORDER_WEIGHT[rootMoves[i]];
-
-  const sortRoot = (): void => {
-    for (let i = 1; i < rootMoves.length; i++) {
-      const cm = rootMoves[i];
-      const cs = rootScores[i];
-      let j = i - 1;
-      while (j >= 0 && rootScores[j] < cs) {
-        rootMoves[j + 1] = rootMoves[j];
-        rootScores[j + 1] = rootScores[j];
-        j--;
-      }
-      rootMoves[j + 1] = cm;
-      rootScores[j + 1] = cs;
-    }
-  };
-  sortRoot();
-
-  for (let d = 1; d <= warmDepth; d++) {
-    let iterBestMove = rootMoves[0];
-    let iterBestScore = -INF;
+  for (let d = 1; d <= maxDepth; d++) {
+    // 遅い機械でも、深さ 1 は読み切る
+    searchDeadline = d === 1 ? Infinity : midFinish;
     let alpha = -INF;
-    const beta = INF;
-
-    for (let i = 0; i < rootMoves.length; i++) {
-      const sq = rootMoves[i];
-      computeFlips(sq, pLo, pHi, oLo, oHi);
-      const fLo = _flLo;
-      const fHi = _flHi;
-      const mLo = sq < 32 ? ((1 << sq) >>> 0) : 0;
-      const mHi = sq >= 32 ? ((1 << (sq - 32)) >>> 0) : 0;
-      const npLo = (pLo | mLo | fLo) >>> 0;
-      const npHi = (pHi | mHi | fHi) >>> 0;
-      const noLo = (oLo & ~fLo) >>> 0;
-      const noHi = (oHi & ~fHi) >>> 0;
-
-      let nhLo = hLo ^ Z_P_LO[sq];
-      let nhHi = hHi ^ Z_P_HI[sq];
-      let ft = fLo;
-      while (ft !== 0) { const b = ft & -ft; const k = 31 - Math.clz32(b); nhLo ^= Z_P_LO[k] ^ Z_O_LO[k]; nhHi ^= Z_P_HI[k] ^ Z_O_HI[k]; ft ^= b; }
-      ft = fHi;
-      while (ft !== 0) { const b = ft & -ft; const k = 32 + 31 - Math.clz32(b); nhLo ^= Z_P_LO[k] ^ Z_O_LO[k]; nhHi ^= Z_P_HI[k] ^ Z_O_HI[k]; ft ^= b; }
-
-      let sc: number;
-      if (i === 0) {
-        sc = -negamax(noLo, noHi, npLo, npHi, nhLo >>> 0, nhHi >>> 0, d - 1, empty - 1, -beta, -alpha, false, 1);
-      } else {
-        sc = -negamax(noLo, noHi, npLo, npHi, nhLo >>> 0, nhHi >>> 0, d - 1, empty - 1, -alpha - 1, -alpha, false, 1);
-        if (!searchAborted && sc > alpha) {
-          sc = -negamax(noLo, noHi, npLo, npHi, nhLo >>> 0, nhHi >>> 0, d - 1, empty - 1, -beta, -alpha, false, 1);
-        }
-      }
+    let iterBest = root[0];
+    for (let i = 0; i < root.length; i++) {
+      const c = root[i].child;
+      let sc = i === 0 ? INF : -(yield* search(c, d, alpha, alpha + 1));
+      if (!searchAborted && sc > alpha) sc = -(yield* search(c, d, alpha, INF));
       if (searchAborted) break;
-
-      rootScores[i] = sc;
-      if (sc > iterBestScore) {
-        iterBestScore = sc;
-        iterBestMove = sq;
-        if (sc > alpha) alpha = sc;
+      root[i].score = sc;
+      if (sc > alpha) {
+        alpha = sc;
+        iterBest = root[i];
       }
     }
-
     if (searchAborted) break;
-
-    bestMove = iterBestMove;
-    bestScore = iterBestScore;
+    best = iterBest;
+    bestScore = alpha;
     reachedDepth = d;
-
-    // 難易度 1〜2 の揺らぎ（完全読みに入らないとき）
-    if (d === warmDepth && level.randomness > 0 && empty > level.exactDepth) {
-      const candidates: number[] = [];
-      for (let i = 0; i < rootMoves.length; i++) {
-        if (rootScores[i] >= iterBestScore - level.randomness) candidates.push(rootMoves[i]);
-      }
-      if (candidates.length > 1) {
-        const picked = candidates[(Math.random() * candidates.length) | 0];
-        const idx = rootMoves.indexOf(picked);
-        bestMove = picked;
-        bestScore = rootScores[idx];
-      }
-    }
-
-    sortRoot();
-    // すでに十分時間が経っていたら次深度に行かない
-    if (searchCheckTime && nowMs() >= searchDeadline - level.timeMs * 0.25 && d >= 3) break;
+    root.sort((a, b) => (b === best ? 1 : 0) - (a === best ? 1 : 0) || b.score - a.score);
+    if (level.timeMs > 0 && nowMs() >= start + (midFinish - start) * 0.75) break;
   }
 
-  // 2. 終盤完全読み（石差）
-  if (!searchAborted && empty <= level.exactDepth && level.exactDepth > 0) {
-    let eBestMove = bestMove;
-    let eBestScore = -65;
-    let alpha = -65;
-    const beta = 65;
-
-    for (let i = 0; i < rootMoves.length; i++) {
-      const sq = rootMoves[i];
-      computeFlips(sq, pLo, pHi, oLo, oHi);
-      const fLo = _flLo;
-      const fHi = _flHi;
-      const mLo = sq < 32 ? ((1 << sq) >>> 0) : 0;
-      const mHi = sq >= 32 ? ((1 << (sq - 32)) >>> 0) : 0;
-      const npLo = (pLo | mLo | fLo) >>> 0;
-      const npHi = (pHi | mHi | fHi) >>> 0;
-      const noLo = (oLo & ~fLo) >>> 0;
-      const noHi = (oHi & ~fHi) >>> 0;
-
-      let nhLo = hLo ^ Z_P_LO[sq];
-      let nhHi = hHi ^ Z_P_HI[sq];
-      let ft = fLo;
-      while (ft !== 0) { const b = ft & -ft; const k = 31 - Math.clz32(b); nhLo ^= Z_P_LO[k] ^ Z_O_LO[k]; nhHi ^= Z_P_HI[k] ^ Z_O_HI[k]; ft ^= b; }
-      ft = fHi;
-      while (ft !== 0) { const b = ft & -ft; const k = 32 + 31 - Math.clz32(b); nhLo ^= Z_P_LO[k] ^ Z_O_LO[k]; nhHi ^= Z_P_HI[k] ^ Z_O_HI[k]; ft ^= b; }
-
-      const sc = -solveEndgame(noLo, noHi, npLo, npHi, nhLo >>> 0, nhHi >>> 0, empty - 1, -beta, -alpha, false, 1);
+  // 2. 終盤完全読み。空きが多いうちは、勝敗だけを調べる
+  if (solve) {
+    const exact = empty <= level.exactDepth;
+    const beta = exact ? 65 : 1;
+    let alpha = -beta;
+    let solved = root[0];
+    let solvedScore = -65;
+    searchAborted = false;
+    searchDeadline = finish;
+    for (const r of root) {
+      const c = r.child;
+      const sc = -(yield* solveSteps(c.pLo, c.pHi, c.oLo, c.oHi, c.hLo, c.hHi, empty - 1, -beta, -alpha, false, 1));
       if (searchAborted) break;
-      if (sc > eBestScore) {
-        eBestScore = sc;
-        eBestMove = sq;
+      if (sc > solvedScore) {
+        solvedScore = sc;
+        solved = r;
         if (sc > alpha) alpha = sc;
+        if (alpha >= beta) break;
       }
     }
-
     if (!searchAborted) {
-      bestMove = eBestMove;
-      bestScore = eBestScore;
-      reachedDepth = empty;
-      isExact = true;
-    }
-  } else if (!searchAborted && empty <= level.wdlDepth && level.wdlDepth > 0) {
-    // 3. 終盤勝敗読み（WDL: -1..+1 の狭い窓で高速確定！）
-    let wBestMove = bestMove;
-    let wBestScore = -2;
-    let alpha = -1;
-    const beta = 1;
-
-    for (let i = 0; i < rootMoves.length; i++) {
-      const sq = rootMoves[i];
-      computeFlips(sq, pLo, pHi, oLo, oHi);
-      const fLo = _flLo;
-      const fHi = _flHi;
-      const mLo = sq < 32 ? ((1 << sq) >>> 0) : 0;
-      const mHi = sq >= 32 ? ((1 << (sq - 32)) >>> 0) : 0;
-      const npLo = (pLo | mLo | fLo) >>> 0;
-      const npHi = (pHi | mHi | fHi) >>> 0;
-      const noLo = (oLo & ~fLo) >>> 0;
-      const noHi = (oHi & ~fHi) >>> 0;
-
-      let nhLo = hLo ^ Z_P_LO[sq];
-      let nhHi = hHi ^ Z_P_HI[sq];
-      let ft = fLo;
-      while (ft !== 0) { const b = ft & -ft; const k = 31 - Math.clz32(b); nhLo ^= Z_P_LO[k] ^ Z_O_LO[k]; nhHi ^= Z_P_HI[k] ^ Z_O_HI[k]; ft ^= b; }
-      ft = fHi;
-      while (ft !== 0) { const b = ft & -ft; const k = 32 + 31 - Math.clz32(b); nhLo ^= Z_P_LO[k] ^ Z_O_LO[k]; nhHi ^= Z_P_HI[k] ^ Z_O_HI[k]; ft ^= b; }
-
-      const sc = -solveEndgame(noLo, noHi, npLo, npHi, nhLo >>> 0, nhHi >>> 0, empty - 1, -beta, -alpha, false, 1);
-      if (searchAborted) break;
-      if (sc > wBestScore) {
-        wBestScore = sc;
-        wBestMove = sq;
-        if (sc >= 1) break; // 勝ち確定
-        if (sc >= 0 && alpha < 0) alpha = 0;
-      }
-    }
-
-    if (!searchAborted) {
-      bestMove = wBestMove;
-      bestScore = wBestScore;
-      reachedDepth = empty;
-      isWdl = true;
+      return {
+        move: solved.sq, score: exact ? solvedScore : Math.sign(solvedScore), depth: empty,
+        exact, wdl: !exact, nodes: searchNodes, fromBook: false,
+      };
     }
   }
 
-  return {
-    move: bestMove,
-    score: bestScore,
-    depth: reachedDepth,
-    exact: isExact,
-    wdl: isWdl,
-    nodes: searchNodes,
-    fromBook: false,
-  };
+  // 3. 弱いレベルは、最善手との差が randomness 以内の手から選ぶ。最善手以外の score は上限なので、読み直す
+  if (level.randomness > 0) {
+    const floor = bestScore - level.randomness - 1;
+    const candidates = [{ sq: best.sq, score: bestScore }];
+    searchAborted = false;
+    searchDeadline = finish;
+    for (const r of root) {
+      if (r === best) continue;
+      const score = -(yield* search(r.child, reachedDepth, floor, bestScore + 1));
+      if (searchAborted) break;
+      if (score > floor) candidates.push({ sq: r.sq, score });
+    }
+    const picked = candidates[(Math.random() * candidates.length) | 0];
+    return result(picked.sq, picked.score, reachedDepth);
+  }
+  return result(best.sq, bestScore, reachedDepth);
+}
+
+function result(move: number, score: number, depth: number): SearchResult {
+  const wdl = Math.abs(score) >= MATE;
+  return { move, score: wdl ? Math.sign(score) : score, depth, exact: false, wdl, nodes: searchNodes, fromBook: false };
 }
 
 // 現在の盤面の静的評価（手番側から見た値、UI 表示用）
