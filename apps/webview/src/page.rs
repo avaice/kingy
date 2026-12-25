@@ -28,6 +28,7 @@ const TITLE_MAX: usize = 1024;
 const LINK_MAX: usize = 2048;
 const URL_MAX: usize = 64 << 10;
 const HISTORY_MAX: usize = 50;
+pub const LAUNCH_MAX: usize = 1024; // 起動するときの引数の上限（byte。カーネルが決めている）
 
 // 戻る・進むの 1 つ分
 struct Entry {
@@ -177,6 +178,7 @@ pub struct Page {
     failed: bool,            // 出しているのは、読み込めなかったことを伝えるページ
     secure: bool,            // 出している文書を https で取った
     saving: Rc<RefCell<Option<download::Saving>>>, // 受け取っているファイル（保存するか聞いたダイアログからも置く）
+    pub popups: Vec<String>, // 新しいウィンドウで開くもの（Visiting::encode）
 }
 
 pub(crate) fn title(doc: &Document) -> String {
@@ -392,6 +394,7 @@ impl Page {
             failed: false,
             secure: false,
             saving: Rc::new(RefCell::new(None)),
+            popups: Vec::new(),
         }
     }
 
@@ -403,7 +406,8 @@ impl Page {
     }
 
     pub fn state(&self) -> State {
-        let going = self.going().filter(|go| !go.asked);
+        // 新しいウィンドウで、まだ何も出していなければ、頼まれた行き先も見せる
+        let going = self.going().filter(|go| !go.asked || self.entries.is_empty());
         let url = going.map(|go| &go.to.url).or(self.entries.get(self.index).map(|entry| &entry.url)).map_or(String::new(), |url| shown_url(url, URL_MAX));
         let limit = match going {
             Some(go) => go.to.limit(),
@@ -493,6 +497,17 @@ impl Page {
         self.close_question();
         let active = self.active();
         self.load = Some(Load::Waiting(Go { to, place, asked, active }));
+    }
+
+    // 新しいウィンドウで開けなかったものを、ここで開く。操作の記録は頼んだときに消えているので、利用者の操作による移動とする
+    pub fn open_here(&mut self, to: Visiting) {
+        if !to.allowed() {
+            return;
+        }
+        self.navigate(to, false);
+        if let Some(Load::Waiting(go)) = &mut self.load {
+            go.active = true;
+        }
     }
 
     pub fn navigate(&mut self, to: Visiting, replace: bool) {
@@ -931,6 +946,12 @@ impl Page {
         if matches!(self.load, Some(Load::Asking(..))) {
             return; // 利用者が答えるまで、ページには移らせない
         }
+        for to in requests.popups {
+            match to.encode(LAUNCH_MAX) {
+                Some(text) => self.popups.push(text),
+                None => return self.open_here(to),
+            }
+        }
         if let Some(to) = requests.open {
             return self.navigate(to, false);
         }
@@ -992,6 +1013,7 @@ pub mod message {
     // 親から子へ
     pub const SIZE: u8 = b'g';     // 幅 高さ 倍率（画素、%）
     pub const NAVIGATE: u8 = b'n'; // 行き先
+    pub const VISIT: u8 = b'v';    // ほかのページに頼まれた行き先（Visiting::encode）
     pub const REOPEN: u8 = b'o';   // State::limit と行き先（\0 で区切る）
     pub const BACK: u8 = b'b';
     pub const FORWARD: u8 = b'f';
@@ -1004,7 +1026,7 @@ pub mod message {
     pub const FIND_PREVIOUS: u8 = b'<';
     // 今のページを離れる知らせか
     pub fn leaves(kind: u8) -> bool {
-        matches!(kind, NAVIGATE | REOPEN | BACK | FORWARD | RELOAD)
+        matches!(kind, NAVIGATE | VISIT | REOPEN | BACK | FORWARD | RELOAD)
     }
     pub const FOCUS: u8 = b'F';
     pub const BLUR: u8 = b'B';
@@ -1012,6 +1034,7 @@ pub mod message {
     pub const STATE: u8 = b'S';    // State::encode
     pub const HISTORY: u8 = b'H';  // 履歴の JSON
     pub const KEY: u8 = b'K';      // ページが使わなかったキー
+    pub const POPUP: u8 = b'W';    // 新しいウィンドウで開くもの（Visiting::encode）
     pub const PRESSED: u8 = b'P';  // ページの中でボタンを押した（フォーカスを移す）
 }
 
@@ -1125,6 +1148,11 @@ pub fn run() -> ! {
                     }
                 }
                 message::NAVIGATE => page.op(WebviewOp::Navigate(String::from(text))),
+                message::VISIT => {
+                    if let Some(to) = Visiting::decode(text) {
+                        page.open_here(to);
+                    }
+                }
                 message::REOPEN => {
                     if let Some((limit, url)) = text.split_once('\0')
                         && let Some(url) = net::parse(url)
@@ -1218,6 +1246,9 @@ pub fn run() -> ! {
         page.follow();
         if modal::take_shown() {
             page.frame.invalidate();
+        }
+        for popup in page.popups.drain(..) {
+            wire::tell(message::POPUP, popup.as_bytes());
         }
         let state = page.state();
         if state != told {

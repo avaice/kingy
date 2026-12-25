@@ -98,6 +98,7 @@ struct Shared {
     ratio: f64,                // 1 CSS px の画素数
     posts: Vec<(u32, Packet)>,     // 別のフレームへの知らせ
     opens: Vec<(u32, String)>,     // 別のフレームの移動
+    windows: Vec<(String, bool)>,  // 新しいウィンドウで開く URL と、Referer を送るか
     worker_ops: Vec<crate::workers::Op>, // Worker への頼み
     console: String,
     console_dirty: bool,
@@ -609,6 +610,17 @@ impl web::Embedder for Host {
         }
     }
 
+    // アプリの文書（kingy を使える）は、ウィンドウを開くのに kingy.launch を使う
+    fn has_windows(&mut self) -> bool {
+        self.shared.try_borrow().is_ok_and(|shared| !shared.context.app)
+    }
+
+    fn open_window(&mut self, url: &str, referrer: bool) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.windows.push((String::from(url), referrer));
+        }
+    }
+
     fn submit_form(&mut self, _doc: &Document, form: NodeId, submitter: Option<NodeId>) {
         if let Ok(mut shared) = self.shared.try_borrow_mut() {
             shared.submit = Some((form, submitter));
@@ -645,6 +657,8 @@ pub struct Requests {
     pub posts: Vec<(u32, Packet)>,     // 別のフレームへの知らせ
     pub opens: Vec<(u32, String)>,     // 別のフレームの移動
     pub open: Option<Visiting>, // iframe の中から頼まれた、ページの移動
+    pub windows: Vec<(String, bool)>, // 新しいウィンドウで開く URL と、Referer を送るか
+    pub popups: Vec<Visiting>,        // iframe の中の分も合わせたもの
 }
 
 // 計測
@@ -711,6 +725,7 @@ impl Live {
             ratio: 1.0,
             posts: Vec::new(),
             opens: Vec::new(),
+            windows: Vec::new(),
             worker_ops: Vec::new(),
             console: String::new(),
             console_dirty: false,
@@ -906,6 +921,8 @@ impl Live {
             posts: core::mem::take(&mut shared.posts),
             opens: core::mem::take(&mut shared.opens),
             open: None,
+            windows: core::mem::take(&mut shared.windows),
+            popups: Vec::new(),
         }
     }
 
@@ -1044,6 +1061,9 @@ impl Live {
         let location = if self.numpad { 3 } else { 0 }; // DOM_KEY_LOCATION_NUMPAD
         let init = KeyInit { key: &name, code: &code, key_code, location, composing, shift, ctrl: self.mods.1, alt: self.alt, ..KeyInit::default() };
         let vm = &mut *self.vm;
+        if key != Key::Escape {
+            web::input::activate(vm);
+        }
         let ok = events::fire_key(vm, target, "keydown", &init);
         if ok && ime.is_none() && matches!(key, Key::Character(_) | Key::Enter) {
             events::fire_key(vm, target, "keypress", &init);
@@ -1083,7 +1103,11 @@ impl Live {
             screen.set_scroll((sy * ratio) as i32);
             screen.target_at(((x + sx) * ratio) as i32, ((y + sy) * ratio) as i32)
         };
-        target.unwrap_or_else(|| self.focus_target())
+        // 何もない所は、ルート要素
+        target.unwrap_or_else(|| {
+            let doc = &self.page.doc;
+            doc.children(doc.root()).find(|&n| doc.kind(n) == NodeKind::Element).unwrap_or(doc.root())
+        })
     }
 
     // ポインタがビューポートの (x, y)（CSS px）へ動いた（None は外へ出た）。buttons は押しているボタン（1 左、2 右）。

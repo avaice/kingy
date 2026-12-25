@@ -43,6 +43,7 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         "GET /child" => (200, HTML, "<body style='margin:0'><a target=_top href='/moved' style='display:block;height:100px'>x</a><script>top.location.href = '/hijacked'</script>"),
         "GET /boxed" => (200, HTML, "<form method=post action='/sent'></form><script>document.forms[0].submit(); parent.postMessage('boxed ' + origin, '*')</script>"),
         "GET /denied" => (200, "Content-Type: text/html\r\nX-Frame-Options: DENY", "<script>parent.postMessage('denied shown', '*')</script>"),
+        "GET /focus" => (200, HTML, "<a href=/focused>x</a><script>document.links[0].focus()</script>"),
         "GET /csp" => (200, "Content-Type: text/html\r\nContent-Security-Policy: script-src 'nonce-a'; connect-src 'none'", "<script>window.bad = 1</script><script nonce=a>window.results = ['inline ' + window.bad]; fetch('/ok').then(() => results.push('sent'), () => results.push('blocked')).then(() => window.done = 1)</script>"),
         "GET /slow" => {
             std::thread::sleep(Duration::from_millis(1500));
@@ -174,10 +175,6 @@ impl Browser {
         self.until(path, |b| !b.page.loading_document());
     }
 
-    fn eval(&mut self, js: &str) -> String {
-        self.page.frame.live.as_mut().map_or(String::new(), |live| live.evaluate(js).unwrap_or_else(|e| e))
-    }
-
     fn click(&mut self, x: i32, y: i32) {
         let at = Point { x, y };
         self.page.frame.pointer_move(Some(at), 0);
@@ -185,6 +182,10 @@ impl Browser {
         self.page.frame.pointer(kingy::PointerKind::Down(kingy::MouseButton::Left), at, (false, false));
         self.step();
         self.page.frame.pointer(kingy::PointerKind::Up(kingy::MouseButton::Left), at, (false, false));
+    }
+
+    fn eval(&mut self, js: &str) -> String {
+        self.page.frame.live.as_mut().map_or(String::new(), |live| live.evaluate(js).unwrap_or_else(|e| e))
     }
 
     fn hits(&self, line: &str) -> usize {
@@ -249,6 +250,11 @@ fn frames(b: &mut Browser) {
     // 利用者が押したリンクは、トップのページを移せる
     b.click(50, 50);
     b.until("click", |b| b.hits("GET /moved") == 1);
+    // 何もない所を押しても、フォーカスのあるリンクは開かない
+    b.open("/focus");
+    b.click(300, 300);
+    b.wait(200);
+    assert_eq!(b.hits("GET /focused"), 0);
 }
 
 // スクリプトがクリップボードに書けるのは、操作の直後で、フォーカスのある、出どころの同じ文書だけ
@@ -494,6 +500,27 @@ fn navigations(b: &mut Browser) {
         }
     }
 
+    // 新しいウィンドウで開くものは、開いた文書の制限を引き継ぐ
+    for (space, asks) in [(Space::Public, true), (Space::Loopback, false)] {
+        let before = hits(b);
+        let from = Initiator::new(Context { space, ..Default::default() }.client(&format!("{own}/public")), "");
+        let text = Visiting::asked(from, url(&home)).encode(1024).unwrap();
+        b.page = Page::new(100);
+        b.page.frame.use_host_scrollbar();
+        b.page.frame.place([0, 0, 600, 400], 100, &b.view);
+        b.page.navigate(Visiting::decode(&text).unwrap(), false);
+        if asks {
+            asked(b);
+            choose(b, false);
+            assert_eq!((hits(b), b.page.state().url), (before, home.clone()));
+            b.page.op(WebviewOp::Reload);
+            asked(b);
+            choose(b, true);
+        }
+        settle(b);
+        assert_eq!(hits(b), before + 1);
+    }
+
     // 出た直後の答え、答えを待つ間のページの移動、やめたあとの繰り返し
     let before = hits(b);
     public(b, &format!("<script>setInterval(() => location.href = '{home}', 50)</script>"));
@@ -566,6 +593,14 @@ fn navigations(b: &mut Browser) {
     choose(b, false);
     settle(b);
     assert_eq!(b.page.state().url, format!("{outside}/frames"));
+    // 新しいウィンドウで開けないリンクは、やめたあとも、押すたびに聞く
+    b.eval(&format!("document.body.innerHTML = `<a target=_blank href='{home}#{}' style='position:fixed;inset:0'>x</a>`", "x".repeat(1100)));
+    for _ in 0..2 {
+        b.click(50, 50);
+        asked(b);
+        choose(b, false);
+        settle(b);
+    }
     history(b, &outside, &home);
     let before = hits(b) - 4;
     let device = own.replace("127.0.0.1", "127.0.0.2");
