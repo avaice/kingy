@@ -465,7 +465,11 @@ pub fn tcp_send(handle: u64, data: &[u8]) -> Option<usize> {
 
 // 待たずに、送れる分だけ渡す。渡した量を返す（今は渡せなければ 0）。切れていたら None
 pub fn tcp_try_send(handle: u64, data: &[u8]) -> Option<usize> {
-    ok(syscall(TCP_SEND, [handle, data.as_ptr() as u64, data.len() as u64, 1, 0, 0])).map(|n| n as usize)
+    match syscall(TCP_SEND, [handle, data.as_ptr() as u64, data.len() as u64, 1, 0, 0]) {
+        ERROR => None,
+        NOT_YET => Some(0), // つながる前に、空のデータを渡した
+        n => Some(n as usize),
+    }
 }
 
 // 届いた分を buf に受け取る。Some(0) は相手が送り終わった

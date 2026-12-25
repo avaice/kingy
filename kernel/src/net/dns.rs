@@ -97,6 +97,9 @@ pub fn ask(name: &[u8]) -> Answer {
         return Answer::Failed;
     }
     super::critical(|| {
+        if super::config().dns == [0; 4] {
+            return Answer::Failed; // 聞く相手がいない。失敗を覚えると、次のネットワークでも失敗する
+        }
         let now = timer::ticks();
         let known = entries().iter().position(|e| e.name[..e.len].eq_ignore_ascii_case(name));
         if let Some(e) = known.map(|at| &entries()[at]).filter(|e| !e.done || now < e.until) {
