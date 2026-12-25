@@ -71,9 +71,16 @@ const FONTS: &[u8] = b"system/fonts/";
 // 古いカーネルの validate も通るよう、SEED で届くもの。あれば上書きする
 fn renewed(path: &[u8]) -> bool {
     owned(path).is_some()
-        || [b"system/lm.bin".as_slice(), b"system/fonts/font18.bin", b"system/fonts/sans.ttf", b"system/fonts/mono.ttf"]
-            .iter()
-            .any(|file| file.eq_ignore_ascii_case(path))
+        || [
+            b"system/lm.bin".as_slice(),
+            b"system/fonts/font18.bin",
+            b"system/fonts/sans.ttf",
+            b"system/fonts/mono.ttf",
+            b"system/fonts/emoji.ttf",
+            b"system/fonts/symbols.ttf",
+        ]
+        .iter()
+        .any(|file| file.eq_ignore_ascii_case(path))
 }
 
 // 使わなくなったフォント
