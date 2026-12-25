@@ -33,8 +33,8 @@ const OK: &str = "Content-Type: text/plain";
 const JS: &str = "Content-Type: text/javascript";
 const HTML: &str = "Content-Type: text/html";
 
-// 押すと、URL をクリップボードに書いてみる
-const COPY: &str = "<body style='margin:0;height:50px'><p id=p></p><script>p.textContent = location.href; const copy = () => { getSelection().selectAllChildren(p); return document.execCommand('copy'); }; onclick = () => parent.postMessage(copy(), '*');</script>";
+// 押すと、URL をクリップボードに書いてみる。message が来たら、音の出る再生をしてみるか、クリップボードに書けるかを聞く
+const COPY: &str = "<body style='margin:0;height:50px'><p id=p></p><script>p.textContent = location.href; const copy = () => { getSelection().selectAllChildren(p); return document.execCommand('copy'); }; onclick = () => parent.postMessage(copy(), '*'); onmessage = (e) => { if (e.data) navigator.permissions.query({ name: e.data }).then((s) => parent.postMessage(s.state, '*')); else document.createElement('video').play().catch((e) => parent.postMessage(e.name, '*')); };</script>";
 
 // 応答（状態、ヘッダー、本文）。%own%、%other%、%port% は、悪いサイト、相手のサイト、悪いサイトの別のポートになる
 fn answer(line: &str) -> (u16, String, &'static str) {
@@ -70,6 +70,8 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         "GET /copies" => (200, HTML, include_str!("security/copies.html")),
         // 新しいウィンドウで開くリンク。下の 2 つは別のサイトの iframe で、一番上のページを移せるのは、あとの方だけ
         "GET /links" => (200, HTML, "<style>* { margin: 0; border: 0 } a, iframe { display: block; height: 50px }</style><a id=a target=_blank href=/shown>x</a><a target=_blank rel=noreferrer href=/shown>x</a><iframe sandbox='allow-scripts allow-popups allow-popups-to-escape-sandbox' src=%other%/link></iframe><iframe sandbox='allow-scripts allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation' src=%other%/link></iframe>"),
+        "GET /embeds" => (200, HTML, "<style>* { margin: 0; border: 0 } iframe { display: block; height: 50px }</style><iframe src=%other%/next></iframe><script>window.results = []; onmessage = (e) => results.push(e.data)</script>"),
+        "GET /next" => (200, HTML, "<style>* { margin: 0 }</style><a href=/copy style='display:block;height:50px'>x</a>"),
         "GET /link" => (200, HTML, "<style>* { margin: 0 }</style><a target=_blank href=/shown style='display:block;height:50px'>x</a>"),
         "GET /copy" => (200, HTML, COPY),
         "GET /sandboxed" => (200, "Content-Type: text/html\r\nContent-Security-Policy: sandbox allow-scripts", COPY),
@@ -229,6 +231,7 @@ fn security() {
     family(&mut b);
     clipboard(&mut b);
     sites(&mut b);
+    autoplay(&mut b);
     b.open("/csp");
     assert_eq!(b.results(), ["inline undefined", "blocked"]);
     address(&mut b);
@@ -351,6 +354,18 @@ fn sites(b: &mut Browser) {
     write(&format!("{own}\tclipboard=block\n"));
     kingy::write_clipboard("before");
     assert_eq!((b.eval("String(copy())"), clip()), ("false".into(), "before".into()));
+    let query = |b: &mut Browser| {
+        b.eval("window.state = ''; navigator.permissions.query({ name: 'clipboard-write' }).then((s) => { state = s.state; })");
+        b.until("query", |b| b.eval("state") != "");
+        b.eval("state")
+    };
+    assert_eq!(query(b), "denied");
+    write("");
+    assert_eq!(query(b), "granted");
+    b.eval("frames[1].postMessage('clipboard-write', '*')");
+    b.until("query inside", |b| b.eval("String(results.length)") == "1");
+    assert_eq!(b.eval("results.pop()"), "denied");
+    write(&format!("{own}\tclipboard=block\n"));
     // iframe には、一番外の文書のサイトの設定が効く
     b.click(50, 225);
     b.until("copy", |b| b.eval("String(results.length)") == "1");
@@ -371,6 +386,19 @@ fn sites(b: &mut Browser) {
     b.step();
     assert_eq!((b.page.state().blocked, b.page.popups.len()), (false, 1));
     b.page.popups.clear();
+    // 1 回の操作で開けるのは 1 つだけ。押す直前に、ポインタの下の要素が入れ替わっていても同じ
+    b.open("/copies");
+    b.until("load", |b| b.eval("String(window.loaded)") == "true");
+    let at = Point { x: 50, y: 25 };
+    b.page.frame.pointer_move(Some(at), 0);
+    b.step();
+    b.eval("const cover = document.createElement('div'); cover.style = 'position:fixed;inset:0'; for (const type of ['pointerover', 'pointerdown', 'click']) cover.addEventListener(type, () => { results.push(type); open('/moved'); }); document.body.append(cover)");
+    b.step();
+    b.page.frame.pointer(kingy::PointerKind::Down(kingy::MouseButton::Left), at, (false, false));
+    b.page.frame.pointer(kingy::PointerKind::Up(kingy::MouseButton::Left), at, (false, false));
+    b.step();
+    assert_eq!((b.eval("String(results)"), b.page.popups.len()), ("pointerover,pointerdown,click".into(), 1));
+    b.page.popups.clear();
     write(&format!("{own}\tpopups=block\n"));
     links(b);
     write("");
@@ -389,6 +417,78 @@ fn links(b: &mut Browser) {
         log.iter().find(|hit| hit.line == "GET /shown").map(|hit| hit.headers.contains_key("referer"))
     };
     assert_eq!([-1, 25, 75, 125, 175].map(|y| shown(b, y)), [None, Some(true), Some(false), None, Some(true)]);
+}
+
+// 音の出る再生は、操作のあとだけ。動画のない要素なので、再生してよければ NotSupportedError になる
+fn autoplay(b: &mut Browser) {
+    const NO: &str = "NotAllowedError";
+    const YES: &str = "NotSupportedError";
+    let own = b.own.clone();
+    let write = |text: &str| kingy::write_file("system/config/sites.txt", text.as_bytes()).unwrap();
+    let play = |b: &mut Browser| {
+        b.eval("window.played = ''; document.createElement('video').play().catch((e) => { played = e.name; })");
+        b.until("play", |b| b.eval("played") != "");
+        b.eval("played")
+    };
+    // iframe: 別のサイト、別のポート、sandbox、同じ出どころ
+    let inside = |b: &mut Browser| {
+        b.eval("results.length = 0");
+        (0..4).map(|i| {
+            b.eval(&format!("frames[{i}].postMessage('', '*')"));
+            b.until("play inside", |b| b.eval("String(results.length)") == (i + 1).to_string());
+            b.eval("results.at(-1)")
+        }).collect::<Vec<_>>()
+    };
+    let load = |b: &mut Browser, path: &str| {
+        b.open(path);
+        b.until("load", |b| b.eval("document.readyState") == "complete");
+    };
+    b.open("/ok"); // 前の試験の操作を、残さない
+    let other = Url::parse(&own.replace("127.0.0.1", "localhost"), None).unwrap();
+    b.page.navigate(Visiting::user(other), false);
+    b.until("other", |b| !b.page.loading_document());
+    load(b, "/copies");
+    assert_eq!((play(b).as_str(), inside(b)), (NO, vec![NO.to_string(); 4]));
+    // 別のサイトの iframe への操作は、外の文書にも効く。ほかの別の出どころには効かない
+    b.click(50, 75);
+    b.wait(100);
+    assert_eq!((play(b).as_str(), inside(b)), (YES, [YES, NO, NO, YES].map(String::from).to_vec()));
+    // 同じサイトの中では引き継ぎ、別のサイトへ移ると消える
+    load(b, "/copies");
+    assert_eq!((play(b).as_str(), inside(b)), (YES, [NO, NO, NO, YES].map(String::from).to_vec()));
+    let other = Url::parse(&own.replace("127.0.0.1", "localhost"), None).unwrap();
+    b.page.navigate(Visiting::user(other), false);
+    b.until("other", |b| !b.page.loading_document());
+    load(b, "/copies");
+    assert_eq!(play(b), NO);
+    // 押した処理の中でも、出どころの同じ iframe に効く
+    b.eval("onmousedown = () => { results.length = 0; frames[3].document.createElement('video').play().catch((e) => results.push(e.name)); frames[3].postMessage('', '*'); }");
+    b.click(50, 25);
+    b.until("play in click", |b| b.eval("String(results.length)") == "2");
+    assert_eq!(b.eval("String(results)"), format!("{YES},{YES}"));
+    // 別のサイトの iframe の中の移動でも、引き継ぐ
+    load(b, "/embeds");
+    b.click(50, 25);
+    b.until("next", |b| b.hits("GET /copy") > 0 && !b.page.state().loading);
+    b.wait(300);
+    b.eval("frames[0].postMessage('', '*')");
+    b.until("play after next", |b| b.eval("String(results.length)") == "1");
+    assert_eq!(b.eval("results[0]"), YES);
+    let other = Url::parse(&own.replace("127.0.0.1", "localhost"), None).unwrap();
+    b.page.navigate(Visiting::user(other), false);
+    b.until("other", |b| !b.page.loading_document());
+    load(b, "/copies");
+    // 許可は、出どころの同じ文書だけに効く
+    write(&format!("{own}\tautoplay=allow\n"));
+    assert_eq!((play(b).as_str(), inside(b)), (YES, [NO, NO, NO, YES].map(String::from).to_vec()));
+    // 断ると、操作の直後だけ
+    write(&format!("{own}\tautoplay=block\n{own}\tautoplay=allow\n"));
+    b.click(50, 25);
+    b.step();
+    assert_eq!(play(b), YES);
+    b.wait(5100);
+    assert_eq!((play(b).as_str(), inside(b)), (NO, vec![NO.to_string(); 4]));
+    write("");
 }
 
 fn address(b: &mut Browser) {

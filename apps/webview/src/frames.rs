@@ -5,8 +5,10 @@ use crate::guard::{Guard, Visiting, policies, same_site};
 use crate::live::Requests;
 use crate::net::{self, Delivery, Streams, Url};
 use alloc::boxed::Box;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::Cell;
 use engine::{NodeId, names};
 use fetch::encoding::{Encoding, TextDecoder};
 use ui::Point;
@@ -26,6 +28,7 @@ pub struct Outside {
     pub name: String,
     pub origins: Vec<String>, // 親から順に、外の文書の出どころ
     pub urls: Vec<String>,    // 同じく URL（# より後ろを除く）
+    pub used: Vec<Rc<Cell<bool>>>, // 同じく、利用者の操作を受けたか（live.rs の used）
     pub parent: (Link, NodeId), // 外の文書と、その中の iframe
 }
 
@@ -460,12 +463,14 @@ impl Frame {
         }
         let referrer = from.referrer(&url).unwrap_or_default();
         let Some(live) = self.live.as_mut() else { return };
+        let used = live.all_used();
         // SAFETY: Vm は Live の Box の中にあり、中の文書（self.frames）は、スクリプトの外でだけ捨てる
         let parent = (unsafe { frames::link(live.vm()) }, node);
-        let outside = Outside { referrer, name, origins: self.frame_origins(), urls, parent };
+        let outside = Outside { referrer, name, origins: self.frame_origins(), urls, used, parent };
         let scale = self.scale;
         let Some(child) = self.frames.list.iter_mut().find(|child| child.node == node) else { return };
-        child.frame = None;
+        // 同じサイトの中の移動では、前の文書が操作を受けたことを引き継ぐ
+        let used = child.frame.take().is_some_and(|old| old.used() && same_site(&old.url, &url));
         let size = [0, 0, child.place[2], child.place[3]];
         let mut frame = Box::new(Frame::new(url.clone(), size, scale, None));
         frame.use_host_scrollbar();
@@ -475,6 +480,7 @@ impl Frame {
         frame.sessions = self.sessions.clone();
         frame.frames.outside = Some(outside);
         frame.asleep = self.asleep || self.frames.keyed != Some(node);
+        frame.used = used;
         child.told = false;
         child.pixels = Vec::new();
         if net::with_encoding(encoding, || frame.show(url, headers.unwrap_or_default(), html.as_bytes(), HEAP, view)).is_ok() {

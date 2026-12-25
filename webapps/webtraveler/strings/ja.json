@@ -33,7 +33,9 @@
  "notEncrypted": "接続は暗号化されていません",
  "clipboard": "クリップボード:",
  "popups": "新しいウィンドウ:",
+ "autoplay": "音の自動再生:",
  "afterAction": "操作の後だけ",
+ "allow": "許可",
  "block": "拒否",
  "reset": "既定に戻す",
  "settingsFailed": "設定を保存できませんでした"
