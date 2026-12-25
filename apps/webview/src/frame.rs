@@ -584,6 +584,7 @@ impl Frame {
 
     // 部品で起きたことを、文書に書いてページに伝える
     fn apply(&mut self, effects: Vec<Effect>) {
+        let mut left = effects.iter().filter(|effect| effect.value.is_some()).count();
         for effect in effects {
             let node = effect.node;
             if let Some((name, value)) = effect.attr {
@@ -596,9 +597,22 @@ impl Frame {
                 self.resync = true;
             }
             if let (Some((value, (kind, data))), Some(selection)) = (effect.value, effect.selection) {
-                self.screen.borrow_mut().edit(node, |doc| doc.set_user_value(node, &value));
-                if let Some(live) = self.live.as_mut() {
-                    live.typed(node, data.as_deref(), kind, selection);
+                left -= 1;
+                // 続けて次の編集もしていたら、もう取り消せない
+                let ok = self.live.as_mut().is_none_or(|live| live.before_input(node, data.as_deref(), kind)) || left > 0;
+                if ok {
+                    self.screen.borrow_mut().edit(node, |doc| doc.set_user_value(node, &value));
+                    if let Some(live) = self.live.as_mut() {
+                        live.typed(node, data.as_deref(), kind, selection);
+                    }
+                }
+                // ページが値・選択・フォーカスを変えていたら、次のキーの前に部品を合わせる
+                if left == 0 {
+                    if let (Some(kit), Some(doc)) = (self.kit.as_mut(), self.screen.borrow().doc()) {
+                        kit.follow_value(node, doc, !ok);
+                    }
+                    self.follow_field();
+                    self.follow_focus();
                 }
                 self.resync = true;
             } else if let (Some((start, end, backward)), Some(live)) = (effect.selection, self.live.as_mut()) {
@@ -1200,6 +1214,9 @@ impl Frame {
         let ime = if modal { None } else { self.kit.as_ref().and_then(|kit| kit.ime_key(key, ctrl)) };
         if !modal && self.live.as_mut().is_some_and(|live| !live.key(key, shift, ime)) && ime.is_none() {
             return true;
+        }
+        if !modal {
+            self.follow_focus();
         }
         if !modal && !ctrl && !alt {
             if self.media_key(key) {

@@ -168,6 +168,14 @@ struct Change {
     typing: bool,
 }
 
+// 編集する前の中身（beforeinput がキャンセルされたら戻す）
+struct Before {
+    text: String,
+    range: (usize, usize),
+    undo: (usize, Option<Change>), // 取り消せる数と、最後の 1 つ（続けて打つと書き足される）
+    redo: Vec<Change>,
+}
+
 pub struct PageField {
     pub multiline: bool,
     pub disabled: bool,
@@ -182,6 +190,7 @@ pub struct PageField {
     undo: Vec<Change>,
     redo: Vec<Change>,
     version: u32,
+    before: Option<Before>,
     action: (&'static str, Option<String>), // 最後の書き換え（InputEvent の inputType と data）
     column: Option<i32>, // 上下に動くときの x
     wheel: i32,          // 頼まれたスクロール（ホイールの目盛り）
@@ -220,6 +229,7 @@ impl PageField {
             undo: Vec::new(),
             redo: Vec::new(),
             version: 0,
+            before: None,
             action: ("insertText", None),
             column: None,
             wheel: 0,
@@ -268,6 +278,24 @@ impl PageField {
 
     pub fn version(&self) -> u32 {
         self.version
+    }
+
+    fn keep(&mut self) {
+        self.before = Some(Before { text: self.text.clone(), range: (self.anchor, self.cursor), undo: (self.undo.len(), self.undo.last().cloned()), redo: self.redo.clone() });
+    }
+
+    // 最後の編集をなかったことにする
+    pub fn revert(&mut self) {
+        let Some(before) = self.before.take() else { return };
+        self.text = before.text;
+        (self.anchor, self.cursor) = before.range;
+        (self.compose, self.segment) = (0..0, None);
+        self.undo.truncate(before.undo.0);
+        if let (Some(last), Some(change)) = (self.undo.last_mut(), before.undo.1) {
+            *last = change;
+        }
+        self.redo = before.redo;
+        self.version += 1;
     }
 
     pub fn action(&self) -> &(&'static str, Option<String>) {
@@ -591,6 +619,7 @@ impl Widget for PageField {
                 return Reply { message: Some(Message::Submit), ..self.finish(before, true) };
             }
             Event::Key(key, mods) => {
+                self.keep();
                 used = self.key(key, mods);
                 if used {
                     self.shown_at = self.now;
@@ -618,6 +647,7 @@ impl Widget for PageField {
             return Reply::NONE;
         }
         let before = self.state();
+        self.keep();
         match edit {
             Edit::SelectAll => {
                 self.commit();

@@ -265,6 +265,18 @@ impl Kit {
         self.field().map(|(node, _)| node)
     }
 
+    // ページの入力欄の値を、文書に合わせる。cancel なら、最後の編集を先に取り消す
+    pub fn follow_value(&mut self, node: NodeId, doc: &Document, cancel: bool) {
+        let Some(index) = self.slots.iter().position(|slot| slot.used && slot.node == node) else { return };
+        if cancel && let Some(field) = self.panel.get_mut::<PageField>(self.slots[index].id) {
+            field.revert();
+            self.told = None;
+        }
+        if doc.is_alive(node) {
+            self.update(index, doc);
+        }
+    }
+
     // ページの入力欄で選んでいる範囲（UTF-16）
     pub fn field_selection(&self) -> Option<(NodeId, u32, u32)> {
         let (node, field) = self.field()?;
@@ -576,6 +588,7 @@ impl Kit {
                 field.limit = doc.attr(node, names::MAXLENGTH).and_then(|v| v.trim().parse().ok());
                 if field.text() != value {
                     field.set_text(&value);
+                    self.told = None; // 選択も、ページのものに合わせ直す
                     changed = true;
                 }
                 changed
