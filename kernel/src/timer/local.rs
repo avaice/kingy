@@ -6,6 +6,7 @@ use core::ptr::{read_volatile, write_volatile};
 const TSC_MSR_APIC: u32 = 1 << 4 | 1 << 5 | 1 << 9;
 const ARAT: u32 = 1 << 2;
 const APIC_BASE: u32 = 0x1B;
+const PRIORITY: usize = 0x80;
 const EOI: usize = 0xB0;
 const SPURIOUS: usize = 0xF0;
 const TIMER: usize = 0x320;
@@ -58,6 +59,7 @@ impl Local {
             apic.write(LINT0, 7 << 8); // キーボードなどの PIC 割り込みを通す
         }
         pic::mask_timer();
+        apic.write(PRIORITY, 0);
         apic.write(TIMER, PERIODIC | VECTOR);
         apic.write(INITIAL, interval);
         Some((apic, tsc))
@@ -80,6 +82,13 @@ impl Local {
             core::hint::spin_loop();
         }
         None
+    }
+
+    // BIOS は EOI を書かないので、止める前に届いていた分も BIOS に渡さない（start で受け取る）
+    pub fn stop(&self) {
+        self.write(PRIORITY, VECTOR);
+        self.write(TIMER, MASKED | VECTOR);
+        self.write(INITIAL, 0);
     }
 
     pub fn end_of_interrupt(&self) {

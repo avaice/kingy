@@ -34,6 +34,13 @@ pub fn init() {
     unsafe { TSC_HZ = (entropy::rdtsc() - start) * 50 };
 }
 
+// BIOS を呼ぶ前に、割り込みを止めた状態で呼ぶ。戻ったら init で動かし直す
+pub fn stop() {
+    if let Some(timer) = unsafe { (*(&raw mut LOCAL)).take() } {
+        timer.stop();
+    }
+}
+
 // PIT のチャンネル0が数えているか（クロックが止められていると、同じ数のまま変わらない）
 fn pit_running() -> bool {
     let count = || unsafe {
