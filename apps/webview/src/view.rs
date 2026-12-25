@@ -2,8 +2,8 @@
 // ページは子のタスク（page::run）で動かす。画面に出さないときと apprun では、同じプロセスで動かす
 use crate::api::{self, Find, WebviewOp};
 use crate::frame::{Frame, Viewport, inside, union};
-use crate::guard::Visiting;
 use crate::files::{self, Desk, Opened};
+use crate::guard::{self, Visiting};
 use crate::live::HEAP_LIMIT;
 use crate::modal;
 use crate::net::{self, Url};
@@ -282,6 +282,26 @@ impl Remote {
                 }
             }
             WebviewOp::CancelDownload => self.send(message::CANCEL_DOWNLOAD, &[]),
+            WebviewOp::ClearData(text) => {
+                let Some(url) = net::parse(&text) else { return };
+                if let Some(other) = &mut self.other {
+                    // 残してある文書も止める。消したあとの文書には戻らない
+                    if core::mem::take(&mut other.parked) {
+                        other.desk.forget(url.clone());
+                        other.send(message::CLEAR_DATA, text.as_bytes());
+                        other.send(message::LEAVE, &[]);
+                    } else {
+                        other.send(message::CLEAR_DATA, text.as_bytes());
+                    }
+                }
+                if let Some(task) = &mut self.task {
+                    task.desk.forget(url);
+                    task.send(message::CLEAR_DATA, text.as_bytes());
+                } else {
+                    files::forget_storage(&url);
+                    self.op(WebviewOp::Reload);
+                }
+            }
             WebviewOp::Edit(command) => self.send(message::EDIT, command.as_bytes()),
             WebviewOp::Find(to, text) => self.send(
                 match to {
@@ -334,8 +354,8 @@ impl Embed {
         }
     }
 
-    // 子に場所と大きさを伝える
-    fn place(&mut self, scale: u32) {
+    // 子に場所と大きさを伝える。dialog はアプリのダイアログ
+    fn place(&mut self, scale: u32, dialog: Option<[i32; 4]>) {
         let Kind::Remote(remote) = &mut self.kind else { return };
         let Some(child) = remote.child() else { return };
         let rect = self.rect;
@@ -352,7 +372,7 @@ impl Embed {
         let mut placed: Vec<[u32; 4]> = Vec::new();
         if let Some(area) = clip(rect) {
             placed.push(area);
-            placed.extend(self.covers.iter().filter_map(|&c| clip(c)).take(modal::MAX_COVERS));
+            placed.extend(dialog.iter().chain(&self.covers).filter_map(|&c| clip(c)).take(modal::MAX_COVERS));
         }
         if placed != remote.placed {
             modal::place_child(child, placed.clone());
@@ -688,6 +708,7 @@ impl View {
     fn find_pages(&mut self) {
         let scale = self.surface.scale as u32;
         let view = self.viewport();
+        let dialog = self.app.dialog_rect();
         let found: Vec<(NodeId, Option<[i32; 4]>, Option<String>, Vec<[i32; 4]>)> = {
             let screen = self.app.screen.borrow();
             let Some(doc) = screen.doc() else { return };
@@ -750,7 +771,7 @@ impl View {
                 }
                 page.frame.place(rect, scale, &view);
             }
-            embed.place(scale);
+            embed.place(scale, dialog);
             if src != embed.src {
                 embed.src = src.clone();
                 if let Some(url) = src.as_deref().filter(|s| !s.is_empty()).and_then(net::parse) {
@@ -780,8 +801,10 @@ impl View {
         let progress = state.progress.to_string();
         let downloading = !state.download.is_empty();
         let (downloaded, size, rate) = (state.downloaded.to_string(), state.download_size.to_string(), state.download_rate.to_string());
-        let attrs: [(&str, Option<&str>); 15] = [
+        let site = net::parse(&state.url).and_then(|url| url.host().map(|host| String::from(guard::site(host))));
+        let attrs: [(&str, Option<&str>); 16] = [
             ("url", Some(&state.url)),
+            ("site", site.as_deref()),
             ("pagetitle", Some(&state.title)),
             ("loading", state.loading.then_some("")),
             ("progress", Some(&progress)),

@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use kingy::Permission;
 use web::media::Autoplay;
+use web::security::Storage;
 
 use crate::api::{self, Static, allowed};
 use crate::download;
@@ -45,6 +46,7 @@ const DISCARD: u64 = 7; // 番号
 const PLAY: u64 = 8; // 道すじ → 開けたか
 const SITE: u64 = 9; // サイトの名前 → 変えた権限
 const CHECK: u64 = 10; // 番号 → ここまで書けたか
+const FORGET: u64 = 11; // 親が forget で渡した URL の localStorage を消す
 const CHECK_EVERY: usize = 1 << 20; // 書けたかを確かめる間隔（byte）
 const OPENED: usize = 256;
 
@@ -165,6 +167,20 @@ pub fn save_storage(origin: &str, data: &[u8], frame: bool) -> bool {
     true
 }
 
+// url と同じサイト（http と https を分けない）の localStorage を消す
+pub fn forget_storage(url: &Url) {
+    if !own() {
+        return tell(&order(FORGET)); // 消すサイトは、親が覚えている
+    }
+    let Some(site) = session::site(url.as_str()).filter(|_| allowed(Permission::Read) && allowed(Permission::Write)) else { return };
+    let mut list = stored();
+    let all = list.len();
+    list.retain(|stored| session::host(&stored.site) != session::host(&site) || kingy::delete(&storage_path(&stored.name)).is_none());
+    if list.len() < all {
+        keep_list(&list);
+    }
+}
+
 // localStorage のファイル 1 つ
 struct Stored {
     name: String,
@@ -270,7 +286,12 @@ pub fn site(name: &str) -> Site {
         2 => Autoplay::Allowed,
         _ => Autoplay::Blocked,
     };
-    Site { clipboard: field(0) == 1, popups: field(1) == 1, autoplay }
+    let storage = match field(3) {
+        1 => Storage::FirstParty,
+        2 => Storage::Allowed,
+        _ => Storage::Blocked,
+    };
+    Site { clipboard: field(0) == 1, popups: field(1) == 1, autoplay, storage }
 }
 
 pub fn save_console(text: &str) {
@@ -413,9 +434,21 @@ impl Opened {
 pub struct Desk {
     outputs: Vec<(u64, Output)>,
     saved: VecDeque<String>, // 書き終えたファイル
+    forgetting: VecDeque<Url>, // 子が前の文書を止めたら、localStorage を消すサイト
+}
+
+// 子が消すように頼まずに終わっても、消す
+impl Drop for Desk {
+    fn drop(&mut self) {
+        self.forgetting.iter().for_each(forget_storage);
+    }
 }
 
 impl Desk {
+    pub fn forget(&mut self, url: Url) {
+        self.forgetting.push_back(url);
+    }
+
     // local は、子に手元のファイルを見せているか。返事があれば返す
     pub fn serve(&mut self, order: &[u8], local: bool) -> Option<Vec<u8>> {
         let mut order = Reader(order);
@@ -459,8 +492,14 @@ impl Desk {
                     Autoplay::AfterActivation => 1,
                     Autoplay::Allowed => 2,
                 };
-                return Some(vec![site.clipboard.into(), site.popups.into(), autoplay]);
+                let storage = match site.storage {
+                    Storage::Blocked => 0,
+                    Storage::FirstParty => 1,
+                    Storage::Allowed => 2,
+                };
+                return Some(vec![site.clipboard.into(), site.popups.into(), autoplay, storage]);
             }
+            FORGET => forget_storage(&self.forgetting.pop_front()?),
             _ => {}
         }
         None

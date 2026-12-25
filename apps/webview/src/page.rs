@@ -1,7 +1,6 @@
 // <k-webview> の中のページ。アプリと同じプロセスで動かすか（view.rs）、子のタスクとして動かす（run）
 use crate::api::{DialogRequest, Find, WebviewOp};
-use crate::download;
-use crate::files;
+use crate::{cookie, download, files};
 use crate::form;
 use crate::frame::{Frame, Viewport};
 use crate::guard::{Visiting, decode_limit, encode_limit, outer};
@@ -645,6 +644,14 @@ impl Page {
         self.frame.place(rect, scale, view);
     }
 
+    // url のサイトのデータを消す。文書を先に止めて、消したものを書き戻させない
+    fn erase(&mut self, url: &Url) {
+        self.frame.clear();
+        cookie::forget(url);
+        files::forget_storage(url);
+        self.frame.sessions.borrow_mut().forget(url.as_str());
+    }
+
     // 引き継いだ移動をする
     fn take_over(&mut self, Handover { entries, index, documents, declined, go }: Handover) {
         self.vacant = !entries.is_empty();
@@ -704,7 +711,15 @@ impl Page {
 
     fn reload(&mut self, asked: bool) {
         self.catch_up();
-        if let Some(entry) = self.entries.get(self.index) {
+        // アプリに行き先の URL を見せているときは、行き先を読み込み直す
+        if let Some(go) = self.going().filter(|go| !asked && (!go.asked || self.entries.is_empty())) {
+            let (to, place, asked, active) = (go.to.clone(), go.place, go.asked, go.active);
+            net::forget_ahead();
+            self.go(to, place, asked);
+            if let Some(Load::Waiting(go)) = &mut self.load {
+                go.active = active;
+            }
+        } else if let Some(entry) = self.entries.get(self.index) {
             // 出ている文書を開き直すのは、その文書がする移動とみなす
             let limit = if self.failed { entry.limit.clone() } else { Some(self.frame.initiator().client) };
             self.go(Visiting::again(entry.url.clone(), limit), Place::Reload, asked);
@@ -856,6 +871,12 @@ impl Page {
             WebviewOp::Stop => self.stop(),
             WebviewOp::CancelDownload => {
                 self.saving.borrow_mut().take(); // 途中のファイルは消える
+            }
+            WebviewOp::ClearData(text) => {
+                let Some(url) = net::parse(&text) else { return };
+                self.reload(false);
+                net::forget_ahead();
+                self.erase(&url);
             }
             WebviewOp::Edit(command) => self.frame.command(&command),
             WebviewOp::Find(to, text) => self.frame.find(to, &text),
@@ -1185,13 +1206,14 @@ pub mod message {
     pub const RELOAD: u8 = b'r';
     pub const STOP: u8 = b's';
     pub const CANCEL_DOWNLOAD: u8 = b'x';
+    pub const CLEAR_DATA: u8 = b'd'; // サイトの URL
     pub const EDIT: u8 = b'e'; // undo・redo・cut・copy・paste・selectAll
     pub const FIND: u8 = b'/'; // 探す字
     pub const FIND_NEXT: u8 = b'>';
     pub const FIND_PREVIOUS: u8 = b'<';
     // 今のページを離れる知らせか
     pub fn leaves(kind: u8) -> bool {
-        matches!(kind, NAVIGATE | VISIT | REOPEN | BACK | FORWARD | RELOAD)
+        matches!(kind, NAVIGATE | VISIT | REOPEN | BACK | FORWARD | RELOAD | CLEAR_DATA)
     }
     pub const FOCUS: u8 = b'F';
     pub const BLUR: u8 = b'B';
@@ -1335,6 +1357,11 @@ pub fn run() -> ! {
                     wire::tell(message::CLOSED, &[]);
                     (away, arriving) = (true, false);
                 }
+                message::CLEAR_DATA if away => {
+                    if let Some(url) = net::parse(text) {
+                        page.erase(&url);
+                    }
+                }
                 _ if away && !matches!(kind, message::SIZE | message::CANCEL_DOWNLOAD) => {}
                 message::SIZE => {
                     if let Some((w, h, scale)) = decode_size(&body) {
@@ -1367,6 +1394,7 @@ pub fn run() -> ! {
                 message::RELOAD => page.op(WebviewOp::Reload),
                 message::STOP => page.op(WebviewOp::Stop),
                 message::CANCEL_DOWNLOAD => page.op(WebviewOp::CancelDownload),
+                message::CLEAR_DATA => page.op(WebviewOp::ClearData(String::from(text))),
                 message::EDIT => page.op(WebviewOp::Edit(String::from(text))),
                 message::FIND => page.op(WebviewOp::Find(Find::Here, String::from(text))),
                 message::FIND_NEXT => page.op(WebviewOp::Find(Find::Next, String::from(text))),

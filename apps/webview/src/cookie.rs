@@ -242,6 +242,13 @@ pub fn get(url: &Url, http: bool, scope: Scope) -> String {
     out
 }
 
+// url と同じサイトの cookie を捨てる
+pub fn forget(url: &Url) {
+    let host = host_of(url);
+    let site = guard::site(&host);
+    jar().retain(|c| guard::site(&c.domain) != site);
+}
+
 // リクエストの Cookie ヘッダを、行き先に合わせて付け直す。scope が None なら付けない
 pub fn apply(request: &mut Request, scope: Option<Scope>) {
     let cookies = scope.map_or(String::new(), |scope| get(&request.url, true, scope));
