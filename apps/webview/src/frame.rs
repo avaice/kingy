@@ -1208,7 +1208,8 @@ impl Frame {
                         None
                     };
                     if let (Some(live), Some(action)) = (self.live.as_mut(), action) {
-                        live.acted(); // ページの pointer_down を通らない
+                        live.acted();
+                        web::input::activate(live.vm()); // ページの pointer_down を通らない
                         media::control(live.vm(), node, action);
                     }
                     self.update_media_pointer(Some(at), true);

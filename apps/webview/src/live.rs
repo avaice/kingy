@@ -1126,6 +1126,7 @@ impl Live {
         let init = KeyInit { key: &name, code: &code, key_code, location, composing, shift, ctrl: self.mods.1, alt: self.alt, ..KeyInit::default() };
         if key != Key::Escape {
             self.acted();
+            web::input::activate(&mut self.vm);
         }
         let vm = &mut *self.vm;
         let ok = events::fire_key(vm, target, "keydown", &init);
@@ -1253,13 +1254,12 @@ impl Live {
         shared.outer_used = outer.to_vec();
     }
 
-    // 利用者が、この文書を操作した。イベントを出す前に呼ぶ（その中で、ほかのフレームの動画を再生できるように）
-    pub fn acted(&mut self) {
+    // 利用者が、この文書を操作した。イベントを出す前に呼ぶ（その中で、ほかのフレームの動画を再生できるように）。
+    // エンジンの記録（web::input::activate）は別に付ける。1 回の操作に 2 度付けると、ウィンドウを 2 つ開ける
+    pub fn acted(&self) {
         let shared = self.shared.borrow();
         shared.used.set(true);
         shared.outer_used.iter().for_each(|used| used.set(true));
-        drop(shared);
-        web::input::activate(&mut self.vm);
     }
 
     pub fn used(&self) -> bool {

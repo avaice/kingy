@@ -384,6 +384,19 @@ fn sites(b: &mut Browser) {
     b.step();
     assert_eq!((b.page.state().blocked, b.page.popups.len()), (false, 1));
     b.page.popups.clear();
+    // 1 回の操作で開けるのは 1 つだけ。押す直前に、ポインタの下の要素が入れ替わっていても同じ
+    b.open("/copies");
+    b.until("load", |b| b.eval("String(window.loaded)") == "true");
+    let at = Point { x: 50, y: 25 };
+    b.page.frame.pointer_move(Some(at), 0);
+    b.step();
+    b.eval("const cover = document.createElement('div'); cover.style = 'position:fixed;inset:0'; for (const type of ['pointerover', 'pointerdown', 'click']) cover.addEventListener(type, () => { results.push(type); open('/moved'); }); document.body.append(cover)");
+    b.step();
+    b.page.frame.pointer(kingy::PointerKind::Down(kingy::MouseButton::Left), at, (false, false));
+    b.page.frame.pointer(kingy::PointerKind::Up(kingy::MouseButton::Left), at, (false, false));
+    b.step();
+    assert_eq!((b.eval("String(results)"), b.page.popups.len()), ("pointerover,pointerdown,click".into(), 1));
+    b.page.popups.clear();
     write(&format!("{own}\tpopups=block\n"));
     links(b);
     write("");
