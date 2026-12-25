@@ -14,6 +14,7 @@ use crate::pdf_view::{self, Viewer};
 use crate::styled::{Doc, Screen};
 use crate::video_controls::Part;
 use crate::view::intersect;
+use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -94,6 +95,7 @@ pub struct Frame {
     pub(crate) context: Context, // 出している文書がしてよいこと
     pub(crate) pdf: Option<Rc<Viewer>>, // 次の show で、PDF を見る画面に渡す
     pub(crate) history: Option<live::History>, // 次の show で、文書に渡す
+    pub relayed: Option<VecDeque<api::DialogRequest>>, // まだ画面に出していないページのダイアログ。親が代わりに出す
     pub(crate) sessions: Rc<RefCell<Sessions>>, // このウィンドウの sessionStorage
     pub(crate) early: Option<net::Streams>, // 次の show で、ページの通信に使う（先読みしたスクリプトと画像）
 }
@@ -166,6 +168,7 @@ impl Frame {
             context: Context::default(),
             pdf: None,
             history: None,
+            relayed: None,
             sessions: Default::default(),
             early: None,
         }
@@ -192,7 +195,7 @@ impl Frame {
     }
 
     // スクロールバーを今のスクロールに合わせる
-    fn sync_bar(&mut self) {
+    pub(crate) fn sync_bar(&mut self) {
         if !self.own_scrollbar || self.rect[2] <= 0 || self.rect[3] <= 0 {
             return;
         }
@@ -489,7 +492,6 @@ impl Frame {
         self.dirty = true;
     }
 
-    // kingy.dialog で頼まれたダイアログを出す
     // 出ているダイアログの [x, y, 幅, 高さ]（画素）
     pub fn dialog_rect(&self) -> Option<[i32; 4]> {
         self.kit.as_ref().and_then(|kit| kit.dialog_rect())
@@ -500,8 +502,16 @@ impl Frame {
         self.kit.as_ref().is_some_and(Kit::dialog_drawn)
     }
 
+    // ダイアログを出している（親に頼んだものを含む）
+    pub fn asking(&self) -> bool {
+        self.dialog_rect().is_some() || self.relayed.as_ref().is_some_and(|relayed| !relayed.is_empty())
+    }
+
     pub fn dialogs(&mut self, requests: Vec<api::DialogRequest>) {
         self.stirred |= !requests.is_empty();
+        if let Some(relayed) = &mut self.relayed {
+            return relayed.extend(requests);
+        }
         for request in requests {
             match self.kit.as_mut() {
                 Some(kit) => kit.dialog(request),

@@ -7,8 +7,8 @@ use crate::guard::{self, Visiting};
 use crate::live::HEAP_LIMIT;
 use crate::modal;
 use crate::net::{self, Url};
-use crate::page::{self, Handover, LAUNCH_MAX, Page, State, message};
-use crate::wire::{self, Joiner};
+use crate::page::{self, Asked, Handover, LAUNCH_MAX, Page, Question, State, message};
+use crate::wire::{self, Fields, Joiner, Reader};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::collections::VecDeque;
@@ -31,7 +31,6 @@ struct Task {
     joiner: Joiner,
     desk: Desk,
     heard: u64,   // 最後に知らせが届いた時刻
-    parked: bool, // 移動をもう 1 つの子に引き継いで、文書を残している
 }
 
 enum Told {
@@ -43,10 +42,19 @@ enum Told {
 const BUDGET: u64 = 100; // 1 回に子 1 つの知らせを受け取り続ける時間（1 秒をこれで割る）
 const CLOSING: u64 = 3; // 閉じるときに、子が書き終えるのを待つ時間（秒）。1 秒の間何も届かなければ、待たずに閉じる
 
+// 引き継いだ移動。文書ができたら、出す子を入れ替える
+struct Coming {
+    turn: u64,  // TAKE_OVER の番号
+    from: u64,  // HAND_OVER の番号
+    asked: Option<(Asked, Question)>, // 利用者に聞いていること
+}
+
 // 子のタスクで動いているページ
 struct Remote {
     task: Option<Task>,    // None = 落ちた
     other: Option<Task>,   // Web のページと手元のファイルは、別の子で開く。今は出していない方（cookie とダウンロードを残す）
+    coming: Option<Coming>, // other が、task から引き継いだ移動を読み込んでいる
+    turns: u64,            // 引き継いだ移動の数
     opened: Opened,
     busy: bool,            // 子からの知らせが、まだ残っているかもしれない
     lost: bool,            // 子がなくなったことを、まだアプリに伝えていない
@@ -86,6 +94,7 @@ pub struct View {
     buf: Vec<u8>,                // 子からの知らせを受け取る所
     focused: bool,               // 最後に見た、ウィンドウが前面かどうか
     overlays: (Vec<[u32; 4]>, u8), // 最後にカーネルに渡した、最前面の矩形と透かすもの
+    asking: bool,                  // アプリのダイアログを出している
     headless: Option<Headless>,    // 画面に出さずに動かしている（kingy.preview）
 }
 
@@ -99,7 +108,7 @@ pub struct Headless {
 impl Task {
     fn spawn() -> Option<Task> {
         let id = kingy::spawn_child("")?;
-        Some(Task { id, local: None, outbox: VecDeque::new(), joiner: Joiner::default(), desk: Desk::default(), heard: 0, parked: false })
+        Some(Task { id, local: None, outbox: VecDeque::new(), joiner: Joiner::default(), desk: Desk::default(), heard: 0 })
     }
 
     // 送る。子の受け取りが追いつかない分は、ためておく
@@ -141,7 +150,7 @@ impl Task {
 
 impl Remote {
     fn new() -> Remote {
-        Remote { task: Task::spawn(), other: None, opened: Opened::default(), busy: false, lost: false, placed: Vec::new(), size: (0, 0, 0), state: State::default(), download: State::default(), history: String::from("[]") }
+        Remote { task: Task::spawn(), other: None, coming: None, turns: 0, opened: Opened::default(), busy: false, lost: false, placed: Vec::new(), size: (0, 0, 0), state: State::default(), download: State::default(), history: String::from("[]") }
     }
 
     // 出していない方の子のダウンロードも見せる
@@ -193,7 +202,6 @@ impl Remote {
         }
         self.opened.add(url);
         if let Some(task) = &mut self.task {
-            task.parked = false;
             task.local.get_or_insert(files::is_local(url));
             task.send(kind, body);
         } else {
@@ -218,44 +226,118 @@ impl Remote {
         self.state = state;
     }
 
-    // 出す子を入れ替える
-    fn swap(&mut self, next: Option<Task>) {
-        if let Some(before) = &self.task {
-            modal::remove_child(before.id);
-            kingy::place_child(before.id, &[]);
-        }
-        self.other = core::mem::replace(&mut self.task, next);
-        self.download = State::default();
-        self.reset();
-    }
-
     // 今の子では開けない移動を、もう 1 つの子に引き継ぐ。子が勝手に手元のファイルを開くことはできない
     fn hand_over(&mut self, body: &[u8]) {
-        let Some(from) = &mut self.task else { return };
-        let Some(handover) = Handover::decode(body).filter(|handover| self.opened.hands_over(from.local, handover.to(), &handover.history())) else {
-            return self.expel();
-        };
-        from.parked = true;
+        let mut body = Reader(body);
+        let (Some(from), Reader(body)) = (body.number(), body) else { return self.expel() };
+        let Some(handover) = self.check(body) else { return self.expel() };
         let local = files::is_local(handover.to());
-        let next = self.other.take().or_else(Task::spawn);
-        self.swap(next);
-        if let Some(task) = &mut self.task {
-            task.local.get_or_insert(local);
-            task.parked = false;
-            task.send(message::TAKE_OVER, body);
-        } else {
-            self.state.url = String::from(handover.to().as_str());
-            self.lose();
+        if self.other.is_none() {
+            self.other = Task::spawn();
+        }
+        self.turns += 1;
+        let Some(other) = &mut self.other else { return self.tell_abandoned(from, false, true) };
+        other.local.get_or_insert(local);
+        let (width, height, scale) = self.size;
+        other.send(message::SIZE, format!("{width} {height} {scale}").as_bytes());
+        other.send(message::TAKE_OVER, &wire::numbered(self.turns, body));
+        self.coming = Some(Coming { turn: self.turns, from, asked: None });
+    }
+
+    fn check(&mut self, body: &[u8]) -> Option<Handover> {
+        let local = self.task.as_ref()?.local;
+        Handover::decode(body).filter(|handover| self.opened.hands_over(local, handover.to(), &handover.history()))
+    }
+
+    // 引き継いだ移動の間に、前の文書の履歴が変わった
+    fn amend(&mut self, body: &[u8]) {
+        if self.check(body).is_none() {
+            return self.expel();
+        }
+        if let (Some(coming), Some(other)) = (&self.coming, &mut self.other) {
+            other.send(message::AMEND, &wire::numbered(coming.turn, body));
         }
     }
 
-    // 引き継いだ子が、文書を出さずに終わった。残しておいた文書に戻る
-    fn hand_back(&mut self, body: &[u8]) {
-        let Some(mut next) = self.other.take_if(|other| other.parked) else { return };
-        next.parked = false;
-        self.send(message::LEAVE, &[]);
-        self.swap(Some(next));
-        self.send(message::RESUME, body);
+    // 引き継いだ移動をやめる
+    fn drop_coming(&mut self, app: &mut Frame) {
+        if let Some(Coming { asked, .. }) = self.coming.take() {
+            if let Some((_, question)) = asked {
+                question.close(app);
+            }
+            if let Some(other) = &mut self.other {
+                other.send(message::LEAVE, &[]);
+            }
+        }
+    }
+
+    // 引き継いだ移動が、文書を出さずに終わった
+    fn abandon(&mut self, app: &mut Frame, declined: bool, broken: bool) {
+        let Some(from) = self.coming.as_ref().map(|coming| coming.from) else { return };
+        self.drop_coming(app);
+        self.tell_abandoned(from, declined, broken);
+    }
+
+    fn tell_abandoned(&mut self, from: u64, declined: bool, broken: bool) {
+        self.send(message::ABANDONED, &Fields::default().number(from).number(declined.into()).number(broken.into()).0);
+    }
+
+    // 引き継いだ子の知らせ。出す子を入れ替えたら true
+    fn follow_coming(&mut self, kind: u8, body: &[u8], app: &mut Frame) -> bool {
+        let mut from = Reader(body);
+        let Some(coming) = self.coming.as_mut().filter(|coming| from.number() == Some(coming.turn)) else { return false };
+        match kind {
+            message::ARRIVED => {
+                self.drop_question(app);
+                self.coming = None;
+                self.swap();
+                return true;
+            }
+            message::HAND_BACK => {
+                let declined = from.number() == Some(1);
+                self.abandon(app, declined, false);
+            }
+            message::ASK if coming.asked.is_none() => {
+                coming.asked = Asked::decode(&mut from).map(|asked| (asked, Question::default()));
+                let body = Fields::default().number(coming.from).number(1).0.clone();
+                self.send(message::ASKING, &body);
+            }
+            _ => {}
+        }
+        false
+    }
+
+    fn drop_question(&mut self, app: &mut Frame) {
+        if let Some((_, question)) = self.coming.as_mut().and_then(|coming| coming.asked.take()) {
+            question.close(app);
+        }
+    }
+
+    // 引き継いだ子の代わりに、利用者に聞く
+    fn ask(&mut self, app: &mut Frame) {
+        let Some(Coming { turn, from, asked }) = &mut self.coming else { return };
+        let Some((what, question)) = asked else { return };
+        let Some(button) = question.poll(app, |callback| what.dialog(callback), what.cancel) else { return };
+        *asked = None;
+        let body = Fields::default().number(*from).number(0).0.clone();
+        if let Some(other) = &mut self.other {
+            other.send(message::ANSWER, &Fields::default().number(*turn).number(button as u64).0);
+        }
+        self.send(message::ASKING, &body);
+    }
+
+    // 出す子を入れ替える。間に何も出ない時を作らないように、先に新しい方を置く
+    fn swap(&mut self) {
+        core::mem::swap(&mut self.task, &mut self.other);
+        if let Some(task) = &self.task {
+            modal::place_child(task.id, self.placed.clone());
+        }
+        if let Some(before) = &mut self.other {
+            modal::remove_child(before.id);
+            kingy::place_child(before.id, &[]);
+            before.send(message::LEAVE, &[]);
+        }
+        self.download = State::default();
     }
 
     fn op(&mut self, op: WebviewOp) {
@@ -285,14 +367,10 @@ impl Remote {
             WebviewOp::ClearData(text) => {
                 let Some(url) = net::parse(&text) else { return };
                 if let Some(other) = &mut self.other {
-                    // 残してある文書も止める。消したあとの文書には戻らない
-                    if core::mem::take(&mut other.parked) {
+                    if self.coming.is_some() {
                         other.desk.forget(url.clone());
-                        other.send(message::CLEAR_DATA, text.as_bytes());
-                        other.send(message::LEAVE, &[]);
-                    } else {
-                        other.send(message::CLEAR_DATA, text.as_bytes());
                     }
+                    other.send(message::CLEAR_DATA, text.as_bytes());
                 }
                 if let Some(task) = &mut self.task {
                     task.desk.forget(url);
@@ -354,7 +432,7 @@ impl Embed {
         }
     }
 
-    // 子に場所と大きさを伝える。dialog はアプリのダイアログ
+    // 子に場所と大きさを伝える。dialog は、アプリのダイアログの場所
     fn place(&mut self, scale: u32, dialog: Option<[i32; 4]>) {
         let Kind::Remote(remote) = &mut self.kind else { return };
         let Some(child) = remote.child() else { return };
@@ -362,7 +440,11 @@ impl Embed {
         let size = (rect[2], rect[3], scale);
         if size != remote.size && rect[2] > 0 && rect[3] > 0 {
             remote.size = size;
-            remote.send(message::SIZE, format!("{} {} {}", rect[2], rect[3], scale).as_bytes());
+            let text = format!("{} {} {}", rect[2], rect[3], scale);
+            remote.send(message::SIZE, text.as_bytes());
+            if let (Some(_), Some(other)) = (&remote.coming, &mut remote.other) {
+                other.send(message::SIZE, text.as_bytes());
+            }
         }
         let clip = |r: [i32; 4]| -> Option<[u32; 4]> {
             let (x0, y0) = (r[0].max(rect[0]).max(0), r[1].max(rect[1]).max(0));
@@ -422,6 +504,7 @@ impl View {
             buf: vec![0; 64 << 10],
             focused: headless.is_some() || kingy::focused(),
             overlays: (Vec::new(), 0),
+            asking: false,
             headless,
         };
         modal::set_place(match view.headless.as_mut() {
@@ -506,6 +589,7 @@ impl View {
             }
         }
         self.sync_focus();
+        self.hold_keys();
         for i in 0..self.pages.len() {
             self.receive(i);
             let Some(page) = self.pages[i].local() else {
@@ -551,7 +635,11 @@ impl View {
         if api::exiting() || self.pages.iter().any(|embed| matches!(&embed.kind, Kind::Remote(remote) if remote.busy)) {
             return 0.0;
         }
-        pumps.into_iter().fold(if sending { pages.min(1.0) } else { pages }, f64::min)
+        let asking = self.pages.iter().filter_map(|embed| match &embed.kind {
+            Kind::Remote(remote) => Some(remote.coming.as_ref()?.asked.as_ref()?.1.rest()),
+            Kind::Local(_) => None,
+        });
+        pumps.into_iter().chain(asking).fold(if sending { pages.min(1.0) } else { pages }, f64::min)
     }
 
     // ダイアログと kingy.overlay の矩形をカーネルに伝える。画面に出した後で呼ぶ。
@@ -588,18 +676,34 @@ impl View {
         let Kind::Remote(remote) = &mut self.pages[index].kind else { return };
         remote.busy = false;
         let until = kingy::ticks() + budget;
-        // 出していない方の子からは、ファイルの頼みと、ダウンロードの様子だけを聞く
+        // 出していない方の子からは、ファイルの頼みと、ダウンロードと引き継いだ移動の様子だけを聞く
+        let mut swapped = false;
         while let Some(told) = remote.other.as_mut().and_then(|other| other.receive(&mut self.buf, until)) {
             match told {
-                Told::Gone => (remote.other, remote.download) = (None, State::default()),
+                Told::Gone => {
+                    (remote.other, remote.download) = (None, State::default());
+                    if remote.coming.is_some() {
+                        remote.abandon(&mut self.app, false, true);
+                    }
+                }
                 Told::Busy => {
                     remote.busy = true;
                     break;
                 }
                 Told::Message(message::STATE, body) => remote.download = State::decode(&body).unwrap_or_default(),
                 Told::Message(message::SAVE_FAILED, body) => remote.send(message::SAVE_FAILED, &body[..body.len().min(200)]),
-                Told::Message(..) => {}
+                Told::Message(kind, body) => {
+                    if remote.follow_coming(kind, &body, &mut self.app) {
+                        swapped = true;
+                        break;
+                    }
+                }
             }
+        }
+        remote.ask(&mut self.app);
+        if swapped && self.focus == Some(index) {
+            modal::focus_child(self.child());
+            self.tell_page(self.focused);
         }
         let until = kingy::ticks() + budget;
         loop {
@@ -610,6 +714,7 @@ impl View {
             }
             match told {
                 _ if core::mem::take(&mut remote.lost) => {
+                    remote.drop_coming(&mut self.app);
                     self.app.stirred = true;
                     let node = self.pages[index].node;
                     if self.focus == Some(index) {
@@ -642,24 +747,11 @@ impl View {
                             }
                         }
                         message::HAND_OVER => {
+                            remote.drop_question(&mut self.app);
                             remote.hand_over(body);
-                            if self.focus == Some(index) {
-                                modal::focus_child(remote.child().unwrap_or(0));
-                            }
                         }
-                        message::ARRIVED => {
-                            if let Some(other) = remote.other.as_mut().filter(|other| other.parked) {
-                                other.parked = false;
-                                other.send(message::LEAVE, &[]);
-                            }
-                        }
-                        message::HAND_BACK => {
-                            remote.hand_back(body);
-                            if self.focus == Some(index) {
-                                modal::focus_child(remote.child().unwrap_or(0));
-                                self.tell_page(self.focused);
-                            }
-                        }
+                        message::AMEND => remote.amend(body),
+                        message::DROP => remote.drop_coming(&mut self.app),
                         message::PRESSED => self.set_focus(Some(index)),
                         message::POPUP => self.popup(index, &String::from_utf8_lossy(body)),
                         _ => {}
@@ -689,6 +781,25 @@ impl View {
         let tasks = kingy::processes(&mut tasks);
         let windows = tasks.iter().filter(|task| task.name() == POPUP_APP && !task.service && task.caller.is_none()).count();
         all.saturating_sub(used) >= MEMORY_MIN && tasks.len() < 16 && windows < WINDOWS && kingy::launch(POPUP_APP, text).is_ok()
+    }
+
+    // アプリのダイアログを出している間は、キーをページに渡さない（ページを押すと、キーの送り先がそこへ移る）
+    fn hold_keys(&mut self) {
+        let held = self.headless.is_none() && self.app.dialog_rect().is_some();
+        if held {
+            kingy::focus_child(0);
+        } else if self.asking {
+            modal::focus_child(self.child());
+        }
+        self.asking = held;
+    }
+
+    // キーを渡す子（0 なら、このタスク）
+    fn child(&self) -> u64 {
+        match self.focus.map(|i| &self.pages[i].kind) {
+            Some(Kind::Remote(remote)) => remote.child().unwrap_or(0),
+            _ => 0,
+        }
     }
 
     // アプリの文書のフォーカスが <k-webview> に移ったら、キーをそのページに渡す
@@ -1003,12 +1114,8 @@ impl View {
         }
         self.tell_page(false);
         self.focus = target;
-        let child = target.and_then(|i| match &self.pages[i].kind {
-            Kind::Remote(remote) => remote.child(),
-            Kind::Local(_) => None,
-        });
         if self.headless.is_none() {
-            modal::focus_child(child.unwrap_or(0));
+            modal::focus_child(self.child());
         }
         if let Some(i) = target {
             self.tell_page(self.focused);

@@ -279,6 +279,9 @@ pub fn ask(title: &str, text: &str, field: Option<&str>, cancel: bool) -> Result
     if stage.quiet || leaving(stage) {
         return unanswered();
     }
+    if matches!(stage.place, Place::Child) {
+        page::arrive();
+    }
     let Some(mut canvas) = Canvas::open() else { return unanswered() };
     let Some(mut kit) = Kit::new(canvas.surface.scale as i32) else { return unanswered() };
     let room = |canvas: &Canvas| (canvas.width as i32 * 100 / canvas.surface.scale as i32, canvas.height as i32 * 100 / canvas.surface.scale as i32);
