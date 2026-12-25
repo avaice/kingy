@@ -157,7 +157,7 @@ pub fn take_shots() -> Vec<Shot> {
 
 // 別のページへ移るか、閉じるところか
 fn leaving(stage: &Stage) -> bool {
-    stage.leaving || stage.closing || matches!(stage.place, Place::Child) && wire::kept(message::leaves)
+    stage.leaving || stage.closing || matches!(stage.place, Place::Child) && wire::kept(message::ends)
 }
 
 // 出せないので、取り消したことにする。移る・閉じるときも、同じ文書に残ることがあるので、すぐには打ち切らない
@@ -278,6 +278,9 @@ pub fn ask(title: &str, text: &str, field: Option<&str>, cancel: bool) -> Result
     let stage = STAGE.get();
     if stage.quiet || leaving(stage) {
         return unanswered();
+    }
+    if matches!(stage.place, Place::Child) {
+        page::arrive();
     }
     let Some(mut canvas) = Canvas::open() else { return unanswered() };
     let Some(mut kit) = Kit::new(canvas.surface.scale as i32) else { return unanswered() };
