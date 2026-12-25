@@ -631,8 +631,7 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
 });
 
 // ウィンドウの中身を width × height にする。幅はタブがすべて入るだけ
-const width = kingy.touchpad.settings() === null ? 480 : 528;
-window.resizeTo(width + window.outerWidth - window.innerWidth, 476 + window.outerHeight - window.innerHeight);
+window.resizeTo(480 + window.outerWidth - window.innerWidth, 476 + window.outerHeight - window.innerHeight);
 saved = load();
 show();
 showVolume();
