@@ -85,7 +85,7 @@ struct Shared {
     changes: Vec<HistoryChange>,
     submit: Option<(NodeId, Option<NodeId>)>,
     scroll: (f64, f64),        // CSS px
-    scroll_to: Option<f64>,    // JS が頼んだスクロール位置（CSS px）
+    scroll_to: Option<(f64, f64)>, // JS が頼んだスクロール位置（CSS px）
     scrolled: Vec<NodeId>,     // 中をスクロールして、まだ scroll を出していない要素
     smooth: Vec<(Option<NodeId>, i32, i32)>, // JS が頼んだ、なめらかなスクロールの行き先（画素。None はページ）
     gliding: Vec<Option<NodeId>>, // なめらかにスクロールしている所
@@ -396,7 +396,7 @@ impl web::Embedder for Host {
     fn history_change(&mut self, step: HistoryStep, entry: &HistoryEntry) {
         if let Ok(mut shared) = self.shared.try_borrow_mut() {
             shared.url = entry.url.clone();
-            let scroll = shared.scroll.1;
+            let scroll = shared.scroll;
             shared.changes.push(HistoryChange { step, entry: entry.clone(), scroll });
         }
     }
@@ -434,28 +434,30 @@ impl web::Embedder for Host {
         let Ok(mut screen) = self.screen.try_borrow_mut() else { return Vec::new() };
         screen.refresh();
         let ratio = screen.scale64() as f64 / 64.0;
-        screen.set_scroll((sy * ratio) as i32);
+        screen.set_scroll(((sx * ratio) as i32, (sy * ratio) as i32));
         let css = |v: i32| v as f64 / ratio;
         screen.inline_rects(node).into_iter().map(|r| [css(r.x) - sx, css(r.y) - sy, css(r.w), css(r.h)]).collect()
     }
 
-    fn layout_box(&mut self, _doc: &Document, node: NodeId) -> Option<LayoutBox> {
+    fn layout_box(&mut self, doc: &Document, node: NodeId) -> Option<LayoutBox> {
         let (sx, sy) = self.shared.try_borrow().map_or((0.0, 0.0), |shared| shared.scroll);
         let mut screen = self.screen.try_borrow_mut().ok()?;
         screen.refresh();
         let ratio = screen.scale64() as f64 / 64.0;
-        screen.set_scroll((sy * ratio) as i32);
+        screen.set_scroll(((sx * ratio) as i32, (sy * ratio) as i32));
         let rect = screen.rect(node)?;
         let ([top, right, bottom, left], (positioned, fixed, holds)) = screen.box_info(node);
         let scroller = screen.scroller(node);
         let inline = !screen.inline_rects(node).is_empty();
         let extent = screen.extent(node).unwrap_or((rect.w, rect.h));
+        let (root, sides) = (doc.parent(node) == Some(doc.root()), screen.sides());
         let place = screen.placement(node).map(|p| p.seen_from(sx, sy).0);
         drop(screen);
         let css = |v: i32| v as f64 / ratio;
         let (width, height) = (css(rect.w), css(rect.h));
         let inner = if inline { (0.0, 0.0) } else { ((width - left - right).max(0.0), (height - top - bottom).max(0.0)) };
         let (scroll_width, scroll_height) = match scroller {
+            None if root => (css(sides.1 - sides.0), css(extent.1)),
             Some(s) => (inner.0 + css(s.max.0 - s.min.0), inner.1 + css(s.max.1 - s.min.1)),
             None => {
                 let over = |end: i32, size: i32, inner: f64, border: f64| if end > size { css(end) - border } else { inner };
@@ -527,13 +529,15 @@ impl web::Embedder for Host {
                 }
             }
             None => {
+                let (left, right) = screen.sides();
+                let x = x.min(right as f64 / ratio - shared.view.0).max(0.0) + x.clamp(left as f64 / ratio, 0.0);
                 let y = y.min(screen.height() as f64 / ratio - shared.view.1).max(0.0);
                 if smooth {
-                    shared.smooth.push((None, 0, px(y)));
-                    return (0.0, y - shared.scroll.1);
+                    shared.smooth.push((None, px(x), px(y)));
+                    return (x - shared.scroll.0, y - shared.scroll.1);
                 }
-                shared.scroll_to = Some(y);
-                shared.scroll.1 = y;
+                shared.scroll_to = Some((x, y));
+                shared.scroll = (x, y);
             }
         }
         (0.0, 0.0)
@@ -550,7 +554,7 @@ impl web::Embedder for Host {
         let Ok(mut screen) = self.screen.try_borrow_mut() else { return Vec::new() };
         screen.refresh();
         let ratio = screen.scale64() as f64 / 64.0;
-        screen.set_scroll((sy * ratio) as i32);
+        screen.set_scroll(((sx * ratio) as i32, (sy * ratio) as i32));
         screen.targets_at(((x + sx) * ratio) as i32, ((y + sy) * ratio) as i32)
     }
 
@@ -632,7 +636,7 @@ impl web::Embedder for Host {
 pub struct HistoryChange {
     pub step: HistoryStep,
     pub entry: HistoryEntry,
-    pub scroll: f64, // 変える前のスクロール位置（CSS px）
+    pub scroll: (f64, f64), // 変える前のスクロール位置（CSS px）
 }
 
 // 文書を開くときに渡す履歴。entries はこの文書の項目で、at が今のもの。before と after は、その前後の項目の数
@@ -652,7 +656,7 @@ pub struct Requests {
     pub traverse: Vec<i32>, // 別の文書まで履歴をたどる
     pub changes: Vec<HistoryChange>,
     pub submit: Option<(NodeId, Option<NodeId>)>,
-    pub scroll_to: Option<f64>,
+    pub scroll_to: Option<(f64, f64)>,
     pub resize_to: Option<(f64, f64)>, // ウィンドウの外側の大きさ（CSS px）
     pub posts: Vec<(u32, Packet)>,     // 別のフレームへの知らせ
     pub opens: Vec<(u32, String)>,     // 別のフレームの移動
@@ -682,7 +686,7 @@ pub struct Live {
     started: f64,
     stirred: bool, // この tick で JS を動かした
     parsing: bool,         // opening を前に呼んだとき、文書を解析中だった
-    scrolled: f64,         // JS に伝えたスクロール位置
+    scrolled: (f64, f64),  // JS に伝えたスクロール位置
     pub mods: (bool, bool), // Shift・Ctrl が押されている（イベントに載せる）
     pub alt: bool,          // Alt が押されている（キーのイベントに載せる）
     pub numpad: bool,       // 渡すキーは、テンキーのもの（キーのイベントの code と location に載せる）
@@ -744,7 +748,7 @@ impl Live {
         // Core2 Duo の 1 コアで間に合う大きさまで
         web::media::set_limits(&vm, web::media::Limits { max_long: 640, max_short: 360, max_fps: 30, max_level: 40 });
         let now = now_ms();
-        Ok(Live { vm, page, shared, screen, pcm: Vec::new(), workers: Default::default(), last_frame: 0.0, last_media: 0.0, last_flush: now, started: now, stirred: false, parsing: true, scrolled: 0.0, mods: (false, false), alt: false, numpad: false, stats: Stats { heap, ..Stats::default() } })
+        Ok(Live { vm, page, shared, screen, pcm: Vec::new(), workers: Default::default(), last_frame: 0.0, last_media: 0.0, last_flush: now, started: now, stirred: false, parsing: true, scrolled: (0.0, 0.0), mods: (false, false), alt: false, numpad: false, stats: Stats { heap, ..Stats::default() } })
     }
 
     // 文書を出す前に始めた通信（先読み）を、このページの通信にする
@@ -787,7 +791,7 @@ impl Live {
     }
 
     // URL の # が指すところの、スクロール位置（CSS px）。指すものがなければ None。again は、文書が伸びて合わせ直すとき
-    pub fn fragment_position(&mut self, again: bool) -> Option<f64> {
+    pub fn fragment_position(&mut self, again: bool) -> Option<(f64, f64)> {
         web::geometry::scroll_to_fragment(&mut self.vm, again).then(|| self.shared.borrow_mut().scroll_to.take())?
     }
 
@@ -808,13 +812,13 @@ impl Live {
     }
 
     // ビューポート（CSS px）・画面の大きさ・倍率・スクロール位置（CSS px）を伝える
-    pub fn set_view(&mut self, view: (f64, f64), screen: (f64, f64), ratio: f64, scroll: f64) {
+    pub fn set_view(&mut self, view: (f64, f64), screen: (f64, f64), ratio: f64, scroll: (f64, f64)) {
         if let Ok(mut shared) = self.shared.try_borrow_mut() {
             shared.view = view;
             shared.screen_size = screen;
             shared.ratio = ratio;
             if shared.scroll_to.is_none() {
-                shared.scroll.1 = scroll;
+                shared.scroll = scroll;
             }
         }
     }
@@ -855,7 +859,7 @@ impl Live {
         }
         web::Page::run_timers(vm);
         let now = now_ms();
-        let scroll = self.shared.borrow().scroll.1;
+        let scroll = self.shared.borrow().scroll;
         if scroll != self.scrolled {
             self.scrolled = scroll;
             let done = !self.shared.borrow().gliding.contains(&None);
@@ -1100,7 +1104,7 @@ impl Live {
             let mut screen = self.screen.borrow_mut();
             screen.refresh();
             let ratio = screen.scale64() as f64 / 64.0;
-            screen.set_scroll((sy * ratio) as i32);
+            screen.set_scroll(((sx * ratio) as i32, (sy * ratio) as i32));
             screen.target_at(((x + sx) * ratio) as i32, ((y + sy) * ratio) as i32)
         };
         // 何もない所は、ルート要素
