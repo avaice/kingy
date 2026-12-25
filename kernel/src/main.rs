@@ -86,6 +86,8 @@ mod acpi;
 mod qemu;
 #[cfg(feature = "installer")]
 mod installer;
+#[cfg(feature = "lab")]
+mod lab;
 #[allow(dead_code)]
 #[path = "../../shared/remote_update.rs"]
 mod remote_update;
@@ -125,6 +127,8 @@ pub extern "C" fn _start() -> ! {
     gdt::init();
     paging::init();
     log::init();
+    #[cfg(feature = "lab")]
+    lab::init();
     process::init();
     qemu::init();
     system_ui::draw_boot();
@@ -134,10 +138,14 @@ pub extern "C" fn _start() -> ! {
     uhci::release_ps2();
     mouse::init();
     timer::init();
+    #[cfg(feature = "lab")]
+    lab::watch();
     // ローダーのスタックは 0x7000 から下。無線の初期化から USB の読み書きまで
     // 呼び出しが重なるので、割り込みを受け付ける前に専用のスタックに移る。
     unsafe {
         let base = (&raw mut BOOT_STACK.0).cast::<u8>();
+        #[cfg(feature = "lab")]
+        base.write_bytes(0xA5, BOOT_STACK_SIZE);
         let top = base.add(BOOT_STACK_SIZE);
         core::arch::asm!(
             #[cfg(target_arch = "x86_64")]
@@ -172,7 +180,17 @@ fn desktop() -> ! {
     let boot_fs = launcher::init();
     if let Some(fs) = boot_fs.as_ref() {
         system_ui::boot_status(b"Loading drivers");
+        #[cfg(feature = "lab")]
+        lab::save_lines(true);
         drivers::load(fs);
+        #[cfg(feature = "lab")]
+        {
+            lab::save_lines(false);
+            // スタックの下端から、初期値が残った範囲だけ調べる。
+            let base = unsafe { (&raw const BOOT_STACK.0).cast::<u8>() };
+            let free = (0..BOOT_STACK_SIZE).take_while(|&i| unsafe { base.add(i).read_volatile() == 0xA5 }).count();
+            log::line(&[log::Part::Text(b"lab: boot stack used "), log::Part::Number((BOOT_STACK_SIZE - free) as u64)]);
+        }
     }
     if let Some(fs) = boot_fs.as_ref() {
         system_ui::boot_status(b"Loading fonts");
@@ -193,6 +211,8 @@ fn desktop() -> ! {
     let mut keyboard = Keyboard::new();
     loop {
         unsafe { core::arch::asm!("cli") };
+        #[cfg(feature = "lab")]
+        lab::poll();
         net::wifi::poll();
         acpi::poll();
         usb_input::poll();
@@ -253,6 +273,15 @@ fn panic(info: &PanicInfo) -> ! {
         }
         qemu::serial_text(b"\n");
     }
+    #[cfg(feature = "lab")]
+    lab::died(&[
+        log::Part::Text(b"kernel panic: "),
+        log::Part::Text(info.message().as_str().unwrap_or("(formatted message)").as_bytes()),
+        log::Part::Text(b" at "),
+        log::Part::Text(info.location().map_or("", |at| at.file()).as_bytes()),
+        log::Part::Text(b":"),
+        log::Part::Number(info.location().map_or(0, |at| at.line()) as u64),
+    ]);
     graphics::reset_target();
     graphics::clear(0);
     

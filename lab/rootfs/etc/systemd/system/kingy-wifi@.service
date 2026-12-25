@@ -1,0 +1,12 @@
+[Unit]
+Description=Wi-Fi on %I
+Requires=kingy-lab.service
+After=kingy-lab.service
+BindsTo=sys-subsystem-net-devices-%i.device
+After=sys-subsystem-net-devices-%i.device
+ConditionPathExists=/run/kingy-wifi.conf
+
+[Service]
+ExecStart=/sbin/wpa_supplicant -c /run/kingy-wifi.conf -i %I
+Restart=always
+RestartSec=3

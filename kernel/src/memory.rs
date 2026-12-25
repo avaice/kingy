@@ -65,6 +65,10 @@ fn add_range(start: usize, end: usize) {
     let first = start.div_ceil(PAGE_SIZE);
     let last = end.min(LIMIT) / PAGE_SIZE;
     for index in first..last {
+        #[cfg(feature = "lab")]
+        if !is_free(index) && crate::lab::reserve(index * PAGE_SIZE) {
+            continue;
+        }
         if !is_free(index) {
             set_free(index, true);
             unsafe { TOTAL += 1 };

@@ -1,0 +1,8 @@
+[Match]
+Name=eth* wlan*
+
+[Network]
+DHCP=yes
+
+[Link]
+RequiredForOnline=no

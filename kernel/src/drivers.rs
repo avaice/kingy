@@ -83,6 +83,8 @@ pub fn load(fs: &Fat32) {
         let Some(file) = file else {
             break;
         };
+        #[cfg(feature = "lab")]
+        log::line(&[log::Part::Text(b"lab: loading "), log::Part::Text(&name[..name_len])]);
         if start(fs, &file).is_none() {
             log::line(&[log::Part::Text(b"driver: "), log::Part::Text(&name[..name_len]), log::Part::Text(b" rejected")]);
         }
@@ -111,6 +113,8 @@ fn start(fs: &Fat32, file: &Entry) -> Option<()> {
         return Some(());
     }
     let (base, pages, entry) = place(fs, file)?;
+    #[cfg(feature = "lab")]
+    log::line(&[log::Part::Text(b"lab: probing at "), log::Part::Hex(base as u64)]);
     let entry: abi::Entry = unsafe { core::mem::transmute(entry) };
     // 機器を使えるようにしている途中で、タイマー割り込みがその機器を触らないようにする
     let started = io::without_interrupts(|| {

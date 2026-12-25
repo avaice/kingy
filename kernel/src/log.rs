@@ -75,12 +75,20 @@ pub fn line(parts: &[Part]) {
             }
         }
         push(b"\n");
+        #[cfg(feature = "lab")]
+        for at in from..unsafe { WRITTEN } {
+            crate::lab::mirror(unsafe { *self::at(at) });
+        }
+        #[cfg(feature = "lab")]
+        crate::lab::show();
         if crate::qemu::serial_enabled() {
             for at in from..unsafe { WRITTEN } {
                 crate::qemu::serial_write(unsafe { *self::at(at) });
             }
         }
     });
+    #[cfg(feature = "lab")]
+    crate::lab::save_line();
 }
 
 pub fn text(text: &[u8]) {
