@@ -304,6 +304,10 @@ impl PageField {
         &self.action
     }
 
+    pub fn wheeled(&self) -> bool {
+        (self.wheel, self.pixels) != (0, 0)
+    }
+
     // 頼まれたスクロール（目盛り, 画素）
     pub fn take_wheel(&mut self) -> (i32, i32) {
         (core::mem::take(&mut self.wheel), core::mem::take(&mut self.pixels))

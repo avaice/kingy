@@ -355,8 +355,10 @@ impl Kit {
             }
             let (node, id) = (slot.node, slot.id);
             let (x, y) = now(node);
-            let Some(field) = self.panel.get_mut::<PageField>(id) else { continue };
-            let (wheel, pixels) = field.take_wheel();
+            // 借りるだけで描き直しになる get_mut は、頼まれたときだけ使う
+            let wheeled = self.panel.get::<PageField>(id).is_some_and(PageField::wheeled);
+            let (wheel, pixels) = if wheeled { self.panel.get_mut::<PageField>(id).map_or((0, 0), PageField::take_wheel) } else { (0, 0) };
+            let Some(field) = self.panel.get::<PageField>(id) else { continue };
             let (place, [left, top, width, height]) = (&field.place, field.place.inner);
             let (Some(first), Some(last)) = (place.lines.first(), place.lines.last()) else { continue };
             let cursor = field.caret_range().1;
