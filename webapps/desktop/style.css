@@ -54,8 +54,11 @@ body { font: 12px/16px sans-serif; color: #1a1c20; cursor: default; user-select:
 #lights i.busy { background: #b4f5ae; }
 #mem { width: 56px; height: 12px; margin-right: 8px; background: #1b4c96; border: 1px solid #143a75; border-radius: 2px; overflow: hidden; }
 #mem-fill { height: 100%; background: #e8eef8; }
-#battery { display: none; width: 22px; height: 11px; margin-right: 8px; border: 1px solid #e8eef8; border-radius: 2px; padding: 1px; }
-#battery.open { display: block; }
+#battery { display: none; align-items: center; height: 22px; margin: 0 3px 0 -5px; padding: 0 4px; border: 1px solid transparent; border-radius: 3px; }
+#battery.open { display: flex; }
+#battery:hover { background: #394c5e; border-color: #89b4d4; }
+#battery:active, #battery.on { background: #1b4c96; border-color: #0f2d5c; }
+#battery-frame { width: 22px; height: 11px; border: 1px solid #e8eef8; border-radius: 2px; padding: 1px; }
 #battery-fill { height: 100%; background: #e8eef8; }
 #battery.ac #battery-fill { background: #b4f5ae; }
 #battery.low #battery-fill { background: #f47059; }
@@ -97,9 +100,11 @@ body { font: 12px/16px sans-serif; color: #1a1c20; cursor: default; user-select:
 #shutdown:hover, #more:hover, #restart:hover, #shutdown.hot, #restart.hot { background: #4f8ae0; }
 #shutdown:active, #more:active, #more.on, #restart:active { background: #1b4c96; border-color: #0f2d5c; border-top-color: #143a75; }
 
-/* ---- アプリの右クリックのメニューと音量 ---- */
+/* ---- アプリの右クリックのメニュー、バッテリー、音量 ---- */
 #app-menu { min-width: 120px; }
 #app-menu .entry { padding-left: 12px; }
+#battery-info { min-width: 0; bottom: 28px; padding: 8px 12px; white-space: nowrap; }
+#battery-percent { font-weight: 600; }
 #volume { display: none; position: absolute; left: 50%; bottom: 60px; transform: translateX(-50%); padding: 8px 16px; background: #fff; color: #000; font-size: 16px; line-height: 24px; }
 #volume.open { display: block; }
 
