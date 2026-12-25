@@ -62,8 +62,17 @@ pub fn lines<'a>(list: &'a DisplayList, m: &mut dyn Measure, doc: &'a Document, 
     let mut sources: Vec<(u32, usize)> = list.sources.iter().enumerate().map(|(i, s)| (s.node, i)).collect();
     sources.sort_unstable();
     let mut walk = Walk { list, doc, styles, layouter, scale, entries, sources, pieces: Vec::new(), mark: None, want, fresh: true, pen: 0, began: 0 };
-    walk.block(m, host);
+    walk.walk(m, host);
     Lines { list, doc, pieces: walk.pieces, mark: walk.mark }
+}
+
+// 中を見ている途中の要素
+struct Open {
+    el: NodeId,
+    block: NodeId,         // el を含むブロック（el 自身も）
+    next: Option<NodeId>,  // 次に見る子
+    index: u32,            // その番号
+    before: Option<usize>, // ブロックなら、見始めたときの pieces の数
 }
 
 impl Walk<'_> {
@@ -117,60 +126,74 @@ impl Walk<'_> {
         }
     }
 
-    fn block(&mut self, m: &mut dyn Measure, el: NodeId) {
-        (self.fresh, self.pen) = (true, self.content(el).map_or(self.pen, |r| r.y));
-        self.began = self.pieces.len();
-        let before = self.began;
-        self.children(m, el, el);
-        if self.pieces.len() == before && self.doc.first_child(el).is_none() {
-            self.blank(el, el, (el, 0));
-        }
-        self.fresh = true;
-        if let Some(r) = self.layouter.rect(el) {
-            self.pen = r.y + r.h;
+    // host の中を文書の順に見る。深い入れ子でもスタックがあふれないように、再帰しない
+    fn walk(&mut self, m: &mut dyn Measure, host: NodeId) {
+        let mut open = Vec::from([self.open(host, None)]);
+        while let Some(top) = open.last_mut() {
+            self.mark((top.el, top.index));
+            if let Some(child) = top.next {
+                let (el, block, index) = (top.el, top.block, top.index);
+                top.next = self.doc.next_sibling(child);
+                top.index += 1;
+                open.extend(self.node(m, child, el, block, index));
+                continue;
+            }
+            if let Some(Open { el, before: Some(before), .. }) = open.pop() {
+                if self.pieces.len() == before && self.doc.first_child(el).is_none() {
+                    self.blank(el, el, (el, 0));
+                }
+                self.fresh = true;
+                if let Some(r) = self.layouter.rect(el) {
+                    self.pen = r.y + r.h;
+                }
+            }
         }
     }
 
-    fn children(&mut self, m: &mut dyn Measure, el: NodeId, block: NodeId) {
-        let mut count = 0;
-        for child in self.doc.children(el) {
-            self.mark((el, count));
-            self.node(m, child, el, block, count);
-            count += 1;
+    // el の中を見始める。block は、行の中の要素なら、それを含むブロック
+    fn open(&mut self, el: NodeId, block: Option<NodeId>) -> Open {
+        if block.is_none() {
+            (self.fresh, self.pen) = (true, self.content(el).map_or(self.pen, |r| r.y));
+            self.began = self.pieces.len();
         }
-        self.mark((el, count));
+        let before = block.is_none().then_some(self.pieces.len());
+        Open { el, block: block.unwrap_or(el), next: self.doc.first_child(el), index: 0, before }
     }
 
-    fn node(&mut self, m: &mut dyn Measure, n: NodeId, parent: NodeId, block: NodeId, index: u32) {
+    // 子を 1 つ見る。中も見る要素なら、それを返す
+    fn node(&mut self, m: &mut dyn Measure, n: NodeId, parent: NodeId, block: NodeId, index: u32) -> Option<Open> {
         match self.doc.kind(n) {
-            NodeKind::Text => return self.text(m, n, parent, block),
-            NodeKind::Element => {}
-            _ => return,
+            NodeKind::Text => self.text(m, n, parent, block),
+            NodeKind::Element => return self.element(n, parent, block, index),
+            _ => {}
         }
-        let Some(style) = self.styles.get(n) else { return };
+        None
+    }
+
+    fn element(&mut self, n: NodeId, parent: NodeId, block: NodeId, index: u32) -> Option<Open> {
+        let style = self.styles.get(n)?;
         let (line, tall) = self.height(parent);
         if self.doc.is_html(n, names::BR) {
             if self.fresh {
                 self.blank(parent, block, (parent, index));
             }
             self.fresh = true;
-            return;
+            return None;
         }
         let atom = [names::IMG, names::VIDEO, names::AUDIO, names::CANVAS, names::IFRAME, names::INPUT, names::TEXTAREA, names::SELECT, names::BUTTON, names::HR].iter().any(|&tag| self.doc.is_html(n, tag))
             || self.doc.attr(n, names::CONTENTEDITABLE).is_some_and(|v| v.eq_ignore_ascii_case("false"));
         let inline = matches!(style.boxs.display, Display::Inline | Display::Contents);
         if atom {
-            let Some(r) = self.layouter.rect(n).or_else(|| self.layouter.bounds(self.doc, n)) else { return };
+            let r = self.layouter.rect(n).or_else(|| self.layouter.bounds(self.doc, n))?;
             let tall = tall.min(r.h.max(1));
             let rect = Rect { x: r.x, y: r.y + r.h - tall, w: r.w, h: tall };
             self.pieces.push(Piece { kind: Kind::Atom, rect, start: (parent, index), end: (parent, index + 1) });
             self.fresh = false;
             self.pen = self.pen.max(rect.y + (tall + line) / 2);
-        } else if inline {
-            self.children(m, n, block);
         } else if style.boxs.display != Display::None {
-            self.block(m, n);
+            return Some(self.open(n, inline.then_some(block)));
         }
+        None
     }
 
     fn text(&mut self, m: &mut dyn Measure, n: NodeId, parent: NodeId, block: NodeId) {
