@@ -163,6 +163,12 @@ impl Frame {
                 requests.open = Some(go);
             }
         }
+        for (url, referrer) in core::mem::take(&mut requests.windows) {
+            let Ok(url) = Url::parse(&url, None) else { continue };
+            let from = self.initiator();
+            let from = if referrer { from } else { from.without_referrer() };
+            requests.popups.push(Visiting { url, body: None, form: false, from: Some(from) });
+        }
         if let Some((node, submitter)) = requests.submit {
             self.frames_submit(requests, node, submitter);
         }
@@ -484,6 +490,7 @@ impl Frame {
             if let Some(open) = asked.open {
                 requests.open = Some(open);
             }
+            requests.popups.extend(asked.popups);
             if let Some(url) = asked.changes.last().and_then(|change| Url::parse(&change.entry.url, None).ok()) {
                 frame.url = url;
             }

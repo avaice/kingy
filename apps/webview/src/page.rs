@@ -27,6 +27,7 @@ const TITLE_MAX: usize = 1024;
 const LINK_MAX: usize = 2048;
 const URL_MAX: usize = 64 << 10;
 const HISTORY_MAX: usize = 50;
+pub const LAUNCH_MAX: usize = 1024; // 起動するときの引数の上限（byte。カーネルが決めている）
 
 // 戻る・進むの 1 つ分
 struct Entry {
@@ -150,6 +151,7 @@ pub struct Page {
     failed: bool,            // 出しているのは、読み込めなかったことを伝えるページ
     secure: bool,            // 出している文書を https で取った
     saving: Rc<RefCell<Option<download::Saving>>>, // 受け取っているファイル（保存するか聞いたダイアログからも置く）
+    pub popups: Vec<String>, // 新しいウィンドウで開くもの（Visiting::encode）
 }
 
 pub(crate) fn title(doc: &Document) -> String {
@@ -332,6 +334,7 @@ impl Page {
             failed: false,
             secure: false,
             saving: Rc::new(RefCell::new(None)),
+            popups: Vec::new(),
         }
     }
 
@@ -768,6 +771,12 @@ impl Page {
             self.frame.dialogs(vec![dialog]);
         }
         self.follow_history(requests.changes);
+        for to in requests.popups {
+            match to.encode(LAUNCH_MAX) {
+                Some(text) => self.popups.push(text),
+                None => return self.navigate(to, false),
+            }
+        }
         if let Some(to) = requests.open {
             return self.navigate(to, false);
         }
@@ -829,6 +838,7 @@ pub mod message {
     // 親から子へ
     pub const SIZE: u8 = b'g';     // 幅 高さ 倍率（画素、%）
     pub const NAVIGATE: u8 = b'n'; // 行き先
+    pub const VISIT: u8 = b'v';    // ほかのページに頼まれた行き先（Visiting::encode）
     pub const BACK: u8 = b'b';
     pub const FORWARD: u8 = b'f';
     pub const RELOAD: u8 = b'r';
@@ -840,7 +850,7 @@ pub mod message {
     pub const FIND_PREVIOUS: u8 = b'<';
     // 今のページを離れる知らせか
     pub fn leaves(kind: u8) -> bool {
-        matches!(kind, NAVIGATE | BACK | FORWARD | RELOAD)
+        matches!(kind, NAVIGATE | VISIT | BACK | FORWARD | RELOAD)
     }
     pub const FOCUS: u8 = b'F';
     pub const BLUR: u8 = b'B';
@@ -848,6 +858,7 @@ pub mod message {
     pub const STATE: u8 = b'S';    // State::encode
     pub const HISTORY: u8 = b'H';  // 履歴の JSON
     pub const KEY: u8 = b'K';      // ページが使わなかったキー
+    pub const POPUP: u8 = b'W';    // 新しいウィンドウで開くもの（Visiting::encode）
     pub const PRESSED: u8 = b'P';  // ページの中でボタンを押した（フォーカスを移す）
 }
 
@@ -961,6 +972,11 @@ pub fn run() -> ! {
                     }
                 }
                 message::NAVIGATE => page.op(WebviewOp::Navigate(String::from(text))),
+                message::VISIT => {
+                    if let Some(to) = Visiting::decode(text) {
+                        page.navigate(to, false);
+                    }
+                }
                 message::BACK => page.op(WebviewOp::Back),
                 message::FORWARD => page.op(WebviewOp::Forward),
                 message::RELOAD => page.op(WebviewOp::Reload),
@@ -1046,6 +1062,9 @@ pub fn run() -> ! {
         page.follow();
         if modal::take_shown() {
             page.frame.invalidate();
+        }
+        for popup in page.popups.drain(..) {
+            wire::tell(message::POPUP, popup.as_bytes());
         }
         let state = page.state();
         if state != told {

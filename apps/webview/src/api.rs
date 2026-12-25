@@ -942,7 +942,7 @@ fn language(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
 fn argument(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     // test.json を流すときの印は、アプリには見せない
     Ok(match kingy::argument().filter(|_| crate::test::requested().is_none()) {
-        Some(path) => vm.new_str(path),
+        Some(path) => vm.new_str(path.split('\n').next().unwrap_or("")), // 2 行目からは、頼んだページのこと（Visiting::encode）
         None => Value::NULL,
     })
 }
