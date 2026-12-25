@@ -54,6 +54,7 @@ pub struct Frame {
     pub(crate) scale: u32,  // 画面の倍率（%）
     pub scroll: u32,        // 画素
     drawn_scroll: u32,      // 最後に描いたときの scroll
+    told_scroll: u32,       // 最後の tick での scroll
     fine: (f64, f64),       // トラックパッドのスクロールの、1 画素に満たない分
     notch: i32,             // 同じく、部品に渡す 1 目盛りに満たない分（論理座標）
     full: bool,             // 次の draw で、全部描き直す
@@ -123,6 +124,7 @@ impl Frame {
             scale,
             scroll: 0,
             drawn_scroll: 0,
+            told_scroll: 0,
             fine: (0.0, 0.0),
             notch: 0,
             full: true,
@@ -396,8 +398,10 @@ impl Frame {
         }
         self.dirty |= self.screen.borrow().has_fresh_frame();
         let moved = layout_changed || self.resync || self.scroll != self.drawn_scroll;
+        // 並びやスクロール位置が変わったことを、ページに伝える
+        self.stirred |= layout_changed || self.resync || self.scroll != self.told_scroll;
+        self.told_scroll = self.scroll;
         if moved {
-            self.stirred = true; // 並びやスクロール位置が変わったことを、ページに伝える
             self.resync = false;
             self.sync_kit();
             self.sync_bar();
@@ -416,7 +420,12 @@ impl Frame {
 
     // 次に tick が要るまでの時間（ms）。needs_draw なら描いた後に呼ぶ
     pub fn rest(&self) -> f64 {
-        if self.stirred || self.needs_draw() {
+        if self.needs_draw() { 0.0 } else { self.rest_unseen() }
+    }
+
+    // 描かれない間の rest
+    pub(crate) fn rest_unseen(&self) -> f64 {
+        if self.stirred {
             return 0.0;
         }
         let now = live::now_ms();

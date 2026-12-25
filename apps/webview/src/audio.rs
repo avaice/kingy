@@ -290,6 +290,7 @@ struct Player {
     next: usize, // 次に音源へ渡すサンプル（48kHz で数える）
     playing: bool,
     seeking: bool,
+    scanning: bool, // 長さを調べている途中
     ended: bool,  // 最後まで鳴らした
     failed: bool, // ファイルを読めずに止まった。もう一度鳴らすと、続きから読み直す
     shown: usize,
@@ -339,10 +340,11 @@ impl Player {
         if self.seeking && self.sound.seek(self.next) {
             self.seeking = false;
         }
+        self.scanning = false;
         if let Sound::Music(music) = &mut self.sound
             && !self.failed
         {
-            music.scan(); // 長さと、鳴らしている位置を確かめる
+            self.scanning = !music.scan(); // 長さと、鳴らしている位置を確かめる
             self.next = self.next.saturating_add_signed(music.take_shift());
         }
         self.check();
@@ -403,7 +405,7 @@ pub fn pump() {
 // 次に pump が要るまでの時間（ms）
 pub fn rest() -> f64 {
     match PLAYER.get() {
-        Some(player) if player.seeking => 0.0,
+        Some(player) if player.seeking || player.scanning => 0.0,
         Some(player) if player.playing => REST_MS,
         _ => f64::INFINITY,
     }
@@ -434,7 +436,7 @@ fn open(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     }
     chunk.resize(CHUNK * FRAME, 0);
     *PLAYER.get() = Some(Player {
-        sound, next: 0, playing: false, seeking: false, ended: false, failed: false, shown: 0, chunk, pending: 0..0,
+        sound, next: 0, playing: false, seeking: false, scanning: false, ended: false, failed: false, shown: 0, chunk, pending: 0..0,
         views: VecDeque::with_capacity(VIEWS), display: Display::new(used), frame: 0,
     });
     Ok(Value::NULL)

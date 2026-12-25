@@ -79,8 +79,9 @@ impl Frames {
 
     // 次に進めるまでの時間（ms）
     pub fn rest(&self) -> f64 {
-        let frames = self.list.iter().filter_map(|child| child.frame.as_deref());
-        frames.map(Frame::rest).fold(self.streams.rest(), f64::min)
+        // pixels が空なのは、見えている所から離れていて描かないもの
+        let rest = |child: &Child| child.frame.as_deref().map(|frame| if child.pixels.is_empty() { frame.rest_unseen() } else { frame.rest() });
+        self.list.iter().filter_map(rest).fold(self.streams.rest(), f64::min)
     }
 
     // 文書を替えるときに、中のものを捨てる
