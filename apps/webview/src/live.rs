@@ -448,6 +448,12 @@ impl web::Embedder for Host {
         screen.computed(node, pseudo, name)
     }
 
+    fn css_zoom(&mut self, _doc: &Document, node: NodeId) -> f64 {
+        let Ok(mut screen) = self.screen.try_borrow_mut() else { return 1.0 };
+        screen.refresh();
+        screen.zoom(node)
+    }
+
     fn scroll_position(&mut self, _doc: &Document, node: Option<NodeId>) -> (f64, f64) {
         let Some(node) = node else { return self.shared.try_borrow().map_or((0.0, 0.0), |shared| shared.scroll) };
         let Ok(mut screen) = self.screen.try_borrow_mut() else { return (0.0, 0.0) };

@@ -7,7 +7,7 @@
 // socketClose(番号): 渡し終えていないものを送ってから閉じる。待っている読み取りには null を渡す
 //   理由は address（名前を引けない）・connection（つながらない、切れた）・certificate（証明書を確かめられない）・tls（TLS で話せない）。
 //   certificate のときは、証明書の SHA-256（16 進）も渡す。それを certificate に渡してつなぐと、その証明書を受け入れる
-//   名前を引く間と TCP でつなぐ間のほかは、待たずに少しずつ進める
+//   どれも待たずに少しずつ進める
 use crate::api::{Static, require, usize_arg};
 use crate::live::now_ms;
 use alloc::collections::VecDeque;
@@ -56,6 +56,7 @@ struct Opening {
     tls: bool,
     certificate: Option<[u8; 32]>,
     done: usize,
+    tcp: bool, // つなぎ始めた（socket.conn に入れた）。false なら、まだ名前を調べている
 }
 
 // JS に渡す結果
@@ -104,12 +105,27 @@ impl From<tls::Error> for Trouble {
 }
 
 impl Conn {
-    fn open(host: &str, port: u16) -> Result<u64, Trouble> {
+    // つなぎ始める。まだ名前を調べているなら None
+    fn open(host: &str, port: u16) -> Result<Option<Conn>, Trouble> {
         let ip = match host.parse::<Ipv4Addr>() {
             Ok(ip) => ip.octets(),
-            Err(_) => kingy::dns_resolve(host.as_bytes()).ok_or(trouble("address"))?,
+            Err(_) => match kingy::dns_try_resolve(host.as_bytes()) {
+                Some(answer) => answer.map_err(|_| trouble("address"))?,
+                None => return Ok(None),
+            },
         };
-        kingy::tcp_connect(ip, port).ok_or(trouble("connection"))
+        kingy::tcp_start(ip, port).map(|tcp| Some(Conn::Tcp(tcp))).ok_or(trouble("connection"))
+    }
+
+    // つながったか
+    fn connected(&self) -> Result<bool, Trouble> {
+        match self {
+            Conn::Tcp(tcp) => match kingy::tcp_connected(*tcp) {
+                Some(false) => Err(trouble("connection")),
+                connected => Ok(connected.is_some()),
+            },
+            _ => Ok(false),
+        }
     }
 
     // 渡せた量。今は渡せなければ 0
@@ -164,20 +180,36 @@ impl Socket {
         Ok(())
     }
 
+    // つなぐのを進める。つながったら true
+    fn open(&mut self, mut opening: Opening) -> Result<bool, Trouble> {
+        if self.closing.is_some() {
+            return Err(trouble("connection"));
+        }
+        if !opening.tcp && let Some(conn) = Conn::open(&opening.host, opening.port)? {
+            (self.conn, opening.tcp) = (conn, true);
+        }
+        if !self.conn.connected()? {
+            self.opening = Some(opening);
+            return Ok(false);
+        }
+        if opening.tls {
+            self.secure(&opening.host, opening.certificate, opening.done)?;
+        }
+        Ok(true)
+    }
+
     // 進められるだけ進める。片付いて、もういらなければ false
     fn advance(&mut self, reports: &mut Vec<Report>) -> bool {
-        if let Some(Opening { host, port, tls, certificate, done }) = self.opening.take() {
-            let opened = Conn::open(&host, port).and_then(|tcp| {
-                self.conn = Conn::Tcp(tcp);
-                if tls { self.secure(&host, certificate, done) } else { Ok(()) }
-            });
-            match opened {
+        if let Some(opening) = self.opening.take() {
+            let done = opening.done;
+            match self.open(opening) {
                 Err(error) => {
                     reports.push(Report::Failed(done, error));
                     return false;
                 }
-                Ok(()) if tls => {}
-                Ok(()) => reports.push(Report::Plain(done)),
+                Ok(false) => return true,
+                Ok(true) if self.shaking.is_some() => {}
+                Ok(true) => reports.push(Report::Plain(done)),
             }
         }
         if let Some((done, since)) = self.shaking {
@@ -409,7 +441,7 @@ fn open(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let sockets = sockets();
     sockets.last += 1;
     let id = sockets.last;
-    let opening = Some(Opening { host, port, tls, certificate, done });
+    let opening = Some(Opening { host, port, tls, certificate, done, tcp: false });
     sockets.list.push(Socket { id, page: page_of(vm), conn: Conn::None, opening, shaking: None, reading: None, writing: VecDeque::new(), closing: None, finished: false });
     Ok(vm.number(id as f64))
 }
@@ -419,7 +451,7 @@ fn secure(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let certificate = certificate(vm, args, 2)?;
     let done = callback(vm, args, 3)?;
     let socket = find(vm, args)?;
-    if !matches!(socket.conn, Conn::Tcp(_)) || socket.reading.is_some() || !socket.writing.is_empty() {
+    if !matches!(socket.conn, Conn::Tcp(_)) || socket.opening.is_some() || socket.reading.is_some() || !socket.writing.is_empty() {
         return Err(vm.type_error("kingy.connect: cannot start TLS now"));
     }
     let done = vm.persist(done);

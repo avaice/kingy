@@ -5,7 +5,7 @@
 //   残りは ack が届くたびに送る。同じ ack が続くか、ack が来なければ送り直す（NewReno）
 //   アプリが閉じた後も、残りを送り終えるまで接続を残す（left）
 //   フレームはタイマー割り込みの中で届くので、接続（Conn）は割り込みを止めている間だけ触る
-use super::{Ip, Mac, ipv4, timer_seed};
+use super::{Ip, Mac, dns, ipv4};
 use crate::{entropy, memory};
 
 const FIN: u8 = 0x01; // もう送るものはない
@@ -19,6 +19,7 @@ const MSS: usize = 1460; // 1回に送る最大の量（1500 - IPのヘッダ - 
 const BUFFER_PAGES: [usize; 3] = [256, 64, 16]; // 受信バッファの大きさ（1MB。借りられなければ小さくする）。2の累乗にする
 const SEND_PAGES: [usize; 3] = [32, 4, 1]; // 送信バッファの大きさ（128KB）。2の累乗にする
 const RTO: u64 = 1000;  // ack を待つ時間（ms）。過ぎたら送り直す
+const CONNECT: u64 = 6000; // つながるのを待つ時間（ms）
 const RETRIES: u8 = 5;  // 返事がないまま送り直す回数の上限。超えたら切れたとみなす
 const LINGER: u64 = 60_000; // アプリが閉じた後、残りを受け取ってもらえないまま待つ時間（ms）
 const FIRST_CWND: usize = 10 * MSS; // つないですぐに、ack を待たずに送る量
@@ -35,7 +36,7 @@ const PORTS: u16 = 16384;      // こちら側のポートは 49152 から PORTS
 #[derive(Clone, Copy, PartialEq)]
 enum State {
     Closed,
-    SynSent,
+    SynSent, // つなごうとしている（SYN を送る前も含む）
     Established,
 }
 
@@ -61,7 +62,8 @@ struct Conn {
     remote: Ip,
     remote_port: u16,
     local_port: u16,
-    mac: Mac,     // 次に渡す相手（同じLANの相手か、ルーター）
+    mac: Option<Mac>, // 次に渡す相手（同じLANの相手か、ルーター）。None ならまだ分からない
+    asked_mac: u64,   // それを最後に聞いた時刻
     mss: usize,   // 相手が1回に受け取れる最大の量
     snd_una: u32, // 相手が受け取ったと言ってくれた番号
     snd_nxt: u32, // 次に送る番号（送り直すときは戻る）
@@ -162,7 +164,8 @@ impl Conn {
         remote: [0; 4],
         remote_port: 0,
         local_port: 0,
-        mac: [0; 6],
+        mac: None,
+        asked_mac: 0,
         mss: 0, // 全部 0 にして、カーネルのファイルに場所を取らないようにする（つなぐときに MSS にする）
         snd_una: 0,
         snd_nxt: 0,
@@ -251,6 +254,9 @@ impl Conn {
 
     // 送信バッファに入るだけ data を写して送る。写した量を返す。切れていたら None
     fn queue(&mut self, data: &[u8]) -> Option<usize> {
+        if self.state == State::SynSent {
+            return Some(0);
+        }
         if self.state != State::Established || self.closing {
             return None;
         }
@@ -349,6 +355,38 @@ impl Conn {
         self.transmit(self.snd_nxt, room)
     }
 
+    // つながるまで、間隔を延ばしながら SYN を送る。IPアドレスをもらっている間は待つ
+    fn dial(&mut self, now: u64) {
+        if self.state != State::SynSent {
+            return;
+        }
+        if super::config().ip == [0; 4] && super::socket::joining() {
+            self.progress_at = now;
+            return;
+        }
+        if super::config().ip == [0; 4] || now - self.progress_at >= CONNECT {
+            self.state = State::Closed;
+            dns::forget_ip(self.remote);
+            return;
+        }
+        if self.mac.is_none() {
+            self.mac = ipv4::find_route(self.remote, &mut self.asked_mac);
+        }
+        if self.mac.is_some() && (self.retries == 0 || now - self.sent_at >= RTO << (self.retries - 1)) {
+            self.send_segment(SYN, self.snd_una, &[]);
+            (self.sent_at, self.retries) = (now, self.retries + 1);
+        }
+    }
+
+    // 送信バッファに入れられるようになったか、切れた
+    fn writable(&self) -> bool {
+        match self.state {
+            State::SynSent => false,
+            State::Established => self.room() > 0,
+            State::Closed => true,
+        }
+    }
+
     // ack を待ちすぎたら、受け取ってもらえた所から送り直す。相手の窓が閉じているときは、開いたかを確かめることになる。
     // 返事がないまま送り直しすぎたら切れたとみなす
     fn resend(&mut self, now: u64) {
@@ -429,7 +467,7 @@ impl Conn {
 
     // recv が待たずに返せる（データがある・送り終わった・切れた）
     fn readable(&self) -> bool {
-        self.len > 0 || self.fin || self.state != State::Established
+        self.len > 0 || self.fin || self.state == State::Closed
     }
 
     // 相手に伝える窓（あと何byte受け取れるか）。窓の欄に入る数に丸める
@@ -438,6 +476,9 @@ impl Conn {
     }
 
     fn send_segment(&mut self, flags: u8, seq: u32, data: &[u8]) -> bool {
+        let Some(mac) = self.mac else {
+            return false;
+        };
         let mut header = [0u8; MAX_HEADER];
         let mut header_len = HEADER_SIZE;
         if flags & SYN != 0 {
@@ -472,7 +513,7 @@ impl Conn {
         let acc = ipv4::pseudo_sum(super::config().ip, self.remote, ipv4::TCP, header_len + data.len());
         let checksum = super::checksum(super::sum(data, super::sum(header, acc)));
         super::put16(&mut header[16..], checksum);
-        let sent = ipv4::send_to(self.mac, self.remote, ipv4::TCP, &[header, data]);
+        let sent = ipv4::send_to(mac, self.remote, ipv4::TCP, &[header, data]);
         if sent {
             self.moved_at = crate::timer::ticks();
         }
@@ -598,6 +639,7 @@ impl Conn {
                 }
                 if flags & RST != 0 {
                     self.state = State::Closed; // 断られた
+                    dns::forget_ip(self.remote);
                 } else if flags & SYN != 0 {
                     self.read_options(&packet[HEADER_SIZE..offset]);
                     self.rcv_nxt = seq.wrapping_add(1);
@@ -723,7 +765,7 @@ fn reset(src: Ip, packet: &[u8]) {
     let acc = ipv4::pseudo_sum(super::config().ip, src, ipv4::TCP, HEADER_SIZE);
     let checksum = super::checksum(super::sum(&header, acc));
     super::put16(&mut header[16..], checksum);
-    ipv4::reply(src, ipv4::TCP, &[&header]);
+    ipv4::send(src, ipv4::TCP, &[&header]);
 }
 
 // 届いていたフレームを処理し終えたら呼ばれる（タイマー割り込みからは 1ms ごと）。
@@ -734,6 +776,7 @@ pub fn flush() {
         if c.unacked > 0 && c.state == State::Established {
             c.ack();
         }
+        c.dial(now);
         c.resend(now);
         c.push();
         if c.finished() {
@@ -756,7 +799,8 @@ pub fn lights() -> [Light; LIGHTS] {
 }
 
 // 空いている接続を取って、相手を書き込む。取れなければ None（割り込みを止めた状態で呼ぶ）
-fn take(ip: Ip, port: u16, mac: Mac, iss: u32) -> Option<usize> {
+fn take(ip: Ip, port: u16) -> Option<usize> {
+    let iss = super::random();
     // 空きがなければ、アプリが閉じて残りを送っている接続を切る
     let id = conns().iter().position(|c| !c.used).or_else(|| conns().iter().position(|c| c.left))?;
     if conn(id).left {
@@ -787,7 +831,7 @@ fn take(ip: Ip, port: u16, mac: Mac, iss: u32) -> Option<usize> {
         remote: ip,
         remote_port: port,
         local_port,
-        mac,
+        progress_at: crate::timer::ticks(),
         mss: MSS,
         snd_una: iss,
         snd_nxt: iss.wrapping_add(1), // SYN も1つ分の番号を使う
@@ -806,24 +850,21 @@ fn take(ip: Ip, port: u16, mac: Mac, iss: u32) -> Option<usize> {
     Some(id)
 }
 
-// つないで、接続の番号を返す
-pub fn connect(ip: Ip, port: u16) -> Option<usize> {
-    // 次に渡す相手は先に調べておく（割り込みの中から ack を返すときは、ARP の返事を待てない）
-    let mac = ipv4::route(ip)?;
-    let iss = timer_seed();
-    let id = super::critical(|| take(ip, port, mac, iss))?;
-    for _ in 0..3 {
-        with(id, |c| c.send_segment(SYN, iss, &[]));
-        if super::wait(2000, || conn(id).state != State::SynSent) {
-            break;
-        }
-    }
-    with(id, |c| {
-        if c.state == State::Established {
-            return Some(id);
-        }
-        c.release();
-        None
+// つなぎ始めて、接続の番号を返す（待たない）。続きは flush が進める
+pub fn start(ip: Ip, port: u16) -> Option<usize> {
+    super::critical(|| {
+        let id = take(ip, port)?;
+        conn(id).dial(crate::timer::ticks());
+        Some(id)
+    })
+}
+
+// つながったか。まだなら None、つながらなかったか切れたら Some(false)
+pub fn connected(id: usize) -> Option<bool> {
+    with(id, |c| match c.state {
+        State::SynSent => None,
+        State::Established => Some(true),
+        State::Closed => Some(false),
     })
 }
 
@@ -834,7 +875,7 @@ pub fn send(id: usize, data: &[u8], wait: bool) -> Option<usize> {
         match with(id, |c| c.queue(&data[sent..]))? {
             0 if !wait => break,
             0 => {
-                if !super::wait(super::socket::TIMEOUT, || conn(id).room() > 0 || conn(id).state != State::Established) {
+                if !super::wait(super::socket::TIMEOUT, || conn(id).writable()) {
                     return None;
                 }
             }
@@ -855,8 +896,8 @@ pub fn recv(id: usize, buf: &mut [u8], timeout_ms: u64) -> Recv {
     let ready = with(id, |c| match c.state {
         _ if c.len > 0 => Ok((c.buf, c.size, c.head, c.len)),
         _ if c.fin => Err(Recv::Finished),
-        State::Established => Err(Recv::Empty),
-        _ => Err(Recv::Closed),
+        State::Closed => Err(Recv::Closed),
+        _ => Err(Recv::Empty),
     });
     let (base, size, head, len) = match ready {
         Ok(ready) => ready,

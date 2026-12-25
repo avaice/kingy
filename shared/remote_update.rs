@@ -14,7 +14,7 @@ pub const INSTALLER_LBA: usize = BOOT_SECTORS / 2;
 pub const INSTALL_FLAG_LBA: u64 = BOOT_SECTORS as u64 - 2;
 pub const INSTALL_MAGIC: &[u8; 8] = b"KNGYINST";
 // 代わりに ENTRY_MAGIC で始まっていたら、UEFI のローダーが、続くパーティションを起動項目に登録する（ローダーが消す）
-//   番号（u32）・空き（4）・開始位置（u64）・セクタ数（u64）・GUID（16）
+//   番号（u32）・空き（4）・開始位置（u64）・大きさ（u64。どちらもディスクのブロック単位）・GUID（16）
 #[allow(dead_code)]
 pub const ENTRY_MAGIC: &[u8; 8] = b"KNGYBOOT";
 pub const KERNEL_LIMIT: usize = (INSTALLER_LBA - KERNEL_LBA) * SECTOR;

@@ -187,6 +187,7 @@ pub struct Screen {
     canvases: Vec<NodeId>,
     pending: Vec<String>, // これから読む画像（後ろから順に読む）
     font_queue: Vec<String>, // これから読む Web フォント（URL。後ろから順に読む）
+    absent: Vec<&'static str>, // 読めなかった、内蔵のフォントのファイル
     font_ids: Vec<usize>, // 読んでいる途中の Web フォント（loads の位置）
     asked: Vec<String>,   // 読み始めた画像（読めなかったものも入れて、読み直さない）
     wanted: Option<(i32, i32)>, // 最後に want に渡した (scroll, height)
@@ -226,6 +227,16 @@ pub(crate) fn read_font(name: &str) -> Option<&'static [u8]> {
     kingy::font(name)
 }
 
+// painter に足りないフォントを1つ読む。読めたら true。読めなかったものは absent に入れて、もう読みに行かない
+fn load_missing(painter: &mut Painter, absent: &mut Vec<&'static str>) -> bool {
+    let Some(file) = painter.missing().map(|missing| missing.file()).filter(|file| !absent.contains(file)) else { return false };
+    let added = read_font(file).is_some_and(|data| painter.add_font(data));
+    if !added {
+        absent.push(file);
+    }
+    added
+}
+
 // @font-face の規則。url() は文書の URL から解決した絶対 URL にする
 fn font_faces(sheets: &StyleSheets, base: &Url) -> Vec<engine::css::FontFaceRule> {
     use engine::css::FontSrc;
@@ -244,21 +255,18 @@ fn font_faces(sheets: &StyleSheets, base: &Url) -> Vec<engine::css::FontFaceRule
 
 impl Screen {
     pub fn new() -> Screen {
-        Screen { context: Context::default(), painter: Painter::new(), page: None, stale: false, relayout: false, restate: false, inner: false, kit: false, updated: false, videos: Vec::new(), controls: Vec::new(), media_states: Vec::new(), media_fonts: font::Fonts::new(), media_visible: None, media_hover: None, media_pressed: None, media_scrub: None, media_dirty: false, canvas_dirty: false, canvases: Vec::new(), pending: Vec::new(), font_queue: Vec::new(), font_ids: Vec::new(), asked: Vec::new(), wanted: None, svgs: Vec::new(), batch: net::Batch::new(Initiator::default()), ready: Vec::new(), on_screen: false, grew: false, refont: false, loads: Vec::new(), last: None, encoded: Vec::new(), refetch: Vec::new(), redoing: Vec::new(), lost: Vec::new(), selection: None, field_selection: None, hold: false }
+        Screen { context: Context::default(), painter: Painter::new(), page: None, stale: false, relayout: false, restate: false, inner: false, kit: false, updated: false, videos: Vec::new(), controls: Vec::new(), media_states: Vec::new(), media_fonts: font::Fonts::new(), media_visible: None, media_hover: None, media_pressed: None, media_scrub: None, media_dirty: false, canvas_dirty: false, canvases: Vec::new(), pending: Vec::new(), font_queue: Vec::new(), absent: Vec::new(), font_ids: Vec::new(), asked: Vec::new(), wanted: None, svgs: Vec::new(), batch: net::Batch::new(Initiator::default()), ready: Vec::new(), on_screen: false, grew: false, refont: false, loads: Vec::new(), last: None, encoded: Vec::new(), refetch: Vec::new(), redoing: Vec::new(), lost: Vec::new(), selection: None, field_selection: None, hold: false }
     }
 
     // 足りないフォントを1つ読む。読めたら true
     fn load_missing(&mut self) -> bool {
-        match self.painter.missing() {
-            Some(missing) => read_font(&missing.file()).is_some_and(|data| self.painter.add_font(data)),
-            None => false,
-        }
+        load_missing(&mut self.painter, &mut self.absent)
     }
 
     // 足りないフォントを読みながら並べる（前回から変わった所だけ）。painter にはまだ渡さない
     fn lay(&mut self) {
         self.svgs.clear();
-        let Screen { page, painter, stale, .. } = self;
+        let Screen { page, painter, stale, absent, .. } = self;
         let Some(page) = page else { return };
         painter.set_font_time(crate::live::now_ms() as u64);
         for _ in 0..FONTS {
@@ -266,16 +274,14 @@ impl Screen {
                 Some(cascade) => layout::layout_styled(&mut page.layouter, cascade, page.doc.get(), &mut page.styles, &page.states, page.viewport, &mut painter.measure()),
                 None => _ = page.layouter.layout(page.doc.get(), &page.styles, page.viewport, &mut painter.measure()),
             }
-            match painter.missing() {
-                Some(missing) if read_font(&missing.file()).is_some_and(|data| painter.add_font(data)) => {
-                    // 足りなかったフォントが入ったので、ch などはスタイルから解き直す
-                    if page.styles.uses_font_units() && page.cascade.is_some() {
-                        restyle(page, painter);
-                    }
-                    page.layouter.reset()
-                }
-                _ => break,
+            if !load_missing(painter, absent) {
+                break;
             }
+            // 足りなかったフォントが入ったので、ch などはスタイルから解き直す
+            if page.styles.uses_font_units() && page.cascade.is_some() {
+                restyle(page, painter);
+            }
+            page.layouter.reset()
         }
         *stale = true;
         self.want_fonts();
@@ -686,13 +692,14 @@ impl Screen {
     // svg 要素 node の、その点にある図形
     fn shapes_at(&mut self, node: NodeId, x: i32, y: i32) -> Vec<NodeId> {
         let Some((shapes, (left, top))) = self.svg_shapes(node) else { return Vec::new() };
+        let zoom = self.zoom(node);
         let ratio = self.scale64() as f64 / 64.0;
         let mut at = (x as f64 / ratio, y as f64 / ratio);
         if let Some(place) = self.placement(node) {
             let Some(found) = place.find(at.0, at.1) else { return Vec::new() };
             at = found;
         }
-        let hits = self.painter.svg_hits(&shapes.text, (at.0 - left) as f32, (at.1 - top) as f32);
+        let hits = self.painter.svg_hits(&shapes.text, ((at.0 - left) / zoom) as f32, ((at.1 - top) / zoom) as f32);
         let Some(styles) = self.page.as_ref().map(|page| &page.styles) else { return Vec::new() };
         let open = |n: &NodeId| styles.get(*n).is_none_or(|st| st.text.pointer_events != engine::css::PointerEvents::None);
         hits.into_iter().filter_map(|i| shapes.order.get(i).copied()).filter(open).collect()
@@ -707,8 +714,9 @@ impl Screen {
         let rect = page.layouter.rect(node)?;
         let ratio = page.viewport.scale as f64 / 64.0;
         let border = self.box_info(node).0;
+        let zoom = self.zoom(node);
         let [top, right, bottom, left] = ["padding-top", "padding-right", "padding-bottom", "padding-left"].map(|name| {
-            self.computed(node, "", name).strip_suffix("px").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0)
+            self.computed(node, "", name).strip_suffix("px").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) * zoom
         });
         let (x, y) = (rect.x as f64 / ratio + border[3] + left, rect.y as f64 / ratio + border[0] + top);
         let kept = match self.svgs.iter().find(|(n, _)| *n == node) {
@@ -717,8 +725,9 @@ impl Screen {
                 let (w, h) = (rect.w as f64 / ratio - border[1] - border[3] - left - right, rect.h as f64 / ratio - border[0] - border[2] - top - bottom);
                 let Screen { page, painter, .. } = self;
                 let page = page.as_ref()?;
-                let (text, order) = layout::svg_markup(page.doc.get(), &page.styles, &mut painter.measure(), node, w.max(0.0) as f32, h.max(0.0) as f32)?;
-                let items = painter.svg_geometry(&text);
+                let (text, order) = layout::svg_markup(page.doc.get(), &page.styles, &mut painter.measure(), node, (w.max(0.0) / zoom) as f32, (h.max(0.0) / zoom) as f32)?;
+                let mut items = painter.svg_geometry(&text);
+                items.iter_mut().flatten().for_each(|item| item.screen = item.screen.map(|v| v * zoom as f32));
                 let shapes = Rc::new(SvgShapes { text, order, items });
                 self.svgs.push((node, shapes.clone()));
                 shapes
@@ -819,9 +828,14 @@ impl Screen {
         layout::computed_style(&page.layouter, page.doc.get(), &page.styles, &page.sheets, page.viewport, node, pseudo, name)
     }
 
+    // 祖先の分も掛けた CSS の zoom
+    pub fn zoom(&self, node: NodeId) -> f64 {
+        self.page.as_ref().map_or(1.0, |page| f64::from(page.styles.zoom(node)) / 65536.0)
+    }
+
     // 枠線の太さ（上・右・下・左。CSS px）と、position の (static でない, fixed)
     pub fn box_info(&self, node: NodeId) -> ([f64; 4], (bool, bool, bool)) {
-        let Some(style) = self.page.as_ref().and_then(|page| page.styles.get(node)) else { return ([0.0; 4], (false, false, false)) };
+        let Some(style) = self.page.as_ref().and_then(|page| page.styles.used(node)) else { return ([0.0; 4], (false, false, false)) };
         let border = style.border.width.map(|w| w as f64 / 64.0);
         let position = format!("{:?}", style.boxs.position);
         (border, (position != "Static", position == "Fixed", layout::holds_fixed(style)))
@@ -1087,6 +1101,7 @@ impl Screen {
     // 今のページを捨てる。次のページを作る前に呼ぶ
     pub fn clear(&mut self) {
         self.page = None;
+        self.absent.clear();
         self.selection = None;
         self.field_selection = None;
         self.stale = false;

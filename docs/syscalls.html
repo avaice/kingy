@@ -344,24 +344,26 @@ int 0x80
   <tbody>
     <tr>
       <td>8</td><td>DNS_RESOLVE</td>
-      <td>name, len, detail, diagnostics</td>
+      <td>name, len, detail, diagnostics, no_wait</td>
       <td>IP アドレス、または失敗</td>
       <td>
         名前を引く。失敗は <code>ERROR</code>、
-        detail が 1 以上のときは <code>0x1_0000_0000</code> 以上の失敗コード（0 = 通信機器なし、1 = リンクなし、2 = DHCP 失敗、…）になることがある
+        detail が 1 以上のときは <code>0x1_0000_0000</code> 以上の失敗コード（0 = 通信機器なし、1 = リンクなし、2 = DHCP 失敗、…）になることがある。
+        no_wait が 0 以外なら待たず、まだ分からなければ <code>u64::MAX - 1</code>。分かるまで同じ名前で呼び直す
       </td>
     </tr>
     <tr>
       <td>9</td><td>TCP_CONNECT</td>
-      <td>ip, port</td>
+      <td>ip, port, no_wait</td>
       <td>handle</td>
-      <td>つなぐ</td>
+      <td>つなぐ。no_wait が 0 以外なら、つながるのを待たずに戻る。つながったかは TCP_SEND で確かめる</td>
     </tr>
     <tr>
       <td>10</td><td>TCP_SEND</td>
       <td>handle, addr, len, no_wait</td>
       <td>受け付けた量</td>
-      <td>送る。no_wait が 0 以外なら待たず、送信バッファに入る分だけ受け付ける（空きがなければ 0）。<code>ERROR</code> = 切れた</td>
+      <td>送る。no_wait が 0 以外なら待たず、送信バッファに入る分だけ受け付ける（空きがないか、つながる前なら 0）。<code>ERROR</code> = 切れた。
+        no_wait が 0 以外で len が 0 なら、つながっていれば 0、まだなら <code>u64::MAX - 1</code>、つながらなかったか切れたら <code>ERROR</code></td>
     </tr>
     <tr>
       <td>11</td><td>TCP_RECV</td>

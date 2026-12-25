@@ -145,7 +145,7 @@ pub fn mount(dev: usize) -> Option<Fat32> {
         // macOS で初期化すると先頭に EFI システムパーティションができるので、それはほかになければ使う
         _ if entries().any(|entry| sector[entry + 4] == 0xEE) => {
             let mut find = |esp: bool| {
-                gpt::find(|lba, buf| disk::read_on(dev, lba, buf), |p| {
+                gpt::find(disk::unit(dev), |lba, buf| disk::read_on(dev, lba, buf), |p| {
                     let fat32 = (p.kind == gpt::ESP) == esp && disk::read_on(dev, p.start, &mut sector).is_some() && &sector[0x52..0x5A] == b"FAT32   ";
                     fat32.then_some(p.start)
                 })
@@ -166,18 +166,20 @@ pub fn mount(dev: usize) -> Option<Fat32> {
 pub fn mount_at(dev: usize, start: u64) -> Option<Fat32> {
     let mut sector = [0u8; SECTOR];
     disk::read_on(dev, start, &mut sector)?;
-    if u16_at(&sector, 0x0B) as usize != SECTOR || sector[510..512] != [0x55, 0xAA] {
+    let size = u16_at(&sector, 0x0B) as usize;
+    if !matches!(size, SECTOR | 4096) || sector[510..512] != [0x55, 0xAA] {
         return None;
     }
-    let cluster_sectors = sector[0x0D] as u64;
-    let reserved = u16_at(&sector, 0x0E) as u64;
+    let unit = (size / SECTOR) as u64; // このあとの大きさと位置は、FAT32 のセクタ単位
+    let cluster_sectors = sector[0x0D] as u64 * unit;
+    let reserved = u16_at(&sector, 0x0E) as u64 * unit;
     let fats = sector[0x10] as u64;
-    let total = u32_at(&sector, 0x20) as u64;
-    let fat_size = u32_at(&sector, 0x24) as u64;
+    let total = u32_at(&sector, 0x20) as u64 * unit;
+    let fat_size = u32_at(&sector, 0x24) as u64 * unit;
     let root = u32_at(&sector, 0x2C);
     let fs_info = match u16_at(&sector, 0x30) {
         0 | 0xFFFF => 0,
-        at => start + at as u64,
+        at => start + at as u64 * unit,
     };
     if cluster_sectors == 0 || fat_size == 0 {
         return None;

@@ -16,7 +16,7 @@ use fetch::{BodyMode, Event, LoadError, Loader, Step};
 use tls::TlsStream;
 
 use crate::guard::{FAILED, Guard, Initiator, Sheet, Visiting, policies};
-use crate::{cookie, download};
+use crate::{cookie, download, hsts};
 
 pub use fetch::Url;
 
@@ -233,8 +233,18 @@ impl Download {
 
 enum Conn {
     None,
+    Opening(Opening),
     Tcp(u64),
     Tls(TlsStream),
+}
+
+// つなぎ始めた接続
+struct Opening {
+    host: String,
+    port: u16,
+    tls: bool,
+    tcp: Option<u64>, // None なら、まだ名前を調べている
+    since: u64,
 }
 
 // 取ってくるのにかかった時間（CPU のクロックの数）。リダイレクトした分も足す
@@ -284,7 +294,7 @@ pub fn release() {
 }
 
 impl Conn {
-    // つなぐ（TLS の握手は、この後 shake で進める）。開いている接続が上限なら、空いているものを閉じて場所を作る
+    // つなぎ始める（続きは connect で進める）。開いている接続が上限なら、空いているものを閉じて場所を作る
     fn open(host: &str, port: u16, tls: bool, timing: &mut Timing) -> Result<Conn, String> {
         while pool().open >= MAX_CONNS && !pool().idle.is_empty() {
             pool().idle.remove(0).0.close();
@@ -293,17 +303,36 @@ impl Conn {
             return Err(String::from("missing permission: External"));
         }
         timing.connects += 1;
-        let start = kingy::ticks();
-        let ip = match host.parse::<Ipv4Addr>() {
-            Ok(ip) => ip.octets(),
-            Err(_) => kingy::dns_resolve_with_error(host.as_bytes()).map_err(|message| format!("{host}: {message}"))?,
-        };
-        let start = lap(start, &mut timing.dns);
-        let tcp = kingy::tcp_connect(ip, port).ok_or("TCP connect failed")?;
-        lap(start, &mut timing.tcp);
-        let conn = if tls { TlsStream::start(host, tcp).map(Conn::Tls).map_err(|error| error.message())? } else { Conn::Tcp(tcp) };
         pool().open += 1;
-        Ok(conn)
+        Ok(Conn::Opening(Opening { host: host.into(), port, tls, tcp: None, since: kingy::ticks() }))
+    }
+
+    // 名前を調べてつなぐ。つながったら true（TLS の握手は、この後 shake で進める）。wait でなければ待たない
+    fn connect(&mut self, wait: bool, timing: &mut Timing) -> Result<bool, String> {
+        let Conn::Opening(Opening { host, port, tls, tcp, since }) = self else { return Ok(true) };
+        if tcp.is_none() {
+            let found = match host.parse::<Ipv4Addr>() {
+                Ok(ip) => ip.octets(),
+                Err(_) => {
+                    let answer = if wait { Some(kingy::dns_resolve_with_error(host.as_bytes())) } else { kingy::dns_try_resolve(host.as_bytes()) };
+                    let Some(answer) = answer else { return Ok(false) };
+                    answer.map_err(|message| format!("{host}: {message}"))?
+                }
+            };
+            *since = lap(*since, &mut timing.dns);
+            let started = if wait { kingy::tcp_connect(found, *port) } else { kingy::tcp_start(found, *port) };
+            *tcp = Some(started.ok_or("TCP connect failed")?);
+        }
+        let Some(handle) = *tcp else { return Ok(false) };
+        match kingy::tcp_connected(handle) {
+            Some(true) => {}
+            Some(false) => return Err("TCP connect failed".into()),
+            None => return Ok(false),
+        }
+        lap(*since, &mut timing.tcp);
+        *tcp = None; // この後は、できた接続が閉じる
+        *self = if *tls { Conn::Tls(TlsStream::start(host, handle).map_err(|error| error.message())?) } else { Conn::Tcp(handle) };
+        Ok(true)
     }
 
     // TLS の握手を進める。使えるようになったら true。wait でなければ待たない
@@ -318,7 +347,7 @@ impl Conn {
         match self {
             Conn::Tls(stream) => stream.write_all(data).map_err(|error| error.message()),
             Conn::Tcp(tcp) => kingy::tcp_send(*tcp, data).map(|_| ()).ok_or_else(|| "TCP send failed".into()),
-            Conn::None => Err("not connected".into()),
+            Conn::None | Conn::Opening(_) => Err("not connected".into()),
         }
     }
 
@@ -333,7 +362,7 @@ impl Conn {
                 kingy::TcpRecv::NotYet => None,
                 kingy::TcpRecv::End | kingy::TcpRecv::Closed => Some(0),
             },
-            (Conn::None, _) => Some(0),
+            (Conn::None | Conn::Opening(_), _) => Some(0),
         }
     }
 
@@ -343,8 +372,8 @@ impl Conn {
         }
         match self {
             Conn::Tls(stream) => stream.close(),
-            Conn::Tcp(tcp) => kingy::tcp_close(tcp),
-            Conn::None => {}
+            Conn::Tcp(tcp) | Conn::Opening(Opening { tcp: Some(tcp), .. }) => kingy::tcp_close(tcp),
+            Conn::None | Conn::Opening(_) => {}
         }
     }
 }
@@ -480,6 +509,8 @@ impl Job {
             guard.admit(request)?;
             self.scope.set(guard.cookies(request));
             self.preflight = ask(&guard, request);
+        } else {
+            hsts::upgrade(&mut request.url);
         }
         self.at = request.url.clone();
         cookie::apply(request, self.scope.get());
@@ -518,8 +549,11 @@ impl Job {
         let keep = file.is_some() || *stream || preview.is_some();
         let mut sink = |event: Event| match event {
             Event::Head(head_event) => {
-                if let (Some(scope), Some(response)) = (scope.get(), head_event.response) {
-                    cookie::store(head_event.url, response, scope);
+                if let Some(response) = head_event.response {
+                    hsts::store(head_event.url, &response.headers);
+                    if let Some(scope) = scope.get() {
+                        cookie::store(head_event.url, response, scope);
+                    }
                 }
                 if !head_event.response.is_none_or(accepts) {
                     return;
@@ -544,6 +578,7 @@ impl Job {
                 }
             }
             Event::Redirect { response, .. } => {
+                hsts::store(at, &response.headers);
                 if let Some(scope) = scope.get() {
                     cookie::store(at, response, scope);
                 }
@@ -559,6 +594,13 @@ impl Job {
             }
             if paused.get() {
                 return Some(Ok(false));
+            }
+            if let Conn::Opening(_) = conn {
+                match conn.connect(wait, timing) {
+                    Ok(true) => *shaking = matches!(conn, Conn::Tls(_)).then(kingy::ticks),
+                    Ok(false) => return None,
+                    Err(message) => return Some(Err(message)),
+                }
             }
             if let Some(start) = *shaking {
                 match conn.shake(wait) {
@@ -576,11 +618,9 @@ impl Job {
                     core::mem::replace(conn, Conn::None).close();
                     (*to, *reused, *untouched) = (Some((tls, host.into(), port)), false, false);
                     progress(host);
+                    *shaking = None;
                     match Conn::open(host, port, tls, timing) {
-                        Ok(opened) => {
-                            *conn = opened;
-                            *shaking = tls.then(kingy::ticks);
-                        }
+                        Ok(opened) => *conn = opened,
                         Err(message) => return Some(Err(message)),
                     }
                 }
@@ -715,7 +755,8 @@ pub(crate) fn page_request(method: &str, url: Url) -> Request {
 }
 
 // url を取ってくる。リダイレクトはたどる。progress には、つなぐ相手を渡す。ファイルならエラー
-pub fn fetch(url: Url, progress: impl FnMut(&str)) -> Result<Response, String> {
+pub fn fetch(mut url: Url, progress: impl FnMut(&str)) -> Result<Response, String> {
+    hsts::upgrade(&mut url);
     if url.scheme() == "file" {
         return local(&url);
     }
@@ -732,7 +773,8 @@ pub struct HttpResult {
     pub truncated: bool,
 }
 
-pub fn request(request: Request, max_body: usize) -> Result<HttpResult, String> {
+pub fn request(mut request: Request, max_body: usize) -> Result<HttpResult, String> {
+    hsts::upgrade(&mut request.url);
     let mut job = Job::new(request, true, None);
     job.preview = Some(false);
     job.loader.max_body = max_body as u64;
@@ -765,7 +807,10 @@ pub fn visit(to: Visiting, progress: impl FnMut(&str)) -> Result<Opened, String>
 }
 
 // ページを取る通信。file: なら、開いたものを Err で返す
-fn visit_job(to: Visiting) -> Result<Result<Job, Opened>, String> {
+fn visit_job(mut to: Visiting) -> Result<Result<Job, Opened>, String> {
+    if to.from.is_none() {
+        hsts::upgrade(&mut to.url); // ページが頼んだものは Guard::admit で変える
+    }
     let mut request = page_request(if to.body.is_some() { "POST" } else { "GET" }, to.url);
     if let Some(body) = to.body {
         request.headers.append("Content-Type", b"application/x-www-form-urlencoded");
@@ -799,7 +844,7 @@ fn opened(job: Job, result: Result<(), String>) -> Result<Opened, String> {
     text_response(job.finish(result).0?).map(|response| Opened::Page(Response { headers, ..response }))
 }
 
-// visit を、待たずに少しずつ進める（DNS と TCP の接続だけは待つ）。
+// visit を、待たずに少しずつ進める。
 // HTML を受け取りながら、届いた所の <link rel=stylesheet> を読み始め、全部読んでから終える（出すときに待たないように）
 pub struct Visit {
     job: Option<Job>,
@@ -1253,7 +1298,7 @@ impl Batch {
         self.jobs.push(Reading { id, job, sheet: Some(sheet.clone()) });
     }
 
-    // 待たずに進めて、読み終えたものを返す。つなぐときと送るときは待つ
+    // 待たずに進めて、読み終えたものを返す。送るときは待つ
     pub fn poll(&mut self) -> Vec<Fetched> {
         if self.buf.is_empty() {
             self.buf = vec![0u8; 64 * 1024];
@@ -1294,7 +1339,7 @@ impl Batch {
                     }
                     let body = verified(&sheet, tainting, body)?;
                     if sheet.cors.is_none() {
-                        KeptSheet { js: false, ahead: self.ahead, owner, tainting, url: bare(sheet.url.as_str()).into(), status, reason, headers, body: body.clone() }.keep();
+                        KeptSheet { js: false, ahead: self.ahead, owner, tainting, url: sent(sheet.url.as_str()), status, reason, headers, body: body.clone() }.keep();
                     }
                     Ok(decode(body, kind.as_ref()))
                 }
@@ -1364,8 +1409,8 @@ impl KeptSheet {
     }
 
     fn take(js: bool, url: &str, owner: &str) -> Option<KeptSheet> {
-        let sheets = &mut pool().sheets;
-        let at = sheets.iter().position(|sheet| sheet.js == js && sheet.url == bare(url) && sheet.owner == owner)?;
+        let (sheets, url) = (&mut pool().sheets, sent(url));
+        let at = sheets.iter().position(|sheet| sheet.js == js && sent(&sheet.url) == url && sheet.owner == owner)?;
         Some(sheets.remove(at))
     }
 
@@ -1412,9 +1457,21 @@ fn bare(url: &str) -> &str {
     url.split('#').next().unwrap_or("")
 }
 
+// 取りに行く URL（HSTS で変わった後のもの）。断片は外す。取っている間に HSTS を覚えることもあるので、保存した URL も比べるときに通す
+fn sent(url: &str) -> String {
+    match Url::parse(url, None) {
+        Ok(mut url) if url.scheme() == "http" => {
+            hsts::upgrade(&mut url);
+            bare(url.as_str()).into()
+        }
+        _ => bare(url).into(),
+    }
+}
+
 impl Picture {
     fn find(url: &str) -> Option<Rc<Picture>> {
-        pool().pictures.iter().find(|picture| picture.url == bare(url)).cloned()
+        let url = sent(url);
+        pool().pictures.iter().find(|picture| sent(&picture.url) == url).cloned()
     }
 
     // 中身を受け取る。もう覚えておかない。ほかにも待っていれば写しを渡す
@@ -1677,7 +1734,7 @@ impl Streams {
         self.ready.retain(|r| r.0 != id);
     }
 
-    // 待たずに進めて、届いたものを返す（つなぐときと送るときは待つ）
+    // 待たずに進めて、届いたものを返す（送るときは待つ）
     pub fn poll(&mut self) -> Vec<(u32, Delivery)> {
         while self.jobs.len() < MAX_STREAMS {
             let free = |request: &Request| {

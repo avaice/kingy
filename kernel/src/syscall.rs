@@ -307,8 +307,8 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         DRAW_KBMP => on_canvas(|| draw_kbmp(args[0], args[1], args[2], args[3], args[4], args[5])),
         GET_KEY_CODE => get_key_code(),
         PRINT_SMALL => on_canvas(|| print_small(args[0], args[1], args[2], args[3], args[4])),
-        DNS_RESOLVE => dns_resolve(args[0], args[1], args[2], args[3] == 1),
-        TCP_CONNECT => tcp_connect(args[0], args[1]),
+        DNS_RESOLVE => dns_resolve(args[0], args[1], args[2], args[3] == 1, args[4] != 0),
+        TCP_CONNECT => tcp_connect(args[0], args[1], args[2] != 0),
         TCP_SEND => tcp_send(args[0], args[1], args[2], args[3] != 0),
         TCP_RECV => tcp_recv(args[0], args[1], args[2], args[3] != 0),
         TCP_CLOSE => tcp_close(args[0]),
@@ -693,33 +693,43 @@ fn clear() -> u64 {
 // ネットワーク。IPアドレスは 4byte を1つの数にして受け渡す（1.2.3.4 → 0x01020304）
 // TCP の接続は、tcp_connect が返す番号（handle）で指す
 
-const TCP_NOT_YET: u64 = u64::MAX - 1; // 待たない受信で、まだ何も届いていない
+const NET_NOT_YET: u64 = u64::MAX - 1; // 待たない呼び出しで、まだ分からない・つながっていない・届いていない
 
-fn dns_resolve(addr: u64, len: u64, detail: u64, frame_diagnostics: bool) -> u64 {
+// no_wait なら、分かるまで同じ名前で呼び直す
+fn dns_resolve(addr: u64, len: u64, detail: u64, frame_diagnostics: bool, no_wait: bool) -> u64 {
     let Some(name) = user_slice(addr, len) else {
         return ERROR;
     };
-    match net::socket::resolve(name) {
-        Ok(ip) => u32::from_be_bytes(ip) as u64,
-        Err(error) => error.code(detail, frame_diagnostics),
+    match net::socket::resolve(name, !no_wait) {
+        None => NET_NOT_YET,
+        Some(Ok(ip)) => u32::from_be_bytes(ip) as u64,
+        Some(Err(error)) => error.code(detail, frame_diagnostics),
     }
 }
 
-fn tcp_connect(ip: u64, port: u64) -> u64 {
+// no_wait なら、つながるのを待たずに戻る
+fn tcp_connect(ip: u64, port: u64, no_wait: bool) -> u64 {
     if ip > u32::MAX as u64 || port > u16::MAX as u64 {
         return ERROR;
     }
-    match net::socket::connect(process::current(), (ip as u32).to_be_bytes(), port as u16) {
+    match net::socket::connect(process::current(), (ip as u32).to_be_bytes(), port as u16, !no_wait) {
         Some(id) => id as u64,
         None => ERROR,
     }
 }
 
-// no_wait なら、送信バッファに入る分だけ受け付けてすぐ戻る
+// no_wait なら、送信バッファに入る分だけ受け付けてすぐ戻る。len が 0 なら、つながったかを返す
 fn tcp_send(handle: u64, addr: u64, len: u64, no_wait: bool) -> u64 {
     let Some(data) = user_slice(addr, len) else {
         return ERROR;
     };
+    if no_wait && data.is_empty() {
+        return match net::socket::connected(process::current(), handle as usize) {
+            None => NET_NOT_YET,
+            Some(true) => 0,
+            Some(false) => ERROR,
+        };
+    }
     net::socket::send(process::current(), handle as usize, data, !no_wait).map_or(ERROR, |n| n as u64)
 }
 
@@ -731,7 +741,7 @@ fn tcp_recv(handle: u64, addr: u64, len: u64, no_wait: bool) -> u64 {
     match net::socket::recv(process::current(), handle as usize, buf, !no_wait) {
         net::socket::Recv::Data(n) => n as u64,
         net::socket::Recv::Finished => 0,
-        net::socket::Recv::Empty if no_wait => TCP_NOT_YET,
+        net::socket::Recv::Empty if no_wait => NET_NOT_YET,
         _ => ERROR, // 切れたか、待っても届かなかった
     }
 }
@@ -755,8 +765,12 @@ fn power(kind: u64) -> u64 {
     if kind > 1 {
         return ERROR;
     }
+    if kind == 0 {
+        disk::locked(disk::shutdown);
+        crate::power::shutdown()
+    }
     disk::locked(disk::sync);
-    if kind == 0 { crate::power::shutdown() } else { crate::power::restart() }
+    crate::power::restart()
 }
 
 fn apply_update(addr: u64, len: u64) -> u64 {

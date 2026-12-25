@@ -1,5 +1,5 @@
 // USB のマウスとキーボード（HID）。機器がどちらを持つかを調べて、届いたレポートを mouse・usb_keyboard に渡す
-use crate::{log, memory, mouse, touchpad, usb::{self, Endpoint, Host, GET_DESCRIPTOR}, usb_keyboard::{self, Keys}, usb_touchpad::{self, Received}};
+use crate::{log, memory, mouse, usb::{self, Endpoint, Host, GET_DESCRIPTOR}, usb_keyboard::{self, Keys}, usb_touchpad::{self, Received}};
 use driver::abi::{UsbKeyboardOps, UsbTouchpadOps};
 
 const SET_IDLE: u8 = 10;
@@ -272,10 +272,6 @@ impl<D> Attached<D> {
                     Some(None) => return,
                 };
                 usb_keyboard::report(keys, report);
-                // 修飾キーのほかのキーが押された
-                if report.iter().skip(2).any(|&key| key != 0) {
-                    touchpad::typed();
-                }
             }
         }
     }

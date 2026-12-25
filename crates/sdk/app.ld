@@ -15,8 +15,8 @@ SECTIONS {
     /* ファイルの最後の 8byte: "KSHR" と、先頭から何 byte を読み取り専用で共有してよいか（.data の始まり） */
     .shared : { LONG(0x5248534B) LONG(ADDR(.data) - APP_BASE) }
 
-    /* カーネルが読み込める大きさ（12MB。kernel の user::APP_SIZE）に収まっているか確かめる */
-    ASSERT(. - APP_BASE <= 0xC00000, "app is too large (max 12MB)")
+    /* カーネルが読み込める大きさ（16MB。kernel の user::APP_SIZE）に収まっているか確かめる */
+    ASSERT(. - APP_BASE <= 0x1000000, "app is too large (max 16MB)")
 
     ASSERT(SIZEOF(.header) > 0, "kingy::app! is missing")
 

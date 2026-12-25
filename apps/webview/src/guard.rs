@@ -2,6 +2,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cmp::Ordering;
 use engine::Document;
 use fetch::Url;
 use fetch::http::{Request, Response};
@@ -9,6 +10,7 @@ use web::net::{Credentials, NetRequest, Redirect, Tainting};
 use web::security::{self, Client, Context, Kind, Policies, ScriptMeta};
 
 use crate::cookie::Scope;
+use crate::hsts;
 
 pub const FAILED: &str = "net::ERR_FAILED";
 
@@ -88,7 +90,7 @@ fn relation(client: &Client, to: &Url) -> Relation {
 }
 
 pub fn same_site(a: &Url, b: &Url) -> bool {
-    a.scheme() == b.scheme() && site(a) == site(b)
+    a.scheme() == b.scheme() && site(a.host().unwrap_or("")) == site(b.host().unwrap_or(""))
 }
 
 // 通信の途中で書き換えられないとみなせる相手か（Secure Contexts）
@@ -104,21 +106,54 @@ pub fn is_ip(host: &str) -> bool {
     host.starts_with('[') || host.bytes().all(|b| b.is_ascii_digit() || b == b'.')
 }
 
-// 誰でも下に名前を取れるドメインか。よくあるものだけを見分ける
-pub fn public_suffix(domain: &str) -> bool {
-    const SHARED: [&str; 14] = ["github.io", "gitlab.io", "pages.dev", "workers.dev", "vercel.app", "netlify.app", "web.app", "firebaseapp.com", "herokuapp.com", "appspot.com", "cloudfront.net", "amazonaws.com", "blogspot.com", "azurewebsites.net"];
-    let Some((second, top)) = domain.split_once('.') else { return true };
-    top.len() == 2 && matches!(second, "co" | "com" | "ne" | "net" | "or" | "org" | "ac" | "edu" | "go" | "gov" | "gr" | "ed" | "lg" | "ad") || SHARED.contains(&domain)
+// Public Suffix List。最初の空行より後に、1 行に 1 つずつバイト順に並ぶ（tools/bake_suffixes.py が作る）
+const SUFFIXES: &str = include_str!("suffixes.txt");
+
+fn listed(rule: &str) -> bool {
+    let rules = SUFFIXES.split_once("\n\n").map_or("", |(_, rules)| rules);
+    let (mut low, mut high) = (0, rules.len());
+    while low < high {
+        let mid = (low + high) / 2;
+        let start = rules[..mid].rfind('\n').map_or(0, |at| at + 1);
+        let end = rules[mid..].find('\n').map_or(rules.len(), |at| mid + at);
+        match rules[start..end].cmp(rule) {
+            Ordering::Equal => return true,
+            Ordering::Less => low = end + 1,
+            Ordering::Greater => high = start,
+        }
+    }
+    false
 }
 
-// 登録できるドメイン（同じサイトかを比べる）
-fn site(url: &Url) -> &str {
-    let host = url.host().unwrap_or("");
+// host のうち、誰でも下に名前を取れる部分（public suffix）
+fn suffix(host: &str) -> &str {
+    let name = host.strip_suffix('.').unwrap_or(host);
+    let mut at = 0;
+    loop {
+        let rest = &name[at..];
+        let Some(dot) = rest.find('.') else { return &host[at..] };
+        if listed(&format!("!{rest}")) {
+            return &host[at + dot + 1..];
+        }
+        if listed(rest) || listed(&format!("*{}", &rest[dot..])) {
+            return &host[at..];
+        }
+        at += dot + 1;
+    }
+}
+
+// 誰でも下に名前を取れるドメインか
+pub fn public_suffix(domain: &str) -> bool {
+    !is_ip(domain) && suffix(domain) == domain
+}
+
+// 登録できるドメイン。なければ host のまま
+pub fn site(host: &str) -> &str {
     if is_ip(host) {
         return host;
     }
-    let tail = |n: usize| host.rmatch_indices('.').nth(n - 1).map_or(host, |(i, _)| &host[i + 1..]);
-    if public_suffix(tail(2)) { tail(3) } else { tail(2) }
+    let above = &host[..host.len() - suffix(host).len()];
+    above.strip_suffix('.').map_or(host, |above| &host[above.rfind('.').map_or(0, |at| at + 1)..])
 }
 
 // 応答のヘッダーにある CSP
@@ -283,6 +318,8 @@ impl Guard {
         if !self.navigates() || self.embedder.is_some() {
             security::check(client, self.kind, self.script.as_ref(), self.cors(), &url, redirected)?;
         }
+        hsts::upgrade(&mut request.url);
+        url = web_url(&request.url).ok_or(FAILED)?;
         if let Some(last) = &self.at
             && !last.same_origin(&request.url)
             && relation(&self.from.client, last) != Relation::SameOrigin

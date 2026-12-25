@@ -52,6 +52,7 @@ pub struct Frame {
     fine: (f64, f64),       // トラックパッドのスクロールの、1 画素に満たない分
     notch: i32,             // 同じく、部品に渡す 1 目盛りに満たない分（論理座標）
     full: bool,             // 次の draw で、全部描き直す
+    pub lidded: bool,       // 描いた上に、ほかの文書のメニューなどが重なる
     scrolled: bool,         // draw_doc で全部描き直した（部品も描き直す）
     candidate_down: [bool; 2],
     kit_down: [bool; 2],    // 左・右ボタンを、部品の上で押した
@@ -114,6 +115,7 @@ impl Frame {
             fine: (0.0, 0.0),
             notch: 0,
             full: true,
+            lidded: false,
             scrolled: false,
             candidate_down: [false; 2],
             kit_down: [false; 2],
@@ -635,8 +637,8 @@ impl Frame {
         let height = pixels.len() / stride.max(1);
         self.scrolled = core::mem::replace(&mut self.drawn_scroll, self.scroll) != self.scroll || core::mem::take(&mut self.full);
         let mut screen = self.screen.borrow_mut();
-        if self.scrolled && self.kit.as_ref().is_some_and(|kit| !kit.is_empty()) {
-            // ページをずらすと部品の絵も一緒に動くので、全部描き直す
+        if self.scrolled && (self.lidded || screen.visible_media().is_some() || self.kit.as_ref().is_some_and(Kit::covered)) {
+            // ページをずらすと、上に重ねた絵も一緒に動くので、全部描き直す
             screen.invalidate();
         }
         let changed = if screen.doc().is_some() {
@@ -652,6 +654,11 @@ impl Frame {
             kit.touch(rect);
         }
         changed
+    }
+
+    // 前に描いたとき、メニューやダイアログを重ねた
+    pub fn popped(&self) -> bool {
+        self.kit.as_ref().is_some_and(Kit::popped)
     }
 
     pub fn draw_kit(&mut self, pixels: &mut [u32], width: usize, height: usize, stride: usize) -> Option<[i32; 4]> {

@@ -71,6 +71,10 @@ fn detach_wifi() {
 fn forget_addresses() {
     set_config(Config { ip: [0; 4], mask: [0; 4], gateway: [0; 4], dns: [0; 4] });
     arp::forget();
+    critical(|| {
+        dns::forget();
+        socket::forget();
+    });
 }
 
 // LAN の機器の名前。機器がなければ None
@@ -183,6 +187,7 @@ fn drain() {
             break;
         }
     }
+    dns::flush();
     tcp::flush();
 }
 
@@ -253,7 +258,8 @@ pub fn checksum(acc: u32) -> u16 {
     !(acc as u16)
 }
 
-// 毎回ちがう番号（DHCPやDNSの問い合わせ番号、TCPの最初の番号）を作る
-pub fn timer_seed() -> u32 {
-    (timer::ticks() as u32).wrapping_mul(2_654_435_761) ^ 0x4B49_4E47
+// 外から予測できない番号（DHCPやDNSの問い合わせ番号、TCPの最初の番号）を作る
+pub fn random() -> u32 {
+    let [a, b, c, d, ..] = crate::entropy::random();
+    u32::from_le_bytes([a, b, c, d])
 }
