@@ -951,6 +951,7 @@ impl Page {
         let scroll = at.and_then(|at| self.entries.get(at)?.scroll);
         let viewer = Viewer::open(source, save, scroll);
         self.frame.pdf = Some(viewer.clone());
+        self.frame.viewer = true;
         self.show(view, shown, &[], viewer.page(name).as_bytes(), place);
         self.restore = None; // PDF を見る画面が自分で戻す
         self.pdf = Some(viewer);
@@ -1045,6 +1046,7 @@ impl Page {
         self.declined &= go.asked && !go.active;
         let preview = local_preview(&source.url);
         let html = if let (Some((_, name)), None) = (&preview, &result) {
+            self.frame.viewer = true;
             video_page(name).into_bytes()
         } else {
             match result.unwrap_or_else(|| Err(String::new())) {

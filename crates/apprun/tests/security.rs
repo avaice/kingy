@@ -37,6 +37,7 @@ const JS: &str = "Content-Type: text/javascript";
 const HTML: &str = "Content-Type: text/html";
 
 // 押すと、URL をクリップボードに書いてみる。message が来たら、音の出る再生をしてみるか、クリップボードに書けるかを聞く
+const SCRIPTED: &str = "<style>* { margin: 0; border: 0 } a, iframe { display: block; height: 50px } @media (scripting: none) { #m { width: 7px } }</style><link rel=modulepreload href=/ran?preload><script>new Image().src = '/ran?inline'</script><script src=/ran?script></script><script type=module src=/ran?module></script><body onload=\"new Image().src='/ran?load'\"><a href=#there onclick=\"new Image().src='/ran?click'\">x</a><iframe src=%other%/inside></iframe><iframe src=/inside sandbox=allow-same-origin></iframe><iframe srcdoc=\"<script>new Image().src='/ran?srcdoc'</script>\"></iframe><noscript><img src=/noscript-image></noscript><div id=m></div>";
 const DELEGATED: &str = "<style>* { margin: 0; border: 0 } iframe { display: block; height: 50px }</style><iframe src=%other%/copy allow='autoplay; clipboard-write'></iframe><iframe src=%other%/tocopy allow='autoplay; clipboard-write'></iframe><iframe src=%other%/copy allow='autoplay %port%; clipboard-write %port%'></iframe><iframe src=/copy sandbox=allow-scripts allow='autoplay; clipboard-write'></iframe><iframe src=/self sandbox=allow-scripts allow='autoplay; clipboard-write'></iframe><iframe src=%own%/copy allow=\"autoplay 'none'; clipboard-write 'none'\"></iframe><script>window.results = []; onmessage = (e) => results.push(e.data)</script>";
 const COPY: &str = "<body style='margin:0;height:50px'><p id=p></p><script>p.textContent = location.href; const copy = () => { getSelection().selectAllChildren(p); return document.execCommand('copy'); }; onclick = () => parent.postMessage(copy(), '*'); onmessage = (e) => { if (e.data) navigator.permissions.query({ name: e.data }).then((s) => parent.postMessage(s.state, '*')); else document.createElement('video').play().catch((e) => parent.postMessage(e.name, '*')); };</script>";
 
@@ -84,6 +85,10 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         "GET /refuses" => (200, "Content-Type: text/html\r\nPermissions-Policy: autoplay=(), clipboard-write=()", COPY),
         "GET /tocopy" => (302, "Location: %own%/copy", ""),
         "GET /self" => (200, HTML, "<script>location.href = '/copy'</script>"),
+        // スクリプトを止めると、下の iframe と noscript だけが読まれる
+        "GET /scripted" => (200, "Content-Type: text/html\r\nSet-Cookie: seen=1", SCRIPTED),
+        "GET /noscript-image" => (200, "Content-Type: image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg'/>"),
+        "GET /inside" => (200, HTML, "<style>* { margin: 0 }</style><script>new Image().src = '/ran?inside'</script><a href=/inside-next style='display:block;height:50px' onclick=\"new Image().src='/ran?inside-click'\">x</a>"),
         "GET /next" => (200, HTML, "<style>* { margin: 0 }</style><a href=/copy style='display:block;height:50px'>x</a>"),
         "GET /link" => (200, HTML, "<style>* { margin: 0 }</style><a target=_blank href=/shown style='display:block;height:50px'>x</a>"),
         "GET /copy" => (200, HTML, COPY),
@@ -285,6 +290,7 @@ fn security() {
     clipboard(&mut b);
     sites(&mut b);
     autoplay(&mut b);
+    scripts(&mut b);
     b.open("/csp");
     assert_eq!(b.results(), ["inline undefined", "blocked"]);
     address(&mut b);
@@ -494,6 +500,38 @@ fn links(b: &mut Browser) {
 }
 
 // 音の出る再生は、操作のあとだけ。動画のない要素なので、再生してよければ NotSupportedError になる
+fn scripts(b: &mut Browser) {
+    let own = b.own.clone();
+    let write = |text: &str| kingy::write_file("system/config/sites.txt", text.as_bytes()).unwrap();
+    let ran = |b: &mut Browser| ["preload", "inline", "script", "module", "load", "click", "srcdoc", "inside", "inside-click"].into_iter().filter(|name| b.hits(&format!("GET /ran?{name}")) > 0).collect::<Vec<_>>().join(" ");
+    let visit = |b: &mut Browser| {
+        b.open("/scripted");
+        b.until("load", |b| !b.page.state().loading);
+        b.wait(500);
+        b.click(50, 25);
+        b.wait(300);
+    };
+    write(&format!("{own}\tscripts=block\n"));
+    visit(b);
+    // リンク、noscript、@media (scripting)、cookie は動く
+    assert_eq!((ran(b).as_str(), b.hits("GET /noscript-image") > 0), ("", true));
+    assert_eq!(b.eval("[location.hash, document.scripts.length, m.offsetWidth, document.cookie.includes('seen=1')].join()"), "#there,3,7,true");
+    // 別のサイトの iframe でも、sandbox の iframe でも、リンクは開ける
+    for y in [75, 125] {
+        let before = b.hits("GET /inside-next");
+        b.click(50, y);
+        b.until("link inside", |b| b.hits("GET /inside-next") > before);
+    }
+    assert_eq!(ran(b), "");
+    // ほかのサイトの設定は、中の iframe に効かない。許せば動き、sandbox の iframe だけが動かない
+    write(&format!("{}\tscripts=block\n", own.replace("127.0.0.1", "localhost")));
+    visit(b);
+    b.click(50, 125);
+    b.wait(300);
+    assert_eq!((ran(b).as_str(), b.eval("String(m.offsetWidth > 7)")), ("preload inline script module load click srcdoc inside", "true".into()));
+    write("");
+}
+
 fn autoplay(b: &mut Browser) {
     const NO: &str = "NotAllowedError";
     const YES: &str = "NotSupportedError";
@@ -946,9 +984,9 @@ fn desk() {
     drop(desk);
     assert_eq!(kingy::read_file(std::str::from_utf8(&paths[0]).unwrap(), &mut []), None);
     // サイトの設定は、変えた権限だけを答える
-    kingy::write_file("system/config/sites.txt", b"https://a.example\tpopups=block\tautoplay=allow\tstorage=first-party\nhttps://c.example\tautoplay=block\tstorage=block\n").unwrap();
+    kingy::write_file("system/config/sites.txt", b"https://a.example\tpopups=block\tautoplay=allow\tstorage=first-party\nhttps://c.example\tautoplay=block\tstorage=block\tscripts=block\n").unwrap();
     let mut desk = Desk::default();
-    for (name, site) in [("https://a.example", [1, 0, 2, 1]), ("https://b.example", [1, 1, 1, 2]), ("https://c.example", [1, 1, 0, 0])] {
+    for (name, site) in [("https://a.example", [1, 0, 2, 1, 1]), ("https://b.example", [1, 1, 1, 2, 1]), ("https://c.example", [1, 1, 0, 0, 0])] {
         assert_eq!(desk.serve(&ask(9, None, name), false).unwrap(), site);
     }
     kingy::write_file("system/config/sites.txt", b"").unwrap();

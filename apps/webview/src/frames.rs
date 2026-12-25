@@ -466,6 +466,7 @@ impl Frame {
             third_party: from.client.third_party || headers.is_some() && !same_site(&self.url, &url),
             space: space.unwrap_or(from.client.space), // 通信していない文書は、この文書のものを受け継ぐ
             permissions: Default::default(), // show が決める
+            noscript: self.context.noscript,
         };
         let own = bare(self.url.as_str());
         let mut urls = alloc::vec![String::from(own)];

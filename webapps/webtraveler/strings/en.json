@@ -40,6 +40,7 @@
  "popups": "New windows:",
  "autoplay": "Autoplay sound:",
  "storage": "Site data:",
+ "scripts": "JavaScript:",
  "afterAction": "After an action",
  "firstParty": "Block other sites",
  "allow": "Allow",

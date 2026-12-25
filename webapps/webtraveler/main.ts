@@ -289,7 +289,7 @@ function toggleBar(): void {
 const panel = $("panel");
 const selects = Array.from(panel.querySelectorAll("k-select")) as Field[];
 let panelSite = ""; // 開いているパネルのサイト
-let opened = { name: "", storage: "" }; // パネルか一覧を開いたときの、ページのサイトと「保存データ」
+let opened = { name: "", rules: "" }; // パネルか一覧を開いたときの、ページのサイトと、文書を開くときに決まる設定
 
 const loadSites = (): ReturnType<typeof parseSites> => parseSites(kingy.readFile(SITES) ?? "");
 
@@ -307,14 +307,15 @@ function renderPanel(): void {
 }
 
 function remember(): void {
-  opened = { name: site(), storage: loadSites().get(site())?.get("storage") ?? "" };
+  const rules = loadSites().get(site());
+  opened = { name: site(), rules: `${rules?.get("storage")} ${rules?.get("scripts")}` };
 }
 
-// 保存データの範囲は、文書を開くときに決まる。変えたら、閉じたときに読み込み直す
-function applyStorage(): void {
-  const { name, storage } = opened;
+// 保存データの範囲と JavaScript は、文書を開くときに決まる。変えたら、閉じたときに読み込み直す
+function applyRules(): void {
+  const { name, rules } = opened;
   remember();
-  if (name && name === opened.name && storage !== opened.storage) page.reload();
+  if (name && name === opened.name && rules !== opened.rules) page.reload();
 }
 
 function openPanel(): void {
@@ -334,7 +335,7 @@ function closePanel(): void {
   if (!panelSite) return;
   panel.className = "";
   panelSite = "";
-  applyStorage();
+  applyRules();
 }
 
 function togglePanel(): void {
@@ -403,7 +404,7 @@ function closeSites(): void {
   if (!sitesOpen()) return;
   $("sites").className = "veil";
   page.focus();
-  applyStorage();
+  applyRules();
 }
 
 sitesList.addEventListener("change", renderRules);
