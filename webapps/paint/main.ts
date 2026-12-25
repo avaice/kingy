@@ -180,9 +180,11 @@ function previewSize(point: Point): void {
   let height = Math.max(1, picture.sheet.height + (edge === "e" ? 0 : point.y - origin.y));
   sizing.limited = width * height > MAX_PIXELS;
   if (sizing.limited) {
+    // 同じ比率で縮める。ただし、縮める向きに動かしていない辺は、元の長さより短くしない
     const scale = Math.sqrt(MAX_PIXELS / (width * height));
-    if (edge === "e") width = Math.floor(MAX_PIXELS / height);
-    else if (edge === "s") height = Math.floor(MAX_PIXELS / width);
+    const [minWidth, minHeight] = [Math.min(width, picture.sheet.width), Math.min(height, picture.sheet.height)];
+    if (width * scale < minWidth) [width, height] = [minWidth, Math.floor(MAX_PIXELS / minWidth)];
+    else if (height * scale < minHeight) [width, height] = [Math.floor(MAX_PIXELS / minHeight), minHeight];
     else [width, height] = [Math.floor(width * scale), Math.floor(height * scale)];
   }
   sizing.width = width;
