@@ -1,5 +1,5 @@
 # PR を開いたとき、ドラフトを解除したとき、review ラベルを付けたときに、Claude がレビューする
-# 「要修正」がある間は、push のたびに直ったかを確かめる
+# 「要修正」がある間は、push のたびに直ったかを確かめる。ブラウザの変更は、push のたびにセキュリティを見る
 # マージは止めない。基準は .claude/skills/kingy-review、指示と投稿は tools/review.py
 name: review
 
@@ -37,7 +37,7 @@ jobs:
     outputs:
       labeled: ${{ steps.ask-find.outputs.labeled }}
       needed: ${{ steps.ask-find.outputs.prompt != '' }}
-      verified: ${{ steps.verify.outputs.structured_output || steps.ask-verify.outputs.none }}
+      verified: ${{ steps.keep.outputs.verified || steps.ask-verify.outputs.none }}
     steps:
       - name: Check token
         env:
@@ -79,11 +79,30 @@ jobs:
           prompt: ${{ steps.ask-find.outputs.prompt }}
           claude_args: ${{ steps.ask-find.outputs.args }}
 
+      - if: steps.ask-find.outputs.prompt
+        env:
+          EXECUTION: ${{ steps.find.outputs.execution_file }}
+        run: python3 tools/review.py save find
+
+      # ブラウザは、セキュリティだけを見る役を別に立てる
+      - id: security
+        if: steps.ask-find.outputs.security_prompt
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          prompt: ${{ steps.ask-find.outputs.security_prompt }}
+          claude_args: ${{ steps.ask-find.outputs.security_args }}
+
+      - if: steps.ask-find.outputs.security_prompt
+        env:
+          EXECUTION: ${{ steps.security.outputs.execution_file }}
+        run: python3 tools/review.py save security
+
       - id: ask-verify
         if: steps.ask-find.outputs.prompt
         env:
           MODEL: ${{ steps.ask-find.outputs.model }}
-          FOUND: ${{ steps.find.outputs.structured_output }}
         run: python3 tools/review.py verify
 
       - id: verify
@@ -94,6 +113,14 @@ jobs:
           github_token: ${{ github.token }}
           prompt: ${{ steps.ask-verify.outputs.prompt }}
           claude_args: ${{ steps.ask-verify.outputs.args }}
+
+      - id: keep
+        if: steps.ask-verify.outputs.prompt
+        env:
+          EXECUTION: ${{ steps.verify.outputs.execution_file }}
+        run: |
+          python3 tools/review.py save verify
+          python3 tools/review.py keep
 
   # 「要修正」があれば赤くなる
   review:
