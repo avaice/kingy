@@ -19,22 +19,24 @@ fn next_hop(dst: Ip) -> Ip {
     if dst == [255; 4] || same_network(dst, config.ip, config.mask) { dst } else { config.gateway }
 }
 
-// 次に渡す相手のMACアドレスを調べる。ARP の返事を待つことがあるので、割り込みの中からは呼ばない
-pub fn route(dst: Ip) -> Option<Mac> {
-    arp::resolve(next_hop(dst))
+// 次に渡す相手のMACアドレス。覚えていなければ、1秒おきに聞く。asked は最後に聞いた時刻（まだなら 0）
+pub fn find_route(dst: Ip, asked: &mut u64) -> Option<Mac> {
+    let hop = next_hop(dst);
+    let mac = arp::lookup(hop);
+    let now = crate::timer::ticks();
+    if mac.is_none() && (*asked == 0 || now - *asked >= 1000) {
+        *asked = now;
+        arp::ask(hop);
+    }
+    mac
 }
 
-// parts をつなげた中身を送る。宛先のMACアドレスが分からなければ false
+// parts をつなげた中身を送る。宛先のMACアドレスをまだ覚えていなければ、送らずに false
 pub fn send(dst: Ip, protocol: u8, parts: &[&[u8]]) -> bool {
-    route(dst).is_some_and(|mac| send_to(mac, dst, protocol, parts))
-}
-
-// 届いたものへの返事を、割り込みの中から送る。MACアドレスをまだ覚えていない相手には送らない
-pub fn reply(dst: Ip, protocol: u8, parts: &[&[u8]]) -> bool {
     arp::lookup(next_hop(dst)).is_some_and(|mac| send_to(mac, dst, protocol, parts))
 }
 
-// 次に渡す相手が分かっているときに送る（待たないので、割り込みの中からも呼べる）
+// 次に渡す相手が分かっているときに送る
 pub fn send_to(mac: Mac, dst: Ip, protocol: u8, parts: &[&[u8]]) -> bool {
     let config = super::config();
     let len: usize = parts.iter().map(|part| part.len()).sum();

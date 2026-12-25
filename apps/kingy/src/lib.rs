@@ -404,13 +404,25 @@ pub fn dns_resolve(name: &[u8]) -> Option<[u8; 4]> {
 }
 
 pub fn dns_resolve_with_error(name: &[u8]) -> Result<[u8; 4], &'static str> {
-    let mut args = [name.as_ptr() as u64, name.len() as u64, 2, 1, 0, 0];
+    dns_answer(name, false).unwrap_or(Err("DNS failed"))
+}
+
+// 待たずに調べる。まだ分からなければ None（同じ名前で呼び直す）
+pub fn dns_try_resolve(name: &[u8]) -> Option<Result<[u8; 4], &'static str>> {
+    dns_answer(name, true)
+}
+
+fn dns_answer(name: &[u8], no_wait: bool) -> Option<Result<[u8; 4], &'static str>> {
+    let mut args = [name.as_ptr() as u64, name.len() as u64, 2, 1, no_wait as u64, 0];
     let mut result = syscall(DNS_RESOLVE, args);
     if result == ERROR {
         args[2] = 1; // DHCP の詳細コードに未対応のカーネル用
         result = syscall(DNS_RESOLVE, args);
     }
-    match result {
+    if result == NOT_YET {
+        return None;
+    }
+    Some(match result {
         0..=0xFFFF_FFFF => Ok((result as u32).to_be_bytes()),
         0x1_0000_0000 => Err("No supported Ethernet device"),
         0x1_0000_0001 => Err("Ethernet link down"),
@@ -425,12 +437,26 @@ pub fn dns_resolve_with_error(name: &[u8]) -> Result<[u8; 4], &'static str> {
         0x1_0000_000B => Err("DHCP: invalid address offer"),
         0x1_0000_000C => Err("DHCP: TX/RX seen, no address offer"),
         _ => Err("DNS failed"),
-    }
+    })
 }
 
 // TCP でつなぐ。返ってくる番号を tcp_send などに渡す
 pub fn tcp_connect(ip: [u8; 4], port: u16) -> Option<u64> {
     ok(syscall(TCP_CONNECT, [u32::from_be_bytes(ip) as u64, port as u64, 0, 0, 0, 0]))
+}
+
+// つなぎ始めて、待たずに戻る。tcp_connected が Some(true) になるまで、tcp_try_send は 0、tcp_try_recv は NotYet を返す。
+// つながらなくても tcp_close で閉じる
+pub fn tcp_start(ip: [u8; 4], port: u16) -> Option<u64> {
+    ok(syscall(TCP_CONNECT, [u32::from_be_bytes(ip) as u64, port as u64, 1, 0, 0, 0]))
+}
+
+// つながったか。まだなら None、つながらなかったか切れたら Some(false)
+pub fn tcp_connected(handle: u64) -> Option<bool> {
+    match syscall(TCP_SEND, [handle, 0, 0, 1, 0, 0]) {
+        NOT_YET => None,
+        result => Some(result != ERROR),
+    }
 }
 
 pub fn tcp_send(handle: u64, data: &[u8]) -> Option<usize> {
@@ -457,7 +483,6 @@ pub enum TcpRecv {
 
 // 待たずに、届いている分だけ buf に受け取る
 pub fn tcp_try_recv(handle: u64, buf: &mut [u8]) -> TcpRecv {
-    const NOT_YET: u64 = ERROR - 1;
     match syscall(TCP_RECV, [handle, buf.as_mut_ptr() as u64, buf.len() as u64, 1, 0, 0]) {
         ERROR => TcpRecv::Closed,
         NOT_YET => TcpRecv::NotYet,

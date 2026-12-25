@@ -1,12 +1,16 @@
 // アプリからネットワークを使うための入口（システムコールから呼ばれる）
 //   システムコールは割り込みを止めた状態で来るが、時計も受信もタイマー割り込みで進む。
 //   そこで、ネットワークを使う間だけ割り込みを受け付ける。その間も他のアプリは動ける
-//   DHCP と DNS は UDP の窓口（1つしかない）を使うので、BUSY で順番待ちする。
-//   TCP の接続は番号ごとに持ち主（OWNERS）のタスクだけが使うので、順番待ちはいらない
+//   DHCP は UDP の窓口（1つしかない）を使うので、BUSY で順番待ちする。
+//   DNS の問い合わせは同時に進む。TCP の接続は番号ごとに持ち主（OWNERS）のタスクだけが使う
 use super::{Ip, dhcp, dns, tcp};
+use crate::{process, timer};
 pub use tcp::Recv;
 
 pub const TIMEOUT: u64 = 10_000; // 受信や、送信バッファの空きを待つ時間（ms）
+
+const RESOLVE_TIMEOUT: u64 = 12_000; // 名前を調べ終わるのを待つ時間の上限（ms）。ふつうは dns.rs が先に諦める
+const KEEP_FAILED: u64 = 3000; // DHCP の失敗を、待たずに聞いた側へ伝えられるように覚えておく時間（ms）
 
 #[derive(Clone, Copy)]
 #[repr(u64)]
@@ -60,7 +64,9 @@ impl From<dhcp::Error> for ResolveError {
     }
 }
 
-static mut BUSY: bool = false; // DHCP か DNS のやりとりの途中
+static mut BUSY: bool = false; // DHCP のやりとりの途中
+static mut JOINING: bool = false; // 待たない呼び出しのために、IPアドレスをもらっている途中（join）
+static mut JOIN_FAILED: Option<(dhcp::Error, u64)> = None; // もらえなかった理由と、それを忘れる時刻
 static mut OWNERS: [Option<usize>; tcp::MAX] = [None; tcp::MAX]; // TCP の接続ごとの、使っているタスク
 
 fn owners() -> &'static mut [Option<usize>; tcp::MAX] {
@@ -99,32 +105,91 @@ fn up() -> Result<(), dhcp::Error> {
     Ok(())
 }
 
+// IPアドレスがまだなければ、別のタスクでもらい始める（待たない）。もう使えるなら true
+fn join() -> Result<bool, dhcp::Error> {
+    unsafe {
+        if super::config().ip != [0; 4] {
+            return Ok(true);
+        }
+        if JOINING {
+            return Ok(false);
+        }
+        if let Some((error, _)) = JOIN_FAILED.filter(|(_, until)| timer::ticks() < *until) {
+            return Err(error);
+        }
+        JOIN_FAILED = None;
+        JOINING = process::spawn_worker(run_join);
+        Ok(false)
+    }
+}
+
+extern "C" fn run_join() {
+    let result = locked(up);
+    unsafe {
+        JOIN_FAILED = result.err().map(|error| (error, timer::ticks() + KEEP_FAILED));
+        JOINING = false;
+    }
+}
+
+pub fn joining() -> bool {
+    unsafe { JOINING }
+}
+
+fn link() -> Result<(), ResolveError> {
+    if super::link_up().ok_or(ResolveError::NoDevice)? { Ok(()) } else { Err(ResolveError::LinkDown) }
+}
+
 fn owns(task: usize, id: usize) -> bool {
     owners().get(id) == Some(&Some(task))
 }
 
-pub fn resolve(name: &[u8]) -> Result<Ip, ResolveError> {
-    let name = core::str::from_utf8(name).map_err(|_| ResolveError::DnsFailed)?;
-    locked(|| {
-        if !super::link_up().ok_or(ResolveError::NoDevice)? {
-            return Err(ResolveError::LinkDown);
-        }
-        up()?;
-        if super::config().dns == [0; 4] {
-            return Err(ResolveError::NoDnsServer);
-        }
-        dns::resolve(name).ok_or(ResolveError::DnsFailed)
-    })
+// 名前からIPアドレスを調べる。wait でなければ待たず、まだ分からなければ None（呼び直すと続きを見る）
+pub fn resolve(name: &[u8], wait: bool) -> Option<Result<Ip, ResolveError>> {
+    let ready = link().and_then(|()| match wait {
+        true => Ok(locked(up).map(|()| true)?),
+        false => Ok(join()?),
+    });
+    match ready {
+        Ok(true) => {}
+        Ok(false) => return None,
+        Err(error) => return Some(Err(error)),
+    }
+    if super::config().dns == [0; 4] {
+        return Some(Err(ResolveError::NoDnsServer));
+    }
+    let mut answer = dns::ask(name);
+    if wait && answer == dns::Answer::Waiting {
+        unmasked(|| super::wait(RESOLVE_TIMEOUT, || {
+            answer = dns::ask(name);
+            answer != dns::Answer::Waiting
+        }));
+    }
+    match answer {
+        dns::Answer::Found(ip) => Some(Ok(ip)),
+        dns::Answer::Waiting if !wait => None,
+        _ => Some(Err(ResolveError::DnsFailed)),
+    }
 }
 
-// つないで、接続の番号を返す
-pub fn connect(task: usize, ip: Ip, port: u16) -> Option<usize> {
-    if !locked(|| up().is_ok()) {
-        return None;
-    }
-    let id = unmasked(|| tcp::connect(ip, port))?;
+// つないで、接続の番号を返す。wait でなければ、つながるのを待たない（connected で確かめる）
+pub fn connect(task: usize, ip: Ip, port: u16, wait: bool) -> Option<usize> {
+    if wait { locked(up).ok()? } else { join().map(|_| ()).ok()? };
+    let id = tcp::start(ip, port)?;
     owners()[id] = Some(task);
+    if wait {
+        unmasked(|| super::wait(TIMEOUT, || tcp::connected(id).is_some()));
+        if tcp::connected(id) != Some(true) {
+            tcp::abort(id);
+            owners()[id] = None;
+            return None;
+        }
+    }
     Some(id)
+}
+
+// つながったか。まだなら None
+pub fn connected(task: usize, id: usize) -> Option<bool> {
+    if owns(task, id) { tcp::connected(id) } else { Some(false) }
 }
 
 // 送信バッファに入れた量を返す。wait なら全部入るまで待つ

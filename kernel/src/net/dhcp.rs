@@ -146,7 +146,7 @@ pub fn run() -> Result<Config, Error> {
     let xid = super::random();
     let start = timer::ticks();
     let mut buf = [0u8; 576];
-    udp::listen(CLIENT_PORT, None, SERVER_PORT);
+    udp::listen(CLIENT_PORT, SERVER_PORT);
     // 以前の通信を除き、DISCOVER の間に LAN コントローラが数えたフレームを見る。
     let _ = super::take_frame_counts();
     let (len, secs) = match exchange(xid, mac, start, None, &mut buf) {

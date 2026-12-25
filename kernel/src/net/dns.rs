@@ -1,13 +1,191 @@
 // DNS: 名前（example.com）からIPアドレスを、DNSサーバーに聞く
-use super::{Ip, udp};
+//   聞いている途中の名前と返事を、全部のアプリで1つの表（ENTRIES）に置く。返事は、期限（TTL）まで覚えておく
+//   聞くのも返事を受け取るのもタイマー割り込みの中で進むので、待つ側は ask を繰り返し呼ぶだけでいい
+use super::{Ip, ipv4, udp};
 use crate::timer;
 
 const SERVER_PORT: u16 = 53;
 const FIRST_PORT: u16 = 1024; // こちら側のポートは、ここから上の中から毎回選ぶ
-const TIMEOUT: u64 = 2000;    // 返事を待つ時間（ms）。過ぎたら聞き直す
 const HEADER_SIZE: usize = 12;
+const QUESTION: usize = 5;    // 質問の、名前の終わりの 0 と、種類とクラス
 const TYPE_A: u16 = 1; // IPv4アドレス
 const CLASS_IN: u16 = 1;
+
+const MAX: usize = 32;       // 覚えておく名前の数
+const MAX_NAME: usize = 253;
+const TRIES: u8 = 3;         // 聞く回数
+const TIMEOUT: u64 = 1000;   // 返事を待つ時間（ms）。聞き直すたびに、この分だけ延ばす
+const GIVE_UP: u64 = 10_000; // DNSサーバーのMACアドレスが分からないときも含めて、待つ時間の上限（ms）
+const MIN_KEEP: u64 = 1000;  // TTL が 0 でも、聞いた側が取りに来るまでは覚えておく（ms）
+const MAX_KEEP: u64 = 3_600_000; // TTL が長くても、これ以上は覚えておかない（ms）
+const KEEP_FAILED: u64 = 3000;   // 失敗を覚えておく時間（ms）
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Answer {
+    Waiting, // 聞いている途中
+    Found(Ip),
+    Failed,
+}
+
+#[derive(Clone, Copy)]
+struct Entry {
+    name: [u8; MAX_NAME],
+    len: usize, // 0 = 空き
+    done: bool,
+    ip: Option<Ip>, // done のときの答え（None なら失敗）
+    until: u64,     // 覚えておく期限（聞いている間は、諦める時刻）
+    id: u16,
+    port: u16,
+    tries: u8,
+    next: u64,       // 次に聞き直す時刻
+    asked_mac: u64,  // DNSサーバーのMACアドレスを、最後に聞いた時刻
+}
+
+impl Entry {
+    const FREE: Entry = Entry { name: [0; MAX_NAME], len: 0, done: false, ip: None, until: 0, id: 0, port: 0, tries: 0, next: 0, asked_mac: 0 };
+
+    fn finish(&mut self, ip: Option<Ip>, keep: u64) {
+        (self.done, self.ip, self.until) = (true, ip, timer::ticks() + keep);
+    }
+
+    // 聞く（返事が来なければ、聞き直す）
+    fn step(&mut self, now: u64) {
+        if self.len == 0 || self.done || (self.tries > 0 && now < self.next) {
+            return;
+        }
+        if self.tries == TRIES || now >= self.until {
+            return self.finish(None, KEEP_FAILED);
+        }
+        let server = super::config().dns;
+        let Some(mac) = ipv4::find_route(server, &mut self.asked_mac) else {
+            return;
+        };
+        let mut buf = [0; HEADER_SIZE + MAX_NAME + 1 + QUESTION];
+        udp::send_to(mac, self.port, server, SERVER_PORT, self.query(&mut buf));
+        self.tries += 1;
+        self.next = now + TIMEOUT * self.tries as u64;
+    }
+
+    fn query<'a>(&self, buf: &'a mut [u8]) -> &'a [u8] {
+        super::put16(&mut buf[0..], self.id);
+        super::put16(&mut buf[2..], 0x0100); // 再帰的に調べて
+        super::put16(&mut buf[4..], 1);      // 質問は1つ
+        // example.com → 7 example 3 com 0
+        let mut i = HEADER_SIZE;
+        for label in self.name[..self.len].split(|&c| c == b'.') {
+            buf[i] = label.len() as u8;
+            buf[i + 1..i + 1 + label.len()].copy_from_slice(label);
+            i += 1 + label.len();
+        }
+        buf[i] = 0;
+        super::put16(&mut buf[i + 1..], TYPE_A);
+        super::put16(&mut buf[i + 3..], CLASS_IN);
+        &buf[..i + QUESTION]
+    }
+}
+
+static mut ENTRIES: [Entry; MAX] = [Entry::FREE; MAX];
+
+// 割り込みを止めた状態で使う
+fn entries() -> &'static mut [Entry; MAX] {
+    unsafe { &mut *(&raw mut ENTRIES) }
+}
+
+// name の答え。覚えていなければ聞き始める（待たない）
+pub fn ask(name: &[u8]) -> Answer {
+    if name.len() > MAX_NAME || name.split(|&c| c == b'.').any(|label| label.is_empty() || label.len() > 63) {
+        return Answer::Failed;
+    }
+    super::critical(|| {
+        let now = timer::ticks();
+        let known = entries().iter().position(|e| e.name[..e.len].eq_ignore_ascii_case(name));
+        if let Some(e) = known.map(|at| &entries()[at]).filter(|e| !e.done || now < e.until) {
+            return match (e.done, e.ip) {
+                (false, _) => Answer::Waiting,
+                (true, Some(ip)) => Answer::Found(ip),
+                (true, None) => Answer::Failed,
+            };
+        }
+        // 空きがなければ、期限が一番早いものを忘れる。全部が聞いている途中なら、空くまで待たせる
+        let oldest = || (0..MAX).filter(|&i| entries()[i].len == 0 || entries()[i].done).min_by_key(|&i| entries()[i].until);
+        let Some(at) = known.or_else(oldest) else {
+            return Answer::Waiting;
+        };
+        // 問い合わせ番号とポートは毎回変える
+        let random = super::random();
+        let e = &mut entries()[at];
+        *e = Entry {
+            len: name.len(),
+            until: now + GIVE_UP,
+            id: random as u16,
+            port: FIRST_PORT + ((random >> 16) % (0x10000 - FIRST_PORT as u32)) as u16,
+            ..Entry::FREE
+        };
+        e.name[..name.len()].copy_from_slice(name);
+        e.step(now);
+        Answer::Waiting
+    })
+}
+
+// 別のネットワークに移ったら、全部忘れる（割り込みを止めた状態で呼ぶ）
+pub fn forget() {
+    entries().fill(Entry::FREE);
+}
+
+// 1ms ごとに呼ばれる（割り込みを止めた状態で呼ぶ）
+pub fn flush() {
+    let now = timer::ticks();
+    for e in entries() {
+        e.step(now);
+    }
+}
+
+// 届いた UDP のデータが、聞いている途中の質問への返事なら受け取る（割り込みを止めた状態で呼ぶ）
+pub fn receive(src: Ip, src_port: u16, port: u16, msg: &[u8]) {
+    if src != super::config().dns || src_port != SERVER_PORT {
+        return;
+    }
+    for e in entries().iter_mut().filter(|e| e.len > 0 && !e.done && e.tries > 0 && e.port == port) {
+        let mut buf = [0; HEADER_SIZE + MAX_NAME + 1 + QUESTION];
+        let query = e.query(&mut buf);
+        if answers(msg, query) {
+            match parse(msg, query.len()) {
+                Some((ip, ttl)) => e.finish(Some(ip), (ttl as u64 * 1000).clamp(MIN_KEEP, MAX_KEEP)),
+                None => e.finish(None, KEEP_FAILED),
+            }
+            return;
+        }
+    }
+}
+
+// query への返事か。番号と、書き写された質問（大文字と小文字は区別しない）が同じものだけ
+fn answers(msg: &[u8], query: &[u8]) -> bool {
+    const RESPONSE: u16 = 0xF800; // 返事の印と、問い合わせの種類
+    msg.len() >= query.len()
+        && msg[..2] == query[..2]
+        && super::get16(&msg[2..]) & RESPONSE == 0x8000
+        && super::get16(&msg[4..]) == 1
+        && msg[HEADER_SIZE..query.len()].eq_ignore_ascii_case(&query[HEADER_SIZE..])
+}
+
+// 返事の中のIPアドレスと、覚えておいてよい秒数。i は質問の次の位置
+fn parse(msg: &[u8], mut i: usize) -> Option<(Ip, u32)> {
+    let answers = super::get16(&msg[6..]);
+    let mut keep = u32::MAX;
+    for _ in 0..answers {
+        i = skip_name(msg, i)?;
+        let record = msg.get(i..i + 10)?;
+        let len = super::get16(&record[8..]) as usize;
+        let data = msg.get(i + 10..i + 10 + len)?;
+        let ttl = super::get32(&record[4..]);
+        keep = keep.min(if ttl >> 31 != 0 { 0 } else { ttl }); // 一番上のビットが立っていたら 0 とみなす決まり
+        if super::get16(record) == TYPE_A && super::get16(&record[2..]) == CLASS_IN && len == 4 {
+            return Some((data.try_into().unwrap(), keep));
+        }
+        i += 10 + len; // CNAME などは飛ばす
+    }
+    None
+}
 
 // 名前を飛ばして、その次の位置を返す
 fn skip_name(msg: &[u8], mut i: usize) -> Option<usize> {
@@ -21,73 +199,4 @@ fn skip_name(msg: &[u8], mut i: usize) -> Option<usize> {
         }
         i += 1 + len;
     }
-}
-
-pub fn resolve(name: &str) -> Option<Ip> {
-    // 問い合わせ番号とポートは毎回変える
-    let random = super::random();
-    let id = random as u16;
-    let port = FIRST_PORT + ((random >> 16) % (0x10000 - FIRST_PORT as u32)) as u16;
-    let mut query = [0u8; 300];
-    super::put16(&mut query[0..], id);
-    super::put16(&mut query[2..], 0x0100); // 再帰的に調べて
-    super::put16(&mut query[4..], 1);      // 質問は1つ
-    // example.com → 7 example 3 com 0
-    let mut i = HEADER_SIZE;
-    for label in name.split('.') {
-        let label = label.as_bytes();
-        if label.is_empty() || label.len() > 63 || i + 1 + label.len() + 5 > query.len() {
-            return None;
-        }
-        query[i] = label.len() as u8;
-        query[i + 1..i + 1 + label.len()].copy_from_slice(label);
-        i += 1 + label.len();
-    }
-    query[i] = 0;
-    super::put16(&mut query[i + 1..], TYPE_A);
-    super::put16(&mut query[i + 3..], CLASS_IN);
-    let query = &query[..i + 5];
-
-    let mut buf = [0u8; 512];
-    let server = super::config().dns;
-    udp::listen(port, Some(server), SERVER_PORT);
-    for _ in 0..3 {
-        udp::send(port, server, SERVER_PORT, query);
-        let end = timer::ticks() + TIMEOUT;
-        while let Some(rest) = end.checked_sub(timer::ticks()).filter(|&ms| ms > 0) {
-            let Some(len) = udp::recv(&mut buf, rest) else {
-                break;
-            };
-            if answers(&buf[..len], query) {
-                return parse(&buf[..len], query.len());
-            }
-        }
-    }
-    None
-}
-
-// query への返事か。番号と、書き写された質問（大文字と小文字は区別しない）が同じものだけ
-fn answers(msg: &[u8], query: &[u8]) -> bool {
-    const RESPONSE: u16 = 0xF800; // 返事の印と、問い合わせの種類
-    msg.len() >= query.len()
-        && msg[..2] == query[..2]
-        && super::get16(&msg[2..]) & RESPONSE == 0x8000
-        && super::get16(&msg[4..]) == 1
-        && msg[HEADER_SIZE..query.len()].eq_ignore_ascii_case(&query[HEADER_SIZE..])
-}
-
-// 返事の中のIPアドレス。i は質問の次の位置
-fn parse(msg: &[u8], mut i: usize) -> Option<Ip> {
-    let answers = super::get16(&msg[6..]);
-    for _ in 0..answers {
-        i = skip_name(msg, i)?;
-        let record = msg.get(i..i + 10)?;
-        let len = super::get16(&record[8..]) as usize;
-        let data = msg.get(i + 10..i + 10 + len)?;
-        if super::get16(record) == TYPE_A && super::get16(&record[2..]) == CLASS_IN && len == 4 {
-            return Some(data.try_into().unwrap());
-        }
-        i += 10 + len; // CNAME などは飛ばす
-    }
-    None
 }
