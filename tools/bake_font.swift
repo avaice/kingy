@@ -96,19 +96,23 @@ func bake(px: Int) -> [UInt32: Glyph] {
         latin = makeFont(latinSpec!, CGFloat(px) * CGFloat(half) / advance.width)
     }
 
-    // 字の上下が収まるように、ベースラインは全角のフォントの行の高さから決める
-    let ascent = CTFontGetAscent(cjk), descent = CTFontGetDescent(cjk)
-    let baseline = (CGFloat(px) - (ascent + descent)) / 2 + descent
-
-    // 半角の字は、g や p の下が切れないように、必要なら全角より少し上に置く
-    var lowest: CGFloat = 0
-    for cp in "gjpqy,;()[]{}|_".unicodeScalars {
-        var ch = UniChar(cp.value), g = CGGlyph(0), bounds = CGRect.zero
-        CTFontGetGlyphsForCharacters(latin, &ch, &g, 1)
-        CTFontGetBoundingRectsForGlyphs(latin, .horizontal, &g, &bounds, 1)
-        lowest = min(lowest, bounds.minY)
+    // 半角と全角で同じベースラインを使う（違うと、混ぜたときに字の高さがそろわない）
+    // 両方の字の上端と下端（g や p の下も含む）を測り、その範囲がマスの真ん中に来るように置く
+    func ink(_ font: CTFont, _ sample: String) -> (top: CGFloat, bottom: CGFloat) {
+        var top: CGFloat = 0, bottom: CGFloat = 0
+        for cp in sample.unicodeScalars {
+            var ch = UniChar(cp.value), g = CGGlyph(0), bounds = CGRect.zero
+            guard CTFontGetGlyphsForCharacters(font, &ch, &g, 1) else { continue }
+            CTFontGetBoundingRectsForGlyphs(font, .horizontal, &g, &bounds, 1)
+            top = max(top, bounds.maxY)
+            bottom = min(bottom, bounds.minY)
+        }
+        return (top, bottom)
     }
-    let latinBaseline = max(baseline, (-lowest).rounded(.up))
+    let wide = ink(cjk, "あ漢国鬱響永「」")
+    let narrow = ink(latin, "Hbdfhklt|gjpqy,;()[]{}_")
+    let top = max(wide.top, narrow.top), bottom = min(wide.bottom, narrow.bottom)
+    let baseline = ((CGFloat(px) - (top - bottom)) / 2 - bottom).rounded()
 
     var result = [UInt32: Glyph]()
     for cp in characters() {
@@ -116,7 +120,7 @@ func bake(px: Int) -> [UInt32: Glyph] {
         let font = (0x20...0x7E).contains(cp) ? latin : cjk
         guard hasGlyph(font, cp) else { continue }
         let w = full ? px : half
-        if let bytes = render(cp, font, w, px, (0x20...0x7E).contains(cp) ? latinBaseline : baseline) {
+        if let bytes = render(cp, font, w, px, baseline) {
             result[cp] = Glyph(full: full, bytes: bytes)
         }
     }
