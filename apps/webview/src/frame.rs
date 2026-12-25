@@ -239,6 +239,11 @@ impl Frame {
                 if let Some(outside) = &self.frames.outside {
                     web::frames::set_parent(live.vm(), &outside.referrer, &outside.name, &outside.origins);
                 }
+                // 外の文書と出どころの違う iframe と、出どころのない文書は、クリップボードに書けない
+                let own = self.context.origin(url.as_str());
+                let alike = self.frames.outside.as_ref().is_none_or(|outside| outside.origins.iter().all(|origin| *origin == own && own != "null"));
+                live.set_clipboard(alike && !sandbox.blocks(Sandbox::ORIGIN));
+                live.set_focused(!self.asleep);
                 if let Some(history) = self.history.take() {
                     live.set_history(&history);
                 }
@@ -541,6 +546,10 @@ impl Frame {
 
     // 部品のフォーカスを、ページ（document.activeElement、focus・blur イベント）に伝える
     pub(crate) fn tell_focus(&mut self) {
+        // blur で外しただけで、文書のフォーカスは残っている
+        if self.asleep {
+            return;
+        }
         let focus = self.kit.as_ref().and_then(Kit::focused);
         if focus != self.kit_focus {
             self.kit_focus = focus;
@@ -579,6 +588,7 @@ impl Frame {
     // またキーを受ける（blur で外したフォーカスを戻す）
     pub fn refocus(&mut self) {
         self.asleep = false;
+        self.live.iter_mut().for_each(|live| live.set_focused(true));
         if let Some(frame) = self.frames_key() {
             return frame.refocus();
         }
@@ -591,6 +601,7 @@ impl Frame {
     // キーを受けなくなる（ほかのフレームを触った）。文書のフォーカスは残す
     pub fn blur(&mut self) {
         self.asleep = true;
+        self.live.iter_mut().for_each(|live| live.set_focused(false));
         self.finish_editor();
         self.finish_field();
         if let Some(frame) = self.frames_key() {
@@ -1008,6 +1019,10 @@ impl Frame {
     }
 
     pub fn pointer(&mut self, kind: PointerKind, at: Point, mods: (bool, bool)) {
+        // ウィンドウが前面に戻る知らせは、押した知らせより後に届くことがある
+        if self.asleep && matches!(kind, PointerKind::Down(_)) {
+            self.refocus();
+        }
         self.touched = live::now_ms();
         let (x, y) = self.css(at);
         if let Some(live) = self.live.as_mut() {

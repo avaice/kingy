@@ -294,6 +294,7 @@ impl View {
             if let Some(live) = self.app.live.as_mut() {
                 live.window_focus(focused);
             }
+            self.tell_page(focused);
         }
         let view = self.viewport();
         if let Some(requests) = self.app.tick(&view) {
@@ -738,17 +739,22 @@ impl View {
         }
     }
 
+    // キーを渡すページに、キーを受けるようになったか、受けなくなったかを伝える
+    fn tell_page(&mut self, on: bool) {
+        let Some(i) = self.focus else { return };
+        match &mut self.pages[i].kind {
+            Kind::Local(page) if on => page.frame.refocus(),
+            Kind::Local(page) => page.frame.blur(),
+            Kind::Remote(remote) => remote.send(if on { message::FOCUS } else { message::BLUR }, &[]),
+        }
+    }
+
     // キーを渡す先を決める。ページなら、アプリの文書ではその <k-webview> にフォーカスを置く
     fn set_focus(&mut self, target: Option<usize>) {
         if target == self.focus {
             return;
         }
-        if let Some(before) = self.focus {
-            match &mut self.pages[before].kind {
-                Kind::Local(page) => page.frame.blur(),
-                Kind::Remote(remote) => remote.send(message::BLUR, &[]),
-            }
-        }
+        self.tell_page(false);
         self.focus = target;
         let child = target.and_then(|i| match &self.pages[i].kind {
             Kind::Remote(remote) => remote.child,
@@ -758,10 +764,7 @@ impl View {
             modal::focus_child(child.unwrap_or(0));
         }
         if let Some(i) = target {
-            match &mut self.pages[i].kind {
-                Kind::Local(page) => page.frame.refocus(),
-                Kind::Remote(remote) => remote.send(message::FOCUS, &[]),
-            }
+            self.tell_page(self.focused);
             let node = self.pages[i].node;
             self.app.focus_node(Some(node));
             self.app_focus = Some(node);

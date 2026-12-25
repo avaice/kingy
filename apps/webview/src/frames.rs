@@ -443,6 +443,7 @@ impl Frame {
         frame.scripts = !matches!(child.source, Source::Written(_));
         frame.outer = context;
         frame.frames.outside = Some(outside);
+        frame.asleep = self.asleep || self.frames.keyed != Some(node);
         child.told = false;
         child.pixels = Vec::new();
         if net::with_encoding(encoding, || frame.show(url, headers.unwrap_or_default(), html.as_bytes(), HEAP, view)).is_ok() {
@@ -643,9 +644,6 @@ impl Frame {
         }
         self.frames.grab = Some(node);
         if let Some(frame) = self.frames.frame(node) {
-            if frame.asleep {
-                frame.refocus();
-            }
             frame.pointer(kind, to, mods);
         }
         true
