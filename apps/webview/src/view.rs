@@ -525,8 +525,11 @@ impl View {
             if src != embed.src {
                 embed.src = src.clone();
                 if let Some(url) = src.as_deref().filter(|s| !s.is_empty()).and_then(net::parse) {
-                    let asked = self.asked.take().filter(|asked| asked.url == url);
-                    embed.navigate(asked.unwrap_or_else(|| Visiting::user(url)));
+                    // 頼まれて起動したなら、URL が書き直されていても、利用者が開いたことにはしない
+                    embed.navigate(match self.asked.take() {
+                        Some(asked) => Visiting { url, ..asked },
+                        None => Visiting::user(url),
+                    });
                 }
             }
         }
