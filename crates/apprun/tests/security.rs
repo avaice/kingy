@@ -808,13 +808,20 @@ fn websocket(b: &mut Browser) {
     drop(third);
     assert_eq!(opened(&mut first), 4);
 
-    // ためられる量は、全部の接続で合わせて決まる。ほかがためていても、少しはためられる
-    assert!(first.room(0, 48 << 20) && !first.room(1, 49 << 20));
-    first.send(0, vec![0; 48 << 20]);
-    assert!(first.room(2, 8 << 20) && !first.room(3, 9 << 20));
-    first.send(2, vec![0; 8 << 20]);
-    assert!(!first.room(2, 1));
-    drop(first);
+    // ためられる量は、合計で決まる。ほかがためていても少しはためられ、別のサイトの分とは互いに影響しない
+    let mut third = Wires::default();
+    (0..4).for_each(|id| assert!(third.open(id, &url, &client(true))));
+    let mb = |n: usize| vec![0; n << 20];
+    assert!(third.room(0, 16 << 20) && !third.room(1, 17 << 20));
+    third.send(0, mb(16));
+    assert!(third.room(2, 4 << 20) && !third.room(3, 5 << 20));
+    assert!(first.room(0, 48 << 20));
+    first.send(0, mb(48));
+    assert!(first.room(1, 4 << 20));
+    first.send(1, mb(4));
+    assert!(!first.room(1, 1));
+    assert!(!first.room(2, 5 << 20));
+    drop((third, first));
 
     // 公開サイトの文書から、手元のサーバーへ
     let mut wires = Wires::default();

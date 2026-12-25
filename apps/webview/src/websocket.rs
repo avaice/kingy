@@ -20,8 +20,8 @@ use web::security::Client;
 const MAX_OPEN: usize = 6; // 1 つのタスクで同時に開く数（iframe と Worker の分も合わせる。カーネルの枠は全部のアプリで 24 本）
 const MAX_THIRD: usize = 4; // そのうち、別のサイトの iframe などが開ける数
 const CHUNK: usize = 64 << 10; // 1 回に受け取る最大
-const MAX_HELD: usize = 48 << 20; // 相手が受け取るのを待って、全部の接続でためておく量の上限。超えたら切る（仕様の full）
-const SHARE: usize = 8 << 20; // ほかの接続がどれだけためていても、1 本にためられる量
+const MAX_HELD: [usize; 2] = [48 << 20, 16 << 20]; // 相手が受け取るのを待って、ためておく量の合計の上限。超えたら切る（仕様の full）。別のサイトの分は分けて数え、互いの量がわからないようにする
+const SHARE: usize = 4 << 20; // ほかの接続がどれだけためていても、1 本にためられる量
 const OPEN_MS: f64 = 30_000.0; // 空きを待つ時間と、つなぎ始めてから答えの頭が届くまでを待つ時間
 const STEP_MS: f64 = 8.0; // 1 回の poll で進める時間（画面を止めないため）
 const CLOSE_MS: f64 = 5_000.0; // 閉じるときに、残りを送るのを待つ時間
@@ -54,7 +54,7 @@ struct Wire {
 
 static OPENED: AtomicUsize = AtomicUsize::new(0);
 static THIRD: AtomicUsize = AtomicUsize::new(0); // OPENED のうち、別のサイトのもの
-static HELD: AtomicUsize = AtomicUsize::new(0); // 全部の接続の sending の大きさ
+static HELD: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2]; // sending の大きさの合計（ページと同じサイト、別のサイト）
 
 // 開いている 1 本分
 struct Opened {
@@ -81,13 +81,17 @@ impl Drop for Opened {
 }
 
 // HELD のうち、1 本の分
-struct Held(usize);
+struct Held {
+    size: usize,
+    third: bool,
+}
 
 impl Held {
     fn set(&mut self, n: usize) {
-        HELD.fetch_sub(self.0, Relaxed);
-        HELD.fetch_add(n, Relaxed);
-        self.0 = n;
+        let all = &HELD[self.third as usize];
+        all.fetch_sub(self.size, Relaxed);
+        all.fetch_add(n, Relaxed);
+        self.size = n;
     }
 }
 
@@ -118,7 +122,7 @@ impl Wires {
         crate::hsts::upgrade(&mut url);
         let guard = Guard::new(Initiator::new(client.clone(), ""), "", "websocket", Credentials::Include);
         let scope = guard.cookies(&Request::get(url.clone()));
-        self.list.push(Wire { id, url, client: client.clone(), scope, stage: Stage::Waiting, conn: Conn::None, slot: None, since: now_ms(), answered: 0, broken: false, closing: false, sending: VecDeque::new(), held: Held(0), at: 0, full: false });
+        self.list.push(Wire { id, url, client: client.clone(), scope, stage: Stage::Waiting, conn: Conn::None, slot: None, since: now_ms(), answered: 0, broken: false, closing: false, sending: VecDeque::new(), held: Held { size: 0, third: client.third_party }, at: 0, full: false });
         true
     }
 
@@ -194,7 +198,8 @@ impl From<Trouble> for String {
 
 impl Wire {
     fn room(&mut self, len: usize) -> bool {
-        self.full |= self.held.0 + len > SHARE && HELD.load(Relaxed) + len > MAX_HELD;
+        let third = self.held.third as usize;
+        self.full |= self.held.size + len > SHARE && HELD[third].load(Relaxed) + len > MAX_HELD[third];
         if self.full {
             self.sending.clear();
             self.held.set(0);
@@ -208,7 +213,7 @@ impl Wire {
         if self.full {
             return;
         }
-        self.held.set(self.held.0 + data.len());
+        self.held.set(self.held.size + data.len());
         match self.sending.back_mut() {
             Some(last) if last.len() + data.len() <= CHUNK => last.append(&mut data), // 短いものはまとめる
             _ => self.sending.push_back(data),
@@ -267,9 +272,9 @@ impl Wire {
         if self.broken {
             return Ok(!self.closing);
         }
-        let before = self.held.0 - self.at;
+        let before = self.held.size - self.at;
         let written = self.write(until);
-        let left = self.held.0 - self.at;
+        let left = self.held.size - self.at;
         if !self.closing && left < before {
             events.push((self.id, Event::Sent(before - left)));
         }
@@ -290,7 +295,7 @@ impl Wire {
             let n = self.conn.write(&data[self.at..])?;
             self.at += n;
             if self.at == data.len() {
-                self.held.set(self.held.0 - self.at);
+                self.held.set(self.held.size - self.at);
                 self.at = 0;
                 self.sending.pop_front();
             }
