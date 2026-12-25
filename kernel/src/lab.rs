@@ -11,12 +11,14 @@ const REQUEST: usize = BOOT_ID_ADDR + 24;
 const MAGIC: &[u8; 8] = b"KNGYLAB1";
 const AUTORUN_MAX: usize = 256;
 
-// lab/grub.cfg の memmap= と同じ場所。RAM_AT から印（8）・書いた量（4）・空き（4）・ログ
+// lab/grub.cfg の memmap= と同じ場所。RAM_AT から印（8）・これまでに書いた量（4）・空き（4）・ログ。
+// ログは輪にして使い、いっぱいになったら古いものから消す
 pub const RAM: usize = 0x600_0000;
 const RAM_SIZE: usize = 0x1_0000;
 const RAM_AT: usize = 0x100; // 再起動のとき、ページの先頭の数バイトを書き換えるファームウェアがある（MacBook Pro 2014）
 const RAM_MAGIC: &[u8; 8] = b"KNGYLOG1";
 const RAM_HEAD: usize = 16;
+const RAM_LOG: usize = RAM_SIZE - RAM_AT - RAM_HEAD;
 
 const LOG_FILE: &[u8] = b"lab/log.txt";
 const FLUSH_MS: u64 = 2000;
@@ -72,18 +74,18 @@ pub fn init() {
 pub fn mirror(byte: u8) {
     let Some(ram) = ram().filter(|_| unsafe { DEADLINE } != 0) else { return };
     unsafe {
-        if LEN < RAM_SIZE - RAM_AT - RAM_HEAD {
-            ram.add(RAM_HEAD + LEN).write_volatile(byte);
-            LEN += 1;
-            ram.add(8).cast::<u32>().write_volatile(LEN as u32);
-            // 別のコアがリセットするときは、このコアのキャッシュを書き戻せないので、先に追い出しておく
-            #[cfg(target_arch = "x86_64")]
-            if byte == b'\n' {
-                for line in (0..RAM_HEAD + LEN).step_by(64).skip((LEN / 64).saturating_sub(8)).chain([0, RAM_HEAD + LEN - 1]) {
-                    core::arch::asm!("clflush [{}]", in(reg) ram.add(line), options(nostack, preserves_flags));
-                }
-                core::arch::asm!("mfence", options(nostack, preserves_flags));
+        ram.add(RAM_HEAD + LEN % RAM_LOG).write_volatile(byte);
+        LEN += 1;
+        ram.add(8).cast::<u32>().write_volatile(LEN as u32);
+        // 別のコアがリセットするときは、このコアのキャッシュを書き戻せないので、先に追い出しておく
+        #[cfg(target_arch = "x86_64")]
+        if byte == b'\n' {
+            // 新しいほうから 512 バイトと、輪の端と、書いた量
+            let recent = (1..=LEN.min(512)).step_by(64).map(|back| RAM_HEAD + (LEN - back) % RAM_LOG);
+            for at in recent.chain([0, RAM_HEAD + RAM_LOG - 1]) {
+                core::arch::asm!("clflush [{}]", in(reg) ram.add(at), options(nostack, preserves_flags));
             }
+            core::arch::asm!("mfence", options(nostack, preserves_flags));
         }
     }
 }
