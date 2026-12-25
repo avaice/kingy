@@ -126,9 +126,9 @@ function setupCanvas(): void {
   drawnCells = [];
   emptyCells = [];
   for (let sq = 0; sq < 64; sq++) {
-    // 罫線の内側
-    const x = Math.ceil((PAD_LEFT + (sq & 7) * CELL + 1) * dpr);
-    const y = Math.ceil((PAD_TOP + (sq >>> 3) * CELL + 1) * dpr);
+    // 罫線の内側。倍率が整数でないときは、にじむ端のピクセルも含める
+    const x = Math.floor((PAD_LEFT + (sq & 7) * CELL + 1) * dpr);
+    const y = Math.floor((PAD_TOP + (sq >>> 3) * CELL + 1) * dpr);
     const w = Math.floor((PAD_LEFT + (sq & 7) * CELL + CELL) * dpr) - x;
     const h = Math.floor((PAD_TOP + (sq >>> 3) * CELL + CELL) * dpr) - y;
     emptyCells.push({ image: ctx.getImageData(x, y, w, h), x, y });
