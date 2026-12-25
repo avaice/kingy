@@ -376,7 +376,12 @@ impl Kit {
 
     // 前の paint で、文書の上に描いた（ページのスクロールバーは、文書の外にある）
     pub fn covered(&self) -> bool {
-        self.painted || self.menu || self.candidate_box.w != 0
+        self.painted || self.popped()
+    }
+
+    // 前の paint で、メニュー・ダイアログ・候補の一覧を描いた
+    pub fn popped(&self) -> bool {
+        self.menu || self.candidate_box.w != 0
     }
 
     // ページのスクロールバーを rect に出す。total・page・top は同じ単位
