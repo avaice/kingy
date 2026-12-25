@@ -8,14 +8,14 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell, UnsafeCell};
 use web::net::{Credentials, Redirect, Tainting};
-use web::security::{self, Context, Policies};
+use web::security::{self, Client, Context, Policies, Space};
 use core::net::Ipv4Addr;
 use fetch::http::{Request, Response as HttpResponse};
 use fetch::url::percent_decode;
 use fetch::{BodyMode, Event, LoadError, Loader, Step};
 use tls::TlsStream;
 
-use crate::guard::{FAILED, Guard, Initiator, Sheet, Visiting, policies};
+use crate::guard::{self, FAILED, Guard, Initiator, Sheet, Visiting, policies};
 use crate::{cookie, download, hsts};
 
 pub use fetch::Url;
@@ -140,7 +140,7 @@ fn local(url: &Url) -> Result<Response, String> {
     let body = read_local(&path).ok_or_else(|| format!("cannot open {path}"))?;
     let lower = path.to_ascii_lowercase();
     let html = lower.ends_with(".html") || lower.ends_with(".htm");
-    Ok(Response { url: url.clone(), headers: Vec::new(), body, html })
+    Ok(Response { url: url.clone(), headers: Vec::new(), body, html, space: Space::Loopback, limit: None })
 }
 
 // file: の URL を開く。PDF は大きくても開けるように、要る所だけを後で読む
@@ -182,6 +182,8 @@ pub struct Response {
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>, // UTF-8 に直した本文
     pub html: bool,
+    pub space: Space, // 取ってきた相手の場所
+    pub limit: Option<Client>, // ページやリダイレクトで移ったとき、つなぐ相手を制限する文書
 }
 
 // 開いた結果。ページか、保存するかどうか聞くファイル
@@ -189,6 +191,46 @@ pub enum Opened {
     Page(Response),
     File(Download),
     Pdf(Url, pdf::Source), // USB メモリの PDF
+    Blocked(Blocked),      // LAN などへ移されそうになった
+}
+
+// つなぐ前に止めた、LAN や自分の機器への移動。allow で続ける
+pub struct Blocked {
+    job: Job,
+}
+
+impl Blocked {
+    // 移そうとした文書やサーバーの URL
+    pub fn from(&self) -> &str {
+        self.job.client.as_ref().map_or("", |client| &client.url)
+    }
+
+    pub fn to(&self) -> &Url {
+        &self.job.at
+    }
+
+    pub fn ip(&self) -> Ip {
+        self.job.ip.unwrap_or_default()
+    }
+
+    // 送るもの（フォームの内容）がある
+    pub fn sends(&mut self) -> bool {
+        !self.job.loader.request_mut().body.is_empty()
+    }
+
+    // この機器への 1 回の移動だけを許して、続きから進める
+    pub fn allow(self) -> Visit {
+        let mut job = self.job;
+        job.granted = job.ip.take();
+        let opened = job.to.clone().ok_or_else(|| String::from(FAILED)).and_then(|(tls, host, port)| Conn::open(&host, port, tls, &mut job.timing));
+        match opened {
+            Ok(conn) => {
+                job.conn = conn;
+                Visit::of(Some(job), None)
+            }
+            Err(message) => Visit::of(None, Some(Err(message))),
+        }
+    }
 }
 
 // ページとして見せられない（HTML や文字ではない）応答。ヘッダまで読んで止めてある
@@ -220,6 +262,14 @@ impl Download {
     // リダイレクトをたどった後の場所
     pub fn url(&self) -> &Url {
         &self.job.at
+    }
+
+    pub fn space(&self) -> Space {
+        self.job.space().unwrap_or_default()
+    }
+
+    pub fn limit(&self) -> Option<Client> {
+        self.job.client.clone()
     }
 
     // 続きを、待たずに少し受け取る（溜めすぎないように、届いた分ずつ返る）。take で取り出す。読み終えたら Some
@@ -258,6 +308,9 @@ struct Opening {
     since: u64,
 }
 
+// 接続の相手の IP アドレス
+pub type Ip = [u8; 4];
+
 // 取ってくるのにかかった時間（CPU のクロックの数）。リダイレクトした分も足す
 #[derive(Default, Clone, Copy)]
 pub struct Timing {
@@ -283,7 +336,7 @@ type Target = (bool, String, u16);
 // 接続はカーネルの枠と受信バッファを使うので、ページを読み終えたら release で閉じる
 struct Pool {
     open: usize,
-    idle: Vec<(Conn, Target)>,
+    idle: Vec<(Conn, Target, Ip)>,
     encoding: fetch::encoding::Encoding, // 今のページの文字コード。charset のない CSS はこれで読む
     pictures: Vec<Rc<Picture>>,
     sheets: Vec<KeptSheet>,
@@ -299,7 +352,7 @@ fn pool() -> &'static mut Pool {
 
 // 空いている接続を全部閉じる
 pub fn release() {
-    for (conn, _) in core::mem::take(&mut pool().idle) {
+    for (conn, ..) in core::mem::take(&mut pool().idle) {
         conn.close();
     }
 }
@@ -318,8 +371,9 @@ impl Conn {
         Ok(Conn::Opening(Opening { host: host.into(), port, tls, tcp: None, since: kingy::ticks() }))
     }
 
-    // 名前を調べてつなぐ。つながったら true（TLS の握手は、この後 shake で進める）。wait でなければ待たない
-    fn connect(&mut self, wait: bool, timing: &mut Timing) -> Result<bool, String> {
+    // 名前を調べてつなぐ。つながったら true（TLS の握手は、この後 shake で進める）。wait でなければ待たない。
+    // client はつなぐ文書で、つないでよい相手か確かめる（granted は利用者が許した相手）。相手の IP アドレスは ip に入れる
+    fn connect(&mut self, wait: bool, (client, granted): (Option<&Client>, Option<Ip>), ip: &mut Option<Ip>, timing: &mut Timing) -> Result<bool, String> {
         let Conn::Opening(Opening { host, port, tls, tcp, since }) = self else { return Ok(true) };
         if tcp.is_none() {
             let found = match host.parse::<Ipv4Addr>() {
@@ -331,6 +385,10 @@ impl Conn {
                 }
             };
             *since = lap(*since, &mut timing.dns);
+            *ip = Some(found);
+            if granted != Some(found) && !allowed(client, (*tls, host, *port), found) {
+                return Err(BLOCKED.into());
+            }
             let started = if wait { kingy::tcp_connect(found, *port) } else { kingy::tcp_start(found, *port) };
             *tcp = Some(started.ok_or("TCP connect failed")?);
         }
@@ -389,6 +447,14 @@ impl Conn {
     }
 }
 
+const BLOCKED: &str = "net::ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS";
+
+// 文書から、この相手につないでよいか（Local Network Access）
+fn allowed(client: Option<&Client>, (tls, host, port): (bool, &str, u16), ip: Ip) -> bool {
+    let scheme = if tls { "https" } else { "http" };
+    client.is_none_or(|client| web::url::Url::parse(&format!("{scheme}://{host}:{port}/"), None).is_some_and(|url| security::may_connect(client, &url, ip)))
+}
+
 // url のつなぎ先。http・https でなければ None
 fn target(url: &Url) -> Option<Target> {
     let tls = match url.scheme() {
@@ -417,7 +483,12 @@ struct Job {
     stopped: bool,                   // リダイレクトをたどらずに終えた（redirect: "manual"）
     at: Url,                         // いまリクエストしている場所（リダイレクトでも変わる）
     file: Option<(String, Option<u64>)>, // ファイルとして受け取る（名前、大きさ）
+    patient: bool, // つながるまでは待つ
+    client: Option<Client>, // つなぐ相手を制限する文書
+    visits: bool,           // ページの移動
+    granted: Option<Ip>,    // 制限があっても、利用者が移ってよいとした相手
     conn: Conn,
+    ip: Option<Ip>, // conn の相手
     to: Option<Target>,
     reused: bool,      // 送る先が、前から開いていた接続
     untouched: bool,   // conn をまだ使っていない（data: URL など）
@@ -431,7 +502,7 @@ struct Job {
 // CORS で、先に許しを求めるなら、その通信
 fn ask(guard: &Guard, request: &Request) -> Option<(Box<Job>, Vec<String>)> {
     let (request, names) = guard.preflight(request)?;
-    let mut job = Job::build(request, true, None);
+    let mut job = Job::build(request, true, None, Some(guard.connector()));
     job.loader.max_redirects = 0;
     Some((Box::new(job), names))
 }
@@ -445,20 +516,21 @@ impl Job {
         let scope = guard.as_ref().map_or(Some(cookie::Scope::ALL), |guard| guard.cookies(&request));
         // 許しを求める通信を先に作って、空いている接続を使わせる
         let preflight = guard.as_ref().and_then(|guard| ask(guard, &request));
-        let mut job = Job::build(request, bytes, scope);
+        let mut job = Job::build(request, bytes, scope, guard.as_ref().map(Guard::connector));
+        job.visits = guard.as_ref().is_some_and(Guard::navigates);
         job.guard = guard.map(RefCell::new);
         job.preflight = preflight;
         job
     }
 
-    fn build(mut request: Request, bytes: bool, scope: Option<cookie::Scope>) -> Job {
+    fn build(mut request: Request, bytes: bool, scope: Option<cookie::Scope>, client: Option<Client>) -> Job {
         cookie::apply(&mut request, scope);
         let at = request.url.clone();
         let mut loader = Loader::with_request(request);
         if bytes {
             loader.body_mode = BodyMode::Bytes;
         }
-        let mut job = Job { loader, bytes, limited: !bytes, preview: None, body: Vec::new(), head: None, hold: false, stream: false, guard: None, scope: Cell::new(scope), preflight: None, stopped: false, at, file: None, conn: Conn::None, to: None, reused: false, untouched: true, sent: None, recv_deadline: None, shaking: None, start: kingy::ticks(), timing: Timing::default() };
+        let mut job = Job { loader, bytes, limited: !bytes, preview: None, body: Vec::new(), head: None, hold: false, stream: false, guard: None, scope: Cell::new(scope), preflight: None, stopped: false, at, file: None, patient: false, client, visits: false, granted: None, conn: Conn::None, ip: None, to: None, reused: false, untouched: true, sent: None, recv_deadline: None, shaking: None, start: kingy::ticks(), timing: Timing::default() };
         job.take_idle();
         job
     }
@@ -467,11 +539,16 @@ impl Job {
     fn take_idle(&mut self) {
         let to = target(&self.at);
         let idle = &mut pool().idle;
-        if let Some(at) = idle.iter().position(|(_, kept)| Some(kept) == to.as_ref()) {
-            let (conn, to) = idle.remove(at);
+        if let Some(at) = idle.iter().position(|(_, kept, ip)| Some(kept) == to.as_ref() && allowed(self.client.as_ref(), (kept.0, &kept.1, kept.2), *ip)) {
+            let (conn, to, ip) = idle.remove(at);
             self.loader.reuse(to.0, &to.1, to.2);
-            (self.conn, self.to, self.reused) = (conn, Some(to), true);
+            (self.conn, self.ip, self.to, self.reused) = (conn, Some(ip), Some(to), true);
         }
+    }
+
+    // 応答した相手の場所（data: なら None）
+    fn space(&self) -> Option<Space> {
+        self.ip.map(Space::of)
     }
 
     // 応答の見せ方
@@ -505,6 +582,7 @@ impl Job {
 
     // リダイレクトされた。次の行き先を確かめて、リクエストを直す
     fn redirected(&mut self) -> Result<(), String> {
+        let space = self.space();
         let request = self.loader.request_mut();
         if let Some(guard) = &self.guard {
             let mut guard = guard.borrow_mut();
@@ -522,6 +600,10 @@ impl Job {
             self.preflight = ask(&guard, request);
         } else {
             hsts::upgrade(&mut request.url);
+        }
+        if let Some(space) = space.filter(|_| self.visits) {
+            self.client = Some(guard::moved(self.client.take(), &self.at, space));
+            self.granted = self.granted.filter(|_| self.granted == self.ip); // 許した機器から離れたら、聞き直す
         }
         self.at = request.url.clone();
         cookie::apply(request, self.scope.get());
@@ -549,7 +631,7 @@ impl Job {
 
     // リダイレクトされるか、読み終えるまで進める。リダイレクトなら true
     fn run(&mut self, wait: bool, buf: &mut [u8], progress: &mut dyn FnMut(&str)) -> Option<Result<bool, String>> {
-        let Job { loader, bytes, limited, preview, body, head, hold, stream, guard, scope, at, file, conn, to, reused, untouched, sent, recv_deadline, shaking, timing, .. } = self;
+        let Job { loader, bytes, limited, preview, body, head, hold, stream, guard, scope, at, file, patient, client, granted, conn, ip, to, reused, untouched, sent, recv_deadline, shaking, timing, .. } = self;
         let (paused, overflow, redirected, refused, grown) = (Cell::new(false), Cell::new(false), Cell::new(false), Cell::new(false), Cell::new(0usize));
         let accepts = |response: &HttpResponse| {
             let ok = guard.as_ref().is_none_or(|guard| guard.borrow().accepts(response));
@@ -607,7 +689,7 @@ impl Job {
                 return Some(Ok(false));
             }
             if let Conn::Opening(_) = conn {
-                match conn.connect(wait, timing) {
+                match conn.connect(wait || *patient, (client.as_ref(), *granted), ip, timing) {
                     Ok(true) => *shaking = matches!(conn, Conn::Tls(_)).then(kingy::ticks),
                     Ok(false) => return None,
                     Err(message) => return Some(Err(message)),
@@ -629,7 +711,7 @@ impl Job {
                     core::mem::replace(conn, Conn::None).close();
                     (*to, *reused, *untouched) = (Some((tls, host.into(), port)), false, false);
                     progress(host);
-                    *shaking = None;
+                    (*ip, *shaking) = (None, None);
                     match Conn::open(host, port, tls, timing) {
                         Ok(opened) => *conn = opened,
                         Err(message) => return Some(Err(message)),
@@ -689,8 +771,8 @@ impl Job {
     // 読み終えた。接続を使い回せるなら、空いている接続に戻す
     fn finish(mut self, result: Result<(), String>) -> (Result<Loaded, String>, Timing) {
         let conn = core::mem::replace(&mut self.conn, Conn::None);
-        match self.to.take() {
-            Some(to) if self.untouched || (result.is_ok() && self.loader.reusable()) => pool().idle.push((conn, to)),
+        match (self.to.take(), self.ip) {
+            (Some(to), Some(ip)) if self.untouched || (result.is_ok() && self.loader.reusable()) => pool().idle.push((conn, to, ip)),
             _ => conn.close(),
         }
         lap(self.start, &mut self.timing.all);
@@ -773,7 +855,7 @@ pub fn fetch(mut url: Url, progress: impl FnMut(&str)) -> Result<Response, Strin
     }
     match load(Job::new(page_request("GET", url), false, None), false, progress)? {
         Opened::Page(response) => Ok(response),
-        Opened::File(_) | Opened::Pdf(..) => Err("cannot show this kind of file".into()),
+        Opened::File(_) | Opened::Pdf(..) | Opened::Blocked(_) => Err("cannot show this kind of file".into()),
     }
 }
 
@@ -784,9 +866,11 @@ pub struct HttpResult {
     pub truncated: bool,
 }
 
-pub fn request(mut request: Request, max_body: usize) -> Result<HttpResult, String> {
+// limit は、つなぐ相手を制限する文書
+pub fn request(mut request: Request, max_body: usize, limit: Option<Client>) -> Result<HttpResult, String> {
     hsts::upgrade(&mut request.url);
-    let mut job = Job::new(request, true, None);
+    let mut job = Job::build(request, true, Some(cookie::Scope::ALL), limit);
+    job.visits = true;
     job.preview = Some(false);
     job.loader.max_body = max_body as u64;
     let result = job.advance(true, &mut vec![0u8; 64 * 1024], &mut |_| {}).unwrap_or(Err("stopped".into()));
@@ -822,6 +906,7 @@ fn visit_job(mut to: Visiting) -> Result<Result<Job, Opened>, String> {
     if to.from.is_none() {
         hsts::upgrade(&mut to.url); // ページが頼んだものは Guard::admit で変える
     }
+    let limit = to.limit();
     let mut request = page_request(if to.body.is_some() { "POST" } else { "GET" }, to.url);
     if let Some(body) = to.body {
         request.headers.append("Content-Type", b"application/x-www-form-urlencoded");
@@ -835,7 +920,12 @@ fn visit_job(mut to: Visiting) -> Result<Result<Job, Opened>, String> {
         pool().encoding = fetch::encoding::Encoding::Utf8;
         return open_local(&request.url).map(Err);
     }
-    Ok(Ok(Job::new(request, false, guard)))
+    let mut job = match guard {
+        Some(guard) => Job::new(request, false, Some(guard)),
+        None => Job::build(request, false, Some(cookie::Scope::ALL), limit),
+    };
+    job.visits = true;
+    Ok(Ok(job))
 }
 
 fn load(mut job: Job, hold: bool, mut progress: impl FnMut(&str)) -> Result<Opened, String> {
@@ -848,11 +938,16 @@ fn opened(job: Job, result: Result<(), String>) -> Result<Opened, String> {
     if let (Ok(()), true, Some((name, size))) = (&result, job.hold, job.file.clone()) {
         return Ok(Opened::File(Download { job, name, size }));
     }
+    if job.visits && result.as_ref().is_err_and(|message| message == BLOCKED) {
+        return Ok(Opened::Blocked(Blocked { job }));
+    }
     if let Some(encoding) = job.loader.encoding() {
         pool().encoding = encoding;
     }
     let headers = job.loader.response().map(header_list).unwrap_or_default();
-    text_response(job.finish(result).0?).map(|response| Opened::Page(Response { headers, ..response }))
+    let space = job.space().unwrap_or_default();
+    let limit = job.client.clone();
+    text_response(job.finish(result).0?).map(|response| Opened::Page(Response { headers, space, limit, ..response }))
 }
 
 // visit を、待たずに少しずつ進める。
@@ -878,6 +973,10 @@ impl Visit {
             Ok(Err(opened)) => (None, Some(Ok(opened))),
             Err(message) => (None, Some(Err(message))),
         };
+        Visit::of(job, done)
+    }
+
+    fn of(job: Option<Job>, done: Option<Result<Opened, String>>) -> Visit {
         Visit { job, ahead: None, early: None, scanned: 0, done, buf: vec![0u8; 64 * 1024] }
     }
 
@@ -890,7 +989,7 @@ impl Visit {
             match &job.head {
                 Some((url, true, true)) if job.file.is_none() => {
                     if self.ahead.as_ref().is_none_or(|ahead| ahead.base != *url) {
-                        self.ahead = Some(Ahead::new(url.clone(), &job.loader.response().map(header_list).unwrap_or_default()));
+                        self.ahead = Some(Ahead::new(url.clone(), &job.loader.response().map(header_list).unwrap_or_default(), job.space().unwrap_or_default()));
                         self.scanned = 0;
                     }
                     if let Some(ahead) = self.ahead.as_mut()
@@ -1008,6 +1107,7 @@ fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
 struct Ahead {
     base: Url,
     csp: Policies,
+    space: Space, // ページを取ってきた相手の場所
     policy: String, // <meta name=referrer> の値
     batch: Batch,
     urls: Vec<String>, // start_sheet に渡した番号の Sheet::key
@@ -1024,18 +1124,18 @@ const EARLY_IMAGES: usize = 12;
 const EARLY_ID: u32 = 0xFFF0_0000;
 
 impl Ahead {
-    fn new(base: Url, headers: &[(String, String)]) -> Ahead {
+    fn new(base: Url, headers: &[(String, String)], space: Space) -> Ahead {
         let mut batch = Batch::new(Initiator::default());
         batch.ahead = true;
         let csp = policies(headers, &base);
-        let mut ahead = Ahead { base, csp, policy: String::new(), batch, urls: Vec::new(), queue: VecDeque::new(), got: Vec::new(), streams: Streams::new(), early: Vec::new() };
+        let mut ahead = Ahead { base, csp, space, policy: String::new(), batch, urls: Vec::new(), queue: VecDeque::new(), got: Vec::new(), streams: Streams::new(), early: Vec::new() };
         ahead.settle();
         ahead
     }
 
     // 要求元を、分かっている決まりに合わせる
     fn settle(&mut self) {
-        let context = Context { sandbox: self.csp.sandbox(), csp: Rc::new(self.csp.clone()), ..Context::default() };
+        let context = Context { sandbox: self.csp.sandbox(), csp: Rc::new(self.csp.clone()), space: self.space, ..Context::default() };
         self.batch.from = Initiator::new(context.client(self.base.as_str()), &self.policy);
     }
 
@@ -1160,12 +1260,13 @@ fn text_response((url, body, html, text, status): Loaded) -> Result<Response, St
     if body.is_empty() && status >= 400 {
         return Err(format!("HTTP {status}"));
     }
-    Ok(Response { url, headers: Vec::new(), body, html })
+    Ok(Response { url, headers: Vec::new(), body, html, space: Space::default(), limit: None })
 }
 
 // CSS などをいくつかずつ並行して読み、指定順に返す
 pub fn fetch_texts(from: Initiator, mut sheets: impl Iterator<Item = Option<Sheet>>) -> impl Iterator<Item = Option<String>> {
     let mut batch = Batch::new(from);
+    batch.patient = true; // 全部届くまで繰り返すので、相手の返事がない間は CPU を譲る
     let mut ready = Vec::new().into_iter();
     core::iter::from_fn(move || {
         if let Some(text) = ready.next() {
@@ -1193,6 +1294,7 @@ pub fn fetch_texts(from: Initiator, mut sheets: impl Iterator<Item = Option<Shee
 // 画像や CSS などをいくつも同時に取ってくる
 pub struct Batch {
     ahead: bool, // 文書を出す前に読んでいる（読んだスタイルシートを、文書を出すまで覚えておく）
+    patient: bool, // つながるまでは待つ
     jobs: Vec<Reading>,
     pub from: Initiator,
     shared: Vec<Joined>, // JS が取っているもの
@@ -1223,7 +1325,7 @@ pub struct Fetched {
 
 impl Batch {
     pub fn new(from: Initiator) -> Batch {
-        Batch { ahead: false, from, jobs: Vec::new(), shared: Vec::new(), ready: Vec::new(), buf: Vec::new() }
+        Batch { ahead: false, patient: false, from, jobs: Vec::new(), shared: Vec::new(), ready: Vec::new(), buf: Vec::new() }
     }
 
     // 読んでいる途中の数
@@ -1306,6 +1408,7 @@ impl Batch {
         request.headers.set("Accept", ACCEPT_CSS);
         let mut job = Job::new(request, true, Some(guard));
         job.limited = true;
+        job.patient = self.patient;
         self.jobs.push(Reading { id, job, sheet: Some(sheet.clone()) });
     }
 
@@ -1565,7 +1668,7 @@ pub fn forget_sheets() {
 // JS の通信（fetch・XHR・スクリプト）。届いた分ずつ返す
 #[derive(Clone)]
 pub enum Delivery {
-    Head { status: u16, text: String, headers: Vec<(String, String)>, url: String, tainting: Tainting },
+    Head { status: u16, text: String, headers: Vec<(String, String)>, url: String, tainting: Tainting, space: Option<Space> },
     Data(Vec<u8>),
     Done(Option<String>),
 }
@@ -1652,14 +1755,14 @@ impl Streams {
                 Ok(response) => {
                     let kind = local_type(request.url.path());
                     let headers = vec![(String::from("content-type"), String::from(kind)), (String::from("content-length"), format!("{}", response.body.len()))];
-                    self.ready.push((id, Delivery::Head { status: 200, text: String::from("OK"), headers, url, tainting }));
+                    self.ready.push((id, Delivery::Head { status: 200, text: String::from("OK"), headers, url, tainting, space: None }));
                     for part in response.body.chunks(STREAM_CHUNK) {
                         self.ready.push((id, Delivery::Data(part.to_vec())));
                     }
                     self.ready.push((id, Delivery::Done(None)));
                 }
                 Err(_) => {
-                    self.ready.push((id, Delivery::Head { status: 404, text: String::from("Not Found"), headers: Vec::new(), url, tainting }));
+                    self.ready.push((id, Delivery::Head { status: 404, text: String::from("Not Found"), headers: Vec::new(), url, tainting, space: None }));
                     self.ready.push((id, Delivery::Done(None)));
                 }
             }
@@ -1761,7 +1864,7 @@ impl Streams {
             let style = request.method == "GET" && guard.key() == ("style", "no-cors");
             if style && let Some(sheet) = KeptSheet::take(false, request.url.as_str(), guard.origin()) {
                 let url = String::from(request.url.as_str());
-                self.ready.push((id, Delivery::Head { status: sheet.status, text: sheet.reason, headers: sheet.headers, url, tainting: sheet.tainting }));
+                self.ready.push((id, Delivery::Head { status: sheet.status, text: sheet.reason, headers: sheet.headers, url, tainting: sheet.tainting, space: None }));
                 self.ready.push((id, Delivery::Data(sheet.body)));
                 self.ready.push((id, Delivery::Done(None)));
                 continue;
@@ -1795,7 +1898,7 @@ impl Streams {
                     sheet.headers = headers.clone();
                     sheet.tainting = s.job.tainting();
                 }
-                out.push((s.id, Delivery::Head { status, text, headers, url, tainting: s.job.tainting() }));
+                out.push((s.id, Delivery::Head { status, text, headers, url, tainting: s.job.tainting(), space: s.job.space() }));
             }
             if !s.job.body.is_empty() {
                 let part = core::mem::take(&mut s.job.body);
