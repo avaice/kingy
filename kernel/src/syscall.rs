@@ -406,7 +406,7 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
             }) << (2 * i)
         }),
         BATTERY => crate::acpi::power().map_or(0, |power| {
-            (power.ac as u64) << 8 | (power.percent.is_some() as u64) << 9 | power.percent.unwrap_or(0) as u64
+            (power.minutes.unwrap_or(0) as u64) << 16 | (power.percent.is_some() as u64) << 9 | (power.ac as u64) << 8 | power.percent.unwrap_or(0) as u64
         }),
         FOCUSED => {
             let (task, foreground) = (process::current(), process::foreground());

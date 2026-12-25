@@ -142,7 +142,7 @@ impl Browser {
         std::fs::write(disk.join("secret.js"), "window.ran = 3").unwrap();
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
         let size = (600, 400);
-        host::start(host::Setup { root, out, disk, usb: None, name: "security".into(), package: Vec::new(), size, scale: 100, lang: 1, steps: Vec::new(), timeout: 0, window: false, test: false, browser: true, wifi: host::Wifi::None, touchpad: false, block: Vec::new(), disk_size: 256 << 20 });
+        host::start(host::Setup { root, out, disk, usb: None, name: "security".into(), package: Vec::new(), size, scale: 100, lang: 1, steps: Vec::new(), timeout: 0, window: false, test: false, browser: true, wifi: host::Wifi::None, touchpad: false, battery: false, block: Vec::new(), disk_size: 256 << 20 });
         let view = Viewport { screen: (size.0 as u64, size.1 as u64), outer: None };
         let mut page = Page::new(100);
         page.frame.use_host_scrollbar();

@@ -45,6 +45,7 @@
 <tr><td><code>argument</code></td><td>文字列、省略可</td><td><code>test/a.txt</code> のようなテスト用ファイルの相対パス。実行時は、アプリの <code>kingy.argument</code> に <code>tests/&lt;アプリ名&gt;/test/a.txt</code> が渡ります。</td></tr>
 <tr><td><code>usb</code></td><td>真偽値、既定 <code>false</code></td><td><code>true</code> なら、64 MB の USB メモリ（<code>usb1:</code>）をつないでおきます。</td></tr>
 <tr><td><code>touchpad</code></td><td>真偽値、既定 <code>false</code></td><td><code>true</code> なら、apprun ではトラックパッドがあることにします。QEMU にはないので、トラックパッドの手順と条件には <code>"only":"apprun"</code> を付けます。</td></tr>
+<tr><td><code>battery</code></td><td>真偽値、既定 <code>false</code></td><td><code>true</code> なら、apprun ではバッテリー（残り 62%、204 分）で動いていることにします。QEMU にはないので、バッテリーの手順と条件には <code>"only":"apprun"</code> を付けます。</td></tr>
 <tr><td><code>steps</code></td><td>配列、既定 <code>[]</code></td><td>文字列の命令を先頭から実行します。<code>{"step":"key Enter","only":"apprun"}</code> は apprun だけで実行します。</td></tr>
 <tr><td><code>expect</code></td><td>配列、既定 <code>[]</code></td><td>全操作の後に調べる条件。各条件に <code>"only":"apprun"</code> を指定できます。</td></tr>
 </tbody>

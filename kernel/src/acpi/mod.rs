@@ -7,13 +7,15 @@ use crate::{log, memory, paging, process, timer};
 use aml::{Aml, Host, Node, Obj, Value};
 use driver::abi::{AcpiNode, AcpiOps};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 pub struct Power {
     pub ac: bool,
-    pub percent: Option<u8>, // バッテリーが外されていれば None
+    pub percent: Option<u8>,  // バッテリーが外されていれば None
+    pub minutes: Option<u16>, // 使える残り時間。AC につながっているか、放電の速さが分からなければ None
 }
 
 const INTERVAL: u64 = 3000; // 状態を読み直す間隔（ms）
+const DRAIN_SAMPLES: i64 = 40; // 放電の速さを、およそ何回分でならすか（INTERVAL ごとに 1 回）
 const NODES: usize = 8192;
 const BYTES: usize = 64 * 1024;
 const VALUES: usize = 4096;
@@ -37,6 +39,7 @@ enum State {
 struct Battery {
     node: u16,
     full: Option<u64>, // 満充電の容量（_BIF・_BIX）。まだ読んでいなければ None
+    amps: bool,        // 容量と速さの単位が mAh・mA（そうでなければ mWh・mW）
 }
 
 struct Devices {
@@ -51,9 +54,10 @@ static mut STATE: State = State::Starting;
 static mut WORKING: bool = false;
 static mut NEXT: u64 = 0;
 static mut POWER: Option<Power> = None;
+static mut DRAIN: (i64, i64) = (0, 0); // ならした放電の速さ（16 倍）と、使った回数。AC につなぐと最初から
 static mut AML: Option<Aml<Machine>> = None;
 static mut DEVICES: Devices = Devices {
-    batteries: [Battery { node: 0, full: None }; MAX_BATTERIES],
+    batteries: [Battery { node: 0, full: None, amps: false }; MAX_BATTERIES],
     battery_count: 0,
     adapters: [0; MAX_ADAPTERS],
     adapter_count: 0,
@@ -163,7 +167,8 @@ fn step() {
         }
         without_interrupts(|| {
             POWER = now;
-            if now != before {
+            // 残り時間は読むたびに変わるので、知らせない
+            if now.map(|p| (p.ac, p.percent)) != before.map(|p| (p.ac, p.percent)) {
                 crate::syscall::changed();
             }
         });
@@ -618,7 +623,7 @@ fn start() -> bool {
             continue;
         }
         if is(n, BATTERY) && devices.battery_count < MAX_BATTERIES {
-            devices.batteries[devices.battery_count] = Battery { node: n, full: None };
+            devices.batteries[devices.battery_count] = Battery { node: n, full: None, amps: false };
             devices.battery_count += 1;
         } else if is(n, ADAPTER) && devices.adapter_count < MAX_ADAPTERS {
             devices.adapters[devices.adapter_count] = n;
@@ -740,6 +745,8 @@ fn events() -> usize {
     count
 }
 
+const UNKNOWN: u64 = 0xFFFF_FFFF; // _BIF・_BST の、分からない値
+
 fn read() -> Option<Power> {
     let devices = devices();
     let aml = aml();
@@ -750,7 +757,7 @@ fn read() -> Option<Power> {
         }
     }
     let (mut remaining, mut full, mut discharging, mut any) = (0, 0, false, false);
-    const UNKNOWN: u64 = 0xFFFF_FFFF;
+    let mut drain = Some(0);
     for battery in &mut devices.batteries[..devices.battery_count] {
         let n = battery.node;
         if eval_int(n, b"_STA", &[]).unwrap_or(0x1F) & 0x10 == 0 {
@@ -765,6 +772,7 @@ fn read() -> Option<Power> {
             };
             battery.full = info
                 .and_then(|info| {
+                    battery.amps = aml.element(info, skip).and_then(|v| aml.int(v)) == Ok(1);
                     let last = aml.element(info, 2 + skip).and_then(|v| aml.int(v))?;
                     let design = aml.element(info, 1 + skip).and_then(|v| aml.int(v))?;
                     Ok([last, design].into_iter().find(|&c| c != 0 && c != UNKNOWN).unwrap_or(0))
@@ -776,18 +784,24 @@ fn read() -> Option<Power> {
         let status = aml.eval(n, b"_BST", &[]).map(|v| {
             v.and_then(|v| {
                 let state = aml.element(v, 0).and_then(|s| aml.int(s))?;
+                let rate = aml.element(v, 1).and_then(|s| aml.int(s)).unwrap_or(UNKNOWN);
                 let left = aml.element(v, 2).and_then(|s| aml.int(s))?;
-                Ok((state, left))
+                Ok((state, rate, left))
             })
         });
         aml.reset();
-        let Some(Ok((state, left))) = status else {
+        let Some(Ok((state, rate, left))) = status else {
             if let Some(Err(e)) = status {
                 fail(b"_BST", e);
             }
             continue;
         };
-        discharging |= state & 1 != 0;
+        if state & 1 != 0 {
+            discharging = true;
+            // 放電の電流を、16 ビットの負の数で返す機種がある
+            let rate = if battery.amps && rate != UNKNOWN && (rate as i16) < 0 { (rate as i16).unsigned_abs() as u64 } else { rate };
+            drain = drain.filter(|_| rate != UNKNOWN).map(|sum| sum + rate);
+        }
         if let Some(capacity) = battery.full.filter(|&c| c != 0)
             && left != UNKNOWN
         {
@@ -797,7 +811,23 @@ fn read() -> Option<Power> {
         }
     }
     let percent = any.then(|| ((remaining * 100 + full / 2) / full).min(100) as u8);
-    Some(Power { ac: ac.unwrap_or(!discharging), percent })
+    let ac = ac.unwrap_or(!discharging);
+    let minutes = minutes_left(ac, drain.unwrap_or(0), remaining).filter(|_| any);
+    Some(Power { ac, percent, minutes })
+}
+
+// 残りの容量を、ならした放電の速さで割る。drain は今の速さ（0 なら分からない）
+fn minutes_left(ac: bool, drain: u64, remaining: u64) -> Option<u16> {
+    let (average, count) = unsafe { &mut *(&raw mut DRAIN) };
+    if ac {
+        (*average, *count) = (0, 0);
+        return None;
+    }
+    if drain != 0 {
+        *count = (*count + 1).min(DRAIN_SAMPLES);
+        *average += (drain.min(UNKNOWN) as i64 * 16 - *average) / *count;
+    }
+    (*average > 0).then(|| (remaining * 60 * 16 / *average as u64).clamp(1, u16::MAX as u64) as u16)
 }
 
 // --- ドライバが扱う機器 ---

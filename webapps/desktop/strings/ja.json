@@ -27,5 +27,8 @@
   "shutdown": "シャットダウン",
   "restart": "再起動",
   "pin": "固定する",
-  "unpin": "固定を外す"
+  "unpin": "固定を外す",
+  "batteryHours": "残り {h} 時間 {m} 分",
+  "batteryMinutes": "残り {m} 分",
+  "batteryAc": "電源に接続中"
 }

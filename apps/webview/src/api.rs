@@ -44,7 +44,7 @@
 //!   frameStyle({ title, edge, button: [w, h], gap, right, top, close?, effects?, radius? }, imageData) → 枠の寸法（論理）と、タイトルバーのボタンの絵
 //!     （行は閉じる・最大化・最小化、列は前面・背面・乗った（前面）・乗った（背面）・押した・使えない（前面）・使えない（背面））。これを渡すと、枠の絵が届くまで窓を出さない
 //!   apps() → [{ name, title }]（一覧に出すアプリ） / reserve(height) → 画面の下に height だけ取る（ほかの窓はその上に置く）
-//!   netLights() → [0〜2] × 8（TCP の接続。0 使っていない・1 つながっている・2 送受信中） / battery() → { ac, percent } か null
+//!   netLights() → [0〜2] × 8（TCP の接続。0 使っていない・1 つながっている・2 送受信中） / battery() → { ac, percent, minutes } か null（minutes は使える残り時間。分からなければ null）
 //!   power(restart) → 電源を切るか、再起動する
 //!   screenshot() → PrintScreen か Super+Shift+S で撮った { select, image: ImageData, windows: [{ x, y, width, height }] }（窓は手前から。画素）か null。一度だけ返す
 //! tools() → AI が呼べるコネクタ [{ app, name, description, parameters, label, permissions: ["Read", …], appArgument, permissionArgument }]
@@ -1289,7 +1289,10 @@ fn shell_net_lights(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
 
 fn shell_battery(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     Ok(match kingy::battery() {
-        Some(b) => vm.new_str(&alloc::format!(r#"{{"ac":{},"percent":{}}}"#, b.ac, b.percent)),
+        Some(b) => {
+            let minutes = b.minutes.map_or("null".into(), |m| alloc::format!("{m}"));
+            vm.new_str(&alloc::format!(r#"{{"ac":{},"percent":{},"minutes":{minutes}}}"#, b.ac, b.percent))
+        }
         None => Value::NULL,
     })
 }

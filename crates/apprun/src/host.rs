@@ -31,6 +31,7 @@ pub enum Wifi {
 pub struct Setup {
     pub wifi: Wifi,
     pub touchpad: bool,
+    pub battery: bool,
     pub root: PathBuf,
     pub out: PathBuf,
     pub disk: PathBuf,
@@ -619,7 +620,8 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 copy_out(text.as_bytes(), bytes_mut(addr, len))
             }
             96 | 97 | 110 => 0, // RESERVE_AREA, NET_LIGHTS, SCREENSHOT
-            98 => 0,      // BATTERY（バッテリーはない）
+            98 if h.setup.battery => 204 << 16 | 1 << 9 | 62, // BATTERY（62%、残り 204 分）
+            98 => 0,
             59 => unsupported(format!("power {}", a[0])),
             105 => 0,                                   // APPEARANCE: default theme without a running desktop
             104 => unsupported("restart shell".into()), // RESTART_SHELL

@@ -1,4 +1,4 @@
-// シェル：画面の下のバー、スタートメニュー、アプリの右クリックのメニュー、音量の表示。
+// シェル：画面の下のバー、スタートメニュー、アプリの右クリックのメニュー、バッテリーと音量の表示。
 // バーとメニューは、ほかのウィンドウより前に出す（overlay）。その上のポインターは、前面でなくてもここに届く
 import { isDialogOpen, showDialog } from "./dialog.ts";
 import { setOverlay } from "./overlay.ts";
@@ -29,7 +29,7 @@ declare const kingy: {
     apps(): App[];
     reserve(height: number): boolean;
     netLights(): number[];
-    battery(): { ac: boolean; percent: number } | null;
+    battery(): { ac: boolean; percent: number; minutes: number | null } | null; // minutes は使える残り時間
     power(restart: boolean): void;
     screenshot(): Shot | null; // キーが押されていれば、そのときの画面
   };
@@ -55,6 +55,9 @@ const memBox = $("mem");
 const memFill = $("mem-fill");
 const batteryBox = $("battery");
 const batteryFill = $("battery-fill");
+const batteryInfo = $("battery-info");
+const batteryPercent = $("battery-percent");
+const batteryTime = $("battery-time");
 const clock = $("clock");
 const startMenu = $("start");
 const startLeft = $("start-left");
@@ -110,7 +113,7 @@ function syncOverlay(): void {
   };
   const areas = [area(bar)];
   if (isStartOpen()) areas.push(area(startMenu, true), area(startLeft));
-  for (const box of [appMenu, volumeBox]) if (box.classList.contains("open")) areas.push(area(box));
+  for (const box of [appMenu, batteryInfo, volumeBox]) if (box.classList.contains("open")) areas.push(area(box));
   setOverlay("shell", areas);
 }
 
@@ -157,7 +160,7 @@ function hold(): void {
 }
 
 function release(restore: boolean): void {
-  if (!holding || startMenu.classList.contains("open") || appMenu.classList.contains("open") || isPicking()) return;
+  if (!holding || startMenu.classList.contains("open") || appMenu.classList.contains("open") || isBatteryOpen() || isPicking()) return;
   holding = false;
   if (restore && back !== null) kingy.shell.focus(back);
   back = null;
@@ -218,17 +221,53 @@ function updateTray(): void {
 function updateSlow(): void {
   const { used, total } = kingy.memory();
   memFill.style.width = `${total > 0 ? Math.round((used / total) * 100) : 0}%`;
+  updateBattery();
+  const now = new Date();
+  clock.textContent = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+}
+
+// ---- バッテリー ----
+function updateBattery(): void {
   const battery = kingy.shell.battery();
   batteryBox.classList.toggle("open", battery !== null);
-  if (battery !== null) {
+  if (battery === null) closeBattery();
+  else {
     const percent = battery.percent;
     batteryFill.style.width = `${percent}%`;
     batteryBox.classList.toggle("low", !battery.ac && percent <= 15);
     batteryBox.classList.toggle("ac", battery.ac);
+    batteryPercent.textContent = `${percent}%`;
+    batteryTime.textContent = battery.ac ? t("batteryAc") : battery.minutes === null ? "" : timeLeft(battery.minutes);
+    if (isBatteryOpen()) syncOverlay(); // 文字の幅が変わる
   }
-  const now = new Date();
-  clock.textContent = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
 }
+
+function timeLeft(minutes: number): string {
+  const h = Math.floor(minutes / 60);
+  return h > 0 ? t("batteryHours", { h, m: minutes % 60 }) : t("batteryMinutes", { m: minutes });
+}
+
+function isBatteryOpen(): boolean {
+  return batteryInfo.classList.contains("open");
+}
+
+function closeBattery(restore = true): void {
+  if (!isBatteryOpen()) return;
+  batteryInfo.classList.remove("open");
+  batteryBox.classList.remove("on");
+  syncOverlay();
+  release(restore);
+}
+
+batteryBox.addEventListener("click", () => {
+  if (isBatteryOpen()) return closeBattery();
+  hold();
+  updateBattery();
+  batteryInfo.classList.add("open");
+  batteryBox.classList.add("on");
+  batteryInfo.style.right = `${document.body.clientWidth - batteryBox.getBoundingClientRect().right}px`;
+  syncOverlay();
+});
 
 // ---- 窓の一覧 ----
 function updateWindows(): void {
@@ -311,6 +350,7 @@ function toggleStart(): void {
 
 function openStart(): void {
   closeAppMenu(false);
+  closeBattery(false);
   hold();
   apps = kingy.shell.apps();
   hiddenTitles.clear();
@@ -516,6 +556,11 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
     if (e.key === "Escape") closeAppMenu();
     return;
   }
+  if (isBatteryOpen()) {
+    e.stopPropagation();
+    if (e.key === "Escape") closeBattery();
+    return;
+  }
   if (!isStartOpen()) return;
   e.stopPropagation();
   const real = rows.map((row, i) => (row === null ? -1 : i)).filter(i => i >= 0);
@@ -556,10 +601,11 @@ document.addEventListener("mousedown", (e: MouseEvent) => {
   const inside = (box: HTMLElement): boolean => box.contains(e.target as Node);
   if (isStartOpen() && !inside(startMenu) && !inside(startButton) && !inside(appMenu)) closeStart(false);
   if (appMenu.classList.contains("open") && !inside(appMenu)) closeAppMenu(false);
+  if (isBatteryOpen() && !inside(batteryInfo) && !inside(batteryBox)) closeBattery(false);
 }, true);
 
 // バーとメニューの上の右クリックは、デスクトップのメニューにしない
-for (const box of [bar, startMenu, appMenu]) {
+for (const box of [bar, startMenu, appMenu, batteryInfo]) {
   box.addEventListener("contextmenu", (e: MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
@@ -570,6 +616,7 @@ window.addEventListener("blur", () => {
   holding = false;
   closeStart(false);
   closeAppMenu(false);
+  closeBattery(false);
   cancelPick(false);
 });
 
@@ -581,6 +628,7 @@ function checkScreenshot(): void {
   if (isPicking() || isDialogOpen()) return;
   closeStart(false);
   closeAppMenu(false);
+  closeBattery(false);
   hold();
   pick(shot, release);
 }
