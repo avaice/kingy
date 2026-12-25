@@ -819,9 +819,14 @@ impl Screen {
         layout::computed_style(&page.layouter, page.doc.get(), &page.styles, &page.sheets, page.viewport, node, pseudo, name)
     }
 
+    // 祖先の分も掛けた CSS の zoom
+    pub fn zoom(&self, node: NodeId) -> f64 {
+        self.page.as_ref().map_or(1.0, |page| f64::from(page.styles.zoom(node)) / 65536.0)
+    }
+
     // 枠線の太さ（上・右・下・左。CSS px）と、position の (static でない, fixed)
     pub fn box_info(&self, node: NodeId) -> ([f64; 4], (bool, bool, bool)) {
-        let Some(style) = self.page.as_ref().and_then(|page| page.styles.get(node)) else { return ([0.0; 4], (false, false, false)) };
+        let Some(style) = self.page.as_ref().and_then(|page| page.styles.used(node)) else { return ([0.0; 4], (false, false, false)) };
         let border = style.border.width.map(|w| w as f64 / 64.0);
         let position = format!("{:?}", style.boxs.position);
         (border, (position != "Static", position == "Fixed", layout::holds_fixed(style)))
