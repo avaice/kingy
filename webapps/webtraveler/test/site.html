@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>site</title>
+<body style="margin: 8px; font: 16px sans-serif">
+<p id="text">copied</p>
+<button onclick="getSelection().selectAllChildren(document.getElementById('text')); log(document.execCommand('copy'))">Copy</button>
+<button onclick="log(window.open('https://example.com/') === null)">Open</button>
+<script>
+const log = (result) => { document.title += ` ${result}`; };
+</script>

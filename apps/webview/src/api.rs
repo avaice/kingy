@@ -110,7 +110,7 @@ const PRELUDE: &str = r#"(() => {
     part("k-select", { value: "string", disabled: "bool" });
     part("k-progress", { value: "number", max: "number" });
     part("k-list", { selected: "index", disabled: "bool" });
-    part("k-webview", { src: "string", url: "string", pageTitle: "string", loading: "bool", progress: "number", canGoBack: "bool", canGoForward: "bool", canFind: "bool", secure: "string", link: "string", download: "string", downloaded: "number", downloadSize: "number", downloadRate: "number", found: "string" });
+    part("k-webview", { src: "string", url: "string", pageTitle: "string", loading: "bool", progress: "number", canGoBack: "bool", canGoForward: "bool", canFind: "bool", blocked: "bool", secure: "string", link: "string", download: "string", downloaded: "number", downloadSize: "number", downloadRate: "number", found: "string" });
     if (n.webview && typeof HTMLElement !== "undefined") {
         const view = customElements.get("k-webview").prototype;
         for (const op of ["back", "forward", "reload", "stop", "cancelDownload"]) view[op] = function () { n.webview(this, op, ""); };
