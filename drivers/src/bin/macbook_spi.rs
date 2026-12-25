@@ -80,7 +80,7 @@ static mut DEVICE: Device = Device { spi: None, case: TopCase::new(), light: 0 }
 fn change_light(change: isize) {
     let device = unsafe { &mut *(&raw mut DEVICE) };
     device.light = step(device.light, LIGHT_MAX, change, 0);
-    device.case.set_light(if device.light == 0 { 0 } else { device.light.max(LIGHT_MIN) as u8 });
+    device.case.set_light(if device.light == 0 { 0 } else { (LIGHT_MIN + device.light * (LIGHT_MAX - LIGHT_MIN) / LIGHT_MAX) as u8 });
 }
 
 // コントローラの電源を入れて、レジスタの番地を返す

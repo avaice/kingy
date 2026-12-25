@@ -53,8 +53,11 @@ pub fn select(registers: &mut impl Registers, selected: bool) {
 
 // send を送りながら、同じ数だけ received に受け取る。send が短ければ、残りは 0 を送る
 pub fn transfer(registers: &mut impl Registers, send: &[u8], received: &mut [u8]) -> Option<()> {
+    // 前の残りを捨てる。FIFO の段数より多ければ、レジスタを正しく読めていない
+    let mut left = FIFO;
     while registers.read(STATUS) & READABLE != 0 {
-        registers.read(DATA); // 前の残り
+        left = left.checked_sub(1)?;
+        registers.read(DATA);
     }
     registers.write(STATUS, OVERRUN); // 1 を書くと消える
     let (mut sent, mut got) = (0, 0);
@@ -65,7 +68,7 @@ pub fn transfer(registers: &mut impl Registers, send: &[u8], received: &mut [u8]
             got += 1;
         }
         // 受け取るほうの FIFO があふれないよう、送りすぎない
-        if status & WRITABLE != 0 && sent < received.len() && sent - got < FIFO - 1 {
+        if status & WRITABLE != 0 && sent < received.len() && sent < got + FIFO - 1 {
             registers.write(DATA, send.get(sent).copied().unwrap_or(0) as u32);
             sent += 1;
         }
@@ -91,10 +94,14 @@ mod tests {
         set: std::collections::BTreeMap<usize, u32>,
         overrun: bool,
         stuck: bool,
+        gone: bool, // どのレジスタも 1 で埋まって読める
     }
 
     impl Registers for Fake {
         fn read(&mut self, register: usize) -> u32 {
+            if self.gone {
+                return u32::MAX;
+            }
             match register {
                 STATUS => {
                     if let Some(byte) = self.waiting.pop_front().filter(|_| !self.stuck) {
@@ -161,5 +168,14 @@ mod tests {
         let mut fake = fake();
         fake.stuck = true;
         assert_eq!(transfer(&mut fake, &[1; 256], &mut [0; 256]), None);
+    }
+
+    #[test]
+    fn gives_up_when_the_controller_is_gone() {
+        let mut fake = fake();
+        fake.fifo.extend([9; FIFO]); // いっぱいまで残っていても、捨てて続ける
+        transfer(&mut fake, &[], &mut [0; 4]).unwrap();
+        fake.gone = true;
+        assert_eq!(transfer(&mut fake, &[], &mut [0; 4]), None);
     }
 }
