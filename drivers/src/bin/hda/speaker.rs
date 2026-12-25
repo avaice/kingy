@@ -1,15 +1,14 @@
 // コーデックのデジタル出力につながった、内蔵スピーカー（MacBook 12" など）。
 // 44.1kHz・4ch でしか鳴らず、コーデックに音量を変えるアンプもない。そこで、カーネルが書いた音（48kHz・ステレオ）を
-// 鳴る少し前に直して、別のバッファに書く。スピーカーとヘッドホンは同時に鳴らせないので、挿し込みを見て切り替える
+// 直して、別のバッファに書く（書き方は crates/resample の Player）。スピーカーとヘッドホンは同時に鳴らせないので、挿し込みを見て切り替える
 use crate::*;
 use core::cell::Cell;
-use resample::Resampler;
+use resample::Player;
 
 pub const FORMAT: u16 = 0x4013; // 44.1kHz・16bit・4ch
 const FRAME: usize = 8;         // 1サンプルは 16bit × 4ch = 8byte
-const FRAMES: usize = 8192;     // バッファに入るサンプルの数（約0.19秒ぶん）
+const FRAMES: usize = 16384;    // バッファに入るサンプルの数（約0.37秒ぶん。書いておく 0.2秒より十分長く）
 const PAGES: usize = FRAMES * FRAME / 4096;
-const AHEAD: usize = 44_100 / 1000 * 30; // 鳴っている位置の 30ms 先まで書いておく
 const CHECK_MS: u64 = 250;      // 挿し込みを調べる間隔
 
 const PROCESSING_NODE: u32 = 0x24; // CS4208 の、音を加工する部品
@@ -48,9 +47,8 @@ pub struct Speaker {
     pub converter: u32, // 届いた音を、デジタルのまま端子へ送る部品
     pub headphone: Option<(u32, u32)>, // ヘッドホンの端子と DAC
     pub ring: usize,    // コントローラが鳴らすバッファ
-    played: Cell<usize>, // 前に見た、鳴っている位置（サンプルの番号）
-    queued: Cell<usize>, // そこから先の、もう書いたサンプルの数
-    source: Cell<Resampler>,
+    seen: usize,        // 直したときの元の音を覚えておく所（カーネルのバッファと同じ大きさ）
+    player: Cell<Player>,
     volume: Cell<(usize, usize)>, // 音量（段, 段の数）
     changed: Cell<bool>,          // 音量を、まだヘッドホンのアンプに伝えていない
     plugged: Cell<bool>,
@@ -94,8 +92,7 @@ impl Hda {
             (caps >> 20 & 0xF == KIND_DAC && caps & DIGITAL != 0).then_some((pin, converter))
         })?;
         Some(Speaker {
-            group, pin, converter, headphone: None, ring: 0,
-            played: Cell::new(0), queued: Cell::new(0), source: Cell::new(Resampler::new()),
+            group, pin, converter, headphone: None, ring: 0, seen: 0, player: Cell::new(Player::new()),
             volume: Cell::new((1, 1)), changed: Cell::new(false), plugged: Cell::new(false), next_check: Cell::new(0),
         })
     }
@@ -103,6 +100,7 @@ impl Hda {
     // バッファを用意して、挿し込みに合うほうから鳴らす
     pub fn start_speaker(&self, speaker: &mut Speaker) -> Result<(), &'static str> {
         speaker.ring = api::alloc_dma_pages(PAGES).ok_or("out of memory")?;
+        speaker.seen = api::alloc_dma_pages(BUFFER_PAGES).ok_or("out of memory")?;
         for (index, value) in [(0x33, 0x0001), (0x34, 0x1C01)] { // ヘッドホンの種類を見分ける機能
             self.command(PROCESSING_NODE, SET_PROCESSING | 1).ok_or("no answer")?;
             self.command(PROCESSING_NODE, SET_COEF_INDEX | index).ok_or("no answer")?;
@@ -200,27 +198,21 @@ impl Hda {
         Some(())
     }
 
-    // 鳴らし終えた所を無音に戻し、続きの音を直して書く。カーネルのバッファの、どこまで使い終えたかを返す
+    // 鳴らし終えた所を無音に戻し、続きの音を直して書く。カーネルのバッファの、どこまで鳴らし終えたかを返す
     pub fn feed(&self, speaker: &Speaker) -> usize {
         self.watch_jack(speaker);
-        let ring = speaker.ring as *mut [i16; FRAME / 2];
         let played = self.read32(self.stream + SD_LPIB) as usize / FRAME % FRAMES;
-        let before = speaker.played.replace(played);
-        let passed = (played + FRAMES - before) % FRAMES;
-        for i in 0..passed {
-            unsafe { write_volatile(ring.add((before + i) % FRAMES), [0; 4]) };
-        }
-        let queued = speaker.queued.get().saturating_sub(passed);
-        let source = unsafe { core::slice::from_raw_parts(self.buffer as *const u8, BUFFER_SIZE) };
-        let mut resampler = speaker.source.get();
-        let gain = speaker.gain();
-        for i in queued..AHEAD {
-            let [left, right] = resampler.next(source).map(|sample| (sample as i64 * gain as i64 >> 16) as i16);
-            unsafe { write_volatile(ring.add((played + i) % FRAMES), [left, right, left, right]) };
-        }
-        speaker.queued.set(queued.max(AHEAD));
-        speaker.source.set(resampler);
-        resampler.position()
+        let (source, seen, ring) = unsafe {
+            (
+                core::slice::from_raw_parts(self.buffer as *const u8, BUFFER_SIZE),
+                core::slice::from_raw_parts_mut(speaker.seen as *mut u8, BUFFER_SIZE),
+                core::slice::from_raw_parts_mut(speaker.ring as *mut [i16; FRAME / 2], FRAMES),
+            )
+        };
+        let mut player = speaker.player.get();
+        let position = player.update(played, speaker.gain(), source, seen, ring);
+        speaker.player.set(player);
+        position
     }
 
     // CHECK_MS ごとに挿し込みを調べて、変わっていたら切り替える。変わった音量も、ここでヘッドホンのアンプに伝える
