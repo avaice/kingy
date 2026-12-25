@@ -2,7 +2,7 @@
   "name": { "en": "Settings", "ja": "設定" },
   "icon": "icon.png",
   "small_icon": "small_icon.png",
-  "permissions": ["Read", "Write"],
+  "permissions": ["Read", "Write", "External"],
   "resizable": false,
   "connectors": {
     "get_settings": {

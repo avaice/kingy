@@ -2,7 +2,7 @@
 use crate::script::Step;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{ErrorKind, Read as _, Seek as _, Write as _};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -16,6 +16,7 @@ const STEP_NS: u64 = 10_000_000; // アプリが入力を待つたびに進め�
 const SETTLE_MS: u64 = 100; // 入力のあと、次の手順までに待つ時間
 const FIRST_MS: u64 = 500; // 開いてから最初の手順までの時間
 const LAST_MS: u64 = 1100; // 最後に待つ時間（console.txt は 1 秒ごとに書かれる）
+const TEST_NETWORK_TIME: u64 = 1_783_168_496_000; // 2026年7月4日 12:34:56 UTC
 const TOTAL_MEMORY: u64 = 512 << 20;
 const TEST_MEMORY: u64 = 64 << 20; // test.json を流すときの使用量
 const USB_SIZE: u64 = 64 << 20; // 外部の USB メモリの大きさ
@@ -70,6 +71,8 @@ struct Host {
     sockets: HashMap<u64, TcpStream>,
     next_socket: u64,
     timezone: String,
+    clock_changes: u64,         // SET_TIME と SET_TIMEZONE の回数
+    time_asked: Option<u64>,    // NETWORK_TIME で聞き始めた時刻
     wifi_scan: Option<u64>, // 探し始めた時刻
     wifi_connect: u64,      // つなぎ始めた時刻
     wifi: (String, String), // SET_WIFI で渡された名前とパスワード
@@ -161,6 +164,8 @@ pub fn start(mut setup: Setup) {
             sockets: HashMap::new(),
             next_socket: 1,
             timezone: String::new(),
+            clock_changes: 0,
+            time_asked: None,
             wifi_scan: None,
             wifi_connect: 0,
             wifi: (String::new(), String::new()),
@@ -236,6 +241,20 @@ pub fn test_result(shots: &[(String, (usize, usize), &[u32])], console: String) 
         }
         s.console = Some(console);
     });
+}
+
+// NTP サーバーに今の時刻（1970年からの ms）を聞く
+fn network_time(server: &str) -> Option<u64> {
+    const UNIX_EPOCH: u64 = 2_208_988_800; // 1900年1月1日から1970年1月1日までの秒数
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
+    socket.connect((server, 123)).ok()?;
+    let mut msg = [0; 48];
+    msg[0] = 4 << 3 | 3;
+    socket.send(&msg).ok()?;
+    socket.recv(&mut msg).ok().filter(|&len| len == msg.len())?;
+    let word = |at: usize| u32::from_be_bytes(msg[at..at + 4].try_into().unwrap()) as u64;
+    Some(word(40).checked_sub(UNIX_EPOCH)? * 1000 + (word(44) * 1000 >> 32))
 }
 
 // dir の中のファイルの大きさの合計
@@ -696,7 +715,28 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 0
             }
             13 => (width as u64) << 32 | height as u64,
-            14 => h.epoch + h.ticks() / 1_000_000_000,
+            14 if a[0] != 0 => h.clock_changes,
+            14 => h.epoch.wrapping_add(h.ticks() / 1_000_000_000),
+            118 => {
+                // SET_TIME。このアプリの時計だけを変える
+                if !(946_684_800..4_102_444_800).contains(&a[0]) {
+                    return ERROR;
+                }
+                h.epoch = a[0].wrapping_sub(h.ticks() / 1_000_000_000);
+                h.clock_changes += 1;
+                0
+            }
+            121 if h.setup.test => {
+                // NETWORK_TIME。test.json を流すときは、決まった時刻を返す
+                const WAIT: u64 = 200_000_000;
+                let now = h.ticks();
+                if now < *h.time_asked.get_or_insert(now) + WAIT {
+                    return NOT_YET;
+                }
+                h.time_asked = None;
+                TEST_NETWORK_TIME
+            }
+            121 => std::str::from_utf8(bytes(a[0], a[1])).ok().and_then(network_time).unwrap_or(ERROR),
             15 => {
                 if let Some(entropy) = &mut h.entropy {
                     return entropy.read_exact(bytes_mut(a[0], a[1])).map_or(ERROR, |()| 0);
@@ -821,6 +861,7 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                     Ok(name) => h.timezone = name.to_string(),
                     Err(_) => return ERROR,
                 }
+                h.clock_changes += 1;
                 0
             }
             83 => copy_out(h.wifi_status().as_bytes(), bytes_mut(a[0], a[1])), // WIFI_STATUS
