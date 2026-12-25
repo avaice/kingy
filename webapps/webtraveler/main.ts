@@ -24,11 +24,12 @@ declare const kingy: {
   size(path: string): number | null;
   writeFile(path: string, text: string): boolean;
   revision(): string;
-  dialog(options: { title?: string; text: string; icon?: string; buttons: { label: string; value: string }[] }): Promise<{ button: string; text: string }>;
+  dialog(options: { title?: string; text: string; icon?: string; field?: string; buttons: { label: string; value: string }[] }): Promise<{ button: string; text: string }>;
 };
 
 const t = (key: string, vars?: Vars): string => kingy.t(key, vars);
-const HOME = new URL("home.html", location.href).href;
+const HOME = new URL("home.html", location.href).href; // 既定のホーム
+const HOME_FILE = "system/config/home.txt"; // 変えたホームの URL。既定なら空
 const SEARCH = "https://lite.duckduckgo.com/lite/?q=";
 
 function $(id: string): HTMLElement {
@@ -51,13 +52,18 @@ function icon(src: string): HTMLElement {
   return e;
 }
 
+// 打った字の URL。URL らしくなければ ""
+function typedUrl(text: string): string {
+  const s = text.trim();
+  if (/^(localhost|[^\s/:]*\.[^\s/:]*):\d+([/?#]|$)/i.test(s)) return `https://${s}`; // ポート付きのホスト
+  if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return s;
+  return !/\s/.test(s) && (s.includes(".") || s.startsWith("localhost")) ? `https://${s}` : "";
+}
+
 // アドレス欄の字の行き先。URL らしくなければ検索
 function toUrl(text: string): string {
-  const s = text.trim();
-  if (s === "") return HOME;
-  if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return s;
-  if (!/\s/.test(s) && (s.includes(".") || s.startsWith("localhost"))) return `https://${s}`;
-  return SEARCH + encodeURIComponent(s).replace(/%20/g, "+");
+  if (text.trim() === "") return homeUrl();
+  return typedUrl(text) || SEARCH + encodeURIComponent(text.trim()).replace(/%20/g, "+");
 }
 
 // 引数はエクスプローラーから渡されたファイルの道すじ（"docs/a.html"・"usb1:/a.html"）か、URL
@@ -81,6 +87,15 @@ function hostOf(url: string): string {
 }
 
 // ---- 状態 ----
+// ホームにできる URL を整えたもの。http(s) と file のほかは ""
+function homeFrom(url: string): string {
+  return siteOf(url) ? new URL(url).href : "";
+}
+
+function homeUrl(): string {
+  return homeFrom(kingy.readFile(HOME_FILE) ?? "") || HOME;
+}
+
 function loadBookmarks(): Bookmark[] {
   return parseBookmarks(kingy.readFile(BOOKMARKS) ?? "");
 }
@@ -224,6 +239,30 @@ function toggleBookmark(): void {
   saveBookmarks();
   renderToolbar();
   renderBookmarks();
+}
+
+async function setHome(): Promise<void> {
+  const current = homeUrl();
+  let field = current === HOME ? "" : current;
+  for (;;) {
+    const answer = await kingy.dialog({ title: t("setHome"), text: t("homeUrl"), field, buttons: [
+      { label: "OK", value: "ok" },
+      ...(site() ? [{ label: t("useCurrentPage"), value: "here" }] : []),
+      { label: t("cancel"), value: "" },
+    ] });
+    if (!answer.button) return;
+    field = answer.text.trim();
+    if (answer.button === "here") { // 出している間にページが移れるので、入れる URL を見せてから決めてもらう
+      if (site()) field = shownUrl(page.url);
+      continue;
+    }
+    const url = homeFrom(typedUrl(field));
+    if (url || !field) {
+      if (!kingy.writeFile(HOME_FILE, url)) await kingy.dialog({ title: t("setHome"), text: t("settingsFailed"), icon: "warning", buttons: [{ label: "OK", value: "" }] });
+      return;
+    }
+    await kingy.dialog({ title: t("setHome"), text: t("badUrl"), icon: "warning", buttons: [{ label: "OK", value: "" }] });
+  }
 }
 
 function toggleBar(): void {
@@ -428,7 +467,8 @@ function menuItems(name: string): MenuItem[] {
     return [
       { label: t("back"), key: "Alt+←", off: !page.canGoBack, run: () => page.back() },
       { label: t("forward"), key: "Alt+→", off: !page.canGoForward, run: () => page.forward() },
-      { label: t("home"), key: "Alt+Home", run: () => go(HOME) },
+      { label: t("home"), key: "Alt+Home", run: () => go(homeUrl()) },
+      { label: `${t("setHome")}...`, run: () => void setHome() },
       ...(recent.length ? ["-" as MenuItem, ...recent] : []),
     ];
   }
@@ -465,7 +505,7 @@ $("forward").addEventListener("click", () => page.forward());
 let stopping = false; // 押したときの絵。押すとパネルが閉じて、読み込みが始まることがある
 $("reload").addEventListener("mousedown", () => stopping = page.loading);
 $("reload").addEventListener("click", () => reloadOrStop(stopping));
-$("home").addEventListener("click", () => go(HOME));
+$("home").addEventListener("click", () => go(homeUrl()));
 $("star").addEventListener("click", toggleBookmark);
 for (const [id, label] of [["site", "siteSettings"], ["blocked", "popupBlocked"]]) {
   $(id).addEventListener("click", togglePanel);
@@ -520,7 +560,7 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
   if (e.altKey) {
     if (e.key === "ArrowLeft") page.back();
     else if (e.key === "ArrowRight") page.forward();
-    else if (e.key === "Home") go(HOME);
+    else if (e.key === "Home") go(homeUrl());
     else return;
     return done();
   }
@@ -542,7 +582,7 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
 });
 
 renderAll();
-page.src = kingy.argument ? argumentUrl(kingy.argument) : HOME;
+page.src = kingy.argument ? argumentUrl(kingy.argument) : homeUrl();
 page.focus();
 
 // ほかのアプリ（AI のコネクタなど）がブックマークを変えたら映す
