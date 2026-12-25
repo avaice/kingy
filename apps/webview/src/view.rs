@@ -688,8 +688,6 @@ impl View {
     fn find_pages(&mut self) {
         let scale = self.surface.scale as u32;
         let view = self.viewport();
-        // アプリのダイアログは、どのページよりも手前に出す（数の上限で落ちないように、先頭に置く）
-        let dialog = self.app.dialog_rect();
         let found: Vec<(NodeId, Option<[i32; 4]>, Option<String>, Vec<[i32; 4]>)> = {
             let screen = self.app.screen.borrow();
             let Some(doc) = screen.doc() else { return };
@@ -702,11 +700,11 @@ impl View {
                     let src = doc.attr(n, names::SRC).map(String::from);
                     // 祖先でない、z-index が正の要素は手前に出る
                     let ancestor = |root: NodeId| core::iter::successors(doc.parent(n), |&a| doc.parent(a)).any(|a| a == root);
-                    let layers = layers
+                    let covers = layers
                         .iter()
                         .filter(|(root, ..)| !ancestor(*root))
-                        .flat_map(|(_, _, rects)| rects.iter().map(|r| [r.x, r.y - scroll, r.w, r.h]));
-                    let covers = dialog.into_iter().chain(layers).collect();
+                        .flat_map(|(_, _, rects)| rects.iter().map(|r| [r.x, r.y - scroll, r.w, r.h]))
+                        .collect();
                     (n, rect, src, covers)
                 })
                 .collect()
