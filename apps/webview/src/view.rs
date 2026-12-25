@@ -28,6 +28,8 @@ struct Task {
     id: u64,
     local: Option<bool>, // 手元のファイルを見せる子か（files::confine）。まだ何も開いていなければ None
     outbox: VecDeque<Vec<u8>>, // まだ送れていない知らせ
+    amend: Option<Vec<u8>>, // outbox の後に送る AMEND。送る前に次が来たら、置き換える
+    leaving: Option<u64>, // LEAVE を送った時刻（LEFT が届くまで）
     joiner: Joiner,
     desk: Desk,
     heard: u64,   // 最後に知らせが届いた時刻
@@ -40,13 +42,24 @@ enum Told {
 }
 
 const BUDGET: u64 = 100; // 1 回に子 1 つの知らせを受け取り続ける時間（1 秒をこれで割る）
+const PATIENCE: u64 = 5; // 子のタスクの返事を待つ時間（秒）
+const WATCH_MS: f64 = 100.0; // 待っている間に確かめる間隔
 const CLOSING: u64 = 3; // 閉じるときに、子が書き終えるのを待つ時間（秒）。1 秒の間何も届かなければ、待たずに閉じる
 
 // 引き継いだ移動。文書ができたら、出す子を入れ替える
 struct Coming {
     turn: u64,  // TAKE_OVER の番号
     from: u64,  // HAND_OVER の番号
+    held: Option<Vec<u8>>, // まだ other に渡していない Handover（other が、前の文書を片付けるのを待っている）
+    arrived: bool, // 文書ができた。task が操作を終えたら出す
     asked: Option<(Asked, Question)>, // 利用者に聞いていること
+}
+
+// task に頼んだ操作。終わるまでは、引き継いだ子を出さない（操作が、その移動をやめるかもしれない）
+struct Pending {
+    number: u64, // SYNC の番号
+    since: u64,
+    to: Option<(u8, Vec<u8>)>, // 行き先のある移動。task が答えなければ、代わりに出した子に頼む
 }
 
 // 子のタスクで動いているページ
@@ -54,7 +67,8 @@ struct Remote {
     task: Option<Task>,    // None = 落ちた
     other: Option<Task>,   // Web のページと手元のファイルは、別の子で開く。今は出していない方（cookie とダウンロードを残す）
     coming: Option<Coming>, // other が、task から引き継いだ移動を読み込んでいる
-    turns: u64,            // 引き継いだ移動の数
+    turns: u64,            // 最後に使った、TAKE_OVER と SYNC の番号
+    pending: Option<Pending>,
     opened: Opened,
     busy: bool,            // 子からの知らせが、まだ残っているかもしれない
     lost: bool,            // 子がなくなったことを、まだアプリに伝えていない
@@ -108,7 +122,7 @@ pub struct Headless {
 impl Task {
     fn spawn() -> Option<Task> {
         let id = kingy::spawn_child("")?;
-        Some(Task { id, local: None, outbox: VecDeque::new(), joiner: Joiner::default(), desk: Desk::default(), heard: 0 })
+        Some(Task { id, local: None, outbox: VecDeque::new(), amend: None, leaving: None, joiner: Joiner::default(), desk: Desk::default(), heard: 0 })
     }
 
     // 送る。子の受け取りが追いつかない分は、ためておく
@@ -121,6 +135,22 @@ impl Task {
         while self.outbox.front().is_some_and(|data| kingy::send(self.id, data)) {
             self.outbox.pop_front();
         }
+        if self.outbox.is_empty()
+            && let Some(body) = self.amend.take()
+        {
+            self.send(message::AMEND, &body);
+        }
+    }
+
+    // 文書を片付けさせる
+    fn leave(&mut self) {
+        self.amend = None;
+        self.leaving = Some(kingy::ticks());
+        self.send(message::LEAVE, &[]);
+    }
+
+    fn stuck(&self) -> bool {
+        self.leaving.is_some_and(late)
     }
 
     // until までに、子からの知らせを 1 つ受け取る。ファイルの頼みは、ここで済ませる
@@ -148,9 +178,13 @@ impl Task {
     }
 }
 
+fn late(since: u64) -> bool {
+    kingy::ticks() >= since + PATIENCE * kingy::ticks_per_second()
+}
+
 impl Remote {
     fn new() -> Remote {
-        Remote { task: Task::spawn(), other: None, coming: None, turns: 0, opened: Opened::default(), busy: false, lost: false, placed: Vec::new(), size: (0, 0, 0), state: State::default(), download: State::default(), history: String::from("[]") }
+        Remote { task: Task::spawn(), other: None, coming: None, turns: 0, pending: None, opened: Opened::default(), busy: false, lost: false, placed: Vec::new(), size: (0, 0, 0), state: State::default(), download: State::default(), history: String::from("[]") }
     }
 
     // 出していない方の子のダウンロードも見せる
@@ -177,7 +211,20 @@ impl Remote {
         }
     }
 
+    // 移動の操作を送る
+    fn command(&mut self, kind: u8, body: &[u8]) {
+        if self.task.is_none() {
+            return;
+        }
+        self.send(kind, body);
+        self.turns += 1;
+        self.send(message::SYNC, &wire::numbered(self.turns, &[]));
+        let to = matches!(kind, message::NAVIGATE | message::VISIT | message::REOPEN).then(|| (kind, body.to_vec()));
+        self.pending = Some(Pending { number: self.turns, since: kingy::ticks(), to });
+    }
+
     fn lose(&mut self) {
+        self.pending = None;
         if let Some(task) = self.task.take() {
             modal::remove_child(task.id);
         }
@@ -196,6 +243,7 @@ impl Remote {
     // 子に url を開かせる。落ちていたら起こし直す
     fn open(&mut self, url: &Url, kind: u8, body: &[u8]) {
         if self.task.is_none() {
+            self.end_stuck(|other| other.leaving.is_some());
             self.task = self.other.take_if(|other| other.local == Some(files::is_local(url))).or_else(Task::spawn);
             self.download = State::default();
             self.reset();
@@ -203,7 +251,7 @@ impl Remote {
         self.opened.add(url);
         if let Some(task) = &mut self.task {
             task.local.get_or_insert(files::is_local(url));
-            task.send(kind, body);
+            self.command(kind, body);
         } else {
             self.state.url = String::from(url.as_str());
             self.lose();
@@ -232,16 +280,50 @@ impl Remote {
         let (Some(from), Reader(body)) = (body.number(), body) else { return self.expel() };
         let Some(handover) = self.check(body) else { return self.expel() };
         let local = files::is_local(handover.to());
+        self.leave_coming();
         if self.other.is_none() {
             self.other = Task::spawn();
         }
-        self.turns += 1;
         let Some(other) = &mut self.other else { return self.tell_abandoned(from, false, true) };
         other.local.get_or_insert(local);
+        self.turns += 1;
+        self.coming = Some(Coming { turn: self.turns, from, held: Some(body.into()), arrived: false, asked: None });
+        self.start_coming();
+    }
+
+    // 引き継いだ移動を other に始めさせる。前の文書を片付け終えていなければ、待つ
+    fn start_coming(&mut self) {
+        let Some(coming) = &mut self.coming else { return };
+        let Some(other) = self.other.as_mut().filter(|other| other.leaving.is_none()) else { return };
+        let Some(body) = coming.held.take() else { return };
         let (width, height, scale) = self.size;
         other.send(message::SIZE, format!("{width} {height} {scale}").as_bytes());
-        other.send(message::TAKE_OVER, &wire::numbered(self.turns, body));
-        self.coming = Some(Coming { turn: self.turns, from, asked: None });
+        other.send(message::TAKE_OVER, &wire::numbered(coming.turn, &body));
+    }
+
+    // LEAVE に答えない other を終わらせる
+    fn end_stuck(&mut self, test: impl FnOnce(&mut Task) -> bool) {
+        let Some(other) = self.other.take_if(test) else { return };
+        kingy::kill(other.id as u8);
+        if !core::mem::take(&mut self.download).download.is_empty() {
+            self.send(message::SAVE_FAILED, kingy::tr("The page stopped responding.", "ページが応答しなくなりました").as_bytes());
+        }
+        if self.coming.is_some() {
+            self.renew();
+        }
+    }
+
+    // 終わった other の代わりを起こす。引き継いだ移動は、渡していなければ、そのまま任せる
+    fn renew(&mut self) {
+        let Some(coming) = self.coming.as_ref().filter(|coming| coming.held.is_some()) else { return };
+        let local = self.task.as_ref().and_then(|task| task.local).map(|local| !local);
+        let from = coming.from;
+        self.other = Task::spawn().map(|other| Task { local, ..other });
+        if self.other.is_none() {
+            self.coming = None;
+            return self.tell_abandoned(from, false, true);
+        }
+        self.start_coming();
     }
 
     fn check(&mut self, body: &[u8]) -> Option<Handover> {
@@ -254,21 +336,26 @@ impl Remote {
         if self.check(body).is_none() {
             return self.expel();
         }
-        if let (Some(coming), Some(other)) = (&self.coming, &mut self.other) {
-            other.send(message::AMEND, &wire::numbered(coming.turn, body));
+        let (Some(coming), Some(other)) = (&mut self.coming, &mut self.other) else { return };
+        if let Some(held) = &mut coming.held {
+            *held = body.into();
+        } else {
+            other.amend = Some(wire::numbered(coming.turn, body));
+            other.flush();
+        }
+    }
+
+    // other が引き継いだ移動を始めていたら、片付けさせる
+    fn leave_coming(&mut self) {
+        if let (Some(Coming { held: None, .. }), Some(other)) = (self.coming.take(), &mut self.other) {
+            other.leave();
         }
     }
 
     // 引き継いだ移動をやめる
     fn drop_coming(&mut self, app: &mut Frame) {
-        if let Some(Coming { asked, .. }) = self.coming.take() {
-            if let Some((_, question)) = asked {
-                question.close(app);
-            }
-            if let Some(other) = &mut self.other {
-                other.send(message::LEAVE, &[]);
-            }
-        }
+        self.drop_question(app);
+        self.leave_coming();
     }
 
     // 引き継いだ移動が、文書を出さずに終わった
@@ -288,10 +375,8 @@ impl Remote {
         let Some(coming) = self.coming.as_mut().filter(|coming| from.number() == Some(coming.turn)) else { return false };
         match kind {
             message::ARRIVED => {
-                self.drop_question(app);
-                self.coming = None;
-                self.swap();
-                return true;
+                coming.arrived = true;
+                return self.enter(app);
             }
             message::HAND_BACK => {
                 let declined = from.number() == Some(1);
@@ -307,6 +392,34 @@ impl Remote {
         false
     }
 
+    // 文書ができていれば、出す子を入れ替える。入れ替えたら true
+    fn enter(&mut self, app: &mut Frame) -> bool {
+        if !self.arrived() || self.pending.as_ref().is_some_and(|pending| !late(pending.since)) {
+            return false;
+        }
+        self.drop_question(app);
+        self.coming = None;
+        self.swap();
+        if let Some((kind, body)) = self.pending.take().and_then(|pending| pending.to) {
+            self.command(kind, &body);
+        }
+        true
+    }
+
+    fn arrived(&self) -> bool {
+        self.coming.as_ref().is_some_and(|coming| coming.arrived)
+    }
+
+    // 次に確かめるまでの時間（ms）
+    fn rest(&self) -> f64 {
+        if self.busy {
+            return 0.0;
+        }
+        let watch = self.arrived() || self.other.as_ref().is_some_and(|other| other.leaving.is_some());
+        let asked = self.coming.as_ref().and_then(|coming| coming.asked.as_ref()).map_or(f64::INFINITY, |(_, question)| question.rest());
+        if watch { asked.min(WATCH_MS) } else { asked }
+    }
+
     fn drop_question(&mut self, app: &mut Frame) {
         if let Some((_, question)) = self.coming.as_mut().and_then(|coming| coming.asked.take()) {
             question.close(app);
@@ -315,7 +428,7 @@ impl Remote {
 
     // 引き継いだ子の代わりに、利用者に聞く
     fn ask(&mut self, app: &mut Frame) {
-        let Some(Coming { turn, from, asked }) = &mut self.coming else { return };
+        let Some(Coming { turn, from, asked, .. }) = &mut self.coming else { return };
         let Some((what, question)) = asked else { return };
         let Some(button) = question.poll(app, |callback| what.dialog(callback), what.cancel) else { return };
         *asked = None;
@@ -335,7 +448,7 @@ impl Remote {
         if let Some(before) = &mut self.other {
             modal::remove_child(before.id);
             kingy::place_child(before.id, &[]);
-            before.send(message::LEAVE, &[]);
+            before.leave();
         }
         self.download = State::default();
     }
@@ -348,16 +461,16 @@ impl Remote {
                     self.open(&url, message::NAVIGATE, url.as_str().as_bytes());
                 }
             }
-            WebviewOp::Back => self.send(message::BACK, &[]),
-            WebviewOp::Forward => self.send(message::FORWARD, &[]),
+            WebviewOp::Back => self.command(message::BACK, &[]),
+            WebviewOp::Forward => self.command(message::FORWARD, &[]),
             WebviewOp::Reload if self.task.is_none() => {
                 if let Some(url) = net::parse(&self.state.url) {
                     let body = format!("{}\0{url}", self.state.limit);
                     self.open(&url, message::REOPEN, body.as_bytes());
                 }
             }
-            WebviewOp::Reload => self.send(message::RELOAD, &[]),
-            WebviewOp::Stop => self.send(message::STOP, &[]),
+            WebviewOp::Reload => self.command(message::RELOAD, &[]),
+            WebviewOp::Stop => self.command(message::STOP, &[]),
             WebviewOp::CancelDownload if self.state.download.is_empty() => {
                 if let Some(other) = &mut self.other {
                     other.send(message::CANCEL_DOWNLOAD, &[]);
@@ -374,7 +487,7 @@ impl Remote {
                 }
                 if let Some(task) = &mut self.task {
                     task.desk.forget(url);
-                    task.send(message::CLEAR_DATA, text.as_bytes());
+                    self.command(message::CLEAR_DATA, text.as_bytes());
                 } else {
                     files::forget_storage(&url);
                     self.op(WebviewOp::Reload);
@@ -632,14 +745,14 @@ impl View {
         let pages = pages.fold(self.app.rest(), f64::min);
         // 子が受け取りきれていない分は、すぐ続きを送る
         let sending = self.pages.iter().any(|embed| matches!(&embed.kind, Kind::Remote(remote) if remote.sending()));
-        if api::exiting() || self.pages.iter().any(|embed| matches!(&embed.kind, Kind::Remote(remote) if remote.busy)) {
+        if api::exiting() {
             return 0.0;
         }
-        let asking = self.pages.iter().filter_map(|embed| match &embed.kind {
-            Kind::Remote(remote) => Some(remote.coming.as_ref()?.asked.as_ref()?.1.rest()),
+        let remotes = self.pages.iter().filter_map(|embed| match &embed.kind {
+            Kind::Remote(remote) => Some(remote.rest()),
             Kind::Local(_) => None,
         });
-        pumps.into_iter().chain(asking).fold(if sending { pages.min(1.0) } else { pages }, f64::min)
+        pumps.into_iter().chain(remotes).fold(if sending { pages.min(1.0) } else { pages }, f64::min)
     }
 
     // ダイアログと kingy.overlay の矩形をカーネルに伝える。画面に出した後で呼ぶ。
@@ -678,17 +791,22 @@ impl View {
         let until = kingy::ticks() + budget;
         // 出していない方の子からは、ファイルの頼みと、ダウンロードと引き継いだ移動の様子だけを聞く
         let mut swapped = false;
-        while let Some(told) = remote.other.as_mut().and_then(|other| other.receive(&mut self.buf, until)) {
+        while !remote.arrived() && let Some(told) = remote.other.as_mut().and_then(|other| other.receive(&mut self.buf, until)) {
             match told {
                 Told::Gone => {
                     (remote.other, remote.download) = (None, State::default());
-                    if remote.coming.is_some() {
+                    remote.renew();
+                    if remote.other.is_none() {
                         remote.abandon(&mut self.app, false, true);
                     }
                 }
                 Told::Busy => {
                     remote.busy = true;
                     break;
+                }
+                Told::Message(message::LEFT, _) => {
+                    remote.other.iter_mut().for_each(|other| other.leaving = None);
+                    remote.start_coming();
                 }
                 Told::Message(message::STATE, body) => remote.download = State::decode(&body).unwrap_or_default(),
                 Told::Message(message::SAVE_FAILED, body) => remote.send(message::SAVE_FAILED, &body[..body.len().min(200)]),
@@ -700,6 +818,8 @@ impl View {
                 }
             }
         }
+        remote.end_stuck(|other| other.stuck());
+        swapped |= remote.enter(&mut self.app);
         remote.ask(&mut self.app);
         if swapped && self.focus == Some(index) {
             modal::focus_child(self.child());
@@ -752,6 +872,11 @@ impl View {
                         }
                         message::AMEND => remote.amend(body),
                         message::DROP => remote.drop_coming(&mut self.app),
+                        message::SYNCED => {
+                            let number = Reader(body).number();
+                            remote.pending.take_if(|pending| Some(pending.number) == number);
+                            remote.busy |= remote.arrived();
+                        }
                         message::PRESSED => self.set_focus(Some(index)),
                         message::POPUP => self.popup(index, &String::from_utf8_lossy(body)),
                         _ => {}

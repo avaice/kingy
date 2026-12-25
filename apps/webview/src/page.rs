@@ -765,7 +765,7 @@ impl Page {
         }
         let due = |told: u64| kingy::ticks() >= told + kingy::ticks_per_second() * AMEND_MS as u64 / 1000;
         match &self.load {
-            Some(Load::Elsewhere(elsewhere, _)) if elsewhere.stale || self.moved(elsewhere) && due(elsewhere.told) => Some((message::AMEND, self.hand_over()?)),
+            Some(Load::Elsewhere(elsewhere, _)) if (elsewhere.stale || self.moved(elsewhere)) && due(elsewhere.told) => Some((message::AMEND, self.hand_over()?)),
             _ => None,
         }
     }
@@ -1076,7 +1076,7 @@ impl Page {
             Some(Load::Waiting(..)) => 0.0,
             Some(Load::Fetching(..) | Load::Receiving(..)) => net::REST_MS,
             Some(Load::Asking(ref asking, _)) => asking.question.rest(),
-            Some(Load::Elsewhere(ref elsewhere, _)) if self.moved(elsewhere) => AMEND_MS,
+            Some(Load::Elsewhere(ref elsewhere, _)) if elsewhere.stale || self.moved(elsewhere) => AMEND_MS,
             _ if self.saving.borrow().is_some() => net::REST_MS,
             _ => f64::INFINITY,
         };
@@ -1256,13 +1256,15 @@ impl Page {
         self.pdf = None;
         self.failed = false;
         self.vacant = false;
-        self.frame.relayed = None;
+        let relayed = self.frame.relayed.take();
         self.blocked = false;
         self.secure = shown_url.scheme() == "https";
         if let Err(message) = self.frame.show(shown_url.clone(), headers, html, HEAP_LIMIT, view) {
             self.secure = false;
             let _ = self.frame.show(shown_url.clone(), &[], error_page(&shown_url, &message).as_bytes(), HEAP_LIMIT, view);
         }
+        // 親に頼んだまま、答えの出ていないもの
+        self.frame.dialogs(relayed.into_iter().flatten().collect());
         self.restore();
         if let Some(live) = self.frame.live.as_mut() {
             live.update_target();
@@ -1366,10 +1368,15 @@ pub mod message {
     pub fn leaves(kind: u8) -> bool {
         matches!(kind, NAVIGATE | VISIT | REOPEN | BACK | FORWARD | RELOAD | CLEAR_DATA)
     }
+    // 出しているダイアログをやめる知らせか
+    pub fn ends(kind: u8) -> bool {
+        leaves(kind) || matches!(kind, TAKE_OVER | LEAVE)
+    }
     pub const FOCUS: u8 = b'F';
     pub const BLUR: u8 = b'B';
     pub const TAKE_OVER: u8 = b't'; // ほかの子から引き継ぐ移動（番号、Handover::encode）。文書ができるまで画面には出ない
-    pub const LEAVE: u8 = b'l';     // 画面に出さなくなった。文書を片付けて、ダウンロードだけを続ける
+    pub const LEAVE: u8 = b'l';     // 画面に出さなくなった。文書を片付けて、ダウンロードだけを続ける。片付けたら LEFT を返す
+    pub const SYNC: u8 = b'y';      // ここまでの操作を終えたら、同じ番号で SYNCED を返す
     pub const ABANDONED: u8 = b'u'; // HAND_OVER の移動は、文書を出さずに終わった（HAND_OVER の番号、Page::declined、開けなかったか）
     pub const ASKING: u8 = b'q';    // HAND_OVER の移動で、利用者に聞いているか（番号、1 か 0）
     pub const ANSWER: u8 = b'a';    // ASK の答え（番号、ボタンの番号）
@@ -1386,6 +1393,8 @@ pub mod message {
     pub const HAND_OVER: u8 = b'O'; // このタスクでは開けない移動（番号、Handover::encode）
     pub const DROP: u8 = b'X';      // HAND_OVER の移動をやめた
     pub const ARRIVED: u8 = b'A';   // 引き継いだ移動の文書を描いた（番号）
+    pub const LEFT: u8 = b'L';
+    pub const SYNCED: u8 = b'Y';
     pub const HAND_BACK: u8 = b'R'; // 引き継いだ移動は、文書を出さずに終わった（番号、Page::declined）
     pub const ASK: u8 = b'Q';       // 引き継いだ移動で、利用者に聞く（番号、Asked::encode）
     pub const CLOSED: u8 = b'C';
@@ -1486,6 +1495,7 @@ pub fn run() -> ! {
     let mut told = None;
     let mut told_history = None;
     let mut away = false; // 移動をほかのタスクに引き継いだ。ダウンロードだけを続ける
+    let mut synced = None; // まだ返していない SYNC の番号
     let mut asked = false; // 引き継いだ移動のダイアログを、親に頼んである
     files::start_child();
     let mut moved: Option<(Point, i32)> = None;
@@ -1543,7 +1553,9 @@ pub fn run() -> ! {
                 message::LEAVE => {
                     page.clear(&view);
                     (away, *ARRIVING.get(), told) = (true, None, None);
+                    wire::tell(message::LEFT, &[]);
                 }
+                message::SYNC => synced = Reader(&body).number(),
                 message::CLOSE => {
                     page = Page::new(surface.scale as u32);
                     wire::tell(message::CLOSED, &[]);
@@ -1598,6 +1610,9 @@ pub fn run() -> ! {
             }
         }
         if away {
+            if let Some(number) = synced.take() {
+                wire::tell(message::SYNCED, &wire::numbered(number, &[]));
+            }
             if let Some(reason) = page.receive_download() {
                 wire::tell(message::SAVE_FAILED, reason.as_bytes());
             }
@@ -1684,6 +1699,10 @@ pub fn run() -> ! {
         }
         if let Some((kind, body)) = page.tell_elsewhere() {
             wire::tell(kind, &body);
+        }
+        // 移動を頼んだか、やめたかを伝えた後で返す
+        if let Some(number) = synced.take() {
+            wire::tell(message::SYNCED, &wire::numbered(number, &[]));
         }
         if let Some(turn) = ARRIVING.get().filter(|_| page.vacant) {
             let mut out = Fields::default();

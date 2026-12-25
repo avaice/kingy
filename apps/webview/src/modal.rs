@@ -157,7 +157,7 @@ pub fn take_shots() -> Vec<Shot> {
 
 // 別のページへ移るか、閉じるところか
 fn leaving(stage: &Stage) -> bool {
-    stage.leaving || stage.closing || matches!(stage.place, Place::Child) && wire::kept(message::leaves)
+    stage.leaving || stage.closing || matches!(stage.place, Place::Child) && wire::kept(message::ends)
 }
 
 // 出せないので、取り消したことにする。移る・閉じるときも、同じ文書に残ることがあるので、すぐには打ち切らない
