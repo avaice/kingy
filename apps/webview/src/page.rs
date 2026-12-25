@@ -710,6 +710,7 @@ impl Page {
                 let url = self.frame.url.clone();
                 cookie::forget(&url);
                 live::forget_storage(&url);
+                self.frame.sessions.borrow_mut().forget(url.as_str());
                 self.frame.clear_storage(&url);
                 self.reload(false);
             }

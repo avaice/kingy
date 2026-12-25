@@ -5,6 +5,7 @@ use crate::find::Finder;
 use crate::frames::Frames;
 use crate::kit::{Effect, Kit};
 use crate::live::{self, Live, Requests};
+use crate::session::Sessions;
 use crate::{select, sites};
 use crate::guard::{Initiator, policies, same_site};
 use crate::net::{self, Url};
@@ -93,6 +94,7 @@ pub struct Frame {
     pub(crate) context: Context, // 出している文書がしてよいこと
     pub(crate) pdf: Option<Rc<Viewer>>, // 次の show で、PDF を見る画面に渡す
     pub(crate) history: Option<live::History>, // 次の show で、文書に渡す
+    pub(crate) sessions: Rc<RefCell<Sessions>>, // このウィンドウの sessionStorage
     pub(crate) early: Option<net::Streams>, // 次の show で、ページの通信に使う（先読みしたスクリプトと画像）
 }
 
@@ -164,6 +166,7 @@ impl Frame {
             context: Context::default(),
             pdf: None,
             history: None,
+            sessions: Default::default(),
             early: None,
         }
     }
@@ -262,6 +265,7 @@ impl Frame {
                 live.set_alike(alike);
                 live.set_used(used, self.frames.outside.as_ref().map_or(&[], |outside| &outside.used));
                 live.set_focused(!self.asleep);
+                live.use_sessions(self.sessions.clone(), self.frames.outside.as_ref().and_then(|outside| outside.origins.last()).map(String::as_str));
                 let top = self.frames.outside.as_ref().and_then(|outside| outside.urls.last());
                 live.set_site(top.map_or(url.as_str(), String::as_str));
                 if let Some(history) = self.history.take() {
