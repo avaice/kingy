@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use engine::{NodeId, names};
 use fetch::encoding::{Encoding, TextDecoder};
 use ui::Point;
-use web::frames::{self, PARENT, POPUP, Packet, Source, TOP};
+use web::frames::{self, Link, PARENT, POPUP, Packet, Source, TOP};
 use web::host::Destination;
 use web::security::{Context, Sandbox, Space};
 
@@ -26,6 +26,7 @@ pub struct Outside {
     pub name: String,
     pub origins: Vec<String>, // 親から順に、外の文書の出どころ
     urls: Vec<String>,        // 同じく URL（# より後ろを除く）
+    pub parent: (Link, NodeId), // 外の文書と、その中の iframe
 }
 
 // 取りに行っている文書
@@ -429,7 +430,10 @@ impl Frame {
             urls.extend(outside.urls.iter().cloned());
         }
         let referrer = from.referrer(&url).unwrap_or_default();
-        let outside = Outside { referrer, name, origins: self.frame_origins(), urls };
+        let Some(live) = self.live.as_mut() else { return };
+        // SAFETY: Vm は Live の Box の中にあり、中の文書（self.frames）は、スクリプトの外でだけ捨てる
+        let parent = (unsafe { frames::link(live.vm()) }, node);
+        let outside = Outside { referrer, name, origins: self.frame_origins(), urls, parent };
         let scale = self.scale;
         let Some(child) = self.frames.list.iter_mut().find(|child| child.node == node) else { return };
         child.frame = None;

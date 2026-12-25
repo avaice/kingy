@@ -238,6 +238,8 @@ impl Frame {
             Ok(mut live) => {
                 if let Some(outside) = &self.frames.outside {
                     web::frames::set_parent(live.vm(), &outside.referrer, &outside.name, &outside.origins);
+                    // SAFETY: Vm は Live の Box の中にあり、iframe の中の文書は、親の frames_tick の中でスクリプトの外でだけ捨てる
+                    unsafe { web::frames::connect(live.vm(), &outside.parent.0, outside.parent.1) };
                 }
                 // 外の文書と出どころの違う iframe と、出どころのない文書は、クリップボードに書けない
                 let own = self.context.origin(url.as_str());
