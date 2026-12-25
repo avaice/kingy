@@ -14,7 +14,7 @@ mod pci;
 pub mod usage;
 
 #[cfg(feature = "module")]
-pub use device::{AudioDevice, NetDevice, UsbKeyboard, UsbTouchpad, WifiDevice};
+pub use device::{AcpiDevice, AudioDevice, NetDevice, UsbKeyboard, UsbTouchpad, WifiDevice};
 pub use pci::Pci;
 
 // 機器の種類（PCI のクラス・サブクラス・インターフェース）
@@ -25,6 +25,7 @@ pub mod class {
     pub const AC97: u32 = 0x04_01_00;
     pub const HD_AUDIO: u32 = 0x04_03_00;
     pub const ISA_BRIDGE: u32 = 0x06_01_00;
+    pub const SIGNAL_PROCESSING: u32 = 0x11_80_00; // Intel の SPI・I2C のコントローラなど
 }
 
 #[repr(C)]

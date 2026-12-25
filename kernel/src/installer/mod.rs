@@ -1,14 +1,14 @@
-// インストーラー（feature installer でビルドしたカーネル）。USB メモリから起動して、Kingy を SATA のディスクにインストールする
+// インストーラー（feature installer でビルドしたカーネル）。USB メモリから起動して、Kingy を内蔵のディスクにインストールする
 //   アプリは動かさない。ディスクを書き換える処理は、このビルドにだけある
 //   画面: はじめ → インストール先の選択 → インストール方法 →（何かを消すなら確認）→ インストール中 → 完了か失敗
 mod layout;
 
-use crate::ahci::{self, Ahci};
 use crate::fat32::{self, Fat32};
+use crate::internal::{self, Internal};
 use crate::keyboard::{self, Key, Keyboard};
 use crate::language::{self, Language};
 use crate::remote_update::{INSTALL_FLAG_LBA, SECTOR};
-use crate::{desktop, disk, display, font, graphics, log, mouse, pci, power, process, timer, usb_input};
+use crate::{acpi, desktop, disk, display, drivers, font, graphics, log, mouse, power, process, timer, usb_input};
 use graphics::{color, Rect};
 use layout::{DiskMap, Kind, Layout, Part, Step};
 
@@ -94,14 +94,14 @@ enum Input {
     Click(usize, usize),
 }
 
-static mut DISKS: [Option<Ahci>; MAX_DISKS] = [const { None }; MAX_DISKS];
+static mut DISKS: [Option<Internal>; MAX_DISKS] = [const { None }; MAX_DISKS];
 static mut MAPS: [Option<DiskMap>; MAX_DISKS] = [None; MAX_DISKS]; // GPT の中身
 static mut BLANK: [bool; MAX_DISKS] = [false; MAX_DISKS]; // GPT も MBR のパーティションもない
 static mut CLICK: Option<(usize, usize)> = None; // 左ボタンを押した場所
 static mut SHOWN: u64 = 0; // ページを替えた時刻
 static mut LOG_COPY: [u8; 16384] = [0; 16384];
 
-fn disks() -> &'static mut [Option<Ahci>; MAX_DISKS] {
+fn disks() -> &'static mut [Option<Internal>; MAX_DISKS] {
     unsafe { &mut *(&raw mut DISKS) }
 }
 
@@ -128,13 +128,14 @@ pub fn run() -> ! {
     if let Some(usb) = usb.as_ref() {
         display::load_fonts(usb);
         load_language(usb);
+        drivers::load(usb, |class| class == driver::class::SIGNAL_PROCESSING); // SPI でつながったキーボードとトラックパッド
     }
     find_disks();
     let mut ui = Ui { page: Page::Welcome, focus: 1, targets: [0; MAX_DISKS], count: 0, selected: 0, method: None, entry: false, first: 0, need: 0, error: b"" };
     if let Some(usb) = usb.as_ref() {
         ui.need = layout::needed_sectors(usb);
-        for (disk, ahci) in disks().iter().enumerate() {
-            if ahci.as_ref().is_some_and(|ahci| layout::fits(erase_layout(), ahci.sectors, ui.need)) {
+        for (disk, internal) in disks().iter().enumerate() {
+            if internal.as_ref().is_some_and(|internal| layout::fits(erase_layout(), internal.unit(), internal.sectors(), ui.need)) {
                 ui.targets[ui.count] = disk;
                 ui.count += 1;
             }
@@ -376,7 +377,7 @@ fn scroll_buttons(ui: &Ui) -> [Option<(bool, Rect)>; 2] {
 // 選んだディスクに、method で入れるときの並び。使えなければ、その理由
 fn layout_for(ui: &Ui, method: Method) -> Result<Layout, &'static [u8]> {
     let disk = ui.targets[ui.selected];
-    let total = disks()[disk].as_ref().map_or(0, |ahci| ahci.sectors);
+    let (unit, total) = disks()[disk].as_ref().map_or((1, 0), |internal| (internal.unit(), internal.sectors()));
     match method {
         Method::Erase => Ok(erase_layout()),
         _ if !disk::uefi() => Err(text("Available only when started with UEFI", "UEFI で起動したときだけ使えます")),
@@ -385,7 +386,7 @@ fn layout_for(ui: &Ui, method: Method) -> Result<Layout, &'static [u8]> {
                 return Err(text("No unallocated space", "未割り当て領域がありません"));
             };
             let free = Layout::Free { start, sectors };
-            if !layout::fits(free, total, ui.need) {
+            if !layout::fits(free, unit, total, ui.need) {
                 return Err(text("Not enough unallocated space", "未割り当て領域が足りません"));
             }
             Ok(free)
@@ -393,7 +394,7 @@ fn layout_for(ui: &Ui, method: Method) -> Result<Layout, &'static [u8]> {
         Method::Replace(i) => {
             let part = map(disk).and_then(|map| map.parts[i]).ok_or(b"no partition".as_slice())?;
             let replace = Layout::Replace { entry: part.entry, start: part.start, sectors: part.sectors() };
-            if !layout::fits(replace, total, ui.need) {
+            if !layout::fits(replace, unit, total, ui.need) {
                 return Err(text("The partition is too small", "パーティションが小さすぎます"));
             }
             Ok(replace)
@@ -423,6 +424,7 @@ fn with_disk<T>(f: impl FnOnce() -> T) -> T {
 // キーかクリックを1つ受け取る。なければ、USB の機器を探す仕事に順番を譲る
 fn next_input(keyboard: &mut Keyboard) -> Option<Input> {
     unsafe { core::arch::asm!("cli") };
+    acpi::poll();
     usb_input::poll();
     mouse::poll();
     let click = unsafe { (*(&raw mut CLICK)).take() };
@@ -453,35 +455,29 @@ pub fn pointer(px: usize, py: usize, buttons: u8, before: u8) {
     }
 }
 
-// 起動したディスクとは別のコントローラにある SATA のディスクを開いて、中身を読む
+// 起動したディスクとは別のコントローラにある内蔵のディスクを開いて、中身を読む
 fn find_disks() {
-    let boot = disk::controller_pci();
     let mut count = 0;
-    pci::find(ahci::PCI_CLASS, |pci| {
-        if Some(pci) != boot {
-            ahci::open_ports(pci, |mut ahci| {
-                log::line(&[log::Part::Text(b"installer: disk on port "), log::Part::Number(ahci.index as u64), log::Part::Text(b" sectors "), log::Part::Number(ahci.sectors)]);
-                let sectors = ahci.sectors;
-                let map = layout::scan(&mut |lba, buf| ahci.read(lba, buf).ok(), sectors);
-                let mut mbr = [0u8; SECTOR];
-                let blank = map.is_none() && ahci.read(0, &mut mbr).is_ok() && (mbr[510..] != [0x55, 0xAA] || (0..4).all(|i| mbr[0x1BE + i * 16 + 4] == 0));
-                unsafe {
-                    (*(&raw mut MAPS))[count] = map;
-                    (*(&raw mut BLANK))[count] = blank;
-                }
-                disks()[count] = Some(ahci);
-                count += 1;
-                count < MAX_DISKS
-            });
+    internal::open_all(disk::controller_pci(), |_, mut internal| {
+        internal.log(b"disk");
+        let (unit, sectors) = (internal.unit(), internal.sectors());
+        let map = layout::scan(&mut |lba, buf| internal.read(lba, buf).ok(), unit, sectors);
+        let mut mbr = [0u8; SECTOR];
+        let blank = map.is_none() && internal.read(0, &mut mbr).is_ok() && (mbr[510..] != [0x55, 0xAA] || (0..4).all(|i| mbr[0x1BE + i * 16 + 4] == 0));
+        unsafe {
+            (*(&raw mut MAPS))[count] = map;
+            (*(&raw mut BLANK))[count] = blank;
         }
-        (count == MAX_DISKS).then_some(())
+        disks()[count] = Some(internal);
+        count += 1;
+        count < MAX_DISKS
     });
 }
 
 fn install(usb: &Fat32, disk: usize, layout: Layout) -> Result<(), &'static [u8]> {
-    let Some(ahci) = disks()[disk].take() else { return Err(b"disk not found") };
-    let sectors = ahci.sectors;
-    disk::set_target(Some(ahci));
+    let Some(internal) = disks()[disk].take() else { return Err(b"disk not found") };
+    let sectors = internal.sectors();
+    disk::set_target(Some(internal));
     log::line(&[log::Part::Text(b"installer: writing")]);
     let mut last = None;
     let result = with_disk(|| {
@@ -579,8 +575,8 @@ fn disk_name(index: usize, disk: usize, out: &mut Text) {
     out.push(text("Disk ", "ディスク "));
     out.number(index as u64 + 1);
     out.push(b": ");
-    if let Some(ahci) = disks()[disk].as_ref() {
-        out.push(model(ahci));
+    if let Some(internal) = disks()[disk].as_ref() {
+        out.push(model(internal));
     }
 }
 
@@ -747,7 +743,7 @@ fn paint_row(area: Rect, index: usize, disk: usize, selected: bool) {
     disk_name(index, disk, &mut name);
     font::draw_small_text(area.x + 12, area.y + 8, name.as_bytes(), color::BLACK);
     let mut capacity = Text::new();
-    size(disks()[disk].as_ref().map_or(0, |ahci| ahci.sectors), &mut capacity);
+    size(disks()[disk].as_ref().map_or(0, Internal::sectors), &mut capacity);
     font::draw_small_text(area.right() - 12 - small_width(capacity.as_bytes()), area.y + 8, capacity.as_bytes(), color::BLACK);
     let mut contents = Text::new();
     summary(disk, &mut contents);
@@ -773,7 +769,7 @@ fn paint_confirm(ui: &Ui) {
         None => {
             disk_name(ui.selected, disk, &mut name);
             summary(disk, &mut contents);
-            disks()[disk].as_ref().map_or(0, |ahci| ahci.sectors)
+            disks()[disk].as_ref().map_or(0, Internal::sectors)
         }
     };
     name.push(b"  ");
@@ -799,7 +795,7 @@ fn paint_methods(ui: &Ui) {
     let mut name = Text::new();
     disk_name(ui.selected, disk, &mut name);
     name.push(b"  ");
-    size(disks()[disk].as_ref().map_or(0, |ahci| ahci.sectors), &mut name);
+    size(disks()[disk].as_ref().map_or(0, Internal::sectors), &mut name);
     font::draw_small_text(x, y, name.as_bytes(), color::GRAY);
 
     for (next, area) in scroll_buttons(ui).into_iter().flatten() {
@@ -909,7 +905,7 @@ enum Kingy {
 
 // ディスクの使い方を横長の帯で描く。kingy があれば、そこを Kingy の色にする
 fn paint_disk_bar(bar: Rect, disk: usize, kingy: Option<Kingy>) {
-    let total = disks()[disk].as_ref().map_or(1, |ahci| ahci.sectors).max(1);
+    let total = disks()[disk].as_ref().map_or(1, Internal::sectors).max(1);
     let x_at = |lba: u64| bar.x + (bar.w as u64 * lba.min(total) / total) as usize;
     graphics::rect_rgb(bar.x, bar.y, bar.w, bar.h, UNUSED);
     if let Some(Kingy::Whole) = kingy {
@@ -1023,10 +1019,11 @@ fn paint_failure(reason: &[u8]) {
     }
 }
 
-fn model(ahci: &Ahci) -> &[u8] {
-    let end = ahci.model.iter().rposition(|&c| c != b' ' && c != 0).map_or(0, |i| i + 1);
-    let start = ahci.model[..end].iter().position(|&c| c != b' ').unwrap_or(end);
-    &ahci.model[start..end]
+fn model(disk: &Internal) -> &[u8] {
+    let model = disk.model();
+    let end = model.iter().rposition(|&c| c != b' ' && c != 0).map_or(0, |i| i + 1);
+    let start = model[..end].iter().position(|&c| c != b' ').unwrap_or(end);
+    &model[start..end]
 }
 
 struct Text {

@@ -755,8 +755,12 @@ fn power(kind: u64) -> u64 {
     if kind > 1 {
         return ERROR;
     }
+    if kind == 0 {
+        disk::locked(disk::shutdown);
+        crate::power::shutdown()
+    }
     disk::locked(disk::sync);
-    if kind == 0 { crate::power::shutdown() } else { crate::power::restart() }
+    crate::power::restart()
 }
 
 fn apply_update(addr: u64, len: u64) -> u64 {

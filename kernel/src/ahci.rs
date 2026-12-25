@@ -82,24 +82,6 @@ pub struct Ahci {
     pub model: [u8; 40],   // 型番（後ろは空白）
 }
 
-// コントローラにつながっているディスクごとに f を呼ぶ。f が Some を返したらそこで終わる
-//   使わなかったポートは止めたままにする（ファームウェアが置いた場所に書き込まれないように）
-pub fn find<T>(pci: Pci, mut f: impl FnMut(&mut Ahci) -> Option<T>) -> Option<(Ahci, T)> {
-    let mut found = None;
-    open_ports(pci, |mut ahci| match f(&mut ahci) {
-        Some(value) => {
-            log::line(&[log::Part::Text(b"ahci: boot disk on port "), log::Part::Number(ahci.index as u64)]);
-            found = Some((ahci, value));
-            false
-        }
-        None => {
-            ahci.close();
-            true
-        }
-    });
-    found
-}
-
 // つながっているディスクを順に開いて f に渡す。f が false を返したらそこで終わる
 //   開けなかったポートは、理由をログに書く（実機で見つからないときに調べられるように）
 pub fn open_ports(pci: Pci, mut f: impl FnMut(Ahci) -> bool) {
