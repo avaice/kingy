@@ -35,6 +35,7 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         "GET /child" => (200, HTML, "<body style='margin:0'><a target=_top href='/moved' style='display:block;height:100px'>x</a><script>top.location.href = '/hijacked'</script>"),
         "GET /boxed" => (200, HTML, "<form method=post action='/sent'></form><script>document.forms[0].submit(); parent.postMessage('boxed ' + origin, '*')</script>"),
         "GET /denied" => (200, "Content-Type: text/html\r\nX-Frame-Options: DENY", "<script>parent.postMessage('denied shown', '*')</script>"),
+        "GET /focus" => (200, HTML, "<a href=/focused>x</a><script>document.links[0].focus()</script>"),
         "GET /csp" => (200, "Content-Type: text/html\r\nContent-Security-Policy: script-src 'nonce-a'; connect-src 'none'", "<script>window.bad = 1</script><script nonce=a>window.results = ['inline ' + window.bad]; fetch('/ok').then(() => results.push('sent'), () => results.push('blocked')).then(() => window.done = 1)</script>"),
         "GET /slow" => {
             std::thread::sleep(Duration::from_millis(1500));
@@ -148,6 +149,15 @@ impl Browser {
         self.until(path, |b| !b.page.loading_document());
     }
 
+    fn click(&mut self, x: i32, y: i32) {
+        let at = Point { x, y };
+        self.page.frame.pointer_move(Some(at), 0);
+        self.step();
+        self.page.frame.pointer(kingy::PointerKind::Down(kingy::MouseButton::Left), at, (false, false));
+        self.step();
+        self.page.frame.pointer(kingy::PointerKind::Up(kingy::MouseButton::Left), at, (false, false));
+    }
+
     fn eval(&mut self, js: &str) -> String {
         self.page.frame.live.as_mut().map_or(String::new(), |live| live.evaluate(js).unwrap_or_else(|e| e))
     }
@@ -210,13 +220,13 @@ fn frames(b: &mut Browser) {
     assert_eq!(b.eval("String(results)"), "boxed null");
     assert_eq!((b.hits("GET /hijacked"), b.hits("POST /sent")), (0, 0));
     // 利用者が押したリンクは、トップのページを移せる
-    let at = Point { x: 50, y: 50 };
-    b.page.frame.pointer_move(Some(at), 0);
-    b.step();
-    b.page.frame.pointer(kingy::PointerKind::Down(kingy::MouseButton::Left), at, (false, false));
-    b.step();
-    b.page.frame.pointer(kingy::PointerKind::Up(kingy::MouseButton::Left), at, (false, false));
+    b.click(50, 50);
     b.until("click", |b| b.hits("GET /moved") == 1);
+    // 何もない所を押しても、フォーカスのあるリンクは開かない
+    b.open("/focus");
+    b.click(300, 300);
+    b.wait(200);
+    assert_eq!(b.hits("GET /focused"), 0);
 }
 
 fn address(b: &mut Browser) {

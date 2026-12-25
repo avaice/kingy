@@ -1049,7 +1049,11 @@ impl Live {
             screen.set_scroll((sy * ratio) as i32);
             screen.target_at(((x + sx) * ratio) as i32, ((y + sy) * ratio) as i32)
         };
-        target.unwrap_or_else(|| self.focus_target())
+        // 何もない所は、ルート要素
+        target.unwrap_or_else(|| {
+            let doc = &self.page.doc;
+            doc.children(doc.root()).find(|&n| doc.kind(n) == NodeKind::Element).unwrap_or(doc.root())
+        })
     }
 
     // ポインタがビューポートの (x, y)（CSS px）へ動いた（None は外へ出た）。buttons は押しているボタン（1 左、2 右）。
