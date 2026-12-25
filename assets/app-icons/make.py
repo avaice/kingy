@@ -191,8 +191,17 @@ def format_(g):
     g.shape(rrect(8, 10.5, 16, 18.5, 3), '#4aa0f5', '#0a2a6a', sheen_to=18, deep='#1450c0')
     g.raw('<path d="M12 15.5 L20 23.5 M20 15.5 L12 23.5" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/>')
 
+def reversi(g):
+    g.shadow(16, 29.5, 11)
+    g.shape(rrect(3, 3, 26, 26, 5), '#34a85a', '#0d4420', sheen_to=13, deep='#146b34')
+    g.raw('<path d="M16 4.5 V27.5 M4.5 16 H27.5" stroke="#0d4420" stroke-opacity=".55" stroke-width="1"/>')
+    g.shape(circle((10.5, 10.5, 4)), '#ffffff', '#5a6470', width=.7, deep='#cfd6e0')
+    g.shape(circle((21.5, 21.5, 4)), '#ffffff', '#5a6470', width=.7, deep='#cfd6e0')
+    g.shape(circle((21.5, 10.5, 4)), '#485260', '#0a0e14', width=.7, deep='#181c24')
+    g.shape(circle((10.5, 21.5, 4)), '#485260', '#0a0e14', width=.7, deep='#181c24')
+
 APPS = dict(webtraveler=web_, explorer=explorer_, chat=chat, memo=memo, player=player, settings=settings,
-            sysinfo=sysinfo, taskmgr=taskmgr, i3js=i3js, webapp=webapp, desktop=folder, code=code, calc=calc, clock=clock, store=store, paint=paint, format=format_)
+            sysinfo=sysinfo, taskmgr=taskmgr, i3js=i3js, webapp=webapp, desktop=folder, code=code, calc=calc, clock=clock, store=store, paint=paint, format=format_, reversi=reversi)
 OUT = D
 for name, draw in APPS.items():
     open(os.path.join(OUT, f'{name}-32.svg'), 'w').write(make('aero', False, draw))

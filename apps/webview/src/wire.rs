@@ -143,6 +143,14 @@ impl Fields {
     }
 }
 
+// 番号を先頭に付ける
+pub fn numbered(number: u64, body: &[u8]) -> Vec<u8> {
+    let mut out = Fields::default();
+    out.number(number);
+    out.0.extend_from_slice(body);
+    out.0
+}
+
 pub struct Reader<'a>(pub &'a [u8]);
 
 impl<'a> Reader<'a> {
