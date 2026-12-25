@@ -171,6 +171,7 @@ const SET_WIFI: u64 = 85;
 const RESTART_INSTALLER: u64 = 114;
 const TOUCHPAD: u64 = 115;
 const SET_TOUCHPAD: u64 = 116;
+const WAIT: u64 = 117;
 const EXIT: u64 = u64::MAX - 1;
 const ERROR: u64 = u64::MAX;
 
@@ -211,7 +212,7 @@ pub fn name(number: u64) -> &'static [u8] {
         PROFILE_STOP => b"PROFILE_STOP", SURFACE => b"SURFACE", PRESENT => b"PRESENT", AUDIO_WRITE => b"AUDIO_WRITE",
         AUDIO_QUEUED => b"AUDIO_QUEUED", AUDIO_STOP => b"AUDIO_STOP", VOLUME => b"VOLUME",
         SET_VOLUME => b"SET_VOLUME", DISK_USAGE => b"DISK_USAGE", DICTIONARY => b"DICTIONARY", SET_IME => b"SET_IME",
-        TOUCHPAD => b"TOUCHPAD", SET_TOUCHPAD => b"SET_TOUCHPAD",
+        TOUCHPAD => b"TOUCHPAD", SET_TOUCHPAD => b"SET_TOUCHPAD", WAIT => b"WAIT",
         PANIC => b"PANIC", CONNECTORS => b"CONNECTORS", READ_SYSTEM_LOG => b"READ_SYSTEM_LOG",
         READ_SYSCALL_LOG => b"READ_SYSCALL_LOG", APPLY_UPDATE => b"APPLY_UPDATE",
         POLL_CLOSE_REQUEST => b"POLL_CLOSE_REQUEST", POLL_CLICK => b"POLL_CLICK",
@@ -238,7 +239,7 @@ pub fn logged_name(number: u8) -> &'static [u8] {
 
 // 描画・入力・時刻取得のように繰り返し呼ばれるものは、ログでは続けて届いた分をまとめる
 fn noisy(number: u64) -> bool {
-    matches!(number, WRITE | PRINT | RECT | CLEAR | DRAW_KBMP | PRINT_SMALL | FIT_TEXT | BEGIN_FRAME | PRESENT_FRAME | SURFACE | PRESENT | SCREEN_SIZE | DISPLAY | LANGUAGE | REVISION | FOCUSED | GET_KEY_CODE | TIME | POLL_CLOSE_REQUEST | POLL_CLICK | POLL_POINTER | POLL_MOTION | SEND | RECEIVE | PLACE_CHILD | WIFI_STATUS | WINDOWS | NET_LIGHTS | SCREENSHOT)
+    matches!(number, WRITE | PRINT | RECT | CLEAR | DRAW_KBMP | PRINT_SMALL | FIT_TEXT | BEGIN_FRAME | PRESENT_FRAME | SURFACE | PRESENT | SCREEN_SIZE | DISPLAY | LANGUAGE | REVISION | FOCUSED | GET_KEY_CODE | TIME | POLL_CLOSE_REQUEST | POLL_CLICK | POLL_POINTER | POLL_MOTION | SEND | RECEIVE | PLACE_CHILD | WIFI_STATUS | WINDOWS | NET_LIGHTS | SCREENSHOT | WAIT)
 }
 
 // ログに残す。戻り値が ERROR なら（GET_KEY_CODE は、キーがないときの普通の返事）、イベントのログにも書く
@@ -277,11 +278,12 @@ static mut CHANGES: u64 = 0;
 
 pub fn changed() {
     unsafe { CHANGES += 1 };
+    process::wake_all(); // アプリは REVISION を見て読み直す
 }
 
 fn handle(number: u64, args: [u64; 6]) -> u64 {
     if matches!(number, WRITE_FILE | APPEND_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE | APPLY_WALLPAPER) {
-        unsafe { CHANGES += 1 };
+        changed();
     }
     let needed = needs(number);
     if process::permissions() & needed != needed {
@@ -306,6 +308,10 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         CLEAR => on_canvas(clear),
         DRAW_KBMP => on_canvas(|| draw_kbmp(args[0], args[1], args[2], args[3], args[4], args[5])),
         GET_KEY_CODE => get_key_code(),
+        WAIT => {
+            process::sleep(args[0]);
+            0
+        }
         PRINT_SMALL => on_canvas(|| print_small(args[0], args[1], args[2], args[3], args[4])),
         DNS_RESOLVE => dns_resolve(args[0], args[1], args[2], args[3] == 1, args[4] != 0),
         TCP_CONNECT => tcp_connect(args[0], args[1], args[2] != 0),
@@ -739,7 +745,10 @@ fn tcp_recv(handle: u64, addr: u64, len: u64, no_wait: bool) -> u64 {
         return ERROR;
     };
     match net::socket::recv(process::current(), handle as usize, buf, !no_wait) {
-        net::socket::Recv::Data(n) => n as u64,
+        net::socket::Recv::Data(n) => {
+            process::wake(process::current()); // 読み残しがあるかもしれない
+            n as u64
+        }
         net::socket::Recv::Finished => 0,
         net::socket::Recv::Empty if no_wait => NET_NOT_YET,
         _ => ERROR, // 切れたか、待っても届かなかった

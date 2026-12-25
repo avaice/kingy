@@ -222,6 +222,12 @@ pub fn ready() -> bool {
     !unsafe { (*(&raw const NEXT))[0].waiting }
 }
 
+// idle で進める計算が残っているか
+#[cfg(not(feature = "host"))]
+pub fn busy() -> bool {
+    unsafe { (*(&raw const NEXT)).iter().any(|ahead| ahead.waiting) }
+}
+
 // キーを待つ間に呼ぶ。prepare で伝えられた読みの計算を、少しだけ進める
 pub fn idle() {
     let next = unsafe { &mut *(&raw mut NEXT) };

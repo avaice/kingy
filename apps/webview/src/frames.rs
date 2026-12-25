@@ -77,6 +77,12 @@ impl Frames {
         Frames { list: Vec::new(), streams: Streams::new(), next: 1, version: None, outside: None, up: Vec::new(), over: None, grab: None, keyed: None }
     }
 
+    // 次に進めるまでの時間（ms）
+    pub fn rest(&self) -> f64 {
+        let frames = self.list.iter().filter_map(|child| child.frame.as_deref());
+        frames.map(Frame::rest).fold(self.streams.rest(), f64::min)
+    }
+
     // 文書を替えるときに、中のものを捨てる
     pub fn clear(&mut self) {
         for child in &self.list {
@@ -453,6 +459,7 @@ impl Frame {
             }
         }
         if let Some(live) = self.live.as_mut() {
+            self.stirred = true;
             frames::loaded(live.vm(), node);
         }
     }
@@ -531,6 +538,7 @@ impl Frame {
             if to == TOP && outer {
                 self.frames.up.push(Outgoing { to, packet, direct: false });
             } else if let Some(live) = self.live.as_mut() {
+                self.stirred = true;
                 frames::message(live.vm(), Some(Some(node).filter(|_| direct)), &packet);
             }
         }

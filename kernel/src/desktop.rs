@@ -715,7 +715,9 @@ pub fn draw() {
                 }
             }
         }
-        desktop.layout_changed = false;
+        if core::mem::take(&mut desktop.layout_changed) {
+            process::wake_all(); // 窓の大きさや並びが変わった
+        }
         for window in desktop.windows.iter_mut() {
             window.damage = None;
         }
@@ -1191,6 +1193,7 @@ fn push_shell_event(kind: u64, detail: u8, x: isize, y: isize) {
 
 fn add_shell_event(event: u64) {
     let desktop = desktop();
+    process::wake(desktop.overlay_task);
     let kind = event >> 48;
     let last = (desktop.shell_write + EVENT_QUEUE_SIZE - 1) % EVENT_QUEUE_SIZE;
     if kind == MOVE && desktop.shell_read != desktop.shell_write && desktop.shell_events[last] >> 48 == MOVE {
@@ -1270,6 +1273,7 @@ fn push_event(kind: u64, detail: u8, px: usize, py: usize) {
 }
 
 fn push_app_event(event: u64) {
+    process::wake(process::foreground());
     let kind = event >> 48;
     let desktop = desktop();
     let last = (desktop.event_write + EVENT_QUEUE_SIZE - 1) % EVENT_QUEUE_SIZE;

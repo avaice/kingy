@@ -48,6 +48,7 @@ impl Entry {
 
     fn finish(&mut self, ip: Option<Ip>, keep: u64) {
         (self.done, self.ip, self.until) = (true, ip, timer::ticks() + keep);
+        crate::process::wake_all();
     }
 
     // 聞く（返事が来なければ、聞き直す）

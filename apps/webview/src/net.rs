@@ -25,6 +25,7 @@ const STREAM_CHUNK: usize = 256 << 10; // JS の通信で、一度に渡す量�
 const MAX_STREAMS: usize = 12;         // JS の通信を同時にいくつまで開くか
 const MAX_PER_HOST: usize = 6;         // そのうち、同じつなぎ先へのもの
 const TEXT_RECV_TIMEOUT_SECS: u64 = 10; // 待つ受信と同じ、データが来ない時間の上限
+pub const REST_MS: f64 = 20.0; // 通信を待つ間に眠る時間の上限。届いたらカーネルが起こす
 pub const MAX_IMAGES: usize = 6; // 画像やフォントを同時にいくつまで読むか
 const MAX_CONNS: usize = 18; // 同時に開く接続の数の上限（カーネルの枠は全部のアプリで 24 本）
 
@@ -1718,6 +1719,15 @@ impl Streams {
     // 終わっていない通信があるか
     pub fn busy(&self) -> bool {
         !self.waiting.is_empty() || !self.jobs.is_empty() || !self.ready.is_empty()
+    }
+
+    // 次に poll が要るまでの時間（ms）
+    pub fn rest(&self) -> f64 {
+        match self.busy() {
+            _ if !self.ready.is_empty() => 0.0,
+            true => REST_MS,
+            false => f64::INFINITY,
+        }
     }
 
     // 始められなかった

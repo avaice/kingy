@@ -1190,6 +1190,22 @@ impl Screen {
         self.pending.len() + self.font_queue.len() + self.page.as_ref().and_then(|page| page.parts.later.as_ref()).map_or(0, style::Later::len) + self.batch.len() + self.ready.len() + self.refetch.len() + self.painter.redo_len()
     }
 
+    // 次に advance か load_images が要るまでの時間（ms）
+    pub fn rest(&self) -> f64 {
+        let now = crate::live::now_ms();
+        let motion = self.page.as_ref().map_or(f64::INFINITY, |page| {
+            page.styles.next_frame().map_or(f64::INFINITY, |next| next.max(page.time + crate::live::FRAME_MS) - now)
+        });
+        let queued = !(self.pending.is_empty() && self.font_queue.is_empty() && self.refetch.is_empty()) && self.batch.len() < net::MAX_IMAGES;
+        let images = match self.images_left() {
+            0 => f64::INFINITY,
+            _ if self.hold => net::REST_MS,
+            _ if !self.ready.is_empty() || queued || self.painter.redo_len() > 0 => 0.0,
+            _ => net::REST_MS,
+        };
+        motion.min(images)
+    }
+
     // 次に読む画像が、通信の要らないものか
     pub fn next_inline(&self) -> bool {
         let inline = |src: &String| src.starts_with("data:");

@@ -26,6 +26,7 @@ const CHUNK: usize = 2048;                   // 一度に渡すサンプル数
 const AHEAD: usize = AUDIO_RATE / 2 * FRAME; // 音源に0.5秒ぶんを先に渡す
 const VIEWS: usize = 32;                     // 音源に先に渡した分の表示を、鳴り始めるまで取っておく数
 const FRAMES_PER_SECOND: usize = 20;         // チャンネルの様子を切り替える回数
+const REST_MS: f64 = 20.0;                   // 鳴らす間に眠る時間の上限
 
 enum Sound {
     Wav(Wav),
@@ -396,6 +397,15 @@ static PLAYER: Static<Option<Player>> = Static(UnsafeCell::new(None));
 pub fn pump() {
     if let Some(player) = PLAYER.get() {
         player.pump();
+    }
+}
+
+// 次に pump が要るまでの時間（ms）
+pub fn rest() -> f64 {
+    match PLAYER.get() {
+        Some(player) if player.seeking => 0.0,
+        Some(player) if player.playing => REST_MS,
+        _ => f64::INFINITY,
     }
 }
 

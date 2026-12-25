@@ -233,10 +233,13 @@ fn desktop() -> ! {
             keyboard = Keyboard::new();
         }
         let Some(code) = process::pop_key() else {
-            if !system_ui::booting() {
-                shared_file::step(); // かな漢字変換の辞書を、使われる前に少しずつ読んでおく
+            // かな漢字変換の辞書を、使われる前に少しずつ読んでおく。読み終わるまでは CPU を止めない
+            if !system_ui::booting() && shared_file::step() {
+                process::schedule();
+                unsafe { core::arch::asm!("sti") };
+            } else {
+                process::idle();
             }
-            process::idle();
             continue;
         };
         match keyboard.process(code) {
