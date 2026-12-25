@@ -71,9 +71,9 @@ body { font: 12px/16px sans-serif; color: #222222; background: #f2f2f2; cursor: 
 #floating { display: none; position: absolute; margin: 8px; cursor: move; }
 #floating.open { display: block; }
 #floating canvas { display: block; pointer-events: none; }
-#selection.open { border-color: #13549b; }
-.grip { position: absolute; margin: 8px; width: 10px; height: 10px; background: #235a9e; border: 1px solid white; }
-.grip:hover { background: #0095ff; }
+.grip { position: absolute; margin: 8px; width: 10px; height: 10px; background-color: #ededed; border: 1px solid #9c9c9c; transition: background-color 150ms; }
+.grip:hover { background-color: #d6ecff; transition-duration: 100ms; }
+.grip:active { background-color: #b8dcf7; }
 .e { cursor: ew-resize; }
 .s { cursor: ns-resize; }
 .se { cursor: nwse-resize; }

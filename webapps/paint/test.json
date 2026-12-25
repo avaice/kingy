@@ -13,7 +13,16 @@
     "down 314 272", "move 414 322", "up 414 322", "shot enlarged",
     "click #select", "down 20 80", "up 99 159", "key Ctrl+c", "wait 1000",
     "key Ctrl+v", "wait 1000", "down 40 100", "up 260 230", "shot moved", "key Enter",
-    "key Ctrl+z", "key Ctrl+z"
+    "key Ctrl+z", "key Ctrl+z",
+    "click .menu:nth-child(2)", "shot edit-menu", "click .item:nth-child(7)", "text 2000 x 1500", "key Enter",
+    "key Ctrl+v", "wait 1000", "key Right 5", "key Enter",
+    "key Ctrl+v", "wait 1000", "key Right 5", "key Enter",
+    "key Ctrl+v", "wait 1000", "key Right 5", "key Enter",
+    "key Ctrl+v", "wait 1000", "key Right 5", "key Enter",
+    "key Ctrl+v", "wait 1000", "key Right 5", "key Enter",
+    "key Ctrl+z 5", "key Ctrl+c", "wait 1000", "key Ctrl+z",
+    "click .menu:nth-child(2)", "click .item:nth-child(7)", "text 1000 x 3000", "key Enter",
+    "key Ctrl+v", "wait 1000", "key Enter", "shot scaled", "key Enter", "key Ctrl+z 2"
   ],
   "expect": [{"text": "#s-name", "is": "Untitled *"}, {"text": "#s-size", "is": "300 x 200"}]
 }

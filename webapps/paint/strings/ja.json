@@ -2,6 +2,7 @@
   "title": "ペイント", "untitled": "無題", "file": "ファイル", "edit": "編集", "tools": "ツール",
   "new": "新規...", "open": "開く...", "save": "上書き保存", "saveAs": "名前を付けて保存...", "exit": "ペイントの終了",
   "paste": "貼り付け", "resize": "ドラッグしてキャンバスのサイズを変更",
+  "resizeCanvas": "キャンバスのサイズ...", "resizeTitle": "キャンバスのサイズ", "sizeLimit": "これ以上大きくできません",
   "newFromClipboard": "クリップボードから新規", "copy": "コピー", "copying": "コピー中…", "copyFailed": "コピーできませんでした", "noImage": "クリップボードに画像がありません",
   "undo": "元に戻す", "redo": "やり直し", "crop": "切り抜き",
   "select": "範囲選択", "pen": "ペン", "eraser": "消しゴム", "fill": "塗りつぶし", "line": "直線", "rect": "四角", "ellipse": "円",

@@ -154,6 +154,21 @@ export class Picture {
     }
   }
 
+  // source を重ねる。はみ出すなら広げる。1 回で元に戻る
+  paste(source: Sheet, x: number, y: number): void {
+    const { width, height } = this.sheet;
+    const [right, bottom] = [Math.max(width, x + source.width), Math.max(height, y + source.height)];
+    const before = this.sheet;
+    const grown = right > width || bottom > height;
+    if (grown) this.show(resize(before, right, bottom));
+    else this.begin();
+    eachTile(source, { x: 0, y: 0, w: source.width, h: source.height }, (index, left, top, part) => {
+      this.paint([{ ...part, x: x + left, y: y + top }], c => c.drawImage(source.tiles[index], x + left, y + top));
+    });
+    if (grown) this.remember(before);
+    else this.commit();
+  }
+
   // rects を begin のときの絵に戻す
   restore(rects: readonly Rect[]): void {
     const base = this.base;
@@ -229,15 +244,4 @@ export class Picture {
 // 左上を固定し、増えた部分だけ白で埋める。元の透明部分はそのまま写す。
 export function resize(sheet: Sheet, width: number, height: number): Sheet {
   return crop(sheet, { x: 0, y: 0, w: width, h: height }, "#ffffff");
-}
-
-export function paste(sheet: Sheet, source: Sheet, x: number, y: number): Sheet {
-  const result = resize(sheet, Math.max(sheet.width, x + source.width), Math.max(sheet.height, y + source.height));
-  eachTile(source, { x: 0, y: 0, w: source.width, h: source.height }, (index, left, top, part) => {
-    const dest = { ...part, x: x + left, y: y + top };
-    eachTile(result, dest, (to, tx, ty) => {
-      context(result.tiles[to]).drawImage(source.tiles[index], dest.x - tx, dest.y - ty);
-    });
-  });
-  return result;
 }
