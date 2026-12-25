@@ -173,6 +173,7 @@ struct Change {
 struct Before {
     text: String,
     range: (usize, usize),
+    compose: Range<usize>,
     undo: Vec<Rc<Change>>,
     redo: Vec<Rc<Change>>,
 }
@@ -284,7 +285,7 @@ impl PageField {
     }
 
     fn keep(&mut self) {
-        self.before = Some(Before { text: self.text.clone(), range: (self.anchor, self.cursor), undo: self.undo.clone(), redo: self.redo.clone() });
+        self.before = Some(Before { text: self.text.clone(), range: (self.anchor, self.cursor), compose: self.compose.clone(), undo: self.undo.clone(), redo: self.redo.clone() });
     }
 
     // 最後の編集をなかったことにする
@@ -292,8 +293,10 @@ impl PageField {
         let Some(before) = self.before.take() else { return };
         self.text = before.text;
         (self.anchor, self.cursor) = before.range;
-        (self.compose, self.segment) = (0..0, None);
         (self.undo, self.redo) = (before.undo, before.redo);
+        // 未確定の文字列が残るなら、確定したことにする
+        self.compose = before.compose;
+        self.commit();
         self.version += 1;
     }
 

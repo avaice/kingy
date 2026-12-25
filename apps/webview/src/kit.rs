@@ -282,6 +282,7 @@ impl Kit {
         let Some(index) = self.slots.iter().position(|slot| slot.used && slot.node == node) else { return };
         if cancel && let Some(field) = self.panel.get_mut::<PageField>(self.slots[index].id) {
             field.revert();
+            self.ime.reset();
             self.told = None;
         }
         if doc.is_alive(node) {
@@ -1024,6 +1025,9 @@ impl Kit {
                 self.effect(result, doc, &mut out);
                 return out;
             }
+        }
+        if ctrl {
+            self.finish_compose_into(doc, &mut out);
         }
         if let Some((key, mods)) = convert(key, shift, ctrl) {
             let event = Event::Key(key, mods);

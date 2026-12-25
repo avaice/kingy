@@ -570,7 +570,7 @@ impl Frame {
     // 部品の未確定の文字列を、そのまま確定する
     fn finish_field(&mut self) {
         let effects = match (self.kit.as_mut(), self.screen.borrow().doc()) {
-            (Some(kit), Some(doc)) => kit.finish(doc),
+            (Some(kit), Some(doc)) if kit.focused().is_some() => kit.finish(doc),
             _ => return,
         };
         self.apply(effects);
