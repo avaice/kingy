@@ -126,5 +126,5 @@ fn parse(msg: &[u8]) -> Option<u64> {
     let (seconds, fraction) = (super::get32(&msg[40..]) as u64, super::get32(&msg[44..]) as u64);
     // 秒は 32bit なので 2036年に 0 へ戻る。一番上のビットが 0 なら、戻った後とみなす
     let seconds = if seconds >> 31 == 0 { seconds + (1 << 32) } else { seconds };
-    Some((seconds - UNIX_EPOCH) * 1000 + (fraction * 1000 >> 32))
+    Some(seconds.checked_sub(UNIX_EPOCH)? * 1000 + (fraction * 1000 >> 32))
 }

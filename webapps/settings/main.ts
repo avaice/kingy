@@ -277,31 +277,20 @@ function watchClock(on: boolean): void {
   clockTimer = setTimeout(() => watchClock(true), 1000 - (Date.now() % 1000));
 }
 
-// 書き換えた欄の日時。書き換えていない欄は今の日時。正しくなければ null
+// 欄に出ている日時。正しくなければ null
 function chosenTime(): number | null {
-  const now = new Date();
-  let day = [now.getFullYear(), now.getMonth() + 1, now.getDate()];
-  let clock = [now.getHours(), now.getMinutes(), now.getSeconds()];
-  const read = (field: Value, form: RegExp): number[] | null => form.exec(field.value.normalize("NFKC").trim())?.slice(1).map((n: string | undefined): number => Number(n ?? 0)) ?? null;
-  if (clockEdits.has(dateField)) {
-    const typed = read(dateField, /^(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})$/);
-    if (typed === null) return null;
-    day = typed;
-  }
-  if (clockEdits.has(timeField)) {
-    const typed = read(timeField, /^(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?$/);
-    if (typed === null) return null;
-    clock = typed;
-  }
-  const [year, month, date] = day;
-  const [hour, minute, second] = clock;
+  const read = (field: Value, form: RegExp): number[] => form.exec(field.value.normalize("NFKC").trim())?.slice(1).map((n: string | undefined): number => Number(n ?? 0)) ?? [NaN, NaN, NaN];
+  const [year, month, date] = read(dateField, /^(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})$/);
+  const [hour, minute, second] = read(timeField, /^(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?$/);
   const days = new Date(year, month, 0).getDate();
-  if (year < 2000 || year > 2099 || month < 1 || month > 12 || date < 1 || date > days || hour > 23 || minute > 59 || second > 59) return null;
-  return new Date(year, month - 1, date, hour, minute, second).getTime();
+  const valid = year >= 2000 && year <= 2099 && month >= 1 && month <= 12 && date >= 1 && date <= days && hour <= 23 && minute <= 59 && second <= 59;
+  return valid ? new Date(year, month - 1, date, hour, minute, second).getTime() : null;
 }
 
 function applyTime(): string | null {
   const time = chosenTime();
+  fetching = null; // 取得中の時刻で上書きしない
+  networkTime.textContent = t("networkTime");
   return time !== null && kingy.setTime(time) ? null : t("applyFailed");
 }
 
@@ -312,19 +301,30 @@ for (const field of [dateField, timeField]) {
   });
 }
 
-let fetching = false;
-networkTime.addEventListener("click", async () => {
-  if (fetching) return;
-  fetching = true;
+let fetches = 0;
+let fetching: Promise<boolean> | null = null; // NTP サーバーからの取得。時計を合わせられたら true
+
+async function fetchTime(): Promise<boolean> {
+  const id = ++fetches;
+  const time = await kingy.networkTime(NTP_SERVER);
+  if (fetching === null || id !== fetches) return true; // 待っている間に、手動で合わせた
+  fetching = null;
+  networkTime.textContent = t("networkTime");
+  if (time !== null && kingy.setTime(time)) {
+    showClock();
+    return true;
+  }
+  if (!answering) await message(t(time === null ? "networkTimeFailed" : "applyFailed"));
+  return false;
+}
+
+networkTime.addEventListener("click", () => {
+  if (fetching !== null) return;
   networkTime.textContent = t("fetching");
   clockEdits.clear();
   showClock();
   update();
-  const time = await kingy.networkTime(NTP_SERVER);
-  fetching = false;
-  networkTime.textContent = t("networkTime");
-  if (time !== null && kingy.setTime(time)) showClock();
-  else if (!answering) await message(t(time === null ? "networkTimeFailed" : "applyFailed"));
+  fetching = fetchTime();
 });
 
 // パスワードを入れ直したときも、同じネットワークにつなぎ直す
@@ -568,6 +568,7 @@ let busy = false;
 async function run(): Promise<boolean> {
   if (apply.disabled) return true;
   busy = true;
+  showClock();
   if (clockEdits.size > 0 && chosenTime() === null) {
     await message(t("badTime"));
     busy = false;
@@ -610,7 +611,8 @@ apply.addEventListener("click", () => {
   if (!busy) void run();
 });
 $("ok").addEventListener("click", async () => {
-  if (!busy && (await run())) kingy.exit();
+  if (busy || (fetching !== null && !(await fetching)) || busy) return;
+  if (await run()) kingy.exit();
 });
 $("cancel").addEventListener("click", () => {
   if (!busy) kingy.exit();
