@@ -6,7 +6,7 @@
 // UEFI で起動する並び（Erase・Free・Replace）では、カーネルを system/kernel.bin に置く
 use crate::fat32::{self, Entry, Fat32};
 use crate::remote_update::{BOOT_ID_LBA, BOOT_MAGIC, BOOT_SECTORS, INSTALL_FLAG_LBA, KERNEL_FILE, KERNEL_LBA, KERNEL_LIMIT, SECTOR};
-use crate::{disk, entropy, memory};
+use crate::{disk, entropy, gpt, memory};
 
 // 今していること（画面に一言で出す）
 #[derive(Clone, Copy, PartialEq)]
@@ -47,8 +47,7 @@ const TABLE: usize = ENTRY_SIZE * ENTRIES; // パーティションの表（32 �
 const TABLE_SECTORS: u64 = (TABLE / SECTOR) as u64;
 const BUFFER_PAGES: usize = 64; // 一度に写す大きさ（256KiB）
 const BUFFER: usize = BUFFER_PAGES * memory::PAGE_SIZE;
-// EFI システムパーティションと、Microsoft basic data（macOS・Windows が FAT32 に使う種類）。GPT の並び（前の 3 つは逆順）
-const ESP: [u8; 16] = [0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B];
+// Microsoft basic data（macOS・Windows が FAT32 に使う種類）。GPT の並び（前の 3 つは逆順）
 const BASIC_DATA: [u8; 16] = [0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7];
 
 static mut ENTRY_TABLE: [u8; TABLE] = [0; TABLE];
@@ -141,7 +140,12 @@ const LINUX: [u8; 16] = [0xAF, 0x3D, 0xC6, 0x0F, 0x83, 0x84, 0x72, 0x47, 0x8E, 0
 
 // GPT を読んで、パーティションの種類と、いちばん大きい空き領域を返す。GPT でなければ None
 pub fn scan(read: Read, disk_sectors: u64) -> Option<DiskMap> {
+    // MBR に、ディスク全体を覆う 0xEE の行がなければ、GPT ではない（MBR で作り直しても、末尾に古い控えが残っていることがある）
     let mut header = [0u8; SECTOR];
+    read(0, &mut header)?;
+    if header[510..] != [0x55, 0xAA] || (0..4).all(|i| header[0x1BE + i * 16 + 4] != 0xEE) {
+        return None;
+    }
     read_table(read, disk_sectors - 1, &mut header)?;
     let windows = table().chunks(ENTRY_SIZE).any(|entry| entry[..16] == WINDOWS_RESERVED);
     let mut map = DiskMap { parts: [None; MAX_PARTS], free: largest_gap(u64_at(&header, 40), u64_at(&header, 48)) };
@@ -149,7 +153,7 @@ pub fn scan(read: Read, disk_sectors: u64) -> Option<DiskMap> {
     for (index, entry) in table().chunks(ENTRY_SIZE).enumerate().filter(|(_, entry)| entry[..16] != [0; 16]) {
         let kind: [u8; 16] = entry[..16].try_into().unwrap();
         let kind = match kind {
-            ESP => Kind::Efi,
+            gpt::ESP => Kind::Efi,
             APFS | HFS | APPLE_BOOT => Kind::Mac,
             WINDOWS_RESERVED | WINDOWS_RECOVERY => Kind::Windows,
             BASIC_DATA if entry[56..66] == *b"K\0I\0N\0G\0Y\0" => Kind::Kingy, // add_partition が付ける名前
@@ -279,7 +283,7 @@ fn install_with(usb: &Fat32, layout: Layout, disk_sectors: u64, buffer: &mut [u8
             let end = (last - TABLE_SECTORS) / ALIGN * ALIGN; // 控えの表の手前まで
             progress(Step::Partition, 0, 1);
             new_gpt(disk_sectors).ok_or(b"cannot write GPT".as_slice())?;
-            add_partition(last, start, end - start, ESP).ok_or(b"cannot write GPT".as_slice())?;
+            add_partition(last, start, end - start, gpt::ESP).ok_or(b"cannot write GPT".as_slice())?;
             (start, end - start)
         }
         Layout::Free { start, sectors } => {
@@ -532,16 +536,12 @@ struct Path {
 // dir の中身を、同じ場所に写す。ディレクトリの読み書きと、ファイルの読み書きが混ざらないように、1 つずつ探し直す
 fn copy_dir(from: &Fat32, to: &Fat32, dir: &Entry, path: &mut Path, buffer: &mut [u8], copied: &mut dyn FnMut(usize)) -> Option<()> {
     let base = path.len;
-    for index in 0.. {
+    let mut slot = 0;
+    loop {
         let mut found = None;
-        let mut seen = 0;
         let mut fits = true;
-        from.read_dir(dir, |name, entry| {
+        from.read_dir_from(dir, slot, |name, entry| {
             if name == b"." || name == b".." {
-                return true;
-            }
-            if seen < index {
-                seen += 1;
                 return true;
             }
             found = Some(*entry);
@@ -559,6 +559,7 @@ fn copy_dir(from: &Fat32, to: &Fat32, dir: &Entry, path: &mut Path, buffer: &mut
             false
         })?;
         let Some(entry) = found else { return Some(()) };
+        slot = entry.next_slot();
         if !fits {
             return None; // パスが長すぎる
         }
@@ -585,7 +586,6 @@ fn copy_dir(from: &Fat32, to: &Fat32, dir: &Entry, path: &mut Path, buffer: &mut
         }
         path.len = base;
     }
-    Some(())
 }
 
 // USB メモリの KERNEL_LBA〜 のカーネルを、ファイルにする
