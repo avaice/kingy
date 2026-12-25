@@ -112,15 +112,27 @@ const ctx = canvas.getContext("2d") as CanvasRenderingContext2D;
 
 const DISC_R = CELL * 0.41;
 let discImages: Record<Color, HTMLCanvasElement> | null = null;
+let emptyCells: { image: ImageData; x: number; y: number }[] = []; // 何もないマスの絵
+let drawnCells: string[] = [];                                      // 今、各マスに描いてある内容
 
-function setupCanvasDpr(): void {
+// 大きさが変わったら、盤を描き直す
+function setupCanvas(): void {
   const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
-  if (discImages === null || canvas.width !== BOARD_SIZE * dpr || canvas.height !== BOARD_SIZE * dpr) {
-    canvas.width = BOARD_SIZE * dpr;
-    canvas.height = BOARD_SIZE * dpr;
-    discImages = { [BLACK]: discImage(BLACK, dpr), [WHITE]: discImage(WHITE, dpr) };
-  }
+  if (discImages !== null && canvas.width === Math.floor(BOARD_SIZE * dpr)) return;
+  canvas.width = canvas.height = Math.floor(BOARD_SIZE * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  discImages = { [BLACK]: discImage(BLACK, dpr), [WHITE]: discImage(WHITE, dpr) };
+  drawEmptyBoard();
+  drawnCells = [];
+  emptyCells = [];
+  for (let sq = 0; sq < 64; sq++) {
+    // 罫線の内側。倍率が整数でないときは、にじむ端のピクセルも含める
+    const x = Math.floor((PAD_LEFT + (sq & 7) * CELL + 1) * dpr);
+    const y = Math.floor((PAD_TOP + (sq >>> 3) * CELL + 1) * dpr);
+    const w = Math.floor((PAD_LEFT + (sq & 7) * CELL + CELL) * dpr) - x;
+    const h = Math.floor((PAD_TOP + (sq >>> 3) * CELL + CELL) * dpr) - y;
+    emptyCells.push({ image: ctx.getImageData(x, y, w, h), x, y });
+  }
 }
 
 function nowTime(): number {
@@ -185,14 +197,7 @@ function drawDisc(cx: number, cy: number, color: Color, scaleX: number): void {
   if (discImages) ctx.drawImage(discImages[color], cx - w / 2, cy - CELL / 2, w, CELL);
 }
 
-function drawBoard(): void {
-  setupCanvasDpr();
-  const tNow = nowTime();
-  // 完了したアニメーションを除去
-  animations = animations.filter(a => tNow - a.startMs < a.durationMs);
-  const animMap = new Map<number, FlipAnim>();
-  for (const a of animations) animMap.set(a.sq, a);
-
+function drawEmptyBoard(): void {
   // 外枠（白背景 + 座標ラベル）
   ctx.fillStyle = "#f5f5f5";
   ctx.fillRect(0, 0, BOARD_SIZE, BOARD_SIZE);
@@ -236,96 +241,95 @@ function drawBoard(): void {
     ctx.fillText(String.fromCharCode(65 + i), PAD_LEFT + i * CELL + CELL / 2, 10);
     ctx.fillText(String(i + 1), 10, PAD_TOP + i * CELL + CELL / 2);
   }
+}
 
-  const legal = !gameOver && !thinking && currentKind() === "human" ? legalMovesList(state) : [];
-  const legalSet = new Set(legal);
+interface Cell {
+  disc: number;
+  scale: number;    // 反転中の石の幅
+  marker: boolean;  // 打てる場所
+  hover: boolean;
+  hint: boolean;
+  last: boolean;    // 直前手
+  cursor: boolean;
+}
 
-  // ホバー強調
-  if (hoverSq >= 0 && legalSet.has(hoverSq)) {
-    const r = hoverSq >>> 3;
-    const c = hoverSq & 7;
+function drawCell(sq: number, cell: Cell): void {
+  const x = PAD_LEFT + (sq & 7) * CELL;
+  const y = PAD_TOP + (sq >>> 3) * CELL;
+  const cx = x + CELL / 2;
+  const cy = y + CELL / 2;
+  const circle = (r: number): void => {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  };
+  const empty = emptyCells[sq];
+  ctx.putImageData(empty.image, empty.x, empty.y);
+
+  if (cell.hover) {
     ctx.fillStyle = "rgba(207, 233, 255, 0.25)";
-    ctx.fillRect(PAD_LEFT + c * CELL + 1, PAD_TOP + r * CELL + 1, CELL - 1, CELL - 1);
+    ctx.fillRect(x + 1, y + 1, CELL - 1, CELL - 1);
   }
-
-  // 合法手マーカー
-  if (settings.moves && legal.length > 0) {
-    for (const sq of legal) {
-      const r = sq >>> 3;
-      const c = sq & 7;
-      const cx = PAD_LEFT + c * CELL + CELL / 2;
-      const cy = PAD_TOP + r * CELL + CELL / 2;
-      ctx.beginPath();
-      ctx.arc(cx, cy, sq === hoverSq ? 6 : 4, 0, Math.PI * 2);
-      ctx.fillStyle = state.turn === BLACK ? "rgba(18, 22, 28, 0.45)" : "rgba(255, 255, 255, 0.62)";
-      ctx.fill();
-    }
+  if (cell.marker) {
+    circle(cell.hover ? 6 : 4);
+    ctx.fillStyle = state.turn === BLACK ? "rgba(18, 22, 28, 0.45)" : "rgba(255, 255, 255, 0.62)";
+    ctx.fill();
   }
-
-  // ヒント強調
-  if (hintMove >= 0 && !gameOver) {
-    const r = hintMove >>> 3;
-    const c = hintMove & 7;
-    const x = PAD_LEFT + c * CELL + 2.5;
-    const y = PAD_TOP + r * CELL + 2.5;
+  if (cell.hint) {
     ctx.strokeStyle = "#cfe9ff";
     ctx.lineWidth = 2;
-    ctx.strokeRect(x, y, CELL - 5, CELL - 5);
-    ctx.beginPath();
-    ctx.arc(PAD_LEFT + c * CELL + CELL / 2, PAD_TOP + r * CELL + CELL / 2, 7, 0, Math.PI * 2);
+    ctx.strokeRect(x + 2.5, y + 2.5, CELL - 5, CELL - 5);
+    circle(7);
     ctx.strokeStyle = "#1375bf";
-    ctx.lineWidth = 2;
     ctx.stroke();
   }
-
-  // 石の描画
-  for (let sq = 0; sq < 64; sq++) {
-    const d = discAt(state, sq);
-    if (d === 0) continue;
-    const r = sq >>> 3;
-    const c = sq & 7;
-    const cx = PAD_LEFT + c * CELL + CELL / 2;
-    const cy = PAD_TOP + r * CELL + CELL / 2;
-    const anim = animMap.get(sq);
-    if (anim) {
-      const p = Math.min(1, Math.max(0, (tNow - anim.startMs) / anim.durationMs));
-      if (p < 0.5) {
-        drawDisc(cx, cy, anim.fromColor, 1 - p * 2);
-      } else {
-        drawDisc(cx, cy, anim.toColor, (p - 0.5) * 2);
-      }
-    } else {
-      drawDisc(cx, cy, d as Color, 1);
-    }
-
-    // 直前手マーク
-    if (sq === lastMove) {
-      ctx.beginPath();
-      ctx.arc(cx, cy, 3.2, 0, Math.PI * 2);
-      ctx.fillStyle = "#1375bf";
-      ctx.fill();
-      ctx.strokeStyle = "#ffffff";
-      ctx.lineWidth = 0.8;
-      ctx.stroke();
-    }
+  if (cell.disc !== 0) drawDisc(cx, cy, cell.disc as Color, cell.scale);
+  if (cell.last) {
+    circle(3.2);
+    ctx.fillStyle = "#1375bf";
+    ctx.fill();
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
   }
-
-  // キーボードカーソル
-  if (cursorVisible && cursorSq >= 0 && !gameOver) {
-    const r = cursorSq >>> 3;
-    const c = cursorSq & 7;
+  if (cell.cursor) {
     ctx.strokeStyle = "#ffffff";
     ctx.lineWidth = 1.5;
-    ctx.strokeRect(PAD_LEFT + c * CELL + 1.5, PAD_TOP + r * CELL + 1.5, CELL - 3, CELL - 3);
+    ctx.strokeRect(x + 2, y + 2, CELL - 3, CELL - 3);
+  }
+}
+
+// 前に描いたときから変わったマスだけを描く
+function drawBoard(): void {
+  setupCanvas();
+  const tNow = nowTime();
+  // 完了したアニメーションを除去
+  animations = animations.filter(a => tNow - a.startMs < a.durationMs);
+  const flips = new Map(animations.map(a => [a.sq, a]));
+  const legal = new Set(!gameOver && !thinking && currentKind() === "human" ? legalMovesList(state) : []);
+
+  for (let sq = 0; sq < 64; sq++) {
+    const flip = flips.get(sq);
+    const p = flip ? Math.max(0, (tNow - flip.startMs) / flip.durationMs) : 1;
+    const cell: Cell = {
+      disc: flip ? (p < 0.5 ? flip.fromColor : flip.toColor) : discAt(state, sq),
+      scale: flip ? Math.abs(1 - p * 2) : 1,
+      marker: settings.moves && legal.has(sq),
+      hover: sq === hoverSq && legal.has(sq),
+      hint: sq === hintMove && !gameOver,
+      last: sq === lastMove,
+      cursor: cursorVisible && sq === cursorSq && !gameOver,
+    };
+    const key = [state.turn === BLACK || !cell.marker, ...Object.values(cell)].join();
+    if (key === drawnCells[sq]) continue;
+    drawnCells[sq] = key;
+    drawCell(sq, cell);
   }
 
-  if (animations.length > 0) {
-    if (rafId === null) {
-      rafId = requestAnimationFrame(() => {
-        rafId = null;
-        drawBoard();
-      });
-    }
+  if (animations.length > 0 && rafId === null) {
+    rafId = requestAnimationFrame(() => {
+      rafId = null;
+      drawBoard();
+    });
   }
 }
 

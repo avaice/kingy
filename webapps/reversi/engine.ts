@@ -1832,7 +1832,7 @@ export function* searchBestMove(state: BoardState, level: LevelConfig): Steps<Se
 
   // 1. 反復深化。終盤は、完全読みの時間を残す
   const solve = empty <= Math.max(level.exactDepth, level.wdlDepth);
-  const midFinish = solve ? start + level.timeMs * 0.4 : finish;
+  const midFinish = solve && level.timeMs > 0 ? start + level.timeMs * 0.4 : finish;
   const maxDepth = Math.min(level.midDepth, solve ? Math.max(1, empty - 2) : empty);
   let best = root[0];
   let bestScore = 0;
@@ -1867,7 +1867,7 @@ export function* searchBestMove(state: BoardState, level: LevelConfig): Steps<Se
     const beta = exact ? 65 : 1;
     let alpha = -beta;
     let solved = root[0];
-    let solvedScore = -65;
+    let solvedScore = -beta; // 負けと分かった手どうしは比べられないので、反復深化の手を残す
     searchAborted = false;
     searchDeadline = finish;
     for (const r of root) {
