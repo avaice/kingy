@@ -4,6 +4,7 @@ use crate::api::{self, WebviewOp};
 use crate::frame::{Frame, Viewport, inside, union};
 use crate::guard::Visiting;
 use crate::live::HEAP_LIMIT;
+use crate::modal;
 use crate::net::{self, Url};
 use crate::page::{self, Page, State, message};
 use alloc::format;
@@ -12,7 +13,7 @@ use alloc::collections::VecDeque;
 use alloc::vec;
 use alloc::vec::Vec;
 use engine::{NodeId, NodeKind, names};
-use kingy::ui::{Key, Keyboard};
+use kingy::ui::Key;
 use kingy::{PointerKind, Received, Surface};
 use ui::Point;
 
@@ -44,7 +45,6 @@ pub struct View {
     surface: Surface,
     size: (u64, u64), // surface を借りたときの画面の大きさ（論理）
     outer: Option<(u64, u64)>,
-    keyboard: Keyboard,
     app: Frame,
     pages: Vec<Embed>,
     focus: Option<usize>,        // キーを渡すページ（None ならアプリ）
@@ -179,6 +179,12 @@ impl Embed {
     }
 }
 
+impl Drop for View {
+    fn drop(&mut self) {
+        modal::set_place(modal::Place::None);
+    }
+}
+
 impl View {
     // path は USB メモリの中の HTML ファイル（net::mount したパッケージの中身も）。strings/ は同じフォルダから読む
     pub fn open(path: &str) -> Result<View, String> {
@@ -204,7 +210,6 @@ impl View {
             size: if headless.is_some() { logical } else { kingy::screen_size() },
             outer: if headless.is_some() { None } else { kingy::window_size() },
             surface,
-            keyboard: Keyboard::new(),
             app,
             pages: Vec::new(),
             focus: None,
@@ -216,6 +221,10 @@ impl View {
             overlays: (Vec::new(), 0),
             headless,
         };
+        modal::set_place(match view.headless.as_mut() {
+            Some(h) => modal::Place::Memory(h.pixels.as_mut_ptr(), view.surface.width, view.surface.height),
+            None => modal::Place::Window,
+        });
         view.load(url)?;
         Ok(view)
     }
@@ -309,6 +318,13 @@ impl View {
             }
             page.follow();
             self.tell(i);
+        }
+        if modal::take_shown() {
+            self.app.invalidate();
+            for page in self.pages.iter_mut().filter_map(Embed::local) {
+                page.frame.invalidate();
+            }
+            self.overlays = (Vec::new(), u8::MAX); // 伝え直す
         }
         let pages_draw = self.pages.iter_mut().any(|embed| embed.local().is_some_and(|page| page.frame.needs_draw()));
         if self.app.needs_draw() || pages_draw {
@@ -574,18 +590,18 @@ impl View {
     }
 
     fn mods(&self) -> (bool, bool) {
-        (self.keyboard.shift_pressed(), self.keyboard.ctrl_pressed())
+        (modal::keyboard().shift_pressed(), modal::keyboard().ctrl_pressed())
     }
 
     // たまっているキーとマウスの入力を渡す
     pub fn input(&mut self) {
         while let Some(code) = self.headless.as_mut().map_or_else(kingy::get_key_code, |h| h.keys.pop_front()) {
-            if let Some(key) = self.keyboard.process(code) {
+            if let Some(key) = modal::keyboard().process(code) {
                 self.key(key);
             }
         }
         let mut moved = None;
-        while let Some(event) = self.headless.as_mut().map_or_else(kingy::poll_pointer_event, |h| h.pointers.pop_front()) {
+        while let Some(event) = self.headless.as_mut().map_or_else(modal::pointer_event, |h| modal::late_pointer().or_else(|| h.pointers.pop_front())) {
             let scale = self.surface.scale as i64;
             let px = |v: i64| (v * scale / 100) as i32;
             if let Some(scroll) = kingy::scroll_event(event) {
@@ -693,8 +709,8 @@ impl View {
     }
 
     fn key(&mut self, key: Key) {
-        let mods = (self.keyboard.shift_pressed(), self.keyboard.ctrl_pressed(), self.keyboard.alt_pressed());
-        let numpad = self.keyboard.numpad();
+        let mods = (modal::keyboard().shift_pressed(), modal::keyboard().ctrl_pressed(), modal::keyboard().alt_pressed());
+        let numpad = modal::keyboard().numpad();
         if let Some(page) = self.focus.and_then(|i| self.pages[i].local()) {
             if !page::reserved(key, mods) && page.frame.key(key, mods, numpad) {
                 return;
@@ -736,7 +752,7 @@ impl View {
     // 閉じられるまで動かす
     pub fn run(mut self) -> ! {
         loop {
-            if kingy::poll_close_request() && self.app.live.as_mut().is_none_or(crate::live::Live::before_unload) {
+            if modal::close_requested() && self.app.live.as_mut().is_none_or(crate::live::Live::before_unload) {
                 drop(self);
                 kingy::exit(0);
             }

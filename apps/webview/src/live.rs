@@ -123,6 +123,12 @@ impl Host {
         if self.shared.try_borrow().is_ok_and(|shared| !shared.context.third_party) { Scope::ALL } else { Scope::CROSS }
     }
 
+    fn dialog_title(&self) -> String {
+        let Ok(shared) = self.shared.try_borrow() else { return String::new() };
+        let app = || self.screen.try_borrow().ok().and_then(|screen| screen.doc().map(crate::page::title)).unwrap_or_default();
+        crate::modal::title(&shared.url, shared.context.app.then(app))
+    }
+
     // canvas の font の値に合うフォント
     fn canvas_font(&mut self, font: &str) -> Option<font::Font> {
         let (bold, italic, px) = web::canvas::parse_font(font)?;
@@ -330,6 +336,18 @@ impl web::Embedder for Host {
         let Some(dialog) = crate::midi_link::confirm(&shared.url, url) else { return false };
         shared.link_dialog = Some(dialog);
         true
+    }
+
+    fn alert(&mut self, message: &str) {
+        crate::modal::ask(&self.dialog_title(), message, None, false);
+    }
+
+    fn confirm(&mut self, message: &str) -> bool {
+        crate::modal::ask(&self.dialog_title(), message, None, true).is_some()
+    }
+
+    fn prompt(&mut self, message: &str, default: &str) -> Option<String> {
+        crate::modal::ask(&self.dialog_title(), message, Some(default), true)
     }
 
     fn navigate(&mut self, url: &str, replace: bool) {
@@ -1094,7 +1112,7 @@ impl Live {
     pub fn before_unload(&mut self) -> bool {
         let vm = &mut *self.vm;
         vm.note_stack();
-        let ok = events::fire(vm, Target::Window, "beforeunload", false, true);
+        let ok = crate::modal::quietly(|| events::fire(vm, Target::Window, "beforeunload", false, true));
         events::checkpoint(vm);
         ok
     }
