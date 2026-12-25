@@ -589,7 +589,6 @@ let busy = false;
 async function run(): Promise<boolean> {
   if (apply.disabled) return true;
   busy = true;
-  showClock();
   if (clockEdits.size > 0 && chosenTime() === null) {
     await message(t("badTime"));
     busy = false;
@@ -602,6 +601,7 @@ async function run(): Promise<boolean> {
       return false;
     }
   }
+  showClock(); // 書き換えていない欄は、ダイアログに答えた後の今の日時にする
   const errors: (string | null)[] = [];
   const scaleBefore = kingy.display().scale;
   const language = lang.value !== saved.language ? applyLanguage() : undefined;
