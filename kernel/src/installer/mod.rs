@@ -83,6 +83,7 @@ struct Ui {
     count: usize,
     selected: usize,              // targets の番号
     method: Option<Method>,
+    entry: bool,                  // 再起動のあと、USB メモリのローダーが起動項目を登録する
     first: usize,                 // 見せている選択肢の先頭（METHODS_SHOWN の倍数）
     need: u64,                    // 入れるのに要るセクタ数
     error: &'static [u8],
@@ -129,7 +130,7 @@ pub fn run() -> ! {
         load_language(usb);
     }
     find_disks();
-    let mut ui = Ui { page: Page::Welcome, focus: 1, targets: [0; MAX_DISKS], count: 0, selected: 0, method: None, first: 0, need: 0, error: b"" };
+    let mut ui = Ui { page: Page::Welcome, focus: 1, targets: [0; MAX_DISKS], count: 0, selected: 0, method: None, entry: false, first: 0, need: 0, error: b"" };
     if let Some(usb) = usb.as_ref() {
         ui.need = layout::needed_sectors(usb);
         for (disk, ahci) in disks().iter().enumerate() {
@@ -177,6 +178,7 @@ pub fn run() -> ! {
                 let (Some(usb), Some(Ok(layout))) = (usb.as_ref(), ui.method.map(|method| layout_for(&ui, method))) else { continue };
                 show(&mut ui, Page::Installing);
                 let result = install(usb, disk, layout);
+                ui.entry = layout.needs_entry();
                 discard_input();
                 keyboard = Keyboard::new();
                 match result {
@@ -613,7 +615,7 @@ const fn option_height(lines: usize) -> usize {
 fn option_rect(ui: &Ui, index: usize) -> Rect {
     let (x, y) = body();
     let height = |method: Method| option_height(if option_text(ui, method).1.len > 0 { 2 } else { 1 });
-    let above: usize = shown_methods(ui).take(index).map(|m| height(m) + 8).sum();
+    let above: usize = shown_methods(ui).take(index).map(|m| height(m) + 4).sum();
     let method = shown_methods(ui).nth(index).unwrap_or(Method::Erase);
     Rect::new(x, y + 32 + above, content_width(), height(method))
 }
@@ -691,6 +693,10 @@ fn draw(ui: &Ui) {
             Page::Method => paint_methods(ui),
             Page::Confirm => paint_confirm(ui),
             Page::Installing => paint_progress(Step::Partition, 0, 1, true),
+            Page::Done if ui.entry => {
+                let (x, y) = body();
+                paragraph(x, y, text("Keep the USB drive connected until the computer restarts.", "再起動が終わるまで、USB メモリを抜かないでください。"), color::BLACK);
+            }
             Page::Done => {}
             Page::Failed => paint_failure(ui.error),
         }
