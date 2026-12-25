@@ -114,6 +114,7 @@ const query = $("query") as Field;
 
 const isHome = (): boolean => page.url === HOME;
 const site = (): string => isHome() ? "" : siteOf(page.url); // 設定を変えられるページでなければ ""
+const siteName = (name: string): string => name === "file://" ? t("localFiles") : name;
 const marked = (): boolean => bookmarks.some(b => b.url === page.url);
 
 // ---- 描く ----
@@ -241,19 +242,27 @@ function toggleBookmark(): void {
   renderBookmarks();
 }
 
+// ダイアログは折り返さないので、長いサイト名は「.」の後で行を分ける
+function wrapped(name: string): string {
+  return name.match(/.{1,72}$|.{1,71}\.|.{72}/g)?.join("\n") ?? "";
+}
+
 async function setHome(): Promise<void> {
   const current = homeUrl();
   let field = current === HOME ? "" : current;
+  let name = ""; // 欄に入れた今のページのサイト。長い URL は、欄に末尾しか見えない
   for (;;) {
-    const answer = await kingy.dialog({ title: t("setHome"), text: t("homeUrl"), field, buttons: [
+    const answer = await kingy.dialog({ title: t("setHome"), text: name ? `${name}\n${t("homeUrl")}` : t("homeUrl"), field, buttons: [
       { label: "OK", value: "ok" },
       ...(site() ? [{ label: t("useCurrentPage"), value: "here" }] : []),
       { label: t("cancel"), value: "" },
     ] });
     if (!answer.button) return;
     field = answer.text.trim();
+    name = "";
     if (answer.button === "here") { // 出している間にページが移れるので、入れる URL を見せてから決めてもらう
-      if (site()) field = shownUrl(page.url);
+      name = wrapped(siteName(site()));
+      if (name) field = shownUrl(page.url);
       continue;
     }
     const url = homeFrom(typedUrl(field));
@@ -283,7 +292,7 @@ function renderSecure(): void {
 
 function renderPanel(): void {
   const rules = loadSites().get(panelSite);
-  $("site-name").textContent = panelSite === "file://" ? t("localFiles") : panelSite;
+  $("site-name").textContent = siteName(panelSite);
   renderSecure();
   for (const select of selects) select.value = rules?.get(select.dataset.rule!) ?? "";
   ($("site-reset") as Button).disabled = !rules?.size;
