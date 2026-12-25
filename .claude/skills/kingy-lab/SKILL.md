@@ -12,7 +12,7 @@ description: 実機テスト用の USB（lab/）で、Kingy のドライバを�
 1. `python3 lab/lab.py probe` で機器の情報を集める（`build/lab/probe/<機種>/`）。`lspci.txt` の PCI ID を `docs/hardware.html` と `drivers/src/bin/` に照らして、対応していないものを挙げる。
 2. Linux で同じ機器が動く様子を記録する（`lab.py ssh`）。`dmesg`、`/proc/asound`、`iw`、レジスタの値、`mmiotrace` など。推測より、動いているドライバの値を優先する。
 3. 期待する結果（ログの行）を先に決めてから実装し、`CLAUDE.md` の必須確認を通す。
-4. `python3 lab/lab.py push` で送り（64bit の CPU で32bit 版を試すなら `--arch x86`）、`python3 lab/lab.py run 30` で起動する。アプリも開くなら `run 60 <アプリ> <引数>`。
+4. `python3 lab/lab.py push` で送り（BIOS で起動した64bit の CPU で32bit 版を試すなら `--arch x86`）、`python3 lab/lab.py run 30` で起動する。アプリも開くなら `run 60 <アプリ> <引数>`。
 5. ログを読んで直し、4 に戻る。
 
 ドライバの本体が `crates/` にあって機器に触る部分と分かれていれば、Linux 上でそのまま動かせる。再起動がいらず、Linux でも同じ失敗をすればドライバの、しなければカーネルの問題と分かる。

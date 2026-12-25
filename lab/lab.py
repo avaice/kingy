@@ -61,6 +61,7 @@ def build_kingy(arch):
     run(objcopy, "-O", "binary", ROOT / "kernel/target/lab" / target / "fast/kernel", out / "boot/kernel.bin")
     shutil.copy(build / "stage2.bin", out / "boot")
     shutil.copy(build / "boot.bin", out / "boot")
+    (out / "boot/arch").write_text(arch)
     if arch == "x86_64":
         shutil.copy(build / "BOOTX64.EFI", out / "boot")
     listing = subprocess.check_output(
@@ -229,6 +230,7 @@ def assemble(kingy, linux, target):
         shutil.copy(kingy / "boot/BOOTX64.EFI", lab / "EFI/kingy")
         (lab / "kingy").mkdir()
         shutil.copy(kingy / "boot/boot.bin", lab / "kingy")
+        shutil.copy(kingy / "boot/arch", lab / "kingy")
         for arch in ("i386", "amd64"):
             (lab / "live" / arch).mkdir(parents=True)
             for name in ("vmlinuz", "initrd", "filesystem.squashfs"):
@@ -317,8 +319,13 @@ def push(arch):
     if arch is None:
         arch = "x86" if remote("grep -qw lm /proc/cpuinfo").returncode else "x86_64"
     kingy = build_kingy(arch)
-    # 変わったファイルだけを送る
-    for source, target, options in (("area", "/kingy", ["--checksum", "--inplace"]), ("boot", "/run/kingy-boot", ["--delete"])):
+    # 変わったファイルだけを送る。前に送ったドライバは、残っていると読み込まれるので消す
+    (kingy / "area/system/drivers").mkdir(parents=True, exist_ok=True)
+    for source, target, options in (
+        ("area", "/kingy", ["--checksum", "--inplace"]),
+        ("area/system/drivers", "/kingy/system/drivers", ["--checksum", "--inplace", "--delete"]),
+        ("boot", "/run/kingy-boot", ["--delete"]),
+    ):
         run("rsync", "-r", *options, "-e", shlex.join(ssh_command()), f"{kingy / source}/", f"root@{HOST}:{target}/")
     if remote("kingy-lab install").returncode:
         raise SystemExit("送れませんでした")
@@ -328,7 +335,7 @@ def run_kingy(seconds, autorun):
     before = boot_id()
     if before is None:
         raise SystemExit(f"{HOST} につながりません")
-    if remote("kingy-lab", "boot", str(seconds), *autorun).returncode:
+    if remote(shlex.join(["kingy-lab", "boot", str(seconds), *autorun])).returncode:
         raise SystemExit(1)
     end = time.time() + seconds + 300  # Linux の起動2回分と、固まったときの再起動を待つ
     while time.time() < end:

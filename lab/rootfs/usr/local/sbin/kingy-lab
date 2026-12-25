@@ -19,6 +19,7 @@ STAGE = Path("/run/kingy-boot")  # lab.py がカーネルとローダーを送�
 BOOT_ID_LBA = 16383     # shared/remote_update.rs
 KERNEL_LIMIT = (8192 - 8) * 512  # 同じ
 RAM, RAM_SIZE = 0x6000100, 0xFF00  # kernel/src/lab.rs
+RAM_LOG = RAM_SIZE - 16
 
 
 class Work:
@@ -117,7 +118,7 @@ def probe():
 
 
 def ram(clear=False):
-    """Kingy がメモリの決まった場所に残したログ"""
+    """Kingy がメモリの決まった場所に残したログ（入りきらなければ、新しいほう）"""
     try:
         fd = os.open("/dev/mem", os.O_RDWR | os.O_SYNC)
         try:
@@ -130,11 +131,28 @@ def ram(clear=False):
         finally:
             os.close(fd)
         size = struct.unpack("<I", memory[8:12])[0]
-        if memory[:8] == b"KNGYLOG1" and size <= RAM_SIZE - 16:
-            return memory[16:16 + size]
+        if memory[:8] == b"KNGYLOG1":
+            log = memory[16:]
+            if size <= RAM_LOG:
+                return log[:size]
+            start = size % RAM_LOG
+            return (log[start:] + log[:start]).partition(b"\n")[2]  # 最初の行は途中から
     except OSError as error:
         print(f"ram: {error}", file=sys.stderr)
     return b""
+
+
+def join(saved, memory):
+    """USB のログに、メモリにだけ残っている続きをつなぐ"""
+    if not saved or not memory:
+        return saved or memory
+    tail = saved[-256:]
+    at = memory.rfind(tail)
+    if at >= 0:
+        return saved + memory[at + len(tail):]
+    if memory in saved:
+        return saved
+    return saved.rstrip(b"\n") + b"\n...\n" + memory
 
 
 def boot(seconds, autorun):
@@ -144,6 +162,9 @@ def boot(seconds, autorun):
     platform = Path("/sys/firmware/efi/fw_platform_size")
     if platform.exists() and platform.read_text().strip() == "32":
         sys.exit("Kingy does not boot on 32-bit UEFI")
+    arch = LAB / "kingy/arch"
+    if platform.exists() and arch.exists() and arch.read_text().strip() == "x86":
+        sys.exit("32-bit Kingy does not boot on UEFI")
     text = " ".join(autorun).encode()
     if len(text) > 256:
         sys.exit("autorun: too long")
@@ -171,7 +192,7 @@ def install():
     stage2 = (STAGE / "stage2.bin").read_bytes()
     if kernel[:4] != b"KNGY" or len(kernel) > KERNEL_LIMIT or len(stage2) > 7 * 512:
         sys.exit("broken kernel")
-    for name, target in (("BOOTX64.EFI", "EFI/kingy/BOOTX64.EFI"), ("boot.bin", "kingy/boot.bin")):
+    for name, target in (("BOOTX64.EFI", "EFI/kingy/BOOTX64.EFI"), ("boot.bin", "kingy/boot.bin"), ("arch", "kingy/arch")):
         if (STAGE / name).exists():
             (LAB / target).write_bytes((STAGE / name).read_bytes())
     with open(disk(), "r+b", buffering=0) as device:
@@ -183,15 +204,15 @@ def install():
 
 
 def result():
-    memory = ram()
     path = KINGY / "lab/log.txt"
     saved = path.read_bytes() if path.exists() else b""
     # 止まる直前の行は、USB に書けずにメモリにだけ残っていることがある
-    best = memory if len(memory) >= len(saved) else saved
-    if not best:
+    log = join(saved, ram())
+    if not log:
         sys.exit("no log")
-    sys.stdout.buffer.write(best)
-    if b"lab: result" not in best:
+    sys.stdout.buffer.write(log)
+    sys.stdout.buffer.flush()
+    if b"lab: result" not in log:
         print("lab: result reset (no final line)")
 
 
