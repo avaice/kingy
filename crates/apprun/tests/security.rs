@@ -53,8 +53,9 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         "GET /focus" => (200, HTML, "<a href=/focused>x</a><script>document.links[0].focus()</script>"),
         "GET /embed" => (200, HTML, "<script>window.results = []; onmessage = e => results.push(e.data)</script><iframe src='%other%/stored'></iframe><iframe src='/shared'></iframe><iframe sandbox=allow-scripts src='/stored'></iframe>"),
         "GET /embed-moved" => (200, HTML, "<script>window.results = []; onmessage = e => results.push(e.data)</script><iframe src='/moves'></iframe>"),
+        "GET /embed-form" => (200, HTML, "<script>window.results = []; onmessage = e => results.push(e.data)</script><iframe name=f></iframe><form method=post target=f action='%other%/stored'></form><script>onload = () => document.forms[0].submit()</script>"),
         "GET /moves" => (302, "Location: %other%/stored", ""),
-        "GET /stored" => (200, HTML, "<script>let had; try { had = sessionStorage.n; sessionStorage.n = 'inner' } catch (e) { had = e.name } parent.postMessage(origin + ' ' + had, '*')</script>"),
+        "GET /stored" | "POST /stored" => (200, HTML, "<script>let had; try { had = sessionStorage.n; sessionStorage.n = 'inner' } catch (e) { had = e.name } parent.postMessage(origin + ' ' + had, '*')</script>"),
         "GET /shared" => (200, HTML, "<script>const had = sessionStorage.n; sessionStorage.n = 'shared'; parent.postMessage('own ' + had, '*')</script>"),
         "GET /empty" => (200, HTML, "<script></script>"),
         "GET /csp" => (200, "Content-Type: text/html\r\nContent-Security-Policy: script-src 'nonce-a'; connect-src 'none'", "<script>window.bad = 1</script><script nonce=a>window.results = ['inline ' + window.bad]; fetch('/ok').then(() => results.push('sent'), () => results.push('blocked')).then(() => window.done = 1)</script>"),
@@ -382,6 +383,12 @@ fn sessions(b: &mut Browser) {
         b.until("frames", |b| b.eval("String(results.length)") == "1");
         assert_eq!(b.eval("results.join()"), format!("{other} undefined"));
     }
+    // フォームで開いたものは覚える
+    for had in ["undefined", "inner"] {
+        b.open("/embed-form");
+        b.until("frames", |b| b.eval("String(results.length)") == "1");
+        assert_eq!(b.eval("results.join()"), format!("{other} {had}"));
+    }
 }
 
 fn session_limits() {
@@ -452,7 +459,14 @@ fn session_limits() {
     sessions.visit(&page(TOPS_MAX));
     assert!(!has(&sessions, top, top) && !has(&sessions, top, other));
 
-    // 出どころのない文書の中では、覚えない
+    // つなげない長さのホスト名と、出どころのない文書の中では、覚えない
+    for (len, kept) in [(253, true), (254, false)] {
+        let long = format!("https://{}.test", "x".repeat(len - 5));
+        sessions.visit(top);
+        sessions.embed(top, top, &long);
+        sessions.save(top, &long, &items(10));
+        assert_eq!(has(&sessions, top, &long), kept, "{len}");
+    }
     sessions.visit("null");
     sessions.embed("null", "null", top);
     sessions.save("null", top, &items(10));
