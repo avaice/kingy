@@ -296,9 +296,11 @@ pub fn ask(title: &str, text: &str, field: Option<&str>, cancel: bool) -> Result
     if cancel {
         buttons.push(kingy::tr("Cancel", "キャンセル").into());
     }
+    let title = kit.fit_end(title, width - 40);
+    let text = kit.wrap(text, width, rows.max(1) as usize);
     kit.dialog(DialogRequest {
-        title: kit.fit_end(title, width - 40),
-        text: kit.wrap(text, width, rows.max(1) as usize),
+        title,
+        text,
         warning: false,
         default: 0,
         cancel: buttons.len() - 1,

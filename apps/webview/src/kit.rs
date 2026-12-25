@@ -236,7 +236,7 @@ impl Kit {
         Some(Kit { fonts, absent: Vec::new(), panel, slots: Vec::new(), owner, dialogs: Vec::new(), showing: false, answers: Vec::new(), ime: kingy::new_ime(), candidate_box: Rect::default(), compose: [0; COMPOSE], editing: false, marks: Vec::new(), marked: Vec::new(), anchor: None, bar: None, bar_moved: false, told: None, revealed: None, options: Vec::new(), menu: false, painted: Vec::new(), moved: Vec::new() })
     }
 
-    // text の字を部品で描けるようにする。部品に渡す前に呼ぶ
+    // text の字を部品で描けるようにする。幅を測る前と、部品に渡す前に呼ぶ
     fn prepare(&mut self, text: &str) {
         fill_fonts(&mut self.fonts, &mut self.absent, self.panel.look.font, text);
     }
@@ -729,7 +729,8 @@ impl Kit {
     }
 
     // text を幅 width（論理）で折り返す。rows 行より多ければ、残りを省く
-    pub fn wrap(&self, text: &str, width: i32, rows: usize) -> String {
+    pub fn wrap(&mut self, text: &str, width: i32, rows: usize) -> String {
+        self.prepare(text);
         let look = self.panel.look;
         let room = look.px(width) * font::UNIT;
         let mut out: Vec<String> = Vec::new();
@@ -768,7 +769,8 @@ impl Kit {
     }
 
     // text を幅 width（論理）に収める。長ければ頭を省く（ホスト名は後ろが大事）
-    pub fn fit_end(&self, text: &str, width: i32) -> String {
+    pub fn fit_end(&mut self, text: &str, width: i32) -> String {
+        self.prepare(text);
         let look = self.panel.look;
         let room = look.px(width) * font::UNIT;
         if self.fonts.width(look.font, text) <= room {
