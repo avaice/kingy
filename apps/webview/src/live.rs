@@ -266,8 +266,8 @@ impl web::Embedder for Host {
         self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.alike && shared.focused && shared.site.get().clipboard) && kingy::focused() && kingy::write_clipboard(text)
     }
 
-    fn has_clipboard_write(&mut self) -> bool {
-        self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.alike && shared.site.get().clipboard)
+    fn has_clipboard_write(&mut self) -> Option<bool> {
+        Some(self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.alike && shared.site.get().clipboard))
     }
 
     fn autoplay(&mut self) -> Autoplay {
