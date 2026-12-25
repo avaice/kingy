@@ -118,6 +118,7 @@ fn switch(mode: Mode, scale: usize) -> Option<()> {
         paging::map_vram();
     } else if new_mode {
         let change_mode: extern "C" fn(u64) -> u64 = unsafe { core::mem::transmute(CHANGE_MODE) };
+        timer::stop();
         let result = change_mode(mode.number as u64);
         // change_mode が BIOS 用に変えた割り込みとタイマーを、カーネルの設定に戻す
         pic::init();

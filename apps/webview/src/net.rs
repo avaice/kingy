@@ -16,7 +16,7 @@ use fetch::{BodyMode, Event, LoadError, Loader, Step};
 use tls::TlsStream;
 
 use crate::guard::{FAILED, Guard, Initiator, Sheet, Visiting, policies};
-use crate::{cookie, download};
+use crate::{cookie, download, hsts};
 
 pub use fetch::Url;
 
@@ -480,6 +480,8 @@ impl Job {
             guard.admit(request)?;
             self.scope.set(guard.cookies(request));
             self.preflight = ask(&guard, request);
+        } else {
+            hsts::upgrade(&mut request.url);
         }
         self.at = request.url.clone();
         cookie::apply(request, self.scope.get());
@@ -518,8 +520,11 @@ impl Job {
         let keep = file.is_some() || *stream || preview.is_some();
         let mut sink = |event: Event| match event {
             Event::Head(head_event) => {
-                if let (Some(scope), Some(response)) = (scope.get(), head_event.response) {
-                    cookie::store(head_event.url, response, scope);
+                if let Some(response) = head_event.response {
+                    hsts::store(head_event.url, &response.headers);
+                    if let Some(scope) = scope.get() {
+                        cookie::store(head_event.url, response, scope);
+                    }
                 }
                 if !head_event.response.is_none_or(accepts) {
                     return;
@@ -544,6 +549,7 @@ impl Job {
                 }
             }
             Event::Redirect { response, .. } => {
+                hsts::store(at, &response.headers);
                 if let Some(scope) = scope.get() {
                     cookie::store(at, response, scope);
                 }
@@ -715,7 +721,8 @@ pub(crate) fn page_request(method: &str, url: Url) -> Request {
 }
 
 // url を取ってくる。リダイレクトはたどる。progress には、つなぐ相手を渡す。ファイルならエラー
-pub fn fetch(url: Url, progress: impl FnMut(&str)) -> Result<Response, String> {
+pub fn fetch(mut url: Url, progress: impl FnMut(&str)) -> Result<Response, String> {
+    hsts::upgrade(&mut url);
     if url.scheme() == "file" {
         return local(&url);
     }
@@ -732,7 +739,8 @@ pub struct HttpResult {
     pub truncated: bool,
 }
 
-pub fn request(request: Request, max_body: usize) -> Result<HttpResult, String> {
+pub fn request(mut request: Request, max_body: usize) -> Result<HttpResult, String> {
+    hsts::upgrade(&mut request.url);
     let mut job = Job::new(request, true, None);
     job.preview = Some(false);
     job.loader.max_body = max_body as u64;
@@ -765,7 +773,10 @@ pub fn visit(to: Visiting, progress: impl FnMut(&str)) -> Result<Opened, String>
 }
 
 // ページを取る通信。file: なら、開いたものを Err で返す
-fn visit_job(to: Visiting) -> Result<Result<Job, Opened>, String> {
+fn visit_job(mut to: Visiting) -> Result<Result<Job, Opened>, String> {
+    if to.from.is_none() {
+        hsts::upgrade(&mut to.url); // ページが頼んだものは Guard::admit で変える
+    }
     let mut request = page_request(if to.body.is_some() { "POST" } else { "GET" }, to.url);
     if let Some(body) = to.body {
         request.headers.append("Content-Type", b"application/x-www-form-urlencoded");
@@ -1294,7 +1305,7 @@ impl Batch {
                     }
                     let body = verified(&sheet, tainting, body)?;
                     if sheet.cors.is_none() {
-                        KeptSheet { js: false, ahead: self.ahead, owner, tainting, url: bare(sheet.url.as_str()).into(), status, reason, headers, body: body.clone() }.keep();
+                        KeptSheet { js: false, ahead: self.ahead, owner, tainting, url: sent(sheet.url.as_str()), status, reason, headers, body: body.clone() }.keep();
                     }
                     Ok(decode(body, kind.as_ref()))
                 }
@@ -1364,8 +1375,8 @@ impl KeptSheet {
     }
 
     fn take(js: bool, url: &str, owner: &str) -> Option<KeptSheet> {
-        let sheets = &mut pool().sheets;
-        let at = sheets.iter().position(|sheet| sheet.js == js && sheet.url == bare(url) && sheet.owner == owner)?;
+        let (sheets, url) = (&mut pool().sheets, sent(url));
+        let at = sheets.iter().position(|sheet| sheet.js == js && sent(&sheet.url) == url && sheet.owner == owner)?;
         Some(sheets.remove(at))
     }
 
@@ -1412,9 +1423,21 @@ fn bare(url: &str) -> &str {
     url.split('#').next().unwrap_or("")
 }
 
+// 取りに行く URL（HSTS で変わった後のもの）。断片は外す。取っている間に HSTS を覚えることもあるので、保存した URL も比べるときに通す
+fn sent(url: &str) -> String {
+    match Url::parse(url, None) {
+        Ok(mut url) if url.scheme() == "http" => {
+            hsts::upgrade(&mut url);
+            bare(url.as_str()).into()
+        }
+        _ => bare(url).into(),
+    }
+}
+
 impl Picture {
     fn find(url: &str) -> Option<Rc<Picture>> {
-        pool().pictures.iter().find(|picture| picture.url == bare(url)).cloned()
+        let url = sent(url);
+        pool().pictures.iter().find(|picture| sent(&picture.url) == url).cloned()
     }
 
     // 中身を受け取る。もう覚えておかない。ほかにも待っていれば写しを渡す

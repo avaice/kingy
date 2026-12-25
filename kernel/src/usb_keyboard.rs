@@ -1,7 +1,7 @@
-// USB キーボード（ブートプロトコル）。レポートを PS/2 のキーコード（セット1）にして keyboard に渡す
+// USB キーボード（ブートプロトコル。ドライバが同じ形に直して渡すものも含む）。レポートを PS/2 のキーコード（セット1）にして keyboard に渡す
 //   USB のキーボードは押しっぱなしでも同じキーを送り直さないので、ここで繰り返す
 //   レポートはタスクの中でも届く（disk がコントローラを使っている間）ので、ためておいてタイマー割り込みで渡す
-use crate::{io::without_interrupts, keyboard, timer};
+use crate::{io::without_interrupts, keyboard, timer, touchpad};
 use driver::usage;
 
 const DELAY: u64 = 500; // 押してから繰り返し始めるまで（ミリ秒）
@@ -90,6 +90,10 @@ pub struct Keys {
     usages: [u8; 6],
 }
 
+impl Keys {
+    pub const NONE: Keys = Keys { modifiers: 0, usages: [0; 6] };
+}
+
 const QUEUE_SIZE: usize = 64;
 static mut QUEUE: [u8; QUEUE_SIZE] = [0; QUEUE_SIZE];
 static mut HEAD: usize = 0;
@@ -144,6 +148,10 @@ pub fn report(keys: &mut Keys, data: &[u8]) {
         }
     });
     *keys = Keys { modifiers, usages };
+    // 修飾キーのほかのキーが押された
+    if usages != [0; 6] {
+        touchpad::typed();
+    }
 }
 
 // 抜かれた。押したままのキーを離す

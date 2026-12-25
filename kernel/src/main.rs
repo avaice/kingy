@@ -56,11 +56,14 @@ mod xhci;
 mod ehci;
 mod uhci;
 mod hid;
+mod hpet;
 mod usb_input;
 mod usb_keyboard;
 mod usb_touchpad;
 mod usb_storage;
 mod ahci;
+mod nvme;
+mod internal;
 mod disk;
 mod gpt;
 mod drives;
@@ -182,7 +185,7 @@ fn desktop() -> ! {
         system_ui::boot_status(b"Loading drivers");
         #[cfg(feature = "lab")]
         lab::save_lines(true);
-        drivers::load(fs);
+        drivers::load(fs, |_| true);
         #[cfg(feature = "lab")]
         {
             lab::save_lines(false);

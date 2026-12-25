@@ -547,6 +547,7 @@ impl View {
         let (width, height, stride) = (self.surface.width, self.surface.height, self.surface.stride);
         let pixels = self.surface.pixels();
         let mut shown = self.app.draw_doc(pixels, stride);
+        let lidded = self.app.popped();
         for embed in &mut self.pages {
             let covers = embed.covers.clone();
             let Some(page) = embed.local() else { continue };
@@ -557,6 +558,7 @@ impl View {
             if page.frame.rect[2] <= 0 || page.frame.rect[3] <= 0 {
                 continue;
             }
+            page.frame.lidded = !covers.is_empty() || lidded;
             let drawn = page.frame.draw(pixels, width, height, stride);
             let touched = union(drawn, shown.and_then(|rect| intersect(rect, page.frame.rect)));
             // 手前に出るアプリの文書を描き戻す

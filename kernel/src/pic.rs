@@ -28,6 +28,10 @@ pub fn end_of_interrupt() {
     unsafe { outb(MASTER_COMMAND, 0x20) };
 }
 
+pub fn mask_timer() {
+    unsafe { outb(MASTER_DATA, inb(MASTER_DATA) | 1) };
+}
+
 pub fn enable_mouse() {
     unsafe {
         outb(MASTER_DATA, inb(MASTER_DATA) & !(1 << 2));

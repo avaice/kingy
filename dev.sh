@@ -12,6 +12,9 @@ check_all=
 expects=()
 uefi=
 ahci=
+nvme=
+no_pit=
+arat=
 gpt=
 installer=
 dual=
@@ -23,6 +26,9 @@ while [ "$#" -gt 0 ]; do
         --expect) expects+=(--expect "${2:-}"); shift ;;
         --uefi) uefi=1 ;;
         --ahci) ahci=1 ;;
+        --nvme) nvme=1 ;;
+        --no-pit) no_pit=1 ;;
+        --arat) arat=1 ;;
         --gpt) gpt=1 ;;
         --installer) installer=1 ;;
         --dual) dual=1 ;;
@@ -45,14 +51,15 @@ kernel_target=x86_64-unknown-none
 qemu=(qemu-system-x86_64)
 stage2_options=()
 case "$arch" in
-    x86_64) ;;
+    x86_64) [ -z "$arat" ] || qemu+=(-cpu max,+arat) ;;
     x86)
         out=build/x86
         kernel_target=i586-unknown-linux-musl
         qemu=(qemu-system-i386 -cpu pentium3)
+        [ -z "$arat" ] || qemu=(qemu-system-i386 -cpu max,+arat)
         stage2_options=(-D KINGY_X86=1)
         ;;
-    *) echo "usage: ./dev.sh [build|artifacts|ehci|check [アプリ名... | --all] [--expect 行]] [--arch x86|x86_64] [--release] [--uefi [--gpt]] [--ahci] [--installer [--dual | --replace]]" >&2; exit 1 ;;
+    *) echo "usage: ./dev.sh [build|artifacts|ehci|check [アプリ名... | --all] [--expect 行]] [--arch x86|x86_64] [--release] [--uefi [--gpt]] [--ahci | --nvme] [--no-pit] [--arat] [--installer [--dual | --replace]]" >&2; exit 1 ;;
 esac
 if [ -n "$uefi" ] && [ "$arch" != x86_64 ]; then
     echo "error: --uefi は x86_64 だけです" >&2
@@ -315,10 +322,15 @@ if [ -n "$uefi" ]; then
     qemu+=(-drive "if=pflash,format=raw,readonly=on,file=$firmware")
 fi
 
-# 起動ディスクをつなぐ先。--ahci なら SATA（AHCI）
+# --no-pit: PIT のない機種に似せる。--arat も付けると省電力時も動く APIC タイマーを使える
+[ -z "$no_pit" ] || qemu+=(-machine pc,pit=off)
+
+# 起動ディスクをつなぐ先。--ahci なら SATA（AHCI）、--nvme なら NVMe（--installer のときは、インストール先が NVMe になる）
 boot_disk=(-device usb-storage,bus=usb.0,drive=bootdisk,bootindex=0)
 if [ -n "$ahci" ]; then
     boot_disk=(-device ahci,id=ahci -device ide-hd,bus=ahci.0,drive=bootdisk,bootindex=0)
+elif [ -n "$nvme" ] && [ -z "$installer" ]; then
+    boot_disk=(-device nvme,serial=boot,drive=bootdisk,bootindex=0)
 fi
 
 # QEMU を画面なしで起動し、COM1 に出るログで合否を決める（tools/check.py）。app が空なら起動だけを確かめる
@@ -334,13 +346,17 @@ check_app() {
         -display none -monitor none -rtc base=2026-01-01T00:00:00
         -fw_cfg name=opt/kingy/serial,string=1
     )
-    # --installer: 空の SATA のディスク（2GiB）に入れてから、そのディスクだけで起動する
-    local target_disk=() target installed_at partitions last replaced keys
+    # --installer: 空の SATA のディスク（2GiB。--nvme なら、1 ブロックが 4096 バイトの NVMe）に入れてから、そのディスクだけで起動する
+    local target_disk=() target_device=() boots="ahci: boot disk on port 0" block=512 target installed_at partitions last replaced keys
     if [ -n "$installer" ]; then
         target="$disk.target"
         rm -f "$target"
         dd if=/dev/zero of="$target" bs=1048576 count=0 seek=2048 2>/dev/null
         installed_at=2048
+        if [ -n "$nvme" ]; then
+            block=4096
+            boots="nvme: boot disk on namespace 1"
+        fi
         # --dual: macOS が入ったディスクに似せる（EFI システムパーティションと、もう1つのパーティションのあとが空いている）
         # --replace: そのあとを、ディスクユーティリティで作った FAT のパーティションが埋めている（Kingy はそこに上書きする）
         if [ -n "$dual" ]; then
@@ -351,11 +367,18 @@ check_app() {
                 replaced=$(( (last - 33) / 2048 * 2048 - installed_at ))
                 partitions+=("basic:$installed_at:$replaced:UNTITLED")
             fi
-            python3 tools/make_gpt.py "$target" "${partitions[@]}"
-            mformat -i "$target@@$((2048 * 512))" -F -T 204800 -v EFI ::
-            [ -z "$replace" ] || mformat -i "$target@@$((installed_at * 512))" -F -T "$replaced" -v UNTITLED ::
+            python3 tools/make_gpt.py --block $block "$target" "${partitions[@]}"
+            local format=(-F -M $block)
+            mformat -i "$target@@$((2048 * 512))" "${format[@]}" -T $((204800 * 512 / block)) -v EFI ::
+            [ -z "$replace" ] || mformat -i "$target@@$((installed_at * 512))" "${format[@]}" -T $((replaced * 512 / block)) -v UNTITLED ::
         fi
-        target_disk=(-drive if=none,id=target,file="$target",format=raw -device ahci,id=sata)
+        target_disk=(-drive if=none,id=target,file="$target",format=raw)
+        if [ -n "$nvme" ]; then
+            target_device=(-device nvme,serial=target,drive=target,logical_block_size=$block,physical_block_size=$block)
+        else
+            target_disk+=(-device ahci,id=sata)
+            target_device=(-device ide-hd,bus=sata.0,drive=target)
+        fi
         # はじめ → インストール先 → 方法。--dual なら未割り当て領域が選ばれている。
         # ほかは ↓ で選び（空のディスクなら「消去」、--replace なら上書き）、確認で Tab を押して進む
         keys=ret,ret,down,ret,tab,ret
@@ -388,10 +411,10 @@ check_app() {
         -device qemu-xhci,id=usb \
         -drive if=none,id=bootdisk,file="$disk",format=raw \
         "${boot_disk[@]}" "${usb[@]}" \
-        ${target_disk[@]+"${target_disk[@]}" -device ide-hd,bus=sata.0,drive=target} \
+        "${target_disk[@]}" "${target_device[@]}" \
         "${devices[@]}" "${autorun[@]}" || result=$?
     if [ -n "$installer" ] && [ "$result" = 0 ]; then
-        local installed=(--expect "ahci: boot disk on port 0")
+        local installed=(--expect "$boots")
         [ -z "$uefi" ] || installed+=(--expect "disk: boot partition at LBA $installed_at")
         # UEFI なら、USB メモリのローダーが起動項目を登録して、入れた Kingy で起動し直す。
         # bootindex を付けると、QEMU の UEFI が登録した項目を消すので、付けない（USB が先に起動する）
@@ -403,13 +426,13 @@ check_app() {
                 -drive if=pflash,format=raw,file="$disk.vars" \
                 -device qemu-xhci,id=usb \
                 -drive if=none,id=bootdisk,file="$disk",format=raw -device usb-storage,bus=usb.0,drive=bootdisk \
-                "${target_disk[@]}" -device ide-hd,bus=sata.0,drive=target \
+                "${target_disk[@]}" "${target_device[@]}" \
                 "${devices[@]}" || return $?
         fi
         python3 tools/check.py --timeout "$CHECK_TIMEOUT" --hold "$CHECK_HOLD" "${installed[@]}" -- "${qemu[@]}" \
             -m 512M \
             -device qemu-xhci,id=usb \
-            "${target_disk[@]}" -device ide-hd,bus=sata.0,drive=target,bootindex=0 \
+            "${target_disk[@]}" "${target_device[@]},bootindex=0" \
             "${devices[@]}" || result=$?
     fi
     # test.json で撮った画面を取り出す

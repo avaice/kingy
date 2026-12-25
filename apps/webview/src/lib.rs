@@ -17,6 +17,7 @@ pub mod form;
 pub mod frame;
 pub mod frames;
 pub mod guard;
+pub mod hsts;
 pub mod page;
 mod pdf_view;
 pub mod kit;

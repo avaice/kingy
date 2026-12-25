@@ -4,7 +4,7 @@ use crate::{FrameCounts, Light, Network, Pci, Volume, WifiError};
 use touchpad::{Frame, Size};
 
 // ここにあるものの並びや意味を変えたら増やす。合わないドライバは読み込まれない
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 pub const MAGIC: [u8; 4] = *b"KDRV";
 
@@ -76,7 +76,19 @@ pub struct Api {
     pub register_light: extern "C" fn(light: Light, change: extern "C" fn(light: Light, change: isize)),
     pub register_usb_keyboard: extern "C" fn(ops: &'static UsbKeyboardOps),
     pub register_usb_touchpad: extern "C" fn(ops: &'static UsbTouchpadOps),
+    pub register_acpi: extern "C" fn(id: &[u8; 7], ops: &'static AcpiOps),
+    pub acpi_call: extern "C" fn(node: AcpiNode, name: &[u8; 4], argument: Option<&u64>, out: &mut u64) -> bool,
+    pub acpi_event: extern "C" fn(number: u32) -> bool,
+    pub clear_acpi_event: extern "C" fn(number: u32),
+    pub keys: extern "C" fn(report: &[u8; 8]),
+    pub start_touchpad: extern "C" fn(size: &Size),
+    pub touchpad: extern "C" fn(frame: &Frame),
 }
+
+// ACPI の表にある機器
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq)]
+pub struct AcpiNode(pub u16);
 
 // ドライバがカーネルに渡す関数表。それぞれ NetDevice・WifiDevice・AudioDevice の同じ名前の関数にあたる
 #[repr(C)]
@@ -124,6 +136,12 @@ pub struct UsbTouchpadOps {
     pub(crate) wait: extern "C" fn(tries: usize) -> i64, // もう試さないなら負
     pub(crate) switch: extern "C" fn(control: &mut Control) -> bool,
     pub(crate) fingers: extern "C" fn(report: Bytes, out: &mut Frame) -> bool,
+}
+
+#[repr(C)]
+pub struct AcpiOps {
+    pub(crate) found: extern "C" fn(node: AcpiNode, parent: u32) -> bool,
+    pub(crate) tick: extern "C" fn(),
 }
 
 // USB の機器に、制御用のリクエストを送る口。カーネルが作ってドライバに貸す
@@ -200,6 +218,16 @@ impl UsbTouchpadOps {
     pub fn fingers(&self, report: &[u8]) -> Option<Frame> {
         let mut out = Frame::new(false);
         (self.fingers)(Bytes::new(report), &mut out).then_some(out)
+    }
+}
+
+impl AcpiOps {
+    pub fn found(&self, node: AcpiNode, parent: u32) -> bool {
+        (self.found)(node, parent)
+    }
+
+    pub fn tick(&self) {
+        (self.tick)();
     }
 }
 

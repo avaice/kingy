@@ -81,6 +81,7 @@ pub fn init() {
         (*idt)[39] = Entry::new(crate::pic::spurious_master as *const ());
         (*idt)[44] = Entry::new(crate::mouse::mouse_entry as *const ());
         (*idt)[47] = Entry::new(crate::pic::spurious_slave as *const ());
+        (*idt)[0xFF] = Entry::new(crate::pic::spurious_master as *const ()); // ローカル APIC の偽の割り込みも EOI 不要
         (*idt)[0x80] = Entry::new(crate::syscall::syscall_entry as *const ()).user_callable();
 
         let pointer = IdtPointer {

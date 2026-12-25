@@ -1,9 +1,10 @@
 // ドライバがカーネルに頼める用事。ドライバはここ以外からカーネルを触らない
-use crate::abi::{Api, Bytes};
-use crate::device::{self, AudioDevice, NetDevice, UsbKeyboard, UsbTouchpad, WifiDevice};
+use crate::abi::{AcpiNode, Api, Bytes};
+use crate::device::{self, AcpiDevice, AudioDevice, NetDevice, UsbKeyboard, UsbTouchpad, WifiDevice};
 use crate::{Light, Network, Volume};
 
 pub use crate::io::{inb, inl, inw, outb, outl, outw};
+use touchpad::{Frame, Size};
 
 static mut API: *const Api = core::ptr::null();
 
@@ -69,6 +70,14 @@ pub fn unmasked<T>(f: impl FnOnce() -> T) -> T {
     unsafe { core::arch::asm!("sti") };
     let result = f();
     unsafe { core::arch::asm!("cli") };
+    result
+}
+
+// 割り込みを止めて f を動かす（割り込みを受け付けながら動くタスクから呼ぶ）。途中でほかのタスクに替わると困るときに使う
+pub fn masked<T>(f: impl FnOnce() -> T) -> T {
+    unsafe { core::arch::asm!("cli") };
+    let result = f();
+    unsafe { core::arch::asm!("sti") };
     result
 }
 
@@ -205,4 +214,42 @@ pub fn register_usb_keyboard(device: &'static mut dyn UsbKeyboard) {
 pub fn register_usb_touchpad(device: &'static mut dyn UsbTouchpad) {
     unsafe { device::TOUCHPAD = Some(device) };
     (api().register_usb_touchpad)(&device::TOUCHPAD_OPS);
+}
+
+// 「ACPI の表に _HID が id の機器があれば、扱える」と届け出る。表は起動のあとで読むので、device.found が呼ばれるのもそのとき
+pub fn register_acpi(id: &[u8; 7], device: &'static mut dyn AcpiDevice) {
+    unsafe { device::ACPI = Some(device) };
+    (api().register_acpi)(id, &device::ACPI_OPS);
+}
+
+// node の name（メソッドなら argument を渡して動かす）の値。整数でなければ 0、名前がないか失敗したら None。
+// AcpiDevice::found の間だけ使える
+pub fn acpi_call(node: AcpiNode, name: &[u8; 4], argument: Option<u64>) -> Option<u64> {
+    let mut value = 0;
+    (api().acpi_call)(node, name, argument.as_ref(), &mut value).then_some(value)
+}
+
+// ACPI の General-Purpose Event の number 番が起きているか
+pub fn acpi_event(number: u32) -> bool {
+    (api().acpi_event)(number)
+}
+
+// 起きた印を消す
+pub fn clear_acpi_event(number: u32) {
+    (api().clear_acpi_event)(number);
+}
+
+// キーボードの今の状態を渡す（USB のブートプロトコルの形）。割り込みの中から呼ぶ
+pub fn keys(report: &[u8; 8]) {
+    (api().keys)(report);
+}
+
+// 「size の大きさのトラックパッドが使えるようになった」と届け出る
+pub fn start_touchpad(size: Size) {
+    (api().start_touchpad)(&size);
+}
+
+// トラックパッドの今の様子を渡す。割り込みの中から呼ぶ
+pub fn touchpad(frame: &Frame) {
+    (api().touchpad)(frame);
 }
