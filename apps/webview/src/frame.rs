@@ -57,8 +57,9 @@ pub struct Frame {
     pub rect: [i32; 4],     // 画面の中の場所（画素）
     pub(crate) scale: u32,  // 画面の倍率（%）
     pub scroll: u32,        // 画素
-    drawn_scroll: u32,      // 最後に描いたときの scroll
-    told_scroll: u32,       // 最後の tick での scroll
+    pub scroll_x: i32,      // 横（左へはみ出すページでは負）
+    drawn_scroll: (i32, i32), // 最後に描いたときの位置
+    told_scroll: (i32, i32),  // 最後の tick での位置
     fine: (f64, f64),       // トラックパッドのスクロールの、1 画素に満たない分
     notch: i32,             // 同じく、部品に渡す 1 目盛りに満たない分（論理座標）
     full: bool,             // 次の draw で、全部描き直す
@@ -132,8 +133,9 @@ impl Frame {
             rect,
             scale,
             scroll: 0,
-            drawn_scroll: 0,
-            told_scroll: 0,
+            scroll_x: 0,
+            drawn_scroll: (0, 0),
+            told_scroll: (0, 0),
             fine: (0.0, 0.0),
             notch: 0,
             full: true,
@@ -223,6 +225,22 @@ impl Frame {
         self.screen.borrow().height().saturating_sub(self.rect[3].max(0) as u32)
     }
 
+    // 横に動ける範囲（画素）
+    pub fn scroll_sides(&self) -> (i32, i32) {
+        let (left, right) = self.screen.borrow().sides();
+        (left, (right - self.content()[2].max(0)).max(0))
+    }
+
+    // ページのスクロール位置
+    pub(crate) fn at(&self) -> (i32, i32) {
+        (self.scroll_x, self.scroll as i32)
+    }
+
+    fn clamp_scroll(&mut self) {
+        self.scroll_to(self.scroll);
+        self.scroll_across(self.scroll_x);
+    }
+
     // 出している文書を、通信や移動の要求元として
     pub fn initiator(&self) -> Initiator {
         let screen = self.screen.borrow();
@@ -237,6 +255,7 @@ impl Frame {
         self.live = None;
         self.frames.clear();
         self.scroll = 0;
+        self.scroll_x = 0;
         self.glides.clear();
         self.finder = Finder::default();
         (self.active, self.hover, self.kit_focus, self.left) = (None, None, None, None);
@@ -329,7 +348,7 @@ impl Frame {
         let content = self.content();
         let size = (content[2] as f64 / ratio, content[3] as f64 / ratio);
         let screen = (view.screen.0 as f64 / ratio, view.screen.1 as f64 / ratio);
-        let scroll = self.scroll as f64 / ratio;
+        let scroll = (self.scroll_x as f64 / ratio, self.scroll as f64 / ratio);
         let css = |v: u64| (v * self.scale as u64) as f64 / 100.0 / ratio;
         let outer = view.outer.map(|(w, h)| (css(w), css(h)));
         if let Some(live) = self.live.as_mut() {
@@ -355,7 +374,7 @@ impl Frame {
         if resized {
             let content = self.content();
             self.screen.borrow_mut().resize(content[2].max(1), content[3].max(1));
-            self.scroll = self.scroll.min(self.max_scroll());
+            self.clamp_scroll();
             self.tell_view(view);
             if let Some(live) = self.live.as_mut() {
                 live.resized();
@@ -370,8 +389,8 @@ impl Frame {
         self.tell_view(view);
         let ratio = self.ratio();
         let mut requests = self.live.as_mut().map(Live::tick);
-        if let Some(y) = requests.as_ref().and_then(|r| r.scroll_to) {
-            self.scroll = (y * ratio) as u32;
+        if let Some((x, y)) = requests.as_ref().and_then(|r| r.scroll_to) {
+            (self.scroll_x, self.scroll) = ((x * ratio) as i32, (y * ratio) as u32);
             self.dirty = true;
         }
         self.sync_selection();
@@ -382,7 +401,7 @@ impl Frame {
             let mut screen = self.screen.borrow_mut();
             screen.advance();
             screen.refresh();
-            screen.set_scroll(self.scroll as i32);
+            screen.set_scroll((self.scroll_x, self.scroll as i32));
             let mut changed = screen.take_updated();
             screen.want(self.scroll as i32, height);
             // 操作している間は、画像を画素にするのを待つ（大きな画像は、画素にする間ずっと止まる）
@@ -401,12 +420,12 @@ impl Frame {
             }
             changed
         };
-        self.scroll = self.scroll.min(self.max_scroll());
+        self.clamp_scroll();
         let now = live::now_ms();
         if self.media_press.is_none() && self.media_deadline.is_some_and(|deadline| now >= deadline) {
             self.media_deadline = None;
             self.screen.borrow_mut().media_visibility(None);
-        } else if self.media_deadline.is_some() && (layout_changed || self.resync || self.scroll != self.drawn_scroll) {
+        } else if self.media_deadline.is_some() && (layout_changed || self.resync || self.at() != self.drawn_scroll) {
             if self.media_pointer.is_some() {
                 self.update_media_pointer(self.media_pointer, false);
             } else {
@@ -419,10 +438,10 @@ impl Frame {
             self.frames_tick(requests, layout_changed, view);
         }
         self.dirty |= self.screen.borrow().has_fresh_frame();
-        let moved = layout_changed || self.resync || self.scroll != self.drawn_scroll;
+        let moved = layout_changed || self.resync || self.at() != self.drawn_scroll;
         // 並びやスクロール位置が変わったことを、ページに伝える
-        self.stirred |= layout_changed || self.resync || self.scroll != self.told_scroll;
-        self.told_scroll = self.scroll;
+        self.stirred |= layout_changed || self.resync || self.at() != self.told_scroll;
+        self.told_scroll = self.at();
         if moved {
             self.resync = false;
             self.sync_kit();
@@ -468,7 +487,7 @@ impl Frame {
     }
 
     pub fn needs_draw(&self) -> bool {
-        self.dirty || self.full || self.scroll != self.drawn_scroll
+        self.dirty || self.full || self.at() != self.drawn_scroll
     }
 
     // kingy.edit で頼まれた編集をする
@@ -536,7 +555,7 @@ impl Frame {
         let screen = self.screen.borrow();
         let Some(doc) = screen.doc() else { return };
         let [dx, dy, ..] = self.rect;
-        let dy = dy - self.scroll as i32;
+        let (dx, dy) = (dx - self.scroll_x, dy - self.scroll as i32);
         let layers: Vec<(NodeId, i32, Vec<[i32; 4]>)> = screen
             .layers()
             .into_iter()
@@ -596,7 +615,7 @@ impl Frame {
             return true;
         }
         let Some(rect) = screen.seen(select) else { return false };
-        kit.open_select(doc, select, Point { x: rect.x + self.rect[0], y: rect.y + rect.h + self.rect[1] - self.scroll as i32 });
+        kit.open_select(doc, select, Point { x: rect.x + self.rect[0] - self.scroll_x, y: rect.y + rect.h + self.rect[1] - self.scroll as i32 });
         self.dirty = true;
         true
     }
@@ -796,10 +815,10 @@ impl Frame {
     // 文書だけを描く（部品は draw_kit で、ほかのものを重ねてから描く）
     pub fn draw_doc(&mut self, pixels: &mut [u32], stride: usize) -> Option<[i32; 4]> {
         self.dirty = false;
-        self.scroll = self.scroll.min(self.max_scroll());
+        self.clamp_scroll();
         let area = self.content();
         let height = pixels.len() / stride.max(1);
-        self.scrolled = core::mem::replace(&mut self.drawn_scroll, self.scroll) != self.scroll || core::mem::take(&mut self.full);
+        self.scrolled = core::mem::replace(&mut self.drawn_scroll, (self.scroll_x, self.scroll as i32)) != self.at() || core::mem::take(&mut self.full);
         let mut screen = self.screen.borrow_mut();
         if self.scrolled {
             // ページをずらすと、上に重ねた絵も一緒に動くので、描き直す
@@ -811,7 +830,7 @@ impl Frame {
             }
         }
         let changed = if screen.doc().is_some() {
-            screen.draw(pixels, stride, area, self.scroll as i32, None)
+            screen.draw(pixels, stride, area, (self.scroll_x, self.scroll as i32), None)
         } else {
             // 文書がない（読み込む前）ときは白くする
             if self.scrolled {
@@ -928,7 +947,7 @@ impl Frame {
 
     // ページの画素の位置（スクロールを足したもの）
     pub(crate) fn page_px(&self, at: Point) -> (i32, i32) {
-        (at.x - self.rect[0], at.y - self.rect[1] + self.scroll as i32)
+        (at.x - self.rect[0] + self.scroll_x, at.y - self.rect[1] + self.scroll as i32)
     }
 
     fn media_at(&self, at: Point) -> Option<(NodeId, Part)> {
@@ -1092,8 +1111,13 @@ impl Frame {
         if self.drag.is_none() {
             return;
         }
-        // 上下にはみ出したら、その分スクロールする
-        let [_, top, _, height] = self.rect;
+        // はみ出したら、その分スクロールする
+        let [left, top, width, height] = self.content();
+        let locked = self.screen.borrow().locked();
+        if !locked.0 {
+            let over = (at.x - left).min(0) + (at.x - left - width + 1).max(0);
+            self.scroll_across(self.scroll_x.saturating_add(over));
+        }
         if at.y < top {
             self.scroll_by(i64::from(at.y - top));
         } else if at.y >= top + height {
@@ -1280,7 +1304,7 @@ impl Frame {
                     self.kit_event(Event::Wheel(at, i32::from(notches)));
                     self.sync_field();
                     if before == offset(self) {
-                        self.glide_by(None, (0, (delta * self.scale as f64 / 100.0) as i32));
+                        self.wheel_page(delta, mods.0);
                     }
                     self.dirty = true;
                     return;
@@ -1304,8 +1328,8 @@ impl Frame {
 
     // ホストが受け取ったホイール量（CSS px）を DOM に伝えてからスクロールする。
     pub fn wheel(&mut self, at: Point, delta: f64, mods: (bool, bool)) {
-        if self.dispatch_wheel(at, delta, mods) && !self.screen.borrow().locked() {
-            self.glide_by(None, (0, (delta * self.scale as f64 / 100.0) as i32));
+        if self.dispatch_wheel(at, delta, mods) {
+            self.wheel_page(delta, mods.0);
         }
     }
 
@@ -1373,15 +1397,31 @@ impl Frame {
                 return true;
             }
         }
-        let before = self.scroll;
-        if !self.screen.borrow().locked() {
+        let before = self.at();
+        let locked = self.screen.borrow().locked();
+        if !locked.0 {
+            self.scroll_across(self.scroll_x.saturating_add(px));
+        }
+        if !locked.1 {
             self.scroll_by(i64::from(py));
         }
-        self.scroll != before
+        self.at() != before
+    }
+
+    // ホイールで、ページを delta（CSS px）だけ動かした。Shift を押している間は横へ。行き先が変われば true
+    pub(crate) fn wheel_page(&mut self, delta: f64, shift: bool) -> bool {
+        let by = (delta * self.scale as f64 / 100.0) as i32;
+        let locked = self.screen.borrow().locked();
+        if shift { !locked.0 && self.glide_by(None, (by, 0)) } else { !locked.1 && self.glide_by(None, (0, by)) }
     }
 
     pub fn scroll_to(&mut self, offset: u32) {
         self.scroll = offset.min(self.max_scroll());
+    }
+
+    pub(crate) fn scroll_across(&mut self, x: i32) {
+        let (left, right) = self.scroll_sides();
+        self.scroll_x = x.clamp(left, right);
     }
 
     pub(crate) fn scroll_by(&mut self, delta: i64) {
@@ -1450,6 +1490,7 @@ impl Frame {
     // スクロールに使うキーなら動かして true
     fn scroll_key(&mut self, key: Key) -> bool {
         let page = self.rect[3] * 9 / 10;
+        let across = self.content()[2] * 9 / 10;
         let line = (WHEEL * self.scale as i64 / 100) as i32;
         // フォーカスか最後に押した所が、中でスクロールできる箱の中なら、その箱を動かす
         let ratio = self.ratio();
@@ -1470,19 +1511,26 @@ impl Frame {
                 return true;
             }
         }
-        if self.screen.borrow().locked() {
-            return false;
-        }
         let by = match key {
-            Key::Up => -line,
-            Key::Down => line,
-            Key::PageUp => -page,
-            Key::PageDown | Key::Character(b' ') => page,
-            Key::Home => i32::MIN / 2,
-            Key::End => i32::MAX / 2,
+            Key::Up => (0, -line),
+            Key::Down => (0, line),
+            // 横に動けないページでは使わない
+            Key::Left | Key::Right if self.scroll_sides() == (0, 0) => return false,
+            Key::Left => (-line, 0),
+            Key::Right => (line, 0),
+            Key::PageUp => (0, -page),
+            // 縦書きのページでは、文章の進む向きへ動く
+            Key::Character(b' ') if self.screen.borrow().sideways() => (if self.scroll_sides().0 < 0 { -across } else { across }, 0),
+            Key::PageDown | Key::Character(b' ') => (0, page),
+            Key::Home => (0, i32::MIN / 2),
+            Key::End => (0, i32::MAX / 2),
             _ => return false,
         };
-        self.glide_by(None, (0, by));
+        let locked = self.screen.borrow().locked();
+        if if by.0 != 0 { locked.0 } else { locked.1 } {
+            return false;
+        }
+        self.glide_by(None, by);
         true
     }
 }

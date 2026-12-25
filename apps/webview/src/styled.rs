@@ -127,21 +127,22 @@ impl Loaded {
                 }
             };
             let rect = layouter.bounds(doc, node);
-            let (at, max, view, origin) = match inner {
+            // back は、左か上へ動く箱。位置は、右端か下端から測る
+            let (at, max, view, origin, back) = match inner {
                 Some(n) => {
                     let (s, r) = (layouter.scroller(n)?, layouter.rect(n)?);
-                    (pick(s.at), pick(s.max), pick(s.view), pick((r.x + s.border.0, r.y + s.border.1)) - pick(s.at))
+                    (pick(s.at).abs(), pick(s.max) - pick(s.min), pick(s.view), pick((r.x + s.border.0, r.y + s.border.1)) - pick(s.at), pick(s.min) < 0)
                 }
                 None => {
                     let view = pick((self.viewport.width, self.viewport.height));
-                    let whole = if line.horizontal { layouter.width() } else { layouter.list()?.height };
-                    (pick(layouter.scroll()), (whole - view).max(0), view, 0)
+                    let whole = if line.horizontal { layouter.sides().1 - layouter.sides().0 } else { layouter.list()?.height };
+                    (pick(layouter.scroll()).abs(), (whole - view).max(0), view, 0, line.horizontal && layouter.sides().0 < 0)
                 }
             };
             if max <= 0 && !line.view {
                 return None;
             }
-            let subject = rect.map(|r| (pick((r.x, r.y)) - origin, pick((r.w, r.h))));
+            let subject = rect.map(|r| (pick((r.x, r.y)) - origin, pick((r.w, r.h)))).map(|(pos, size)| (if back { view - pos - size } else { pos }, size));
             if line.view && subject.is_none() {
                 return None;
             }
@@ -884,9 +885,9 @@ impl Screen {
     }
 
     // ページのスクロール位置（画素）。fixed や sticky の箱を合わせる。動いた箱があれば true
-    pub fn set_scroll(&mut self, y: i32) -> bool {
+    pub fn set_scroll(&mut self, at: (i32, i32)) -> bool {
         let Some(page) = self.page.as_mut() else { return false };
-        let shifts = page.layouter.set_scroll((0, y));
+        let shifts = page.layouter.set_scroll(at);
         if page.sync_spans() {
             return self.refresh();
         }
@@ -900,9 +901,19 @@ impl Screen {
         true
     }
 
-    // 利用者がページをスクロールできない
-    pub fn locked(&self) -> bool {
-        self.page.as_ref().and_then(|page| page.layouter.list()).is_some_and(|list| list.locked)
+    // 利用者がページを (横, 縦) にスクロールできない
+    pub fn locked(&self) -> (bool, bool) {
+        self.page.as_ref().and_then(|page| page.layouter.list()).map_or((false, false), |list| (list.locked_across, list.locked))
+    }
+
+    // ページ全体が縦書きか
+    pub fn sideways(&self) -> bool {
+        self.page.as_ref().is_some_and(|page| page.layouter.sideways())
+    }
+
+    // ページの左端と右端（画素）
+    pub fn sides(&self) -> (i32, i32) {
+        self.page.as_ref().map_or((0, 0), |page| page.layouter.sides())
     }
 
     // 中でスクロールする箱の様子（画素）
@@ -956,6 +967,11 @@ impl Screen {
             next = doc.flat_parent(n);
         }
         None
+    }
+
+    // 段に分かれた箱の、つないだ大きさ（画素）
+    pub fn unbroken(&self, node: NodeId) -> Option<(i32, i32)> {
+        self.page.as_ref()?.layouter.unbroken(node)
     }
 
     // 枠の外側の左上から、はみ出した中身の右端と下端まで（画素）
@@ -1127,11 +1143,11 @@ impl Screen {
         }
     }
 
-    fn draw_media_controls(&mut self, pixels: &mut [u32], stride: usize, area: Rect, scroll: i32) -> Option<[i32; 4]> {
+    fn draw_media_controls(&mut self, pixels: &mut [u32], stride: usize, area: Rect, scroll: (i32, i32)) -> Option<[i32; 4]> {
         let scale = self.media_scale();
         let focus = self.page.as_ref()?.states.focus;
         let node = self.media_visible?;
-        let bar = self.media_bar(node)?.translated(area.x, area.y - scroll);
+        let bar = self.media_bar(node)?.translated(area.x - scroll.0, area.y - scroll.1);
         let rows = pixels.len() / stride.max(1);
         let clip = ui::Rect::new(area.x, area.y, area.w, area.h)
             .intersect(ui::Rect::new(0, 0, stride as i32, rows as i32));
@@ -1701,7 +1717,7 @@ impl Screen {
 
     // area = [x, y, 幅, 高さ]（画素）
     // 描き直した範囲も [x, y, 幅, 高さ] で返す
-    pub fn draw(&mut self, pixels: &mut [u32], width: usize, area: [i32; 4], scroll: i32, focus: Option<usize>) -> Option<[i32; 4]> {
+    pub fn draw(&mut self, pixels: &mut [u32], width: usize, area: [i32; 4], scroll: (i32, i32), focus: Option<usize>) -> Option<[i32; 4]> {
         let area = Rect { x: area[0], y: area[1], w: area[2], h: area[3] };
         // 縮めた絵を覚えるのは、空きの半分まで
         self.painter.set_scaled_limit(scaled_budget());

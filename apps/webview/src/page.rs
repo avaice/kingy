@@ -42,6 +42,7 @@ struct Entry {
     state: String,       // history.state（web::location::HistoryEntry の形）
     manual: bool,        // history.scrollRestoration が manual
     scroll: Option<u32>, // 戻す位置。まだ離れていなければ None
+    across: i32,         // 戻す位置の横
     limit: Option<Client>, // ページやリダイレクトで移ったとき、つなぐ相手を制限する文書
 }
 
@@ -178,7 +179,7 @@ impl Handover {
         out.number(self.documents.into()).number(self.index as u64).number(self.entries.len() as u64);
         for entry in &self.entries {
             out.number(entry.document.into()).text(entry.url.as_str()).text(&entry.title).text(&entry.state);
-            out.number(entry.manual.into()).number(entry.scroll.map_or(0, |scroll| u64::from(scroll) + 1)).text(&encode_limit(entry.limit.as_ref()));
+            out.number(entry.manual.into()).number(entry.scroll.map_or(0, |scroll| u64::from(scroll) + 1)).number((entry.across as u32).into()).text(&encode_limit(entry.limit.as_ref()));
         }
         let (place, to) = match self.go.place {
             Place::Push => (0, 0),
@@ -204,6 +205,7 @@ impl Handover {
                 state: from.text()?,
                 manual: from.number()? != 0,
                 scroll: from.number()?.checked_sub(1).map(|scroll| scroll as u32),
+                across: from.number()? as u32 as i32,
                 limit: decode_limit(&from.text()?),
             });
         }
@@ -270,7 +272,7 @@ impl Asked {
 struct Restore {
     to: Option<u32>, // None なら、URL の # が指すところ
     found: bool,     // # が指すところに、一度は合わせた
-    at: Option<u32>, // 今までに戻せた位置。ほかから動かされたらやめる
+    at: Option<(i32, u32)>, // 今までに戻せた位置。ほかから動かされたらやめる
 }
 
 // 読み込みの途中
@@ -290,11 +292,11 @@ struct Asking {
 
 #[derive(Default)]
 struct Elsewhere {
-    turn: u64,             // HAND_OVER の番号
-    asking: bool,          // 読み込みを止めて、利用者に聞いている
-    scroll: Option<u32>,   // 伝えた、今の項目のスクロール位置
-    told: u64,             // 伝えた時刻
-    stale: bool,           // 伝えた後で、履歴が変わった
+    turn: u64,                  // HAND_OVER の番号
+    asking: bool,               // 読み込みを止めて、利用者に聞いている
+    scroll: (i32, Option<u32>), // 伝えた、今の項目のスクロール位置
+    told: u64,                  // 伝えた時刻
+    stale: bool,                // 伝えた後で、履歴が変わった
 }
 
 // 押し間違いを防いで、ダイアログで聞く
@@ -707,18 +709,24 @@ impl Page {
     }
 
     // スクロール位置を戻す途中で、scroll がまだ戻しかけの位置か（文書が縮んで切り詰めた分は、動いたとみなさない）
-    fn restoring(&self, scroll: u32) -> bool {
-        self.restore.as_ref().is_some_and(|restore| restore.at.is_none_or(|at| at.min(self.frame.max_scroll()).abs_diff(scroll) <= 1))
+    fn restoring(&self, (x, y): (i32, u32)) -> bool {
+        let (left, right) = self.frame.scroll_sides();
+        self.restore.as_ref().is_some_and(|restore| restore.at.is_none_or(|at| at.0.clamp(left, right).abs_diff(x) <= 1 && at.1.min(self.frame.max_scroll()).abs_diff(y) <= 1))
+    }
+
+    // 今のスクロール位置。PDF がまだ決めていなければ、縦は None
+    fn scrolled(&self) -> (i32, Option<u32>) {
+        (self.frame.scroll_x, self.pdf.as_ref().map_or(Some(self.frame.scroll), |pdf| pdf.place.get()))
     }
 
     // 今の項目に、離れるときのスクロール位置を覚える。戻す途中なら、前に覚えた位置を残す
     fn leave(&mut self) {
-        if self.pdf.is_none() && self.restoring(self.frame.scroll) {
+        if self.pdf.is_none() && self.restoring((self.frame.scroll_x, self.frame.scroll)) {
             return;
         }
-        let scroll = self.pdf.as_ref().map_or(Some(self.frame.scroll), |pdf| pdf.place.get());
+        let scrolled = self.scrolled();
         if let Some(entry) = self.entries.get_mut(self.index).filter(|_| !self.failed) {
-            entry.scroll = scroll;
+            (entry.across, entry.scroll) = scrolled;
         }
     }
 
@@ -741,7 +749,7 @@ impl Page {
     // 別の子に頼む移動を、今の履歴と合わせて送る形にする
     fn hand_over(&mut self) -> Option<Vec<u8>> {
         self.leave();
-        let scroll = self.entries.get(self.index).and_then(|entry| entry.scroll);
+        let scroll = self.entries.get(self.index).map_or((0, None), |entry| (entry.across, entry.scroll));
         let Some(Load::Elsewhere(elsewhere, go)) = &mut self.load else { return None };
         (elsewhere.scroll, elsewhere.told, elsewhere.stale) = (scroll, kingy::ticks(), false);
         Handover { entries: self.entries.clone(), index: self.index, documents: self.documents, declined: self.declined, go: go.clone() }.encode()
@@ -772,8 +780,7 @@ impl Page {
 
     // 別の子に頼んだ後で、スクロールした
     fn moved(&self, elsewhere: &Elsewhere) -> bool {
-        let scroll = self.pdf.as_ref().map_or(Some(self.frame.scroll), |pdf| pdf.place.get());
-        !self.failed && !self.entries.is_empty() && !(self.pdf.is_none() && self.restoring(self.frame.scroll)) && scroll != elsewhere.scroll
+        !self.failed && !self.entries.is_empty() && !(self.pdf.is_none() && self.restoring((self.frame.scroll_x, self.frame.scroll))) && self.scrolled() != elsewhere.scroll
     }
 
     // 今、別の子に頼んでいるのが turn 番目の移動なら
@@ -929,7 +936,7 @@ impl Page {
         match place {
             Place::Push | Place::Replace => {
                 self.documents += 1;
-                let entry = Entry { document: self.documents, url, title: String::new(), state: String::new(), manual: false, scroll: None, limit };
+                let entry = Entry { document: self.documents, url, title: String::new(), state: String::new(), manual: false, scroll: None, across: 0, limit };
                 if matches!(place, Place::Push) || self.entries.is_empty() {
                     self.push(entry);
                 } else {
@@ -985,16 +992,17 @@ impl Page {
             elsewhere.stale = true;
         }
         for live::HistoryChange { step, entry: HistoryEntry { url, state, manual }, scroll } in changes {
-            let scroll = (scroll * self.frame.ratio() + 0.5) as u32;
-            let restoring = self.restoring(scroll);
+            let ratio = self.frame.ratio();
+            let (across, scroll) = ((scroll.0 * ratio + if scroll.0 < 0.0 { -0.5 } else { 0.5 }) as i32, (scroll.1 * ratio + 0.5) as u32);
+            let restoring = self.restoring((across, scroll));
             let (Ok(url), Some(now)) = (Url::parse(&url, None), self.entries.get_mut(self.index)) else { continue };
-            let scroll = if restoring { now.scroll } else { Some(scroll) };
+            let (across, scroll) = if restoring { (now.across, now.scroll) } else { (across, Some(scroll)) };
             // 文書が決めた URL は、その文書がする移動とみなす
             let limit = now.limit.iter().cloned().chain(own.clone()).reduce(|one, other| outer(one, &other));
             match step {
                 HistoryStep::Push => {
-                    now.scroll = scroll;
-                    let entry = Entry { document: now.document, url: url.clone(), title: now.title.clone(), state, manual, scroll: None, limit };
+                    (now.across, now.scroll) = (across, scroll);
+                    let entry = Entry { document: now.document, url: url.clone(), title: now.title.clone(), state, manual, scroll: None, across: 0, limit };
                     // 進んでいる途中なら、その行き先の項目は消える
                     if let Some(Load::Waiting(go) | Load::Fetching(_, go) | Load::Receiving(_, go) | Load::Asking(_, go) | Load::Elsewhere(_, go)) = &mut self.load
                         && matches!(go.place, Place::Traverse(to) if to > self.index)
@@ -1006,7 +1014,7 @@ impl Page {
                 }
                 HistoryStep::Replace => (now.url, now.state, now.manual, now.limit) = (url.clone(), state, manual, limit),
                 HistoryStep::Traverse(delta) => {
-                    now.scroll = scroll;
+                    (now.across, now.scroll) = (across, scroll);
                     let Some(to) = self.index.checked_add_signed(delta as isize).filter(|&to| to < self.entries.len()) else { continue };
                     self.index = to;
                     self.restore();
@@ -1318,17 +1326,22 @@ impl Page {
     }
 
     fn restore_scroll(&mut self) {
-        let restoring = self.restoring(self.frame.scroll);
+        let restoring = self.restoring((self.frame.scroll_x, self.frame.scroll));
         if let Some(Restore { to, found, .. }) = self.restore.take().filter(|_| restoring) {
             let ratio = self.frame.ratio();
-            let place = to.or_else(|| self.frame.live.as_mut()?.fragment_position(found).map(|y| (y * ratio) as u32));
-            if let Some(place) = place {
-                self.frame.scroll_to(place);
+            let place = match to {
+                Some(to) => Some((self.entries[self.index].across, to)),
+                None => self.frame.live.as_mut().and_then(|live| live.fragment_position(found)).map(|(x, y)| ((x * ratio) as i32, (y * ratio) as u32)),
+            };
+            if let Some((x, y)) = place {
+                self.frame.scroll_across(x);
+                self.frame.scroll_to(y);
                 self.frame.sync_bar();
             }
             let loading = self.load.is_some() || self.frame.live.as_ref().is_some_and(|live| live.stats.loaded_ms.is_none());
-            if to.is_none_or(|to| self.frame.scroll != to) && loading {
-                self.restore = Some(Restore { to, found: found || place.is_some(), at: Some(self.frame.scroll) });
+            let at = (self.frame.scroll_x, self.frame.scroll);
+            if to.is_none_or(|to| at != (self.entries[self.index].across, to)) && loading {
+                self.restore = Some(Restore { to, found: found || place.is_some(), at: Some(at) });
             }
         }
     }
