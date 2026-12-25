@@ -77,14 +77,7 @@ pub fn receive(packet: &[u8]) {
     }
 }
 
-// IPアドレスからMACアドレスを調べる。覚えていなければ、聞いて返事を待つ
-pub fn resolve(ip: Ip) -> Option<Mac> {
-    for _ in 0..3 {
-        if let Some(mac) = lookup(ip) {
-            return Some(mac);
-        }
-        send(REQUEST, [0; 6], ip);
-        super::wait(1000, || lookup(ip).is_some());
-    }
-    lookup(ip)
+// ip のMACアドレスを聞く。返事が届いたら lookup で分かる
+pub fn ask(ip: Ip) {
+    send(REQUEST, [0; 6], ip);
 }

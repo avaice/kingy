@@ -15,5 +15,5 @@ pub fn receive(src: Ip, packet: &[u8]) {
     let data = &packet[8..];
     let checksum = super::checksum(super::sum(data, super::sum(&header, 0)));
     super::put16(&mut header[2..], checksum);
-    ipv4::reply(src, ipv4::ICMP, &[&header, data]);
+    ipv4::send(src, ipv4::ICMP, &[&header, data]);
 }
