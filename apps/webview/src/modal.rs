@@ -12,7 +12,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
-use kingy::ui::Keyboard;
+use kingy::ui::{Key, Keyboard};
 use kingy::{PointerKind, Received, Surface};
 use ui::{Event, Mods, Mouse, Point};
 use web::Abort;
@@ -338,6 +338,13 @@ fn run(kit: &mut Kit, canvas: &mut Canvas, cancel: bool) -> Result<Option<String
                     {
                         stage.size = (width, height);
                         resized = true;
+                    }
+                    // アプリのメニューの編集は、ダイアログの入力欄にする
+                    if data.first() == Some(&message::EDIT) {
+                        if let Some(key) = core::str::from_utf8(&data[1..]).ok().and_then(crate::clip::key) {
+                            kit.key(Key::Character(key), false, false, true, &doc);
+                        }
+                        continue;
                     }
                     stage.mail.push_back(data.to_vec());
                 }
