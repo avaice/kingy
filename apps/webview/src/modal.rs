@@ -39,6 +39,7 @@ struct Stage {
     mail: VecDeque<Vec<u8>>, // 出している間に届いた、親からの知らせ
     closing: bool,           // 出している間に、ウィンドウを閉じるように頼まれた
     quiet: bool,             // ページを離れるところ（beforeunload）なので、出さない
+    leaving: bool,           // 利用者がほかのページへ移るところ。今のページには出させない
     shown: bool,             // 出した。画面を描き直す
     steps: VecDeque<Step>,
     shots: Vec<Shot>,
@@ -55,6 +56,7 @@ static STAGE: Static<Stage> = Static(UnsafeCell::new(Stage {
     mail: VecDeque::new(),
     closing: false,
     quiet: false,
+    leaving: false,
     shown: false,
     steps: VecDeque::new(),
     shots: Vec::new(),
@@ -131,6 +133,10 @@ pub fn take_shown() -> bool {
     core::mem::take(&mut STAGE.get().shown)
 }
 
+pub fn set_leaving(leaving: bool) {
+    STAGE.get().leaving = leaving;
+}
+
 // f の間は、ダイアログを出さない
 pub fn quietly<R>(f: impl FnOnce() -> R) -> R {
     STAGE.get().quiet = true;
@@ -155,8 +161,7 @@ pub fn take_shots() -> Vec<Shot> {
 
 // 別のページへ移るか、閉じるところか
 fn leaving(stage: &Stage) -> bool {
-    let away = |data: &Vec<u8>| matches!(data.first(), Some(&(message::NAVIGATE | message::BACK | message::FORWARD | message::RELOAD)));
-    stage.closing || stage.mail.iter().any(away)
+    stage.leaving || stage.closing || stage.mail.iter().any(|data| data.first().is_some_and(|&kind| message::leaves(kind)))
 }
 
 // 出せないので、取り消したことにする

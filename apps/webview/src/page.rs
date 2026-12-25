@@ -791,6 +791,10 @@ pub mod message {
     pub const RELOAD: u8 = b'r';
     pub const STOP: u8 = b's';
     pub const CANCEL_DOWNLOAD: u8 = b'x';
+    // 今のページを離れる知らせか
+    pub fn leaves(kind: u8) -> bool {
+        matches!(kind, NAVIGATE | BACK | FORWARD | RELOAD)
+    }
     pub const FOCUS: u8 = b'F';
     pub const BLUR: u8 = b'B';
     // 子から親へ
@@ -898,12 +902,14 @@ pub fn run() -> ! {
     let mut told = State::default();
     let mut told_history = String::new();
     let mut moved: Option<(Point, i32)> = None;
+    let mut leaving = false; // 利用者に頼まれて、ほかのページを読み込んでいる
     loop {
         // 親からの知らせ
         while let Some(n) = modal::receive(&mut buf) {
             let data = &buf[..n];
             let Some((&kind, body)) = data.split_first() else { continue };
             let text = core::str::from_utf8(body).unwrap_or("");
+            leaving |= message::leaves(kind);
             match kind {
                 message::SIZE => {
                     if let Some((w, h, scale)) = decode_size(body) {
@@ -929,6 +935,9 @@ pub fn run() -> ! {
                 _ => {}
             }
         }
+        // 前のページがダイアログを出し続けると、読み込みが進まない
+        leaving &= page.loading_document();
+        modal::set_leaving(leaving);
         // キーとマウス（カーネルは、このページに向いたものだけを渡す）
         while let Some(code) = kingy::get_key_code() {
             let Some(key) = keyboard().process(code) else { continue };
@@ -985,7 +994,10 @@ pub fn run() -> ! {
         };
         if page.loading_document() {
             // 待たずに進める。届くまでは前のページを動かし続ける
+            modal::set_leaving(false);
             page.step(&view);
+            leaving &= page.loading_document();
+            modal::set_leaving(leaving);
         }
         page.pump_download();
         if let Some(requests) = page.frame.tick(&view) {
