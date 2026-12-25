@@ -144,6 +144,8 @@ const RESTART_INSTALLER: u64 = 114;
 const TOUCHPAD: u64 = 115;
 const SET_TOUCHPAD: u64 = 116;
 const WAIT: u64 = 117;
+const KEYBOARD: u64 = 119;
+const SET_KEYBOARD: u64 = 120;
 const RESERVE: u64 = 70;
 const RELEASE: u64 = 71;
 const DISCARD: u64 = 72;
@@ -234,8 +236,8 @@ pub fn draw_kbmp(data: &[u8], x: u64, y: u64, scale: u64, transparent: bool) -> 
     syscall(DRAW_KBMP, [data.as_ptr() as u64, data.len() as u64, x, y, scale, transparent as u64])
 }
 
-// 押されたキーのスキャンコード。無ければ None
-pub fn get_key_code() -> Option<u8> {
+// 押されたキーのスキャンコード（JIS 配列なら ui::JIS を足したもの）。無ければ None
+pub fn get_key_code() -> Option<u16> {
     match syscall(GET_KEY_CODE, [0; 6]) {
         ERROR => {
             #[cfg(not(feature = "host"))]
@@ -245,7 +247,7 @@ pub fn get_key_code() -> Option<u8> {
             dictionary::idle(); // キーを待つ間に、かな漢字変換の先読みを進める
             None
         }
-        code => Some(code as u8),
+        code => Some(code as u16),
     }
 }
 
@@ -857,6 +859,7 @@ pub fn apply_settings() {
         syscall(SET_VOLUME, [level, 0, 0, 0, 0, 0]);
     }
     let _ = apply_touchpad();
+    let _ = apply_keyboard();
     if read_config("system/config/wifi.ini", &mut buf).is_some_and(|text| !text.trim().is_empty()) {
         let _ = apply_wifi(); // 機器がなければ失敗するので、設定のあるときだけ
     }
@@ -1174,6 +1177,43 @@ fn apply_touchpad() -> Option<()> {
     let speed = config_value(text, "speed")?.parse::<u8>().ok()?;
     let tap = config_value(text, "tap") != Some("0");
     ok(syscall(SET_TOUCHPAD, [speed as u64, tap as u64, 0, 0, 0, 0])).map(|_| ())
+}
+
+// キーボードの設定
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KeyboardSettings {
+    pub jis: bool,  // JIS 配列（違えば US 配列）
+    pub swap: bool, // Ctrl と Super（Cmd・Windows キー）を入れ替える
+}
+
+const KEYBOARD_CONFIG: &str = "system/config/keyboard.ini";
+
+pub fn keyboard_settings() -> KeyboardSettings {
+    let state = syscall(KEYBOARD, [0; 6]);
+    KeyboardSettings { jis: state & 1 != 0, swap: state >> 1 & 1 != 0 }
+}
+
+// 設定を変えて、system/config/keyboard.ini に書く（次の起動でも同じにする）
+pub fn set_keyboard(settings: KeyboardSettings) -> Option<()> {
+    ok(syscall(SET_KEYBOARD, [settings.jis as u64, settings.swap as u64, 0, 0, 0, 0]))?;
+    let text = match (settings.jis, settings.swap) {
+        (false, false) => "layout=us\nswap=0\n",
+        (false, true) => "layout=us\nswap=1\n",
+        (true, false) => "layout=jis\nswap=0\n",
+        (true, true) => "layout=jis\nswap=1\n",
+    };
+    create_dir("system"); // すでにあれば何も起きない
+    create_dir("system/config");
+    write_file(KEYBOARD_CONFIG, text.as_bytes()).map(|_| ())
+}
+
+// 書いてある設定をカーネルに渡す
+fn apply_keyboard() -> Option<()> {
+    let mut buf = [0; 64];
+    let text = read_config(KEYBOARD_CONFIG, &mut buf)?;
+    let jis = config_value(text, "layout") == Some("jis");
+    let swap = config_value(text, "swap") == Some("1");
+    ok(syscall(SET_KEYBOARD, [jis as u64, swap as u64, 0, 0, 0, 0])).map(|_| ())
 }
 
 // シェル（デスクトップのアプリ）が使う

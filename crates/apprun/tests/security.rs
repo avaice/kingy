@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use kingy::ui::Key;
 use ui::Point;
 use web::net::Credentials;
-use web::security::{Context, Space};
+use web::security::{Context, Space, Storage};
 use webview::api::WebviewOp;
 use webview::cookie::{self, Scope};
 use webview::frame::Viewport;
@@ -65,12 +65,14 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         "GET /csp" => (200, "Content-Type: text/html\r\nContent-Security-Policy: script-src 'nonce-a'; connect-src 'none'", "<script>window.bad = 1</script><script nonce=a>window.results = ['inline ' + window.bad]; fetch('/ok').then(() => results.push('sent'), () => results.push('blocked')).then(() => window.done = 1)</script>"),
         "GET /slow" => {
             std::thread::sleep(Duration::from_millis(1500));
-            (200, HTML, "slow")
+            (200, "Content-Type: text/html\r\nSet-Cookie: slow=1", "slow")
         }
         "GET /login" => (200, "Content-Type: text/plain\r\nSet-Cookie: id=1; SameSite=Strict\r\nSet-Cookie: any=1; SameSite=None; Secure\r\nAccess-Control-Allow-Origin: %own%\r\nAccess-Control-Allow-Credentials: true", "in"),
         "GET /allowed" => (200, "Content-Type: text/plain\r\nAccess-Control-Allow-Origin: *", "allowed"),
         "OPTIONS /allowed" => (204, "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: PUT", ""),
         "PUT /allowed" => (200, "Content-Type: text/plain\r\nAccess-Control-Allow-Origin: *", "put"),
+        "GET /shop" => (200, "Content-Type: text/html\r\nSet-Cookie: shop=1\r\nCache-Control: no-store", include_str!("security/shop.html")),
+        "GET /ad" => (200, "Content-Type: text/html\r\nSet-Cookie: ad=1; SameSite=None; Secure\r\nCache-Control: no-store", "<script>let r; try { if (location.hostname === 'localhost') localStorage.ad = 1; r = localStorage.length > 0 ? 'on' : 'empty'; } catch (e) { r = e.name; } parent.postMessage(`ad ${r} ${document.cookie}`, '*');</script>"),
         "GET /copies" => (200, HTML, include_str!("security/copies.html")),
         // 新しいウィンドウで開くリンク。下の 2 つは別のサイトの iframe で、一番上のページを移せるのは、あとの方だけ
         "GET /links" => (200, HTML, "<style>* { margin: 0; border: 0 } a, iframe { display: block; height: 50px }</style><a id=a target=_blank href=/shown>x</a><a target=_blank rel=noreferrer href=/shown>x</a><iframe sandbox='allow-scripts allow-popups allow-popups-to-escape-sandbox' src=%other%/link></iframe><iframe sandbox='allow-scripts allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation' src=%other%/link></iframe>"),
@@ -255,6 +257,11 @@ impl Browser {
         self.log.lock().unwrap().iter().rev().filter(|hit| hit.line == line).find_map(|hit| hit.headers.get(name).cloned())
     }
 
+    // 最後の通信に付いた cookie
+    fn cookie(&self, line: &str) -> String {
+        self.log.lock().unwrap().iter().rev().find(|hit| hit.line == line).and_then(|hit| hit.headers.get("cookie").cloned()).unwrap_or_default()
+    }
+
     fn results(&mut self) -> Vec<String> {
         self.until("results", |b| b.eval("String(window.done)") == "1");
         self.eval("results.join('\\n')").lines().map(String::from).collect()
@@ -287,6 +294,7 @@ fn security() {
     strict_transport();
     local_network(&mut b);
     websocket(&mut b);
+    storage(&mut b);
 }
 
 fn attack(b: &mut Browser) {
@@ -534,6 +542,124 @@ fn autoplay(b: &mut Browser) {
     write("");
 }
 
+// cookie と localStorage を、サイトごとに断る
+fn storage(b: &mut Browser) {
+    let own = b.own.clone();
+    let write = |text: &str| kingy::write_file("system/config/sites.txt", text.as_bytes()).unwrap();
+    let files = {
+        let dir = b.disk.join("system/storage");
+        move || std::fs::read_dir(&dir).unwrap().map(|file| file.unwrap().path()).filter(|path| !path.ends_with("index.txt")).map(|path| std::fs::read_to_string(path).unwrap()).collect::<Vec<_>>()
+    };
+    // ページの結果（自分の localStorage・cookie、別のサイトの iframe、同じサイトの iframe）と、2 回目の通信に付いた cookie
+    let shop = |b: &mut Browser| {
+        for _ in 0..2 {
+            b.open("/shop");
+            b.until("shop", |b| b.eval("String(results.length)") == "3");
+        }
+        (b.eval("results.sort().join('|')"), ["GET /shop", "GET /own-image", "GET /ad-image"].map(|line| b.cookie(line)))
+    };
+    write("");
+    // 前のテストの cookie を消す
+    b.open("/ok");
+    b.page.op(WebviewOp::ClearData(own.clone()));
+    b.until("clear", |b| !b.page.loading_document() && b.eval("document.cookie") == "");
+    let (page, sent) = shop(b);
+    assert_eq!(page, "ad on any=1; ad=1|ad on shop=1; ad=1|shop 2 shop=1; ad=1");
+    assert_eq!(sent, ["shop=1; ad=1", "shop=1; ad=1", "any=1; ad=1"].map(String::from));
+    write(&format!("{own}\tstorage=first-party\n"));
+    let (page, sent) = shop(b);
+    assert_eq!(page, "ad SecurityError |ad on shop=1; ad=1|shop 2 shop=1; ad=1");
+    assert_eq!(sent, ["shop=1; ad=1", "shop=1; ad=1", ""].map(String::from));
+    // 何行もあれば、厳しいほう
+    write(&format!("{own}\tstorage=block\n{own}\tstorage=first-party\n"));
+    let (page, sent) = shop(b);
+    assert_eq!(page, "ad SecurityError |ad SecurityError |shop SecurityError ");
+    assert_eq!(sent, ["", "", ""].map(String::from));
+    // 断っても、前のデータは残る
+    write("");
+    assert_eq!(shop(b).0, "ad on any=1; ad=1|ad on shop=1; ad=1|shop 2 shop=1; ad=1");
+    b.eval("sessionStorage.kept = 1");
+    b.open("/ok");
+    b.open("/shop");
+    assert_eq!(b.eval("String(sessionStorage.kept)"), "1");
+    b.until("shop", |b| b.eval("String(results.length)") == "3"); // 途中の通信が、消したあとに cookie を足さないように
+    let other = own.replace("127.0.0.1", "localhost");
+    let origins = |list: Vec<String>| {
+        let mut list: Vec<_> = list.iter().map(|text| text.lines().next().unwrap_or("").to_string()).filter(|origin| origin.ends_with(own.rsplit(':').next().unwrap())).collect();
+        list.sort();
+        list
+    };
+    assert_eq!(origins(files()), [own.clone(), other.clone()]);
+    // 消すのは、出しているサイトの分だけ。http と https は分けない
+    kingy::write_file("system/storage/https.txt", format!("{}\n", own.replace("http:", "https:")).as_bytes()).unwrap();
+    b.page.op(WebviewOp::ClearData(own.clone()));
+    assert_eq!(origins(files()), [other.clone()]);
+    assert_eq!(kingy::read_file("system/storage/https.txt", &mut []), None);
+    let count = b.hits("GET /shop");
+    b.until("reload", |b| b.hits("GET /shop") == count + 1);
+    assert_eq!(b.cookie("GET /shop"), "");
+    b.until("shop", |b| !b.page.loading_document() && b.eval("String(results.length)") == "3");
+    // 出どころの同じ iframe には、外の文書が書き直した count が見える
+    assert_eq!(b.eval("results.sort().join('|')"), "ad on any=1; ad=1|ad on shop=1; ad=1|shop 1 shop=1");
+    assert_eq!(b.eval("String(sessionStorage.kept)"), "undefined");
+    // 前の文書は、消したあとに書き戻せない
+    b.open("/ok");
+    b.eval("setInterval(() => { document.cookie = 'back=1'; localStorage.back = sessionStorage.back = 1; }, 0)");
+    b.until("write", |b| b.eval("document.cookie").contains("back=1"));
+    let count = b.hits("GET /ok");
+    b.page.op(WebviewOp::ClearData(own.clone()));
+    b.until("reload", |b| b.hits("GET /ok") > count && !b.page.loading_document());
+    assert_eq!(b.eval("document.cookie + localStorage.length + sessionStorage.length"), "00");
+    // ほかのサイトへ移っている途中なら、行き先のデータを消して、行き先を読み込み直す
+    b.eval("document.cookie = 'mine=1'");
+    let slow = format!("{other}/slow");
+    for op in [WebviewOp::Reload, WebviewOp::ClearData(other.clone())] {
+        b.open("/ok");
+        let count = b.hits("GET /slow");
+        b.page.navigate(Visiting::user(Url::parse(&slow, None).unwrap()), false);
+        b.until("request", |b| b.hits("GET /slow") == count + 1);
+        b.page.op(op);
+        b.until("slow", |b| !b.page.loading_document());
+        assert_eq!((b.page.state().url, b.hits("GET /slow")), (slow.clone(), count + 2));
+    }
+    assert_eq!(b.cookie("GET /slow"), "");
+    b.open("/ok");
+    assert_eq!(b.eval("document.cookie"), "mine=1");
+    // 新しいウィンドウの最初の読み込みの途中で断ると、読み込み直し、前の通信の cookie も残さない
+    b.page.op(WebviewOp::ClearData(other.clone()));
+    let count = b.hits("GET /slow");
+    b.page = Page::new(100);
+    b.page.navigate(Visiting::decode(&format!("{slow}\n0 {own}/ok\n\n")).unwrap(), false);
+    b.until("request", |b| b.hits("GET /slow") == count + 1);
+    write(&format!("{other}\tstorage=block\n"));
+    b.page.op(WebviewOp::Reload);
+    b.until("slow", |b| !b.page.loading_document());
+    assert_eq!((b.page.state().url, b.hits("GET /slow"), b.cookie("GET /slow")), (slow.clone(), count + 2, String::new()));
+    write("");
+    b.open("/ok");
+    b.page.navigate(Visiting::user(Url::parse(&slow, None).unwrap()), false);
+    b.until("slow", |b| !b.page.loading_document());
+    assert_eq!(b.cookie("GET /slow"), "");
+    b.page.op(WebviewOp::ClearData(other.clone()));
+    // MIDI のリンク
+    for (storage, from, sent) in [(Storage::Allowed, &own, "mine=1"), (Storage::FirstParty, &own, "mine=1"), (Storage::FirstParty, &other, ""), (Storage::Blocked, &own, "")] {
+        let client = Context { storage, space: Space::Loopback, ..Context::default() }.client(from);
+        let url = Url::parse(&format!("{own}/ok"), None).unwrap();
+        webview::net::request(webview::net::page_request("GET", url), 1000, client).unwrap();
+        assert_eq!(b.cookie("GET /ok"), sent, "{storage:?} {from}");
+    }
+    // リダイレクトの先でも確かめる
+    let get = |storage, url: String| {
+        let client = Context { storage, space: Space::Loopback, ..Context::default() }.client(&own);
+        webview::net::request(webview::net::page_request("GET", Url::parse(&url, None).unwrap()), 1000, client).unwrap();
+    };
+    get(Storage::Allowed, format!("{other}/login"));
+    for (storage, sent) in [(Storage::Allowed, "id=1; any=1"), (Storage::FirstParty, "")] {
+        get(storage, format!("{own}/jump"));
+        assert_eq!(b.cookie("GET /private"), sent, "{storage:?}");
+    }
+}
+
 fn address(b: &mut Browser) {
     let own = b.own.clone();
     b.open("/frames");
@@ -683,6 +809,16 @@ fn session_limits() {
     sessions.embed("null", "null", top);
     sessions.save("null", top, &items(10));
     assert!(!has(&sessions, "null", top));
+
+    // データを消すときは、同じサイトの http と https をまとめて消す
+    let mut sessions = Sessions::default();
+    sessions.visit(top);
+    sessions.embed(top, top, other);
+    for origin in [top, other] {
+        sessions.save(top, origin, &items(10));
+    }
+    sessions.forget("http://a.test:8080/");
+    assert_eq!([top, other].map(|origin| has(&sessions, top, origin)), [false, true]);
 }
 
 // localStorage の上限。1 つのサイトは 16MB と 50 個、全体は 256MB
@@ -764,12 +900,25 @@ fn desk() {
     drop(desk);
     assert_eq!(kingy::read_file(std::str::from_utf8(&paths[0]).unwrap(), &mut []), None);
     // サイトの設定は、変えた権限だけを答える
-    kingy::write_file("system/config/sites.txt", b"https://a.example\tpopups=block\tautoplay=allow\nhttps://c.example\tautoplay=block\n").unwrap();
+    kingy::write_file("system/config/sites.txt", b"https://a.example\tpopups=block\tautoplay=allow\tstorage=first-party\nhttps://c.example\tautoplay=block\tstorage=block\n").unwrap();
     let mut desk = Desk::default();
-    for (name, site) in [("https://a.example", [1, 0, 2]), ("https://b.example", [1, 1, 1]), ("https://c.example", [1, 1, 0])] {
+    for (name, site) in [("https://a.example", [1, 0, 2, 1]), ("https://b.example", [1, 1, 1, 2]), ("https://c.example", [1, 1, 0, 0])] {
         assert_eq!(desk.serve(&ask(9, None, name), false).unwrap(), site);
     }
     kingy::write_file("system/config/sites.txt", b"").unwrap();
+    // localStorage を消すサイトは、子には選べない。子が頼まずに終わっても、消す
+    let kept = |origin: &str| !files::load_storage(origin, true).is_empty();
+    for origin in ["https://a.example", "https://b.example", "https://c.example"] {
+        files::save_storage(origin, format!("{origin}\na\tb\n").as_bytes(), false);
+    }
+    desk.serve(&ask(11, None, "https://c.example/"), false);
+    assert!(kept("https://a.example") && kept("https://c.example"));
+    desk.forget(Url::parse("https://a.example/", None).unwrap());
+    desk.serve(&ask(11, None, "https://c.example/"), false);
+    assert!(!kept("https://a.example") && kept("https://b.example") && kept("https://c.example"));
+    desk.forget(Url::parse("http://b.example/", None).unwrap());
+    drop(desk);
+    assert!(!kept("https://b.example") && kept("https://c.example"));
     // 壊れた頼み
     for order in [&b""[..], &[1, 0, 0], &[0xFF; 40], &ask(create, None, "x")[..9]] {
         assert!(Desk::default().serve(order, false).is_none_or(|answer| answer.is_empty()));
@@ -1210,6 +1359,16 @@ fn websocket(b: &mut Browser) {
     assert_eq!(b.header("GET /ws-again", "cookie").as_deref(), Some("seen=1; hidden=1"));
     // 別のサイトへは、SameSite=None のものだけ
     assert_eq!(b.header("GET /ws-other", "cookie").as_deref(), Some("any=1"));
+    // サイトの設定で断った cookie は、送らず、受け取らない
+    for (n, value, sent) in [(0, "first-party", ["seen=1; hidden=1", ""]), (1, "block", ["", ""])] {
+        kingy::write_file("system/config/sites.txt", format!("{}\tstorage={value}\n", b.own).as_bytes()).unwrap();
+        b.open("/ok");
+        let other = b.own.replace("127.0.0.1", "localhost");
+        b.eval(&format!("window.closed = 0; for (const url of ['{}/ws-kept{n}', '{other}/ws-far{n}']) new WebSocket(url).onopen = (event) => {{ event.target.close(); closed++; }}", b.own));
+        b.until("sockets", |b| b.eval("String(closed)") == "2");
+        assert_eq!([format!("GET /ws-kept{n}"), format!("GET /ws-far{n}")].map(|line| b.cookie(&line)), sent, "{value}");
+    }
+    kingy::write_file("system/config/sites.txt", b"").unwrap();
     b.open("/csp");
     b.eval("new WebSocket(location.origin + '/ws-csp').onclose = (event) => window.closed = event.code");
     b.until("closed", |b| b.eval("String(window.closed)") == "1006");

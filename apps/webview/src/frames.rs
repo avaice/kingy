@@ -452,6 +452,7 @@ impl Frame {
             csp: if local { self.context.csp.clone() } else { Default::default() },
             sandbox: self.context.sandbox.with(sandbox),
             app: false,
+            storage: self.context.storage,
             secure: from.client.secure,
             third_party: from.client.third_party || headers.is_some() && !same_site(&self.url, &url),
             space: space.unwrap_or(from.client.space), // 通信していない文書は、この文書のものを受け継ぐ

@@ -110,11 +110,12 @@ const PRELUDE: &str = r#"(() => {
     part("k-select", { value: "string", disabled: "bool" });
     part("k-progress", { value: "number", max: "number" });
     part("k-list", { selected: "index", disabled: "bool" });
-    part("k-webview", { src: "string", url: "string", pageTitle: "string", loading: "bool", progress: "number", canGoBack: "bool", canGoForward: "bool", canFind: "bool", blocked: "bool", secure: "string", link: "string", download: "string", downloaded: "number", downloadSize: "number", downloadRate: "number", found: "string" });
+    part("k-webview", { src: "string", url: "string", site: "string", pageTitle: "string", loading: "bool", progress: "number", canGoBack: "bool", canGoForward: "bool", canFind: "bool", blocked: "bool", secure: "string", link: "string", download: "string", downloaded: "number", downloadSize: "number", downloadRate: "number", found: "string" });
     if (n.webview && typeof HTMLElement !== "undefined") {
         const view = customElements.get("k-webview").prototype;
         for (const op of ["back", "forward", "reload", "stop", "cancelDownload"]) view[op] = function () { n.webview(this, op, ""); };
         for (const op of ["edit", "find", "findNext", "findPrevious"]) view[op] = function (text = "") { n.webview(this, op, String(text)); };
+        view.clearData = function (url) { n.webview(this, "clearData", String(url)); };
         view.navigate = function (url) { n.webview(this, "navigate", String(url)); };
         view.history = function () { return JSON.parse(n.webviewHistory(this)); };
     }
@@ -349,6 +350,13 @@ const PRELUDE: &str = r#"(() => {
             set({ speed, tap } = {}) {
                 const now = this.settings();
                 return now !== null && n.setTouchpad(speed ?? now.speed, tap ?? now.tap);
+            },
+        }),
+        keyboard: Object.freeze({
+            settings: () => JSON.parse(n.keyboard()),
+            set({ layout, swap } = {}) {
+                const now = this.settings();
+                return n.setKeyboard(String(layout ?? now.layout), swap ?? now.swap);
             },
         }),
         audio: n.audioOpen && Object.freeze({
@@ -909,6 +917,23 @@ fn set_touchpad(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     Ok(Value::bool(kingy::set_touchpad(speed, tap).is_some()))
 }
 
+fn keyboard(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    let now = kingy::keyboard_settings();
+    Ok(vm.new_str(&alloc::format!(r#"{{"layout":"{}","swap":{}}}"#, if now.jis { "jis" } else { "us" }, now.swap)))
+}
+
+fn set_keyboard(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Write)?;
+    let layout = vm.to_string(builtins::arg(args, 0))?;
+    let jis = match vm.to_rust(layout).as_str() {
+        "us" => false,
+        "jis" => true,
+        _ => return Ok(Value::FALSE),
+    };
+    let swap = vm.to_boolean(builtins::arg(args, 1));
+    Ok(Value::bool(kingy::set_keyboard(kingy::KeyboardSettings { jis, swap }).is_some()))
+}
+
 fn wallpaper(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     let mut buf = [0u8; 512];
     let size = kingy::read_file(WALLPAPER_INI, &mut buf).unwrap_or(0).min(buf.len());
@@ -1169,6 +1194,7 @@ pub enum WebviewOp {
     Reload,
     Stop,
     CancelDownload,
+    ClearData(String),  // URL のサイトの cookie、localStorage、sessionStorage を消して、読み込み直す
     Edit(String),       // undo・redo・cut・copy・paste・selectAll
     Find(Find, String), // ページの中の字を探す
 }
@@ -1193,6 +1219,7 @@ fn webview(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
         "forward" => WebviewOp::Forward,
         "reload" => WebviewOp::Reload,
         "cancelDownload" => WebviewOp::CancelDownload,
+        "clearData" => WebviewOp::ClearData(str_arg(vm, args, 2)?),
         "edit" => WebviewOp::Edit(str_arg(vm, args, 2)?),
         "find" => WebviewOp::Find(Find::Here, str_arg(vm, args, 2)?),
         "findNext" => WebviewOp::Find(Find::Next, str_arg(vm, args, 2)?),
@@ -1484,6 +1511,8 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
     builtins::method(vm, natives, "wallpaper", 0, wallpaper);
     builtins::method(vm, natives, "touchpad", 0, touchpad);
     builtins::method(vm, natives, "setTouchpad", 2, set_touchpad);
+    builtins::method(vm, natives, "keyboard", 0, keyboard);
+    builtins::method(vm, natives, "setKeyboard", 2, set_keyboard);
     builtins::method(vm, natives, "revision", 0, revision);
     builtins::method(vm, natives, "applyWallpaper", 1, apply_wallpaper);
     builtins::method(vm, natives, "language", 0, language);

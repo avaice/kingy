@@ -7,11 +7,11 @@ use engine::Document;
 use fetch::Url;
 use fetch::http::{Request, Response};
 use web::net::{Credentials, NetRequest, Redirect, Tainting};
-use web::security::{self, Client, Context, Kind, Policies, ScriptMeta, Space};
+use web::security::{self, Client, Context, Kind, Policies, ScriptMeta, Space, Storage};
 
 use crate::cookie::Scope;
-use crate::hsts;
 use crate::wire::{Fields, Reader};
+use crate::{hsts, sites};
 
 pub const FAILED: &str = "net::ERR_FAILED";
 
@@ -312,6 +312,25 @@ pub fn decode_limit(text: &str) -> Option<Client> {
     Some(document(space, url))
 }
 
+// 一番外に出す文書の通信で扱う cookie（利用者がサイトに断っていれば None）
+pub fn own_cookies(url: &Url) -> Option<Scope> {
+    (sites::of(url.as_str()).storage != Storage::Blocked).then_some(Scope::ALL)
+}
+
+// client の文書からの通信で、url の cookie を扱ってよいか（利用者が、その文書を開いているサイトに決めた範囲）
+pub fn may_store(client: &Client, url: &Url) -> bool {
+    match client.storage {
+        Storage::Allowed => true,
+        Storage::FirstParty => !far(client, url),
+        Storage::Blocked => false,
+    }
+}
+
+// 別のサイトの中の文書か、別のサイトへの通信か
+fn far(client: &Client, url: &Url) -> bool {
+    client.third_party || relation(client, url) == Relation::CrossSite
+}
+
 pub struct Guard {
     from: Initiator,
     embedder: Option<Client>, // iframe の中に出すとき、その iframe のある文書
@@ -495,12 +514,17 @@ impl Guard {
         if !self.includes() && !(self.credentials == Credentials::SameOrigin && self.tainting == Tainting::Basic) {
             return None;
         }
-        let far = |client: &Client| client.third_party || relation(client, &request.url) == Relation::CrossSite;
-        if self.navigates() && self.embedder.is_none() {
+        let top = self.navigates() && self.embedder.is_none();
+        let outer = self.embedder.as_ref().unwrap_or(&self.from.client);
+        if !top && !may_store(outer, &request.url) {
+            return None;
+        }
+        if top {
+            own_cookies(&request.url)?;
             let cross = relation(&self.from.client, &request.url) == Relation::CrossSite;
             return Some(if !cross { Scope::ALL } else { Scope { strict: false, lax: matches!(request.method.as_str(), "GET" | "HEAD"), keep: true } });
         }
-        let cross = far(&self.from.client) || self.embedder.as_ref().is_some_and(far);
+        let cross = far(&self.from.client, &request.url) || self.embedder.as_ref().is_some_and(|client| far(client, &request.url));
         Some(if cross { Scope::CROSS } else { Scope::ALL })
     }
 

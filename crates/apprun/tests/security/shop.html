@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<script>
+window.results = [];
+onmessage = (e) => results.push(e.data);
+let count;
+try {
+  localStorage.count = Math.min(2, Number(localStorage.count ?? 0) + 1);
+  count = localStorage.count;
+} catch (e) {
+  count = e.name;
+}
+results.push(`shop ${count} ${document.cookie}`);
+</script>
+<iframe src="%other%/ad"></iframe>
+<iframe src="/ad"></iframe>
+<img src="/own-image"><img src="%other%/ad-image">

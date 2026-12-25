@@ -29,7 +29,7 @@ const SOFTWARE: u32 = 1 << 0; // CS をこちらで上げ下げする
 const HIGH: u32 = 1 << 1;     // CS を上げる（選んでいない）
 
 const FIFO: usize = 64;
-const TRIES: usize = 10_000; // 1 回のやりとりで、状態を読む回数の上限（256 バイトは約 0.26ms、1 回読むのは 1us ほど）
+const TRIES: usize = 100_000; // 1 回のやりとりで、状態を読む回数の上限
 
 pub trait Registers {
     fn read(&mut self, register: usize) -> u32;
