@@ -31,7 +31,7 @@ for (const e of Array.from(document.querySelectorAll("[data-t]")) as HTMLElement
 for (const tab of tabs) tab.textContent = t(tab.dataset.tab as string);
 $("ok").textContent = t("ok");
 $("check").textContent = t("check");
-$("upgrade").textContent = t("upgrade");
+$("upgrade").textContent = t("run");
 $("update").textContent = t("run");
 $("install").textContent = t("install");
 
@@ -79,11 +79,11 @@ async function find(): Promise<void> {
   $("latest").textContent = t("checking");
   try {
     release = await findRelease(system.version, system.arch);
-    $("latest").textContent = release === null ? t("up_to_date") : t("available", { version: release.version });
+    $("latest").textContent = release === null ? t("up_to_date") : t(release.url === "" ? "not_ready" : "available", { version: release.version });
   } catch {
     $("latest").textContent = t("check_failed");
   }
-  if (release !== null) {
+  if (release !== null && release.url !== "") {
     $("notes").textContent = release.notes;
     $("notes").scrollTop = 0;
     $("release").className = "on";
@@ -111,8 +111,16 @@ async function run(from: string, button: Control): Promise<void> {
   for (const control of others) control.disabled = false;
   button.textContent = label;
   $("download").className = "row";
-  if (reason === "cancelled") return;
+  if (reason !== "cancelled") await fail(reason);
+}
+
+async function fail(reason: string): Promise<void> {
   await kingy.dialog({ text: t(reason === "memory" ? "memory_short" : reason), icon: "warning", buttons: [{ label: t("ok"), value: 0 }] });
+}
+
+async function runServer(): Promise<void> {
+  if (server.value.includes("://")) await fail("address"); // kingy.update は URL も受け付ける
+  else await run(server.value, update);
 }
 
 check.addEventListener("click", () => void find());
@@ -122,10 +130,10 @@ upgrade.addEventListener("click", () => {
 });
 update.addEventListener("click", () => {
   if (running) kingy.cancelUpdate();
-  else void run(server.value, update);
+  else void runServer();
 });
 server.addEventListener("keydown", (e: KeyboardEvent) => {
-  if (e.key === "Enter") void run(server.value, update);
+  if (e.key === "Enter") void runServer();
 });
 
 // ---- インストール ----

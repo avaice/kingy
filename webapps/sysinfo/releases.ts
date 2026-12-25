@@ -2,7 +2,7 @@
 const RELEASES = "https://api.github.com/repos/avaice/kingy/releases";
 const TIMEOUT_MS = 15000;
 
-export interface Release { version: string; notes: string; url: string }
+export interface Release { version: string; notes: string; url: string } // url が空なら、更新データがまだない
 interface Asset { name: string; browser_download_url: string }
 interface Entry { tag_name: string; prerelease: boolean; body: string | null; assets: Asset[] }
 
@@ -41,11 +41,17 @@ export async function findRelease(version: string, arch: string): Promise<Releas
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const stable = version !== "" && !version.includes("-");
   let found: Release | null = null;
+  let waiting: Release | null = null;
   for (const entry of await response.json() as Entry[]) {
     const name = entry.tag_name.replace(/^v/, "");
     const asset = entry.assets.find(asset => asset.name === `kingy_${name}_${arch}.upd.gz`);
-    if (asset === undefined || stable && entry.prerelease || !newer(name, found?.version ?? version)) continue;
-    found = { version: name, notes: plain(entry.body ?? ""), url: asset.browser_download_url };
+    if (stable && entry.prerelease || !newer(name, version)) continue;
+    const release = { version: name, notes: plain(entry.body ?? ""), url: asset?.browser_download_url ?? "" };
+    if (asset === undefined) {
+      if (waiting === null || newer(name, waiting.version)) waiting = release;
+    } else if (found === null || newer(name, found.version)) {
+      found = release;
+    }
   }
-  return found;
+  return found ?? waiting;
 }
