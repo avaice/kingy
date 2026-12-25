@@ -134,11 +134,12 @@ fn swap(extended: bool, code: u8) -> (bool, u8) {
     }
 }
 
-// 明るさのキー（0xE0 を付けて届く）。セット1に決まった番号がないので、使われていないものを使う
+// 明るさのキーなど（0xE0 を付けて届く）。セット1に決まった番号がないので、使われていないものを使う
 pub const SCREEN_DOWN: u8 = 0x05;
 pub const SCREEN_UP: u8 = 0x06;
 pub const KEYS_DOWN: u8 = 0x07; // キーボードバックライト
 pub const KEYS_UP: u8 = 0x08;
+pub const START: u8 = 0x09; // スタートメニュー。Super として扱う
 
 // どのアプリが前にいても効くキー（Super, Super+D, Alt+Tab, 日本語入力の切り替え, 音量・明るさのキー, PrintScreen, Super+Shift+S）
 enum Hotkey {
@@ -259,6 +260,7 @@ pub fn receive(code: u8) {
     }
     let extended = unsafe { core::mem::take(&mut *(&raw mut EXTENDED)) };
     let (extended, code) = if settings().swap { swap(extended, code) } else { (extended, code) };
+    let code = if extended && code & 0x7F == START { 0x5B | code & 0x80 } else { code };
     // インストーラーにはアプリもホームもないので、すべてそのまま受け取る
     if cfg!(feature = "installer") {
         if extended {
