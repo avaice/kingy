@@ -158,38 +158,51 @@ function nowTime(): number {
     : Date.now();
 }
 
+const DISC_COLORS = {
+  [BLACK]: { light: "#4a515e", body: "#1b1e25", edge: "#07080b", line: "#050608", gloss: 0.8, rim: 0.3 },
+  [WHITE]: { light: "#ffffff", body: "#dde2ea", edge: "#a9b3c1", line: "#6e7782", gloss: 1, rim: 0.85 },
+};
+
+// 左上から光が当たる、ふくらんだ石
 function drawDisc(cx: number, cy: number, radius: number, color: Color, scaleX: number): void {
+  const colors = DISC_COLORS[color];
   ctx.save();
   ctx.translate(cx, cy);
   ctx.scale(Math.max(0.06, scaleX), 1);
 
+  const body = ctx.createRadialGradient(-radius * 0.35, -radius * 0.4, 0, -radius * 0.1, -radius * 0.12, radius * 1.15);
+  body.addColorStop(0, colors.light);
+  body.addColorStop(0.55, colors.body);
+  body.addColorStop(1, colors.edge);
   ctx.beginPath();
   ctx.arc(0, 0, radius, 0, Math.PI * 2);
-  if (color === BLACK) {
-    ctx.fillStyle = "#1d2026";
-    ctx.fill();
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = "#0a0c10";
-    ctx.stroke();
+  ctx.fillStyle = body;
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = colors.line;
+  ctx.stroke();
 
-    ctx.beginPath();
-    ctx.arc(-radius * 0.2, -radius * 0.22, radius * 0.52, Math.PI * 0.9, Math.PI * 1.85);
-    ctx.strokeStyle = "rgba(255,255,255,0.22)";
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
-  } else {
-    ctx.fillStyle = "#f4f6f9";
-    ctx.fill();
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = "#6e7782";
-    ctx.stroke();
+  // 上を光の方向に向ける
+  ctx.rotate(-Math.PI / 5);
 
-    ctx.beginPath();
-    ctx.arc(-radius * 0.16, -radius * 0.2, radius * 0.56, Math.PI * 0.9, Math.PI * 1.85);
-    ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = 1.8;
-    ctx.stroke();
-  }
+  // 下のふちの照り返し
+  const rim = ctx.createLinearGradient(0, radius * 0.45, 0, radius * 0.9);
+  rim.addColorStop(0, "rgba(255,255,255,0)");
+  rim.addColorStop(1, `rgba(255,255,255,${colors.rim})`);
+  ctx.beginPath();
+  ctx.arc(0, 0, radius * 0.88, Math.PI * 0.15, Math.PI * 0.85);
+  ctx.strokeStyle = rim;
+  ctx.lineWidth = radius * 0.09;
+  ctx.stroke();
+
+  // 映り込んだ光
+  const gloss = ctx.createLinearGradient(0, -radius * 0.88, 0, -radius * 0.2);
+  gloss.addColorStop(0, `rgba(255,255,255,${colors.gloss})`);
+  gloss.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.beginPath();
+  ctx.ellipse(0, -radius * 0.52, radius * 0.6, radius * 0.36, 0, 0, Math.PI * 2);
+  ctx.fillStyle = gloss;
+  ctx.fill();
   ctx.restore();
 }
 
