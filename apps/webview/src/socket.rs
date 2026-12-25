@@ -27,14 +27,14 @@ const SHAKE_MS: f64 = 20_000.0; // TLS の握手を待つ時間
 const CLOSE_MS: f64 = 10_000.0; // 閉じるときに、残りを送れないまま待つ時間
 const LINGER_MS: f64 = 2_000.0; // TLS で、送り終えてから相手が閉じるのを待つ時間
 
-enum Conn {
+pub(crate) enum Conn {
     None,
     Tcp(u64),
     Tls(TlsStream),
 }
 
-struct Trouble {
-    reason: &'static str,
+pub(crate) struct Trouble {
+    pub(crate) reason: &'static str,
     certificate: Option<[u8; 32]>,
 }
 
@@ -128,8 +128,24 @@ impl Conn {
         }
     }
 
+    // TLS を始める。つないである TCP を使う
+    pub(crate) fn secure(&mut self, host: &str, certificate: Option<[u8; 32]>) -> Result<(), Trouble> {
+        let Conn::Tcp(tcp) = *self else { return Err(trouble("tls")) };
+        core::mem::forget(core::mem::replace(self, Conn::None)); // tcp は、この後 TlsStream が閉じる
+        *self = Conn::Tls(TlsStream::start_accepting(host, tcp, certificate)?);
+        Ok(())
+    }
+
+    // TLS の握手を進める。使えるようになったら true
+    pub(crate) fn shake(&mut self) -> Result<bool, Trouble> {
+        match self {
+            Conn::Tls(stream) => Ok(stream.shake(false)?),
+            _ => Ok(true),
+        }
+    }
+
     // 渡せた量。今は渡せなければ 0
-    fn write(&mut self, data: &[u8]) -> Result<usize, Trouble> {
+    pub(crate) fn write(&mut self, data: &[u8]) -> Result<usize, Trouble> {
         match self {
             Conn::Tcp(tcp) => kingy::tcp_try_send(*tcp, data).ok_or(trouble("connection")),
             Conn::Tls(stream) => Ok(stream.try_write(data)?),
@@ -138,7 +154,7 @@ impl Conn {
     }
 
     // 渡したものを、カーネルに全部渡せたか
-    fn flush(&mut self) -> Result<bool, Trouble> {
+    pub(crate) fn flush(&mut self) -> Result<bool, Trouble> {
         match self {
             Conn::Tls(stream) => Ok(stream.flush()?),
             _ => Ok(true),
@@ -146,7 +162,7 @@ impl Conn {
     }
 
     // 届いた量。まだなら None、相手が送り終わっていたら 0
-    fn read(&mut self, buf: &mut [u8]) -> Result<Option<usize>, Trouble> {
+    pub(crate) fn read(&mut self, buf: &mut [u8]) -> Result<Option<usize>, Trouble> {
         match self {
             Conn::Tcp(tcp) => match kingy::tcp_try_recv(*tcp, buf) {
                 kingy::TcpRecv::Data(n) => Ok(Some(n)),
@@ -173,9 +189,7 @@ impl Drop for Conn {
 impl Socket {
     // TLS を始める。つないである TCP を使う
     fn secure(&mut self, host: &str, certificate: Option<[u8; 32]>, done: usize) -> Result<(), Trouble> {
-        let Conn::Tcp(tcp) = self.conn else { return Err(trouble("tls")) };
-        core::mem::forget(core::mem::replace(&mut self.conn, Conn::None)); // tcp は、この後 TlsStream が閉じる
-        self.conn = Conn::Tls(TlsStream::start_accepting(host, tcp, certificate)?);
+        self.conn.secure(host, certificate)?;
         self.shaking = Some((done, now_ms()));
         Ok(())
     }
@@ -213,10 +227,9 @@ impl Socket {
             }
         }
         if let Some((done, since)) = self.shaking {
-            let Conn::Tls(stream) = &mut self.conn else { return false };
-            let shaken = match stream.shake(false) {
+            let shaken = match self.conn.shake() {
                 Ok(false) if now_ms() - since >= SHAKE_MS || self.closing.is_some() => Err(trouble("connection")),
-                shaken => shaken.map_err(Trouble::from),
+                shaken => shaken,
             };
             match shaken {
                 Ok(false) => return true,

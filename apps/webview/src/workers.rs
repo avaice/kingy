@@ -1,6 +1,7 @@
 // 専用 Worker。スクリプトは別の Vm（文書のない Page）で動かし、知らせは文字にして渡す
 use crate::live::{now_ms, start_fetch};
 use crate::net::{Delivery, Streams};
+use crate::websocket::Wires;
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -25,6 +26,7 @@ pub enum Op {
 #[derive(Default)]
 struct Shared {
     streams: Option<Streams>,
+    wires: Wires,
     up: Vec<String>,
     ports: Vec<Packet>,
     errors: Vec<(String, String, u32, u32)>,
@@ -63,6 +65,32 @@ impl web::Embedder for Host {
             if let Some(streams) = shared.streams.as_mut() {
                 streams.abort(id);
             }
+        }
+    }
+
+    fn has_sockets(&mut self) -> bool {
+        true
+    }
+
+    fn socket_open(&mut self, id: u32, url: &web::url::Url, client: &web::security::Client) -> bool {
+        self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.wires.open(id, url, client))
+    }
+
+    fn socket_send(&mut self, id: u32, data: Vec<u8>) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.wires.send(id, data);
+        }
+    }
+
+    fn socket_close(&mut self, id: u32) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.wires.close(id);
+        }
+    }
+
+    fn socket_cookies(&mut self, id: u32, cookies: &[String]) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.wires.store_cookies(id, cookies);
         }
     }
 
@@ -172,6 +200,8 @@ impl Workers {
                     Delivery::Done(error) => web::net::net_done(&mut w.vm, id, error.as_deref()),
                 }
             }
+            let events = w.shared.borrow_mut().wires.poll();
+            crate::websocket::deliver(&mut w.vm, events);
             web::Page::run_timers(&mut w.vm);
             let (up, errors, logs, closed, ports) = {
                 let mut shared = w.shared.borrow_mut();

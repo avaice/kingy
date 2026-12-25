@@ -1,6 +1,7 @@
 // JS が動くページ。web::Page と、その Embedder（通信・時計・cookie・localStorage・レイアウトの問い合わせ）
 use crate::cookie::{self, Scope};
 use crate::guard::{Guard, Visiting};
+use crate::websocket::Wires;
 use crate::net::{Delivery, Streams, Url};
 use crate::styled::Screen;
 use alloc::boxed::Box;
@@ -68,6 +69,7 @@ fn has_script(doc: &Document) -> bool {
 // アプリと Embedder で分け合うもの
 struct Shared {
     streams: Streams,
+    wires: Wires,
     url: String,
     context: Context,
     navigate: Option<(String, bool)>,
@@ -294,6 +296,32 @@ impl web::Embedder for Host {
     fn abort(&mut self, id: u32) {
         if let Ok(mut shared) = self.shared.try_borrow_mut() {
             shared.streams.abort(id);
+        }
+    }
+
+    fn has_sockets(&mut self) -> bool {
+        true
+    }
+
+    fn socket_open(&mut self, id: u32, url: &web::url::Url, client: &web::security::Client) -> bool {
+        self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.wires.open(id, url, client))
+    }
+
+    fn socket_send(&mut self, id: u32, data: Vec<u8>) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.wires.send(id, data);
+        }
+    }
+
+    fn socket_close(&mut self, id: u32) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.wires.close(id);
+        }
+    }
+
+    fn socket_cookies(&mut self, id: u32, cookies: &[String]) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut() {
+            shared.wires.store_cookies(id, cookies);
         }
     }
 
@@ -672,6 +700,7 @@ impl Live {
         i3engine_js::builtins::tz::set_default(kingy::timezone(&mut zone).filter(|name| !name.is_empty()).unwrap_or("UTC"));
         let shared = Rc::new(RefCell::new(Shared {
             streams: Streams::new(),
+            wires: Wires::default(),
             url: String::from(url.as_str()),
             context: context.clone(),
             navigate: None,
@@ -804,6 +833,8 @@ impl Live {
                 Delivery::Done(error) => web::net::net_done(vm, id, error.as_deref()),
             }
         }
+        let events = self.shared.borrow_mut().wires.poll();
+        crate::websocket::deliver(vm, events);
         crate::ai::pump(vm);
         crate::update::pump(vm);
         crate::unpack::pump(vm);

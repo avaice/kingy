@@ -361,9 +361,7 @@ pub fn release() {
 impl Conn {
     // つなぎ始める（続きは connect で進める）。開いている接続が上限なら、空いているものを閉じて場所を作る
     fn open(host: &str, port: u16, tls: bool, timing: &mut Timing) -> Result<Conn, String> {
-        while pool().open >= MAX_CONNS && !pool().idle.is_empty() {
-            pool().idle.remove(0).0.close();
-        }
+        make_room();
         if !crate::api::allowed(kingy::Permission::External) {
             return Err(String::from("missing permission: External"));
         }
@@ -448,10 +446,34 @@ impl Conn {
     }
 }
 
-const BLOCKED: &str = "net::ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS";
+// 接続が多すぎたら、空いているものを閉じる
+fn make_room() {
+    while pool().open >= MAX_CONNS && !pool().idle.is_empty() {
+        pool().idle.remove(0).0.close();
+    }
+}
+
+// Conn の外で開く接続（WebSocket）の 1 本分
+pub(crate) struct Slot(());
+
+impl Slot {
+    pub fn new() -> Slot {
+        make_room();
+        pool().open += 1;
+        Slot(())
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        pool().open -= 1;
+    }
+}
+
+pub(crate) const BLOCKED: &str = "net::ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS";
 
 // 文書から、この相手につないでよいか（Local Network Access）
-fn allowed(client: Option<&Client>, (tls, host, port): (bool, &str, u16), ip: Ip) -> bool {
+pub(crate) fn allowed(client: Option<&Client>, (tls, host, port): (bool, &str, u16), ip: Ip) -> bool {
     let scheme = if tls { "https" } else { "http" };
     client.is_none_or(|client| web::url::Url::parse(&format!("{scheme}://{host}:{port}/"), None).is_some_and(|url| security::may_connect(client, &url, ip)))
 }

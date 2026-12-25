@@ -18,6 +18,7 @@ use webview::hsts;
 use webview::guard::{self, Guard, Initiator, Visiting};
 use webview::net::{Batch, Url};
 use webview::page::Page;
+use webview::websocket::{Event, Wires};
 
 struct Hit {
     line: String, // "GET /path"
@@ -40,6 +41,7 @@ fn answer(line: &str) -> (u16, String, &'static str) {
     let (code, headers, body) = match line {
         "GET /attack" => (200, HTML, include_str!("security/attack.html")),
         "GET /frames" => (200, HTML, include_str!("security/frames.html")),
+        "GET /websocket" => (200, HTML, include_str!("security/websocket.html")),
         "GET /child" => (200, HTML, "<body style='margin:0'><a target=_top href='/moved' style='display:block;height:100px'>x</a><script>top.location.href = '/hijacked'</script>"),
         "GET /boxed" => (200, HTML, "<form method=post action='/sent'></form><script>document.forms[0].submit(); parent.postMessage('boxed ' + origin, '*')</script>"),
         "GET /denied" => (200, "Content-Type: text/html\r\nX-Frame-Options: DENY", "<script>parent.postMessage('denied shown', '*')</script>"),
@@ -90,11 +92,38 @@ fn serve(stream: TcpStream, own: &str, other: &str, port: &str, log: &Log) -> st
         }
         let length = headers.get("content-length").and_then(|n| n.parse().ok()).unwrap_or(0);
         reader.read_exact(&mut vec![0; length])?;
+        let key = headers.get("sec-websocket-key").cloned();
         log.lock().unwrap().push(Hit { line: line.clone(), headers });
+        if let Some(key) = key {
+            write!(stream, "HTTP/1.1 101 x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\nSet-Cookie: hidden=1; HttpOnly\r\n\r\n", web::websocket::accept(&key))?;
+            return echo(reader, stream);
+        }
         let (code, headers, body) = answer(&line);
         let fill = |text: &str| text.replace("%own%", own).replace("%other%", other).replace("%port%", port);
         let (headers, body) = (fill(&headers), fill(body));
         write!(stream, "HTTP/1.1 {code} x\r\n{headers}\r\nContent-Length: {}\r\n\r\n{body}", body.len())?;
+    }
+}
+
+// 届いたフレームを、マスクを外して返す
+fn echo(mut reader: BufReader<TcpStream>, mut stream: TcpStream) -> std::io::Result<()> {
+    loop {
+        let mut head = [0; 2];
+        reader.read_exact(&mut head)?;
+        assert_eq!(head[1] & 0x80, 0x80);
+        head[1] &= 0x7F;
+        let mut size = vec![0; match head[1] { 126 => 2, 127 => 8, _ => 0 }];
+        reader.read_exact(&mut size)?;
+        let len = if size.is_empty() { head[1] as usize } else { size.iter().fold(0, |n, b| n << 8 | *b as usize) };
+        let mut mask = [0; 4];
+        reader.read_exact(&mut mask)?;
+        let mut body = vec![0; len];
+        reader.read_exact(&mut body)?;
+        body.iter_mut().zip(mask.iter().cycle()).for_each(|(b, m)| *b ^= m);
+        stream.write_all(&[&head[..], &size, &body].concat())?;
+        if head[0] == 0x88 {
+            return Ok(());
+        }
     }
 }
 
@@ -218,6 +247,7 @@ fn security() {
     mixed();
     strict_transport();
     local_network(&mut b);
+    websocket(&mut b);
 }
 
 fn attack(b: &mut Browser) {
@@ -439,7 +469,7 @@ fn public_page(b: &mut Browser) {
     b.page = page;
     let count = |b: &Browser| ["GET /allowed", "PUT /allowed", "OPTIONS /allowed", "GET /private", "GET /boxed", "GET /script"].map(|line| b.hits(line));
     let (before, jumps) = (count(b), b.hits("GET /jump"));
-    assert_eq!(b.results(), ["own: ok", "fetch: blocked", "no-cors: blocked", "preflight: blocked", "redirect: blocked", "xhr: blocked", "script: blocked", "worker: blocked"]);
+    assert_eq!(b.results(), ["own: ok", "fetch: blocked", "no-cors: blocked", "preflight: blocked", "redirect: blocked", "xhr: blocked", "websocket: blocked", "script: blocked", "worker: blocked"]);
     b.wait(500);
     assert_eq!(b.eval("String(window.framed)"), "undefined");
     assert_eq!(b.hits("GET /jump"), jumps + 1);
@@ -684,6 +714,28 @@ fn history(b: &mut Browser, outside: &str, home: &str) {
     assert_eq!(b.page.state().url, home);
     open(b, WebviewOp::Forward, false);
     open(b, WebviewOp::Back, true);
+}
+
+fn websocket(b: &mut Browser) {
+    b.open("/websocket");
+    let expected = ["own: やあ 1005 true", "cookie: seen=1", "again: 1005 true", "other: 1005 true", "big: 3000000 1005 true true", "refused: 1006 false", "many: 1", "worker: w"];
+    assert_eq!(b.results(), expected);
+    assert_eq!(b.header("GET /ws-own", "origin"), Some(b.own.clone()));
+    assert_eq!(b.header("GET /ws-own", "cookie").as_deref(), Some("seen=1"));
+    assert_eq!(b.header("GET /ws-again", "cookie").as_deref(), Some("seen=1; hidden=1"));
+    // 別のサイトへは、SameSite=None のものだけ
+    assert_eq!(b.header("GET /ws-other", "cookie").as_deref(), Some("any=1"));
+    b.open("/csp");
+    b.eval("new WebSocket(location.origin + '/ws-csp').onclose = (event) => window.closed = event.code");
+    b.until("closed", |b| b.eval("String(window.closed)") == "1006");
+    assert_eq!(b.hits("GET /ws-csp"), 0);
+
+    // 公開サイトの文書から、手元のサーバーへ
+    let mut wires = Wires::default();
+    let url = web::url::Url::parse(&format!("{}/ws-lna", b.own.replace("http", "ws")), None).unwrap();
+    assert!(wires.open(1, &url, &Context { space: Space::Public, ..Default::default() }.client("http://public.example/")));
+    let events = wires.poll();
+    assert!(matches!(&events[..], [(1, Event::Closed(why))] if why.contains("LOCAL_NETWORK")));
 }
 
 fn strict_transport() {
