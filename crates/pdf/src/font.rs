@@ -266,6 +266,7 @@ impl Font {
             self.glyphs.borrow_mut().insert(code, glyph.clone());
         } else {
             let steps = match &self.program {
+                Program::TrueType(font) => font.steps(),
                 Program::Cff(font) => font.steps.get(),
                 Program::Type1(font) => font.steps.get(),
                 _ => 0,

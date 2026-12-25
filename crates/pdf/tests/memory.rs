@@ -306,3 +306,10 @@ fn ends_with_masks_that_do_not_fit() {
     let content = format!("{clips} BT /F 9 Tf ({}) Tj ET", "8".repeat(100_000));
     assert!(fits(build(&page, content.as_bytes(), &[stream("", load("").unwrap())]), 1.4).missing);
 }
+
+#[test]
+fn ends_with_patterns_that_are_arrays() {
+    let page = "/Resources << /Pattern << /P 5 0 R >> >>";
+    let content = format!("/Pattern cs {}", "/P scn ".repeat(200_000));
+    fits(build(page, content.as_bytes(), &[text(format!("[{}]", "0 ".repeat(400_000)))]), 1.0);
+}

@@ -1,6 +1,7 @@
 //! TrueType（OpenType）のファイルから、字の番号と輪郭を引く
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::Cell;
 use tiny_skia::{Path, PathBuilder, Transform};
 
 pub fn u16_at(d: &[u8], at: usize) -> Option<u16> {
@@ -30,6 +31,7 @@ pub struct TrueType {
     pub cff: Option<(usize, usize)>, // 「CFF 」の表の場所と長さ
     cmaps: Vec<(u16, u16, usize)>,   // platform、encoding、場所
     names: Vec<String>,              // post の名前
+    points: Cell<u32>,               // 最後に輪郭を作ったときに読んだ、点と部品の数
 }
 
 impl TrueType {
@@ -69,12 +71,17 @@ impl TrueType {
             return None;
         }
         let upem = f32::from(upem);
-        Some(TrueType { glyf, loca, long, upem, glyphs, cff, cmaps, names, data })
+        Some(TrueType { glyf, loca, long, upem, glyphs, cff, cmaps, names, points: Cell::new(0), data })
     }
 
     /// 使っているメモリの目安
     pub fn size(&self) -> usize {
         self.data.len() + self.cmaps.len() * 16 + self.names.iter().map(|name| name.len() + 32).sum::<usize>()
+    }
+
+    /// 最後に作った字の手間。番号を引くのに、表と名前を順に見る分も含む
+    pub fn steps(&self) -> u32 {
+        self.points.get() + (self.cmaps.len() + self.names.len() / 16) as u32
     }
 
     pub fn table_data(&self, (at, len): (usize, usize)) -> &[u8] {
@@ -154,6 +161,7 @@ impl TrueType {
     pub fn outline(&self, gid: u16) -> Option<Path> {
         let mut out = PathBuilder::new();
         let mut budget = 256;
+        self.points.set(0);
         self.add(gid, Transform::identity(), 0, &mut budget, &mut out);
         out.finish()
     }
@@ -172,10 +180,14 @@ impl TrueType {
         let d = self.data.get(self.glyf.0..self.glyf.0 + self.glyf.1)?.get(from..to)?;
         let contours = i16_at(d, 0)?;
         if contours >= 0 {
+            // 途中で失敗しても数える
+            let count = u16_at(d, 8 + contours as usize * 2).map_or(0, u32::from);
+            self.points.update(|v| v + 1 + contours as u32 + count);
             return simple(d, contours as usize, ts, out);
         }
         let mut at = 10;
         while depth < 8 {
+            self.points.update(|v| v + 1);
             let (flags, child) = (u16_at(d, at)?, u16_at(d, at + 2)?);
             at += 4;
             let (dx, dy) = if flags & 1 != 0 {

@@ -705,6 +705,7 @@ impl<'a> Renderer<'a> {
                 let values: Vec<f32> = args.iter().filter_map(Obj::num).map(|v| v as f32).collect();
                 m.state.inks[which] = if let Space::Pattern(base) = &***space {
                     let pattern = self.resource(m, "Pattern", &args[all.saturating_sub(1)..]);
+                    let pattern = pattern.filter(|p| p.dict().is_some());
                     let color = base.as_ref().map_or([0; 3], |b| b.rgb(&values));
                     let held = pattern.as_ref().and_then(|p| self.meter.take(p.size()));
                     let kept = pattern.filter(|_| held.is_some()).map(|p| Rc::new(Metered::new(p, held)));
