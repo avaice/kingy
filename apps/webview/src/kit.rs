@@ -13,7 +13,7 @@
 // 場所と大きさは CSS が決める。状態は属性に置き、JS からは同じ名前のプロパティで読み書きする（api.rs）
 use crate::api;
 use crate::field::{PageField, Place};
-use crate::styled::read_font;
+use crate::styled::{fill_fonts, read_font};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -39,6 +39,7 @@ k-select > *, k-list > *, k-field > *, k-textarea > *, k-webview > * { display: 
 
 const COMPOSE: usize = 256; // 未確定の文字列と、確定した文字列を置く場所
 const CONTEXT: usize = 127; // 日本語入力に渡す、未確定の文字列の手前の文字数
+const LINE: usize = 512; // ダイアログの文の 1 行に入れる文字数の上限
 
 // 入力欄の右クリックメニューの項目
 const UNDO: u32 = 1;
@@ -84,6 +85,7 @@ pub struct Effect {
 
 pub struct Kit {
     fonts: Fonts,
+    absent: Vec<&'static str>, // 読めなかったフォント
     panel: Panel,
     slots: Vec<Slot>,
     owner: Id,                          // ダイアログの持ち主（隠した部品）
@@ -232,7 +234,20 @@ impl Kit {
         let mut panel = Panel::new(look, ui::skin::FACE);
         let owner = panel.add(Rect::default(), Label::new(""));
         panel.hide(&fonts, owner, true);
-        Some(Kit { fonts, panel, slots: Vec::new(), owner, dialogs: Vec::new(), showing: false, answers: Vec::new(), ime: kingy::new_ime(), candidate_box: Rect::default(), compose: [0; COMPOSE], editing: false, marks: Vec::new(), marked: Vec::new(), anchor: None, bar: None, bar_moved: false, told: None, revealed: None, options: Vec::new(), menu: false, painted: Vec::new(), moved: Vec::new() })
+        Some(Kit { fonts, absent: Vec::new(), panel, slots: Vec::new(), owner, dialogs: Vec::new(), showing: false, answers: Vec::new(), ime: kingy::new_ime(), candidate_box: Rect::default(), compose: [0; COMPOSE], editing: false, marks: Vec::new(), marked: Vec::new(), anchor: None, bar: None, bar_moved: false, told: None, revealed: None, options: Vec::new(), menu: false, painted: Vec::new(), moved: Vec::new() })
+    }
+
+    // text の字を部品で描けるようにする。幅を測る前と、部品に渡す前に呼ぶ
+    fn prepare(&mut self, text: &str) {
+        fill_fonts(&mut self.fonts, &mut self.absent, self.panel.look.font, text);
+    }
+
+    // フォーカスのある部品に、字を入れる
+    fn write(&mut self, edit: Edit) -> Option<(Id, Message)> {
+        if let Edit::Insert(text) | Edit::Compose(text, _) = edit {
+            self.prepare(text);
+        }
+        self.panel.edit(&self.fonts, edit)
     }
 
     fn slot(&self, id: Id) -> Option<usize> {
@@ -381,14 +396,18 @@ impl Kit {
         self.finish_compose();
         self.options = doc.descendants(node).filter(|&n| doc.is_html(n, names::OPTION)).collect();
         let current = crate::form::chosen(doc, &self.options, node);
+        let texts: Vec<String> = self.options.iter().map(|&option| doc.attr(option, names::LABEL).filter(|v| !v.is_empty()).map_or_else(|| label(doc, option), String::from)).collect();
+        for text in &texts {
+            self.prepare(text);
+        }
         let items = self
             .options
             .iter()
+            .zip(&texts)
             .enumerate()
-            .map(|(index, &option)| {
-                let text = doc.attr(option, names::LABEL).filter(|v| !v.is_empty()).map_or_else(|| label(doc, option), String::from);
+            .map(|(index, (&option, text))| {
                 let off = doc.attr(option, names::DISABLED).is_some() || doc.parent(option).is_some_and(|p| doc.is_html(p, names::OPTGROUP) && doc.attr(p, names::DISABLED).is_some());
-                Item::new(index as u32, if text.is_empty() { " " } else { &text }).checked(current == Some(option)).disabled(off)
+                Item::new(index as u32, if text.is_empty() { " " } else { text }).checked(current == Some(option)).disabled(off)
             })
             .collect();
         self.panel.popup(&self.fonts, self.owner, items, at);
@@ -574,9 +593,12 @@ impl Kit {
         let disabled = doc.attr(node, names::DISABLED).is_some();
         let checked = doc.attr(node, names::CHECKED).is_some();
         let set = |target: &mut bool, value: bool| core::mem::replace(target, value) != value;
-        let set_text = |target: &mut String, value: String| {
+        let font = self.panel.look.font;
+        let mut prepare = |text: &str| fill_fonts(&mut self.fonts, &mut self.absent, font, text);
+        let mut set_text = |target: &mut String, value: String| {
             let changed = *target != value;
             if changed {
+                prepare(&value);
                 *target = value;
             }
             changed
@@ -622,6 +644,7 @@ impl Kit {
                 let Some(field) = self.panel.get_mut::<TextField>(id) else { return false };
                 let mut changed = set(&mut field.disabled, disabled) | set(&mut field.read_only, doc.attr(node, names::READONLY).is_some());
                 if field.text() != value {
+                    prepare(value);
                     field.set_text(value);
                     changed = true;
                 }
@@ -632,6 +655,7 @@ impl Kit {
                 let Some(area) = self.panel.get_mut::<TextArea>(id) else { return false };
                 let mut changed = set(&mut area.disabled, disabled) | set(&mut area.read_only, doc.attr(node, names::READONLY).is_some());
                 if area.text() != value {
+                    prepare(value);
                     area.set_text(value);
                     changed = true;
                 }
@@ -647,6 +671,7 @@ impl Kit {
                 // 選択肢の字は、値と一緒に items に控えておく（字, 値 の順）
                 let all: Vec<String> = texts.iter().chain(&values).cloned().collect();
                 if slot.items != all {
+                    texts.iter().for_each(|text| prepare(text));
                     select.set_options(&texts.iter().map(String::as_str).collect::<Vec<_>>());
                     slot.items = all;
                     changed = true;
@@ -670,6 +695,7 @@ impl Kit {
                 let Some(list) = self.panel.get_mut::<List>(id) else { return false };
                 let mut changed = set(&mut list.disabled, disabled);
                 if slot.items != rows {
+                    rows.iter().for_each(|row| prepare(row));
                     list.rows = rows.iter().map(|row| Row::new(&[row.as_str()])).collect();
                     slot.items = rows;
                     changed = true;
@@ -704,49 +730,52 @@ impl Kit {
     }
 
     // text を幅 width（論理）で折り返す。rows 行より多ければ、残りを省く
-    pub fn wrap(&self, text: &str, width: i32, rows: usize) -> String {
+    pub fn wrap(&mut self, text: &str, width: i32, rows: usize) -> String {
         let look = self.panel.look;
         let room = look.px(width) * font::UNIT;
         let mut out: Vec<String> = Vec::new();
-        for line in text.split('\n') {
-            let (mut row, mut used, mut space) = (String::new(), 0, None);
-            for c in line.chars().map(|c| if c.is_control() { ' ' } else { c }) {
-                let wide = self.fonts.width(look.font, c.encode_utf8(&mut [0; 4]));
-                if used + wide > room && !row.is_empty() {
-                    // 単語の途中なら、その前の空白で折る
-                    let rest = match space.filter(|_| c != ' ' && c.is_ascii()) {
-                        Some(at) => row.split_off(at),
-                        None => String::new(),
-                    };
-                    out.push(core::mem::replace(&mut row, rest));
-                    (used, space) = (self.fonts.width(look.font, &row), None);
-                    if out.len() > rows {
-                        break;
+        'lines: for line in text.split('\n') {
+            let mut rest = line;
+            loop {
+                // 1 行に入るのは多くても LINE 字。長い文でも、測るのは見せる分だけにする
+                let head = rest.char_indices().nth(LINE).map_or(rest, |(end, _)| &rest[..end]);
+                let head: String = head.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+                self.prepare(&head);
+                // 前後の字で幅が変わる字もあるので、続けて書いたときの幅で決める
+                let (fits, _) = self.fonts.fit(look.font, &head, room);
+                let mut cut = fits.max(head.chars().next().map_or(0, char::len_utf8));
+                if head[cut..].starts_with(|c: char| c != ' ' && c.is_ascii()) {
+                    // 単語の途中なら、その前の空白か、折れる字の後で折る
+                    let after = head[..cut].char_indices().rev().find(|&(_, c)| c == ' ' || !c.is_ascii());
+                    cut = after.map_or(cut, |(at, c)| at + c.len_utf8());
+                }
+                out.push(head[..cut].into());
+                // 制御文字は空白 1 つに替えたので、字の数で進める
+                let taken = head[..cut].chars().count();
+                rest = rest.char_indices().nth(taken).map_or("", |(at, _)| &rest[at..]);
+                if out.len() > rows {
+                    out.truncate(rows);
+                    if let Some(last) = out.last_mut() {
+                        last.push('…');
                     }
+                    break 'lines;
                 }
-                row.push(c);
-                used += wide;
-                if c == ' ' || !c.is_ascii() {
-                    space = Some(row.len());
+                if rest.is_empty() {
+                    break;
                 }
-            }
-            out.push(row);
-            if out.len() > rows {
-                out.truncate(rows);
-                if let Some(last) = out.last_mut() {
-                    last.push('…');
-                }
-                break;
             }
         }
         out.join("\n")
     }
 
     // text を幅 width（論理）に収める。長ければ頭を省く（ホスト名は後ろが大事）
-    pub fn fit_end(&self, text: &str, width: i32) -> String {
+    pub fn fit_end(&mut self, text: &str, width: i32) -> String {
+        let whole = text;
+        let text = text.char_indices().rev().nth(LINE - 1).map_or(text, |(at, _)| &text[at..]);
+        self.prepare(text);
         let look = self.panel.look;
         let room = look.px(width) * font::UNIT;
-        if self.fonts.width(look.font, text) <= room {
+        if text.len() == whole.len() && self.fonts.width(look.font, text) <= room {
             return text.into();
         }
         let cut = text.char_indices().map(|(at, _)| at).find(|&at| self.fonts.width(look.font, &text[at..]) + self.fonts.width(look.font, "…") <= room);
@@ -787,6 +816,9 @@ impl Kit {
         }
         self.finish_compose();
         let request = &self.dialogs[0];
+        for text in request.buttons.iter().chain([&request.title, &request.text]).chain(&request.field) {
+            fill_fonts(&mut self.fonts, &mut self.absent, self.panel.look.font, text);
+        }
         let choices: Vec<Choice> = request
             .buttons
             .iter()
@@ -926,6 +958,7 @@ impl Kit {
     fn with_clipboard<R>(&mut self, f: impl FnOnce(&mut Kit) -> R) -> R {
         self.panel.clipboard = clipboard();
         let before = self.panel.clipboard.clone();
+        self.prepare(&before);
         let result = f(self);
         if self.panel.clipboard != before {
             kingy::write_clipboard(&self.panel.clipboard);
@@ -952,7 +985,7 @@ impl Kit {
         let result = if matches!(edit, Edit::Cut | Edit::Copy | Edit::Paste) {
             self.with_clipboard(|kit| kit.panel.edit(&kit.fonts, edit))
         } else {
-            self.panel.edit(&self.fonts, edit)
+            self.write(edit)
         };
         self.effect(result, doc, &mut out);
         self.caret(&mut out);
@@ -1000,8 +1033,9 @@ impl Kit {
             return None;
         }
         self.panel.edit(&self.fonts, Edit::Compose("", None));
-        let text = core::str::from_utf8(&self.compose[..shown]).unwrap_or("");
-        self.panel.edit(&self.fonts, Edit::Insert(text))
+        let compose = self.compose;
+        let text = core::str::from_utf8(&compose[..shown]).unwrap_or("");
+        self.write(Edit::Insert(text))
     }
 
     // 変換を終えて、確定したことをページに伝える
@@ -1071,11 +1105,12 @@ impl Kit {
             if let Some(committed) = self.ime_feed(key, numpad, &before) {
                 if !committed.is_empty() {
                     self.panel.edit(&self.fonts, Edit::Compose("", None));
-                    let result = self.panel.edit(&self.fonts, Edit::Insert(&committed));
+                    let result = self.write(Edit::Insert(&committed));
                     self.effect(result, doc, &mut out);
                 }
-                let text = core::str::from_utf8(&self.compose[..self.ime.shown()]).unwrap_or("");
-                let result = self.panel.edit(&self.fonts, Edit::Compose(text, self.ime.selected()));
+                let compose = self.compose;
+                let text = core::str::from_utf8(&compose[..self.ime.shown()]).unwrap_or("");
+                let result = self.write(Edit::Compose(text, self.ime.selected()));
                 self.effect(result, doc, &mut out);
                 return out;
             }
@@ -1147,6 +1182,11 @@ impl Kit {
         let look = self.panel.look;
         let anchor = self.candidate_anchor();
         self.panel.damage(core::mem::take(&mut self.candidate_box));
+        if anchor.is_some() {
+            for (word, _) in self.ime.candidates().rows() {
+                fill_fonts(&mut self.fonts, &mut self.absent, look.font, word);
+            }
+        }
         let moved = core::mem::take(&mut self.moved);
         let marked = core::mem::take(&mut self.marked);
         if !all {
