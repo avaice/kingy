@@ -113,7 +113,7 @@ const PRELUDE: &str = r#"(() => {
     part("k-webview", { src: "string", url: "string", pageTitle: "string", loading: "bool", progress: "number", canGoBack: "bool", canGoForward: "bool", canFind: "bool", blocked: "bool", secure: "string", link: "string", download: "string", downloaded: "number", downloadSize: "number", downloadRate: "number", found: "string" });
     if (n.webview && typeof HTMLElement !== "undefined") {
         const view = customElements.get("k-webview").prototype;
-        for (const op of ["back", "forward", "reload", "stop", "cancelDownload"]) view[op] = function () { n.webview(this, op, ""); };
+        for (const op of ["back", "forward", "reload", "stop", "cancelDownload", "clearData"]) view[op] = function () { n.webview(this, op, ""); };
         for (const op of ["edit", "find", "findNext", "findPrevious"]) view[op] = function (text = "") { n.webview(this, op, String(text)); };
         view.navigate = function (url) { n.webview(this, "navigate", String(url)); };
         view.history = function () { return JSON.parse(n.webviewHistory(this)); };
@@ -629,16 +629,19 @@ fn create_dir(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     Ok(Value::bool(kingy::create_dir(&path).is_some()))
 }
 
-// 1 行に 1 つ。ディレクトリは末尾に "/"
 fn read_dir(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     require(vm, kingy::Permission::Read)?;
     let path = str_arg(vm, args, 0)?;
+    Ok(dir_names(&path).map_or(Value::NULL, |names| vm.new_str(&names)))
+}
+
+// 1 行に 1 つ。ディレクトリは末尾に "/"
+pub(crate) fn dir_names(path: &str) -> Option<String> {
     let mut size = DIR_BUF;
     loop {
         let mut buf = vec![0u8; size];
-        let Some(entries) = kingy::read_dir(&path, &mut buf) else { return Ok(Value::NULL) };
         let mut list = String::new();
-        for entry in entries {
+        for entry in kingy::read_dir(path, &mut buf)? {
             list.push_str(entry.name);
             if entry.dir {
                 list.push('/');
@@ -647,7 +650,7 @@ fn read_dir(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
         }
         // 残りに 1 件が入らないなら、途中で切れたかもしれない
         if list.len() + DIR_ENTRY <= size {
-            return Ok(vm.new_str(&list));
+            return Some(list);
         }
         size *= 2;
     }
@@ -1145,6 +1148,7 @@ pub enum WebviewOp {
     Reload,
     Stop,
     CancelDownload,
+    ClearData,          // サイトの cookie と localStorage を消して、読み込み直す
     Edit(String),       // undo・redo・cut・copy・paste・selectAll
     Find(Find, String), // ページの中の字を探す
 }
@@ -1169,6 +1173,7 @@ fn webview(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
         "forward" => WebviewOp::Forward,
         "reload" => WebviewOp::Reload,
         "cancelDownload" => WebviewOp::CancelDownload,
+        "clearData" => WebviewOp::ClearData,
         "edit" => WebviewOp::Edit(str_arg(vm, args, 2)?),
         "find" => WebviewOp::Find(Find::Here, str_arg(vm, args, 2)?),
         "findNext" => WebviewOp::Find(Find::Next, str_arg(vm, args, 2)?),

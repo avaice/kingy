@@ -8,7 +8,7 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell, UnsafeCell};
 use web::net::{Credentials, Redirect, Tainting};
-use web::security::{self, Client, Context, Policies, Space};
+use web::security::{self, Client, Context, Policies, Space, Storage};
 use core::net::Ipv4Addr;
 use fetch::http::{Request, Response as HttpResponse};
 use fetch::url::percent_decode;
@@ -16,7 +16,7 @@ use fetch::{BodyMode, Event, LoadError, Loader, Step};
 use tls::TlsStream;
 
 use crate::guard::{self, FAILED, Guard, Initiator, Sheet, Visiting, policies};
-use crate::{cookie, download, hsts};
+use crate::{cookie, download, hsts, sites};
 
 pub use fetch::Url;
 
@@ -513,7 +513,7 @@ type Loaded = (Url, Vec<u8>, bool, bool, u16);
 impl Job {
     // guard は、admit を済ませたもの（利用者が開いたものなら None）
     fn new(request: Request, bytes: bool, guard: Option<Guard>) -> Job {
-        let scope = guard.as_ref().map_or(Some(cookie::Scope::ALL), |guard| guard.cookies(&request));
+        let scope = guard.as_ref().map_or_else(|| guard::own_cookies(&request.url), |guard| guard.cookies(&request));
         // 許しを求める通信を先に作って、空いている接続を使わせる
         let preflight = guard.as_ref().and_then(|guard| ask(guard, &request));
         let mut job = Job::build(request, bytes, scope, guard.as_ref().map(Guard::connector));
@@ -600,6 +600,7 @@ impl Job {
             self.preflight = ask(&guard, request);
         } else {
             hsts::upgrade(&mut request.url);
+            self.scope.set(guard::own_cookies(&request.url));
         }
         if let Some(space) = space.filter(|_| self.visits) {
             self.client = Some(guard::moved(self.client.take(), &self.at, space));
@@ -922,7 +923,10 @@ fn visit_job(mut to: Visiting) -> Result<Result<Job, Opened>, String> {
     }
     let mut job = match guard {
         Some(guard) => Job::new(request, false, Some(guard)),
-        None => Job::build(request, false, Some(cookie::Scope::ALL), limit),
+        None => {
+            let scope = guard::own_cookies(&request.url);
+            Job::build(request, false, scope, limit)
+        }
     };
     job.visits = true;
     Ok(Ok(job))
@@ -1108,6 +1112,7 @@ struct Ahead {
     base: Url,
     csp: Policies,
     space: Space, // ページを取ってきた相手の場所
+    storage: Storage, // 利用者がサイトに決めた、cookie の範囲
     policy: String, // <meta name=referrer> の値
     batch: Batch,
     urls: Vec<String>, // start_sheet に渡した番号の Sheet::key
@@ -1128,14 +1133,15 @@ impl Ahead {
         let mut batch = Batch::new(Initiator::default());
         batch.ahead = true;
         let csp = policies(headers, &base);
-        let mut ahead = Ahead { base, csp, space, policy: String::new(), batch, urls: Vec::new(), queue: VecDeque::new(), got: Vec::new(), streams: Streams::new(), early: Vec::new() };
+        let storage = sites::of(base.as_str()).storage;
+        let mut ahead = Ahead { base, csp, space, storage, policy: String::new(), batch, urls: Vec::new(), queue: VecDeque::new(), got: Vec::new(), streams: Streams::new(), early: Vec::new() };
         ahead.settle();
         ahead
     }
 
     // 要求元を、分かっている決まりに合わせる
     fn settle(&mut self) {
-        let context = Context { sandbox: self.csp.sandbox(), csp: Rc::new(self.csp.clone()), space: self.space, ..Context::default() };
+        let context = Context { sandbox: self.csp.sandbox(), csp: Rc::new(self.csp.clone()), space: self.space, storage: self.storage, ..Context::default() };
         self.batch.from = Initiator::new(context.client(self.base.as_str()), &self.policy);
     }
 

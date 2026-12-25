@@ -53,6 +53,8 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         "GET /allowed" => (200, "Content-Type: text/plain\r\nAccess-Control-Allow-Origin: *", "allowed"),
         "OPTIONS /allowed" => (204, "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: PUT", ""),
         "PUT /allowed" => (200, "Content-Type: text/plain\r\nAccess-Control-Allow-Origin: *", "put"),
+        "GET /shop" => (200, "Content-Type: text/html\r\nSet-Cookie: shop=1\r\nCache-Control: no-store", include_str!("security/shop.html")),
+        "GET /ad" => (200, "Content-Type: text/html\r\nSet-Cookie: ad=1; SameSite=None; Secure\r\nCache-Control: no-store", "<script>let r; try { if (location.hostname === 'localhost') localStorage.ad = 1; r = localStorage.length > 0 ? 'on' : 'empty'; } catch (e) { r = e.name; } parent.postMessage(`ad ${r} ${document.cookie}`, '*');</script>"),
         "GET /copies" => (200, HTML, include_str!("security/copies.html")),
         "GET /copy" => (200, HTML, COPY),
         "GET /sandboxed" => (200, "Content-Type: text/html\r\nContent-Security-Policy: sandbox allow-scripts", COPY),
@@ -191,6 +193,11 @@ impl Browser {
         self.log.lock().unwrap().iter().rev().filter(|hit| hit.line == line).find_map(|hit| hit.headers.get(name).cloned())
     }
 
+    // 最後の通信に付いた cookie
+    fn cookie(&self, line: &str) -> String {
+        self.log.lock().unwrap().iter().rev().find(|hit| hit.line == line).and_then(|hit| hit.headers.get("cookie").cloned()).unwrap_or_default()
+    }
+
     fn results(&mut self) -> Vec<String> {
         self.until("results", |b| b.eval("String(window.done)") == "1");
         self.eval("results.join('\\n')").lines().map(String::from).collect()
@@ -206,6 +213,7 @@ fn security() {
     clipboard(&mut b);
     sites(&mut b);
     autoplay(&mut b);
+    storage(&mut b);
     b.open("/csp");
     assert_eq!(b.results(), ["inline undefined", "blocked"]);
     address(&mut b);
@@ -389,6 +397,54 @@ fn autoplay(b: &mut Browser) {
     b.wait(5100);
     assert_eq!((play(b).as_str(), inside(b)), (NO, vec![NO.to_string(); 4]));
     write("");
+}
+
+// cookie と localStorage を、サイトごとに断る
+fn storage(b: &mut Browser) {
+    let own = b.own.clone();
+    let write = |text: &str| kingy::write_file("system/config/sites.txt", text.as_bytes()).unwrap();
+    let files = || std::fs::read_dir(PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("security/disk/system/storage")).unwrap().filter_map(|file| std::fs::read_to_string(file.unwrap().path()).ok()).collect::<Vec<_>>();
+    // ページの結果（自分の localStorage・cookie、別のサイトの iframe、同じサイトの iframe）と、2 回目の通信に付いた cookie
+    let mut shop = |b: &mut Browser| {
+        for _ in 0..2 {
+            b.open("/shop");
+            b.until("shop", |b| b.eval("String(results.length)") == "3");
+        }
+        (b.eval("results.sort().join('|')"), ["GET /shop", "GET /own-image", "GET /ad-image"].map(|line| b.cookie(line)))
+    };
+    write("");
+    let (page, sent) = shop(b);
+    assert_eq!(page, "ad on any=1; ad=1|ad on shop=1; ad=1|shop 2 shop=1; ad=1");
+    assert_eq!(sent, ["shop=1; ad=1", "shop=1; ad=1", "any=1; ad=1"].map(String::from));
+    write(&format!("{own}\tstorage=first-party\n"));
+    let (page, sent) = shop(b);
+    assert_eq!(page, "ad SecurityError |ad on shop=1; ad=1|shop 2 shop=1; ad=1");
+    assert_eq!(sent, ["shop=1; ad=1", "shop=1; ad=1", ""].map(String::from));
+    // 何行もあれば、厳しいほう
+    write(&format!("{own}\tstorage=block\n{own}\tstorage=first-party\n"));
+    let (page, sent) = shop(b);
+    assert_eq!(page, "ad SecurityError |ad SecurityError |shop SecurityError ");
+    assert_eq!(sent, ["", "", ""].map(String::from));
+    // 断っても、前のデータは残る
+    write("");
+    assert_eq!(shop(b).0, "ad on any=1; ad=1|ad on shop=1; ad=1|shop 2 shop=1; ad=1");
+    b.open("/ok");
+    b.open("/shop");
+    let other = own.replace("127.0.0.1", "localhost");
+    let origins = |list: Vec<String>| {
+        let mut list: Vec<_> = list.iter().map(|text| text.lines().next().unwrap_or("").to_string()).collect();
+        list.sort();
+        list
+    };
+    assert_eq!(origins(files()), [own.clone(), other.clone()]);
+    // 消すのは、出しているサイトの分だけ
+    b.page.op(WebviewOp::ClearData);
+    assert_eq!(origins(files()), [other.clone()]);
+    let count = b.hits("GET /shop");
+    b.until("reload", |b| b.hits("GET /shop") == count + 1);
+    assert_eq!(b.cookie("GET /shop"), "");
+    b.until("shop", |b| !b.page.loading_document() && b.eval("String(results.length)") == "3");
+    assert_eq!(b.eval("results.sort().join('|')"), "ad empty shop=1; ad=1|ad on any=1; ad=1|shop 1 shop=1");
 }
 
 fn address(b: &mut Browser) {

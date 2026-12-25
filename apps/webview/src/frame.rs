@@ -5,7 +5,7 @@ use crate::find::Finder;
 use crate::frames::Frames;
 use crate::kit::{Effect, Kit};
 use crate::live::{self, Live, Requests};
-use crate::select;
+use crate::{select, sites};
 use crate::guard::{Initiator, policies, same_site};
 use crate::net::{self, Url};
 use web::security::{Context, Policies, Sandbox};
@@ -235,7 +235,8 @@ impl Frame {
         let scripts = self.scripts && !sandbox.blocks(Sandbox::SCRIPTS);
         let parsed = if scripts { engine::parse_scripting(body) } else { engine::parse(body) };
         csp.add_meta(&parsed, url.as_str());
-        self.context = Context { csp: Rc::new(csp), sandbox, ..self.outer.clone() };
+        let storage = if self.frames.outside.is_some() || self.outer.app { self.outer.storage } else { sites::of(url.as_str()).storage };
+        self.context = Context { csp: Rc::new(csp), sandbox, storage, ..self.outer.clone() };
         self.screen.borrow_mut().context = self.context.clone();
         let opened = if scripts { Live::open_sized(parsed, &url, self.screen.clone(), heap, self.context.clone()) } else { Err(parsed) };
         let doc = match opened {
@@ -568,6 +569,14 @@ impl Frame {
     }
 
     // 文書のフォーカスのある要素
+    // url と同じサイトの文書（iframe も）が持っている localStorage と sessionStorage を空にする
+    pub fn clear_storage(&mut self, url: &Url) {
+        if let Some(live) = self.live.as_mut().filter(|_| same_site(&self.url, url)) {
+            live.clear_storage();
+        }
+        self.frames.each(&mut |frame| frame.clear_storage(url));
+    }
+
     // 利用者の操作を受けたことがあるか（引き継いだものを含む）
     pub fn used(&self) -> bool {
         self.live.as_ref().is_some_and(Live::used)

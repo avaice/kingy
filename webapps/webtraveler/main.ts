@@ -10,7 +10,7 @@ interface Webview extends HTMLElement {
   canGoBack: boolean; canGoForward: boolean; secure: string; link: string;
   download: string; downloaded: number; downloadSize: number; downloadRate: number;
   canFind: boolean; found: string; blocked: boolean;
-  navigate(url: string): void; back(): void; forward(): void; reload(): void; stop(): void; cancelDownload(): void;
+  navigate(url: string): void; back(): void; forward(): void; reload(): void; stop(): void; cancelDownload(): void; clearData(): void;
   edit(command: string): void; find(text: string): void; findNext(text: string): void; findPrevious(text: string): void;
   history(): { url: string; title: string; current: boolean }[];
 }
@@ -244,6 +244,7 @@ function renderPanel(): void {
   $("site-secure").textContent = panelSite === "file://" ? "" : t(page.secure === "secure" ? "encrypted" : "notEncrypted");
   for (const select of selects) select.value = rules?.get(select.dataset.rule!) ?? "";
   ($("site-reset") as Button).disabled = !rules?.size;
+  ($("site-clear") as Button).disabled = panelSite === "file://";
 }
 
 function openPanel(): void {
@@ -266,21 +267,67 @@ function closePanel(): void {
 const togglePanel = (): void => panelSite ? closePanel() : openPanel();
 
 // ほかのウィンドウが書いたものを消さないように、読み直してから書く
-function changeSite(change: (rules: Map<string, string>) => void): void {
+function changeSite(name: string, change: (rules: Map<string, string>) => void): void {
   const sites = loadSites();
-  const rules = sites.get(panelSite) ?? new Map<string, string>();
+  const rules = sites.get(name) ?? new Map<string, string>();
+  const storage = rules.get("storage");
   change(rules);
-  sites.set(panelSite, rules);
+  sites.set(name, rules);
   if (!kingy.writeFile(SITES, formatSites(sites))) void kingy.dialog({ text: t("settingsFailed"), icon: "warning", buttons: [{ label: "OK", value: "" }] });
-  renderPanel();
+  else if (name === site() && rules.get("storage") !== storage) page.reload(); // 保存データの範囲は、文書を開くときに決まる
 }
 
 for (const select of selects) {
   const name = select.dataset.rule!;
-  select.addEventListener("change", () => changeSite(rules => { if (select.value) rules.set(name, select.value); else rules.delete(name); }));
+  select.addEventListener("change", () => {
+    changeSite(panelSite, rules => { if (select.value) rules.set(name, select.value); else rules.delete(name); });
+    renderPanel();
+  });
 }
-$("site-reset").addEventListener("click", () => changeSite(rules => rules.clear()));
-for (const e of Array.from(panel.querySelectorAll("[data-t]")) as HTMLElement[]) e.textContent = t(e.dataset.t!);
+$("site-reset").addEventListener("click", () => { changeSite(panelSite, rules => rules.clear()); renderPanel(); });
+$("site-clear").addEventListener("click", async () => {
+  const name = panelSite;
+  const answer = await kingy.dialog({ text: t("clearConfirm", { site: name }), icon: "warning", buttons: [{ label: t("clear"), value: "clear" }, { label: t("cancel"), value: "" }] });
+  if (answer.button === "clear" && site() === name) page.clearData();
+});
+
+// 設定を変えたサイトの一覧
+const sitesList = $("sites-list") as HTMLElement & { selected: number };
+let changed: [string, Map<string, string>][] = [];
+
+function renderSites(): void {
+  const old = changed[sitesList.selected]?.[0];
+  changed = Array.from(loadSites()).filter(([, rules]) => rules.size > 0);
+  sitesList.replaceChildren(...changed.map(([name]) => make("k-item", "", name === "file://" ? t("localFiles") : name)));
+  sitesList.selected = Math.min(Math.max(changed.findIndex(([name]) => name === old), 0), changed.length - 1);
+  renderRules();
+}
+
+function renderRules(): void {
+  const rules = changed[sitesList.selected]?.[1];
+  $("sites-rules").textContent = selects.filter(select => rules?.has(select.dataset.rule!)).map(select => {
+    const option = Array.from(select.querySelectorAll("option")).find(o => o.getAttribute("value") === rules!.get(select.dataset.rule!));
+    return `${t(select.dataset.rule!)} ${option?.textContent ?? ""}`;
+  }).join("\n");
+  ($("sites-reset") as Button).disabled = !rules;
+}
+
+function openSites(): void {
+  closePanel();
+  renderSites();
+  $("sites").className = "veil open";
+  sitesList.focus();
+}
+
+function closeSites(): void {
+  $("sites").className = "veil";
+  page.focus();
+}
+
+sitesList.addEventListener("change", renderRules);
+$("sites-reset").addEventListener("click", () => { changeSite(changed[sitesList.selected][0], rules => rules.clear()); renderSites(); });
+for (const id of ["sites-x", "sites-close"]) $(id).addEventListener("click", closeSites);
+for (const e of Array.from(document.querySelectorAll("#panel [data-t], #sites [data-t]")) as HTMLElement[]) e.textContent = t(e.dataset.t!);
 
 // ---- メニュー ----
 const popup = $("popup");
@@ -340,6 +387,7 @@ function menuItems(name: string): MenuItem[] {
   if (name === "view") {
     return [
       { label: t("bookmarkBar"), key: "Ctrl+Shift+B", on: barShown, run: toggleBar },
+      { label: `${t("siteSettings")}...`, run: openSites },
       "-",
       { label: page.loading ? t("stop") : t("reload"), key: page.loading ? "Esc" : "F5", run: reloadOrStop },
     ];
@@ -437,6 +485,7 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
   }
   if (e.key === "Escape") {
     if (popup.className) return closeMenu();
+    if ($("sites").className === "veil open") return closeSites();
     if (panelSite) return closePanel(), page.focus();
     if (finding()) return closeFind();
     if (page.loading) return page.stop();

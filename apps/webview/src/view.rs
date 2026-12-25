@@ -116,6 +116,7 @@ impl Remote {
             WebviewOp::Reload => self.send(message::RELOAD, &[]),
             WebviewOp::Stop => self.send(message::STOP, &[]),
             WebviewOp::CancelDownload => self.send(message::CANCEL_DOWNLOAD, &[]),
+            WebviewOp::ClearData => self.send(message::CLEAR_DATA, &[]),
             WebviewOp::Edit(command) => self.send(message::EDIT, command.as_bytes()),
             WebviewOp::Find(to, text) => self.send(
                 match to {

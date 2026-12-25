@@ -78,6 +78,10 @@ impl Frames {
         Frames { list: Vec::new(), streams: Streams::new(), next: 1, version: None, outside: None, up: Vec::new(), over: None, grab: None, keyed: None }
     }
 
+    pub fn each(&mut self, f: &mut dyn FnMut(&mut Frame)) {
+        self.list.iter_mut().filter_map(|child| child.frame.as_deref_mut()).for_each(f);
+    }
+
     // 文書を替えるときに、中のものを捨てる
     pub fn clear(&mut self) {
         for child in &self.list {
@@ -425,6 +429,7 @@ impl Frame {
             csp: if local { self.context.csp.clone() } else { Default::default() },
             sandbox: self.context.sandbox.with(sandbox),
             app: false,
+            storage: self.context.storage,
             secure: from.client.secure,
             third_party: from.client.third_party || headers.is_some() && !same_site(&self.url, &url),
             space: space.unwrap_or(from.client.space), // 通信していない文書は、この文書のものを受け継ぐ

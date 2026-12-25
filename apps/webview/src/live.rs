@@ -1,7 +1,7 @@
 // JS が動くページ。web::Page と、その Embedder（通信・時計・cookie・localStorage・レイアウトの問い合わせ）
 use crate::sites::Rules;
 use crate::cookie::{self, Scope};
-use crate::guard::{Guard, Visiting};
+use crate::guard::{Guard, Visiting, same_site};
 use crate::net::{Delivery, Streams, Url};
 use crate::styled::Screen;
 use alloc::boxed::Box;
@@ -164,6 +164,23 @@ fn storage_path(origin: &str) -> String {
         h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
     }
     format!("{STORAGE_DIR}/{h:016x}.txt")
+}
+
+// url と同じサイトの localStorage を消す
+pub fn forget_storage(url: &Url) {
+    if !crate::api::allowed(kingy::Permission::Write) {
+        return;
+    }
+    for name in crate::api::dir_names(STORAGE_DIR).unwrap_or_default().lines() {
+        let path = format!("{STORAGE_DIR}/{name}");
+        // 1 行目が出どころ
+        let mut head = [0u8; 512];
+        let Some(size) = kingy::read_file(&path, &mut head) else { continue };
+        let origin = head[..size.min(head.len())].split(|&b| b == b'\n').next().and_then(|line| core::str::from_utf8(line).ok());
+        if origin.and_then(|origin| Url::parse(origin, None).ok()).is_some_and(|origin| same_site(&origin, url)) {
+            let _ = kingy::delete(&path);
+        }
+    }
 }
 
 fn escape(out: &mut String, text: &str) {
@@ -1167,6 +1184,10 @@ impl Live {
 
     pub fn set_alike(&mut self, alike: bool) {
         self.shared.borrow_mut().alike = alike;
+    }
+
+    pub fn clear_storage(&mut self) {
+        web::Page::clear_storage(&mut self.vm);
     }
 
     pub fn alike(&self) -> bool {

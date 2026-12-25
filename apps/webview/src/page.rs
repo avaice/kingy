@@ -1,6 +1,6 @@
 // <k-webview> の中のページ。アプリと同じプロセスで動かすか（view.rs）、子のタスクとして動かす（run）
 use crate::api::{DialogRequest, Find, WebviewOp};
-use crate::download;
+use crate::{cookie, download};
 use crate::form;
 use crate::frame::{Frame, Viewport};
 use crate::guard::{Visiting, decode_limit, encode_limit, outer};
@@ -687,6 +687,13 @@ impl Page {
                     saving.cancel();
                 }
             }
+            WebviewOp::ClearData => {
+                let url = self.frame.url.clone();
+                cookie::forget(&url);
+                live::forget_storage(&url);
+                self.frame.clear_storage(&url);
+                self.reload(false);
+            }
             WebviewOp::Edit(command) => self.frame.command(&command),
             WebviewOp::Find(to, text) => self.frame.find(to, &text),
         }
@@ -990,6 +997,7 @@ pub mod message {
     pub const RELOAD: u8 = b'r';
     pub const STOP: u8 = b's';
     pub const CANCEL_DOWNLOAD: u8 = b'x';
+    pub const CLEAR_DATA: u8 = b'c';
     pub const EDIT: u8 = b'e'; // undo・redo・cut・copy・paste・selectAll
     pub const FIND: u8 = b'/'; // 探す字
     pub const FIND_NEXT: u8 = b'>';
@@ -1135,6 +1143,7 @@ pub fn run() -> ! {
                 message::RELOAD => page.op(WebviewOp::Reload),
                 message::STOP => page.op(WebviewOp::Stop),
                 message::CANCEL_DOWNLOAD => page.op(WebviewOp::CancelDownload),
+                message::CLEAR_DATA => page.op(WebviewOp::ClearData),
                 message::EDIT => page.op(WebviewOp::Edit(String::from(text))),
                 message::FIND => page.op(WebviewOp::Find(Find::Here, String::from(text))),
                 message::FIND_NEXT => page.op(WebviewOp::Find(Find::Next, String::from(text))),
