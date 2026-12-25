@@ -15,6 +15,7 @@ version = "0.1.0"
 dependencies = [
  "driver",
  "macbook",
+ "resample",
  "touchpad",
  "wifi",
 ]
@@ -25,6 +26,10 @@ version = "0.1.0"
 dependencies = [
  "touchpad",
 ]
+
+[[package]]
+name = "resample"
+version = "0.1.0"
 
 [[package]]
 name = "touchpad"
