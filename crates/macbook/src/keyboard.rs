@@ -47,6 +47,11 @@ impl Keyboard {
         Some(Keyboard { layout: parse(descriptor)?, held: [(NONE, false); 6] })
     }
 
+    // SPI でつながったもの。並びは決まっている: 不明、修飾キー、不明、押しているキー6つ、fn
+    pub const fn spi() -> Keyboard {
+        Keyboard { layout: Layout { id: 0, modifiers: 8, keys: 24, fn_key: (72, 8) }, held: [(NONE, false); 6] }
+    }
+
     // 届いたレポートを、ブートプロトコルの形にする。
     // キーの役目は押したときの fn で決まり、離すまで変わらない（fn を先に離しても、別のキーを押したことにならない）
     pub fn boot_report(&mut self, data: &[u8]) -> Option<[u8; 8]> {

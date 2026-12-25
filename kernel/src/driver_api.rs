@@ -1,6 +1,7 @@
 // ドライバに渡す関数表。ドライバはここ以外からカーネルを触らない（それぞれの意味は crates/driver の api.rs を参照）
-use crate::{audio, disk, display, entropy, hid, launcher, light, log, memory, net, paging, process, timer, usb_touchpad};
-use driver::abi::{Api, AudioOps, Bytes, NetOps, UsbKeyboardOps, UsbTouchpadOps, WifiOps};
+use crate::{acpi, audio, disk, display, entropy, hid, launcher, light, log, memory, mouse, net, paging, process, timer, touchpad, usb_keyboard::{self, Keys}, usb_touchpad};
+use ::touchpad::{Frame, Size};
+use driver::abi::{AcpiNode, AcpiOps, Api, AudioOps, Bytes, NetOps, UsbKeyboardOps, UsbTouchpadOps, WifiOps};
 use driver::{Light, Network, Volume};
 
 pub static API: Api = Api {
@@ -25,6 +26,13 @@ pub static API: Api = Api {
     register_light,
     register_usb_keyboard,
     register_usb_touchpad,
+    register_acpi,
+    acpi_call,
+    acpi_event,
+    clear_acpi_event,
+    keys,
+    start_touchpad,
+    touchpad: touchpad_frame,
 };
 
 extern "C" fn map_mmio(addr: usize, size: usize) -> usize {
@@ -127,4 +135,33 @@ extern "C" fn register_usb_keyboard(ops: &'static UsbKeyboardOps) {
 
 extern "C" fn register_usb_touchpad(ops: &'static UsbTouchpadOps) {
     usb_touchpad::register(ops);
+}
+
+extern "C" fn register_acpi(id: &[u8; 7], ops: &'static AcpiOps) {
+    acpi::register(id, ops);
+}
+
+extern "C" fn acpi_call(node: AcpiNode, name: &[u8; 4], argument: Option<&u64>, out: &mut u64) -> bool {
+    acpi::driver_call(node, name, argument.copied()).map(|value| *out = value).is_some()
+}
+
+extern "C" fn acpi_event(number: u32) -> bool {
+    acpi::event(number)
+}
+
+extern "C" fn clear_acpi_event(number: u32) {
+    acpi::clear_event(number);
+}
+
+extern "C" fn keys(report: &[u8; 8]) {
+    static mut KEYS: Keys = Keys::NONE;
+    usb_keyboard::report(unsafe { &mut *(&raw mut KEYS) }, report);
+}
+
+extern "C" fn start_touchpad(size: &Size) {
+    touchpad::start(mouse::connect(), *size);
+}
+
+extern "C" fn touchpad_frame(frame: &Frame) {
+    touchpad::frame(frame);
 }

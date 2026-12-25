@@ -1,9 +1,11 @@
-// ACPI: BIOS が用意した表（DSDT・SSDT）の手順を実行して、AC アダプターとバッテリーの状態を読む
+// ACPI: BIOS が用意した表（DSDT・SSDT）の手順を実行して、AC アダプターとバッテリーの状態を読む。
+// ドライバが届け出た機器も、ここで探して渡す
 pub mod aml;
 
 use crate::io::{self, without_interrupts};
 use crate::{log, memory, paging, process, timer};
 use aml::{Aml, Host, Node, Obj, Value};
+use driver::abi::{AcpiNode, AcpiOps};
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Power {
@@ -28,7 +30,7 @@ const SLOW: u64 = 1000;       // これより時間のかかった評価はロ�
 enum State {
     Starting,
     Ready,
-    None, // 表がない、またはバッテリーがない
+    None, // 表がないか、扱うものがない
 }
 
 #[derive(Clone, Copy)]
@@ -113,7 +115,7 @@ extern "C" fn work() {
     process::on_stack(unsafe { STACK_TOP }, run);
     unsafe {
         if STATE == State::None {
-            // バッテリーがなければ、もう読まないので返す
+            // もう読まないので返す
             AML = None;
             let stack = STACK_TOP - STACK_PAGES * memory::PAGE_SIZE;
             for (start, count) in (*(&raw const PAGES)).into_iter().chain([(stack, STACK_PAGES)]) {
@@ -560,7 +562,7 @@ fn alloc<T: Copy>(count: usize, fill: T) -> Option<&'static mut [T]> {
     Some(slice)
 }
 
-// 表を読み込み、バッテリーと AC アダプターを探す。バッテリーがなければ false
+// 表を読み込み、バッテリーと AC アダプターと、ドライバが扱う機器を探す。読み続けるもの（バッテリー）がなければ false
 fn start() -> bool {
     let (Some(nodes), Some(bytes), Some(vals)) = (alloc(NODES, Node::EMPTY), alloc(BYTES, 0u8), alloc(VALUES, Value::None)) else {
         return false;
@@ -620,13 +622,15 @@ fn start() -> bool {
         }
     }
     log::line(&[log::Part::Text(b"ACPI: batteries "), log::Part::Number(devices.battery_count as u64), log::Part::Text(b", adapters "), log::Part::Number(devices.adapter_count as u64)]);
-    if devices.battery_count == 0 {
+    let registered = unsafe { (*(&raw const REGISTERED)).iter().any(|slot| slot.is_some()) };
+    if devices.battery_count == 0 && !registered {
         return false;
     }
     // 電源ボタンを ACPI の機器として扱う機種では、ボタンの通知を受け取れないので、BIOS に任せたままにする
     if let Some(fadt) = fadt().filter(|fadt| u32_at(fadt, 112) & PWR_BUTTON == 0) {
         enable(fadt);
         watch_power_button(fadt);
+        unsafe { EVENTS = event_ports(fadt) };
     }
 
     if let Some(ec) = ec {
@@ -675,7 +679,8 @@ fn start() -> bool {
             }
         }
     }
-    true
+    find_registered();
+    devices.battery_count != 0
 }
 
 // EC の _CRS の、1 つめの I/O ポートがデータ、2 つめが命令
@@ -787,6 +792,71 @@ fn read() -> Option<Power> {
     }
     let percent = any.then(|| ((remaining * 100 + full / 2) / full).min(100) as u8);
     Some(Power { ac: ac.unwrap_or(!discharging), percent })
+}
+
+// --- ドライバが扱う機器 ---
+
+struct Registered {
+    id: [u8; 7],
+    ops: &'static AcpiOps,
+    working: bool, // 機器が見つかって、使えるようになった
+}
+
+static mut REGISTERED: [Option<Registered>; 4] = [const { None }; 4];
+static mut EVENTS: Option<(u16, u16)> = None; // General-Purpose Event の状態のポートと、その数
+
+pub fn register(id: &[u8; 7], ops: &'static AcpiOps) {
+    match unsafe { (*(&raw mut REGISTERED)).iter_mut().find(|slot| slot.is_none()) } {
+        Some(slot) => *slot = Some(Registered { id: *id, ops, working: false }),
+        None => log::text(b"ACPI: too many drivers"),
+    }
+}
+
+fn find_registered() {
+    let aml = aml();
+    for device in unsafe { (*(&raw mut REGISTERED)).iter_mut() }.flatten() {
+        let Some(node) = (0..aml.count() as u16).find(|&n| aml.is_device(n) && is(n, &device.id)) else { continue };
+        let parent = eval_int(aml.node(node).parent, b"_ADR", &[]).unwrap_or(0) as u32;
+        let working = device.ops.found(AcpiNode(node), parent);
+        without_interrupts(|| device.working = working);
+    }
+}
+
+// ドライバから、機器の値を読むか、メソッドを動かす。値が整数でなければ 0
+pub fn driver_call(node: AcpiNode, name: &[u8; 4], argument: Option<u64>) -> Option<u64> {
+    let aml = aml();
+    let args = argument.map(Value::Int);
+    let result = aml.eval(node.0, name, args.as_slice()).and_then(|v| v.map_err(|e| fail(name, e)).ok());
+    let value = result.map(|v| aml.int(v).unwrap_or(0));
+    aml.reset();
+    value
+}
+
+// タイマー割り込みから 1ms ごとに呼ぶ
+pub fn tick() {
+    for device in unsafe { (*(&raw const REGISTERED)).iter() }.flatten().filter(|device| device.working) {
+        device.ops.tick();
+    }
+}
+
+// General-Purpose Event の 1 つ目の組。前半が状態、後半が許可のポート
+fn event_ports(fadt: &[u8]) -> Option<(u16, u16)> {
+    Some((port(fadt, 80, 220)?, fadt[92] as u16 / 2)).filter(|&(_, count)| count != 0)
+}
+
+fn event_bit(number: u32) -> Option<(u16, u8)> {
+    let (port, count) = unsafe { EVENTS }?;
+    (number < count as u32 * 8).then_some((port + number as u16 / 8, 1 << (number % 8)))
+}
+
+pub fn event(number: u32) -> bool {
+    event_bit(number).is_some_and(|(port, bit)| unsafe { io::inb(port) } & bit != 0)
+}
+
+pub fn clear_event(number: u32) {
+    if let Some((port, bit)) = event_bit(number) {
+        unsafe { io::outb(port, bit) }; // 1 を書いたものだけが消える
+    }
 }
 
 // --- 電源を切る・再起動する ---

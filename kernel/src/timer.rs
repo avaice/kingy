@@ -80,6 +80,7 @@ extern "C" fn timer_handler(frame: &Frame) {
     }
     #[cfg(feature = "lab")]
     crate::lab::tick(ticks);
+    crate::acpi::tick();
     crate::usb_input::tick();
     crate::net::tick(); // 届いているフレームを取り込む
     crate::entropy::add(crate::entropy::rdtsc()); // タイマーと CPU のクロックのずれは、少しずつばらつく

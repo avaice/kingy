@@ -1,4 +1,5 @@
 // MacBook Pro 13"（Late 2013・Mid 2014）に固有のもの: 画面とキーボードバックライトの明るさ、内蔵のキーボードの fn とトラックパッド
+// MacBook 12"（2017）では画面の明るさだけ。キーボードとトラックパッドは macbook_spi
 // 画面は GPU が作る PWM（点滅の速さと、光っている割合）で、キーボードは SMC に頼んで変える
 #![no_std]
 #![no_main]
@@ -10,9 +11,11 @@ use touchpad::{Frame, Size};
 
 driver::driver! {
     class: driver::class::DISPLAY,
-    ids: [(0x8086, 0x0A2E)], // Haswell の Iris 5100
+    ids: [(0x8086, 0x0A2E), (0x8086, KABY_LAKE)], // Haswell の Iris 5100、HD 615
     probe: probe,
 }
+
+const KABY_LAKE: u16 = 0x591E;
 
 const OWNER: u8 = 0x2C; // PCI の設定のうち、機器を組み込んだメーカー
 const APPLE: u16 = 0x106B;
@@ -28,6 +31,7 @@ const KEY_LIGHT: &[u8; 4] = b"LKSB"; // 明るさ（0〜255）と 0 の、2バ�
 const KEY_LIGHT_MAX: u32 = 255;
 
 static mut REGS: usize = 0;
+static mut ALWAYS_PCH: bool = false; // 明るさは PCH のレジスタだけで決まる（Skylake から。OVERRIDE はない）
 static mut KEYS: Option<u32> = None; // キーボードバックライトの明るさ。変えられなければ None
 
 fn read(reg: usize) -> u32 {
@@ -39,7 +43,8 @@ fn write(reg: usize, value: u32) {
 }
 
 fn pwm() -> Pwm {
-    Pwm { pch_control: read(PCH_CONTROL), pch_data: read(PCH_DATA), cpu_control: read(CPU_CONTROL), cpu_data: read(CPU_DATA) }
+    let pch_control = read(PCH_CONTROL) | if unsafe { ALWAYS_PCH } { OVERRIDE } else { 0 };
+    Pwm { pch_control, pch_data: read(PCH_DATA), cpu_control: read(CPU_CONTROL), cpu_data: read(CPU_DATA) }
 }
 
 struct Ports;
@@ -158,17 +163,21 @@ fn probe(pci: Pci) -> bool {
     let Some(regs) = api::map_mmio(base, REGS_SIZE) else {
         return false;
     };
-    unsafe { REGS = regs };
+    let kaby_lake = pci.device_id() == KABY_LAKE;
+    unsafe { (REGS, ALWAYS_PCH) = (regs, kaby_lake) };
     let pwm = pwm();
     log_screen(if pwm.brightness().is_some() { b"screen" } else { b"screen not adjustable" }, pwm);
+    if pwm.brightness().is_some() {
+        api::register_light(Light::Screen, change_screen);
+    }
+    if kaby_lake {
+        return pwm.brightness().is_some();
+    }
     let keys = smc::size(&mut Ports, KEY_LIGHT);
     api::log(&[LogPart::Text(if keys == Some(2) { b"macbook: key light ready" } else { b"macbook: no key light" })]);
     if keys == Some(2) {
         unsafe { KEYS = Some(0) };
         api::register_light(Light::Keys, change_keys);
-    }
-    if pwm.brightness().is_some() {
-        api::register_light(Light::Screen, change_screen);
     }
     api::register_usb_keyboard(unsafe { &mut *(&raw mut KEYBOARD) });
     api::register_usb_touchpad(unsafe { &mut *(&raw mut TRACKPAD) });

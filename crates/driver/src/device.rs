@@ -1,6 +1,6 @@
 // 機器の窓口。ドライバが実装して、api::register_* で届け出る。
 // カーネルには、届け出た機器を呼ぶ関数表（abi の *Ops）を渡す。届け出られるのは、1つのドライバにつき種類ごとに1つ
-use crate::abi::{AudioOps, Bytes, Control, NetOps, UsbKeyboardOps, UsbTouchpadOps, WifiOps, WifiResult};
+use crate::abi::{AcpiNode, AcpiOps, AudioOps, Bytes, Control, NetOps, UsbKeyboardOps, UsbTouchpadOps, WifiOps, WifiResult};
 use crate::{FrameCounts, WifiError};
 use touchpad::{Frame, Size};
 
@@ -42,11 +42,20 @@ pub trait UsbTouchpad {
     fn fingers(&self, report: &[u8]) -> Option<Frame>; // 指の位置を読む。割り込みの中から呼ばれる
 }
 
+// PCI の設定空間にはなく、ACPI の表に名前だけがある機器
+pub trait AcpiDevice {
+    // 機器が表にあった。parent は、つながっている先の番地（_ADR。PCI の機器なら、上位16bit がデバイス、下位16bit が機能）。
+    // 使えるようにできたら true。割り込みを受け付けながら動くタスクから呼ばれる
+    fn found(&mut self, node: AcpiNode, parent: u32) -> bool;
+    fn tick(&mut self); // found が true を返したあと、タイマー割り込みの中から 1ms ごとに呼ばれる
+}
+
 pub(crate) static mut NET: Option<&'static mut dyn NetDevice> = None;
 pub(crate) static mut WIFI: Option<&'static mut dyn WifiDevice> = None;
 pub(crate) static mut AUDIO: Option<&'static mut dyn AudioDevice> = None;
 pub(crate) static mut KEYBOARD: Option<&'static mut dyn UsbKeyboard> = None;
 pub(crate) static mut TOUCHPAD: Option<&'static mut dyn UsbTouchpad> = None;
+pub(crate) static mut ACPI: Option<&'static mut dyn AcpiDevice> = None;
 
 fn net() -> &'static mut dyn NetDevice {
     unsafe {
@@ -73,12 +82,17 @@ fn touchpad() -> &'static mut dyn UsbTouchpad {
     unsafe { (*(&raw mut TOUCHPAD)).as_deref_mut().unwrap() }
 }
 
+fn acpi() -> &'static mut dyn AcpiDevice {
+    unsafe { (*(&raw mut ACPI)).as_deref_mut().unwrap() }
+}
+
 const NET_FUNCTIONS: NetOps = NetOps { mac, link_up, take_frame_counts, send, recv };
 pub(crate) static NET_OPS: NetOps = NET_FUNCTIONS;
 pub(crate) static WIFI_OPS: WifiOps = WifiOps { net: NET_FUNCTIONS, scan, connect, disconnect };
 pub(crate) static AUDIO_OPS: AudioOps = AudioOps { buffer, position, set_volume };
 pub(crate) static KEYBOARD_OPS: UsbKeyboardOps = UsbKeyboardOps { supports: supports_keyboard, open, keys };
 pub(crate) static TOUCHPAD_OPS: UsbTouchpadOps = UsbTouchpadOps { supports: supports_touchpad, pad, wait, switch, fingers };
+pub(crate) static ACPI_OPS: AcpiOps = AcpiOps { found, tick };
 
 extern "C" fn mac(out: &mut [u8; 6]) {
     *out = net().mac();
@@ -159,4 +173,12 @@ extern "C" fn switch(control: &mut Control) -> bool {
 
 extern "C" fn fingers(report: Bytes, out: &mut Frame) -> bool {
     touchpad().fingers(unsafe { report.get() }).map(|frame| *out = frame).is_some()
+}
+
+extern "C" fn found(node: AcpiNode, parent: u32) -> bool {
+    acpi().found(node, parent)
+}
+
+extern "C" fn tick() {
+    acpi().tick();
 }

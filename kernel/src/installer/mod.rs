@@ -8,7 +8,7 @@ use crate::internal::{self, Internal};
 use crate::keyboard::{self, Key, Keyboard};
 use crate::language::{self, Language};
 use crate::remote_update::{INSTALL_FLAG_LBA, SECTOR};
-use crate::{desktop, disk, display, font, graphics, log, mouse, power, process, timer, usb_input};
+use crate::{acpi, desktop, disk, display, drivers, font, graphics, log, mouse, power, process, timer, usb_input};
 use graphics::{color, Rect};
 use layout::{DiskMap, Kind, Layout, Part, Step};
 
@@ -128,6 +128,7 @@ pub fn run() -> ! {
     if let Some(usb) = usb.as_ref() {
         display::load_fonts(usb);
         load_language(usb);
+        drivers::load(usb, |class| class == driver::class::SIGNAL_PROCESSING); // SPI でつながったキーボードとトラックパッド
     }
     find_disks();
     let mut ui = Ui { page: Page::Welcome, focus: 1, targets: [0; MAX_DISKS], count: 0, selected: 0, method: None, entry: false, first: 0, need: 0, error: b"" };
@@ -423,6 +424,7 @@ fn with_disk<T>(f: impl FnOnce() -> T) -> T {
 // キーかクリックを1つ受け取る。なければ、USB の機器を探す仕事に順番を譲る
 fn next_input(keyboard: &mut Keyboard) -> Option<Input> {
     unsafe { core::arch::asm!("cli") };
+    acpi::poll();
     usb_input::poll();
     mouse::poll();
     let click = unsafe { (*(&raw mut CLICK)).take() };

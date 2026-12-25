@@ -59,8 +59,8 @@ fn free(addr: usize, pages: usize) {
     }
 }
 
-// 起動時に、ブートディスクが読めるようになったら呼ぶ
-pub fn load(fs: &Fat32) {
+// 起動時に、ブートディスクが読めるようになったら呼ぶ。wanted は、読み込んでよい機器の種類か
+pub fn load(fs: &Fat32, wanted: fn(class: u32) -> bool) {
     log_network_devices();
     let Some(dir) = fs.open(DIR).filter(|entry| entry.dir) else {
         return;
@@ -85,7 +85,7 @@ pub fn load(fs: &Fat32) {
         };
         #[cfg(feature = "lab")]
         log::line(&[log::Part::Text(b"lab: loading "), log::Part::Text(&name[..name_len])]);
-        if start(fs, &file).is_none() {
+        if start(fs, &file, wanted).is_none() {
             log::line(&[log::Part::Text(b"driver: "), log::Part::Text(&name[..name_len]), log::Part::Text(b" rejected")]);
         }
     }
@@ -105,11 +105,11 @@ fn log_network_devices() {
 }
 
 // ドライバに合う機器があれば、メモリに置いて任せる。動かせないファイルなら None
-fn start(fs: &Fat32, file: &Entry) -> Option<()> {
+fn start(fs: &Fat32, file: &Entry, wanted: fn(class: u32) -> bool) -> Option<()> {
     let mut first = [0; HEAD_SIZE];
     let size = fs.read_into(file, &mut first)?;
     let head = parse(&first[..size.min(HEAD_SIZE)])?;
-    if pci::find(head.class, |device| head.supports(device).then_some(())).is_none() {
+    if !wanted(head.class) || pci::find(head.class, |device| head.supports(device).then_some(())).is_none() {
         return Some(());
     }
     let (base, pages, entry) = place(fs, file)?;
