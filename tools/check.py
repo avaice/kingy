@@ -1,17 +1,21 @@
 """./dev.sh check: QEMU を画面なしで起動し、COM1 に出るログの行で合否を決める。
 
-  check.py [--app 名前] [--test] [--expect 行]... [--timeout 秒] [--hold 秒] -- <QEMU のコマンド>
+  check.py [--app 名前] [--test] [--expect 行]... [--ready 行] [--keys 行 キー,キー]... [--timeout 秒] [--hold 秒] -- <QEMU のコマンド>
 
-成功: home: ready と --expect の行が出る。--app なら、そのアプリが開く（--test なら「名前: test ok」が出る）。
+--keys: その行が出たら、キー（QEMU の qcode）を順に押す
+
+成功: home: ready（--ready で変えられる。インストーラーは installer: ready）と --expect の行が出る。--app なら、そのアプリが開く（--test なら「名前: test ok」が出る）。
       そのあと --hold 秒のあいだ、悪い行が出ない
 未検証: 有効な期待値がないときは check: skip（終了コード77）
 失敗: 悪い行（パニック・crash・out of memory・ドライバの拒否・アプリの終了など）、「名前: test fail」、時間切れ
 """
 
 import argparse
+import json
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -38,6 +42,8 @@ def main():
     parser.add_argument("--app")
     parser.add_argument("--test", action="store_true")
     parser.add_argument("--expect", action="append", default=[])
+    parser.add_argument("--ready", default="home: ready")
+    parser.add_argument("--keys", nargs=2, action="append", default=[], metavar=("LINE", "KEYS"))
     parser.add_argument("--timeout", type=float, required=True)
     parser.add_argument("--hold", type=float, default=0)
     parser.add_argument("qemu", nargs=argparse.REMAINDER)
@@ -47,8 +53,9 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         log = os.path.join(directory, "serial.txt")
         open(log, "w").close()
+        args.qmp = os.path.join(directory, "qmp")
         process = subprocess.Popen(
-            [*qemu, "-serial", f"file:{log}"],
+            [*qemu, "-serial", f"file:{log}", *(["-qmp", f"unix:{args.qmp},server=on,wait=off"] if args.keys else [])],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
         try:
@@ -78,6 +85,7 @@ def main():
 def watch(process, log, args):
     start = time.monotonic()
     expected = list(args.expect)
+    keys = list(args.keys)
     ready = False
     opened = args.app is None
     tested = not args.test
@@ -100,7 +108,7 @@ def watch(process, log, args):
                     for bad in BAD:
                         if bad.search(text):
                             return False, text, lines
-                    if text == "home: ready":
+                    if text == args.ready:
                         ready = True
                     if args.app and text == f"open {args.app}":
                         opened = True
@@ -111,6 +119,9 @@ def watch(process, log, args):
                             return False, text, lines
                         tested = True
                     expected = [e for e in expected if e not in text]
+                    for line_keys in [k for k in keys if k[0] == text]:
+                        keys.remove(line_keys)
+                        press(args.qmp, line_keys[1].split(","))
             elapsed = time.monotonic() - start
             if passed_at is None and ready and opened and tested and not expected:
                 passed_at = elapsed
@@ -121,9 +132,23 @@ def watch(process, log, args):
             if process.poll() is not None:
                 return False, f"QEMU exited ({process.returncode})", lines
             if passed_at is None and elapsed > args.timeout:
-                missing = [name for name, done in [("home: ready", ready), (f"open {args.app}", opened), (f"{args.app}: test ok", tested)] if not done]
+                missing = [name for name, done in [(args.ready, ready), (f"open {args.app}", opened), (f"{args.app}: test ok", tested)] if not done]
                 return False, f"timeout {args.timeout:g}s, missing: {', '.join(missing + expected)}", lines
             time.sleep(0.05)
+
+
+# QMP でキーを押す
+def press(path, keys):
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.connect(path)
+        stream = connection.makefile("rw")
+        stream.readline()  # あいさつ
+        for command in [{"execute": "qmp_capabilities"}] + [{"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": key}]}} for key in keys]:
+            stream.write(json.dumps(command) + "\n")
+            stream.flush()
+            while not any(word in json.loads(stream.readline()) for word in ("return", "error")):
+                pass
+            time.sleep(0.2)
 
 
 if __name__ == "__main__":

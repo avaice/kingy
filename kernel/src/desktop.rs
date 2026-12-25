@@ -1340,11 +1340,18 @@ fn app_click(window: Window, px: usize, py: usize) {
     }
 }
 
+#[cfg(not(feature = "installer"))]
 pub fn pointer(px: usize, py: usize, buttons: u8, before: u8, wheel: i8) {
     handle_pointer(px, py, buttons, before, wheel);
     let x = graphics::logical(px).min(graphics::width() - 1);
     let y = graphics::logical(py).min(graphics::height() - 1);
     graphics::set_cursor(if resize_cursor(ORIGIN + x, y) { graphics::Pointer::Resize } else { graphics::Pointer::Arrow });
+}
+
+// インストーラーにはデスクトップがないので、クリックをそのまま渡す
+#[cfg(feature = "installer")]
+pub fn pointer(px: usize, py: usize, buttons: u8, before: u8, _wheel: i8) {
+    crate::installer::pointer(px, py, buttons, before);
 }
 
 // 右下の角をつかめば、大きさを変えられる

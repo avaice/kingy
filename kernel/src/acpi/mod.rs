@@ -193,20 +193,30 @@ fn u64_at(data: &[u8], at: usize) -> u64 {
     u32_at(data, at) | u32_at(data, at + 4) << 32
 }
 
-// RSDP は EBDA の先頭 1KB か、0xE0000〜0xFFFFF のどこか（16 バイト区切り）にある
-fn rsdp() -> Option<&'static [u8]> {
-    let ebda = (unsafe { (0x40E as *const u16).read_volatile() } as usize) << 4;
-    let areas = [(ebda, ebda + 1024), (0xE0000, 0x100000)];
-    for (start, end) in areas.into_iter().filter(|&(start, _)| start != 0) {
-        for at in (start..end).step_by(16) {
-            let data = unsafe { core::slice::from_raw_parts(at as *const u8, 20) };
-            if data.starts_with(b"RSD PTR ") && data.iter().fold(0u8, |sum, &b| sum.wrapping_add(b)) == 0 {
-                let len = if data[15] >= 2 { 36 } else { 20 };
-                return Some(unsafe { core::slice::from_raw_parts(at as *const u8, len) });
-            }
-        }
+// UEFI のローダーが書いた RSDP の場所
+const RSDP_ADDR: *const u64 = 0x610 as *const u64;
+
+// 物理番地 at に RSDP があれば、その中身
+fn rsdp_at(at: u64) -> Option<&'static [u8]> {
+    let data = unsafe { core::slice::from_raw_parts(map(at, 36)?, 36) };
+    if !data.starts_with(b"RSD PTR ") || data[..20].iter().fold(0u8, |sum, &b| sum.wrapping_add(b)) != 0 {
+        return None;
     }
-    None
+    Some(if data[15] >= 2 { data } else { &data[..20] })
+}
+
+// RSDP は、UEFI のローダーが教えた場所か、EBDA の先頭 1KB か、0xE0000〜0xFFFFF のどこか（16 バイト区切り）にある
+fn rsdp() -> Option<&'static [u8]> {
+    let given = if crate::disk::uefi() { unsafe { RSDP_ADDR.read_volatile() } } else { 0 };
+    if given != 0 {
+        return rsdp_at(given);
+    }
+    let ebda = (unsafe { (0x40E as *const u16).read_volatile() } as u64) << 4;
+    let areas = [(ebda, ebda + 1024), (0xE0000, 0x100000)];
+    areas
+        .into_iter()
+        .filter(|&(start, _)| start != 0)
+        .find_map(|(start, end)| (start..end).step_by(16).find_map(rsdp_at))
 }
 
 // RSDT・XSDT に並ぶ表の番地

@@ -27,7 +27,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y nasm mtools
           rustup toolchain install stable --profile minimal --component llvm-tools
-          rustup target add x86_64-unknown-linux-musl x86_64-unknown-none i586-unknown-linux-musl
+          rustup target add x86_64-unknown-linux-musl x86_64-unknown-none x86_64-unknown-uefi i586-unknown-linux-musl
 
       # Sign with the same key as local builds so images accept updates from the update server
       - name: Set up signing key

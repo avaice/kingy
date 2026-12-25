@@ -1,12 +1,13 @@
-// 起動した USB メモリを探して、セクタ単位で読み書きできるようにする。あとからつないだ USB メモリ（外部）も扱う
+// 起動したディスク（USB メモリか SATA のディスク）を探して、セクタ単位で読み書きできるようにする。あとからつないだ USB メモリ（外部）も扱う
 use crate::remote_update::{BOOT_ID_ADDR, BOOT_ID_LBA, BOOT_MAGIC};
-use crate::{ehci::{self, Ehci}, hid, pci::{self, Pci}, uhci::{self, Uhci}, usb::{self, Host}, usb_storage::{Storage, SECTOR}, xhci::{self, Xhci}};
+use crate::{ahci::{self, Ahci}, ehci::{self, Ehci}, gpt, hid, pci::{self, Pci}, uhci::{self, Uhci}, usb::{self, Host}, usb_storage::{Storage, SECTOR}, xhci::{self, Xhci}};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 const DISK_ID: [u8; 4] = *b"KNGY"; // boot.asm が MBR に書いたディスクID
 
-// USB メモリは、xHCI・EHCI・UHCI のどれかにつながっている
+// USB メモリは、xHCI・EHCI・UHCI のどれかにつながっている。SATA のディスクは AHCI
 enum Disk {
+    Ahci(Ahci),
     Xhci(Drive<Xhci>),
     Ehci(Drive<Ehci>),
     Uhci(Drive<Uhci>),
@@ -14,6 +15,24 @@ enum Disk {
 
 // 外部の USB メモリをいくつまで扱うか。番号（dev）は 1 から。0 は起動した USB メモリ
 pub const EXTERNALS: usize = 4;
+// インストーラーが書き込む先のディスク（SATA）の番号
+#[cfg(feature = "installer")]
+pub const TARGET: usize = EXTERNALS + 1;
+#[cfg(feature = "installer")]
+static mut TARGET_DISK: Option<Ahci> = None;
+
+// 書き込む先のディスクを替える。前のものを返す
+#[cfg(feature = "installer")]
+pub fn set_target(ahci: Option<Ahci>) -> Option<Ahci> {
+    unsafe { core::mem::replace(&mut *(&raw mut TARGET_DISK), ahci) }
+}
+
+#[cfg(feature = "installer")]
+fn on_target(f: impl FnOnce(&mut Ahci) -> Result<(), &'static [u8]>) -> Option<()> {
+    unsafe { ERROR_LEN = 0 };
+    let ahci = unsafe { (*(&raw mut TARGET_DISK)).as_mut()? };
+    f(ahci).map_err(|reason| set_error(&[usb::Failure { reason, phase: b"", length: 0 }])).ok()
+}
 
 struct Drive<H: Host> {
     host: H,
@@ -209,6 +228,23 @@ pub fn error() -> Option<&'static [u8]> {
 static mut DISK: Option<Disk> = None;
 static mut CONTROLLER: Option<Pci> = None; // DISK がつながっているコントローラ
 static mut BUSY: bool = false;
+
+// UEFI のローダーが GPT のパーティションから起動したとき、そのパーティションの開始位置（u64）と GUID を置く場所
+// （bootloader/uefi の BOOT_PARTITION）
+const BOOT_PARTITION: usize = 0x618;
+const FIRMWARE: usize = 0x630; // UEFI のローダーが 1 を書く
+static mut PARTITION: Option<(u64, [u8; 16])> = None;
+
+// UEFI で起動したか。ローダーが 0x610 より後ろに置いた情報は、これが true のときだけ使える
+// （前の版の stage2 は 0 にしないので、カーネルだけを更新した USB では何が残っているか分からない）
+pub fn uefi() -> bool {
+    cfg!(target_arch = "x86_64") && unsafe { core::ptr::read_volatile(FIRMWARE as *const u32) } == 1
+}
+
+// 起動したパーティション（開始位置, GUID）。USB メモリの並び（MBR に KNGY）から起動したなら None
+pub fn boot_partition() -> Option<(u64, [u8; 16])> {
+    unsafe { PARTITION }
+}
 static USING: AtomicBool = AtomicBool::new(false); // DISK のコントローラをタスクが使っている（タイマー割り込みからは触らない）
 
 fn using<T>(f: impl FnOnce(&mut Disk) -> T) -> Option<T> {
@@ -220,15 +256,30 @@ fn using<T>(f: impl FnOnce(&mut Disk) -> T) -> Option<T> {
 }
 
 pub fn init() -> Result<(), &'static [u8]> {
+    let start = if uefi() { unsafe { core::ptr::read_volatile(BOOT_PARTITION as *const u64) } } else { 0 };
+    let guid = unsafe { core::ptr::read_volatile((BOOT_PARTITION + 8) as *const [u8; 16]) };
+    unsafe { PARTITION = (start != 0).then_some((start, guid)) };
+    if start != 0 {
+        crate::log::line(&[crate::log::Part::Text(b"disk: boot partition at LBA "), crate::log::Part::Number(start)]);
+    }
     let mut found_controller = false;
-    let mut disk = pci::find(xhci::PCI_CLASS, |pci| {
-        found_controller = true;
-        let mut host = Xhci::open(pci)?;
-        usb::progress(1);
-        let found = find_boot_disk(&mut host)?;
+    let mut disk = pci::find(ahci::PCI_CLASS, |pci| {
+        let (ahci, ()) = ahci::find(pci, |ahci| {
+            has_boot_id(|lba, buf| ahci.read(lba, buf).ok())?.then_some(())
+        })?;
         unsafe { CONTROLLER = Some(pci) };
-        Some(Disk::Xhci(Drive::new(host, found)))
+        Some(Disk::Ahci(ahci))
     });
+    if disk.is_none() {
+        disk = pci::find(xhci::PCI_CLASS, |pci| {
+            found_controller = true;
+            let mut host = Xhci::open(pci)?;
+            usb::progress(1);
+            let found = find_boot_disk(&mut host)?;
+            unsafe { CONTROLLER = Some(pci) };
+            Some(Disk::Xhci(Drive::new(host, found)))
+        });
+    }
     if disk.is_none() {
         disk = pci::find(ehci::PCI_CLASS, |pci| {
             found_controller = true;
@@ -250,14 +301,26 @@ pub fn init() -> Result<(), &'static [u8]> {
         });
     }
     let Some(disk) = disk else {
+        if boot_partition().is_some() {
+            return Err(b"Boot partition not found");
+        }
         return Err(if found_controller { usb::stage_message() } else { b"USB controller not found" });
     };
     unsafe { DISK = Some(disk) };
     Ok(())
 }
 
-// read で読む USB メモリが、起動したものか。読めなければ None
+// read で読むディスクが、起動したものか。読めなければ None。GPT のパーティションから起動したなら、
+// 開始位置と GUID が同じパーティションがあるか。そうでなければ、MBR のディスク ID と起動 ID が同じか
 fn has_boot_id(mut read: impl FnMut(u64, &mut [u8]) -> Option<()>) -> Option<bool> {
+    if let Some((start, guid)) = boot_partition() {
+        let mut sector = [0u8; SECTOR];
+        read(1, &mut sector)?;
+        if !gpt::is_header(&sector) {
+            return Some(false);
+        }
+        return Some(gpt::find(read, |p| (p.start == start && p.guid == guid).then_some(()))?.is_some());
+    }
     let mut sector = [0u8; SECTOR];
     read(0, &mut sector)?;
     let boot_id = unsafe { &*(BOOT_ID_ADDR as *const [u8; 24]) };
@@ -309,7 +372,12 @@ pub fn sync() -> Option<()> {
 
 // dev 番（0 は起動した USB メモリ、1 からは外部）の USB メモリを読む
 pub fn read_on(dev: usize, lba: u64, buf: &mut [u8]) -> Option<()> {
+    #[cfg(feature = "installer")]
+    if dev == TARGET {
+        return on_target(|ahci| ahci.read(lba, buf));
+    }
     using(|disk| match disk {
+        Disk::Ahci(ahci) => on_ahci(dev, || ahci.read(lba, buf)),
         Disk::Xhci(drive) => drive.access_on(dev, |storage, host| storage.read(host, lba, buf)),
         Disk::Ehci(drive) => drive.access_on(dev, |storage, host| storage.read(host, lba, buf)),
         Disk::Uhci(drive) => drive.access_on(dev, |storage, host| storage.read(host, lba, buf)),
@@ -317,7 +385,12 @@ pub fn read_on(dev: usize, lba: u64, buf: &mut [u8]) -> Option<()> {
 }
 
 pub fn write_on(dev: usize, lba: u64, buf: &[u8]) -> Option<()> {
+    #[cfg(feature = "installer")]
+    if dev == TARGET {
+        return on_target(|ahci| ahci.write(lba, buf));
+    }
     using(|disk| match disk {
+        Disk::Ahci(ahci) => on_ahci(dev, || ahci.write(lba, buf)),
         Disk::Xhci(drive) => drive.access_on(dev, |storage, host| storage.write(host, lba, buf)),
         Disk::Ehci(drive) => drive.access_on(dev, |storage, host| storage.write(host, lba, buf)),
         Disk::Uhci(drive) => drive.access_on(dev, |storage, host| storage.write(host, lba, buf)),
@@ -325,16 +398,31 @@ pub fn write_on(dev: usize, lba: u64, buf: &[u8]) -> Option<()> {
 }
 
 pub fn sync_on(dev: usize) -> Option<()> {
+    #[cfg(feature = "installer")]
+    if dev == TARGET {
+        return on_target(Ahci::sync);
+    }
     using(|disk| match disk {
+        Disk::Ahci(ahci) => on_ahci(dev, || ahci.sync()),
         Disk::Xhci(drive) => drive.access_on(dev, Storage::sync),
         Disk::Ehci(drive) => drive.access_on(dev, Storage::sync),
         Disk::Uhci(drive) => drive.access_on(dev, Storage::sync),
     })?
 }
 
+// AHCI のディスクは起動したもの（0 番）だけを扱う。失敗したら理由を残す
+fn on_ahci(dev: usize, f: impl FnOnce() -> Result<(), &'static [u8]>) -> Option<()> {
+    unsafe { ERROR_LEN = 0 };
+    if dev != 0 {
+        return None;
+    }
+    f().map_err(|reason| set_error(&[usb::Failure { reason, phase: b"", length: 0 }])).ok()
+}
+
 // 外部の USB メモリとマウスを探し直す（抜かれたものを外し、新しくつながったものを入れる）
 pub fn scan() {
     using(|disk| match disk {
+        Disk::Ahci(_) => {}
         Disk::Xhci(drive) => drive.scan(),
         Disk::Ehci(drive) => drive.scan(),
         Disk::Uhci(drive) => drive.scan(),
@@ -347,6 +435,7 @@ pub fn ports_changed() -> bool {
         return false;
     }
     match unsafe { (*(&raw const DISK)).as_ref() } {
+        Some(Disk::Ahci(_)) => false,
         Some(Disk::Xhci(drive)) => drive.changed(),
         Some(Disk::Ehci(drive)) => drive.changed(),
         Some(Disk::Uhci(drive)) => drive.changed(),
@@ -363,7 +452,7 @@ pub fn poll_mice() {
     match unsafe { (*(&raw mut DISK)).as_mut() } {
         Some(Disk::Xhci(drive)) => drive.host.poll_mice(),
         Some(Disk::Uhci(drive)) => drive.host.poll_mice(),
-        Some(Disk::Ehci(_)) | None => {}
+        Some(Disk::Ahci(_) | Disk::Ehci(_)) | None => {}
     }
 }
 
@@ -374,6 +463,7 @@ pub fn controller_pci() -> Option<Pci> {
 // dev 番の USB メモリがつながっていれば、その代（差し替えるたびに変わる）を返す
 pub fn present(dev: usize) -> Option<u32> {
     let (present, generations) = match unsafe { (*(&raw const DISK)).as_ref()? } {
+        Disk::Ahci(_) => (dev == 0, [0; EXTERNALS]),
         Disk::Xhci(drive) => (drive.present(dev), drive.generations),
         Disk::Ehci(drive) => (drive.present(dev), drive.generations),
         Disk::Uhci(drive) => (drive.present(dev), drive.generations),
@@ -384,6 +474,7 @@ pub fn present(dev: usize) -> Option<u32> {
 // 外部の USB メモリの (セクタ数, 製品名)
 pub fn info(dev: usize) -> Option<(u64, [u8; 16])> {
     match unsafe { (*(&raw const DISK)).as_ref()? } {
+        Disk::Ahci(_) => None,
         Disk::Xhci(drive) => drive.info(dev),
         Disk::Ehci(drive) => drive.info(dev),
         Disk::Uhci(drive) => drive.info(dev),
@@ -393,6 +484,7 @@ pub fn info(dev: usize) -> Option<(u64, [u8; 16])> {
 // 起動した USB メモリがつながっているコントローラの種類
 pub fn controller() -> Option<&'static [u8]> {
     match unsafe { (*(&raw const DISK)).as_ref()? } {
+        Disk::Ahci(_) => Some(b"AHCI (SATA)"),
         Disk::Xhci(_) => Some(b"xHCI (USB 3.0)"),
         Disk::Ehci(_) => Some(b"EHCI (USB 2.0)"),
         Disk::Uhci(_) => Some(b"UHCI (USB 1.1)"),

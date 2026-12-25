@@ -104,6 +104,7 @@ jobs:
             apps/target
             crates/package/target
             crates/sdk/target
+            bootloader/uefi/target
             drivers/target
             kernel/target
             build/sources.json
@@ -130,6 +131,7 @@ jobs:
             apps/target
             crates/package/target
             crates/sdk/target
+            bootloader/uefi/target
             drivers/target
             kernel/target
             build/sources.json

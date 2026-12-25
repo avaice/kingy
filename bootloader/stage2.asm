@@ -20,6 +20,25 @@ boot:
     mov cx, 1
     call read_sectors
 
+    ; インストーラーで起動する印があれば、カーネルの代わりにインストーラーを読む
+    mov ax, INSTALL_FLAG_LBA
+    mov bx, load_buffer >> 4
+    mov es, bx
+    xor bx, bx
+    mov cx, 1
+    call read_sectors                               ; es は読んだ分だけ進むので、戻してから見る
+    mov bx, load_buffer >> 4
+    mov es, bx
+    cmp dword [es:0], 'KNGY'
+    jne .kernel
+    cmp dword [es:4], 'INST'
+    jne .kernel
+    mov word [kernel_lba], INSTALLER_LBA
+    mov word [kernel_max], INSTALL_FLAG_LBA - INSTALLER_LBA
+.kernel:
+    xor ax, ax
+    mov es, ax
+
     call enable_a20
     call load_kernel
 
@@ -221,6 +240,12 @@ boot:
     jnz .e820_next
 .e820_done:
     mov [e820_count], bp
+    ; UEFI のローダーが書く欄（RSDP の場所・起動したパーティション・UEFI の印）を 0 にする。RSDP はカーネルが BIOS の領域から探す
+    xor eax, eax
+    mov di, rsdp_addr
+    mov cx, 9
+    cld
+    rep stosd
 
     cli
     lgdt [gdt_descriptor]                           ; GDTの場所と大きさをCPUに伝える
@@ -245,7 +270,7 @@ enable_a20:
 ; kernel をディスクから KERNEL_ADDR に読み込む。
 ; BIOS は 1MB より上に読めないので、load_buffer に読んでは写す
 load_kernel:
-    mov ax, KERNEL_LBA
+    mov ax, [kernel_lba]
     mov cx, 1
     call .read                                      ; 先頭のセクタの見出しに、大きさが書いてある（kernel/kernel.ld）
     mov ax, load_buffer >> 4
@@ -255,10 +280,11 @@ load_kernel:
     mov ecx, [es:4]
     add ecx, 511
     shr ecx, 9                                      ; ecx = セクタ数
-    cmp ecx, KERNEL_MAX_SECTORS
+    movzx edx, word [kernel_max]
+    cmp ecx, edx
     ja kernel_error
 
-    mov ax, KERNEL_LBA
+    mov ax, [kernel_lba]
     mov edi, KERNEL_ADDR
 .next:
     push cx                                         ; 残りのセクタ数
@@ -348,7 +374,10 @@ halt:
 
 ; KERNEL_LBA と BOOT_SECTORS は dev.sh から -D で渡す
 read_sectors equ 0x7C5F                             ; boot.asm の読み込み。ax = LBA、cx = セクタ数、es:bx = 読み込み先
-KERNEL_MAX_SECTORS equ BOOT_SECTORS - 1 - KERNEL_LBA
+INSTALLER_LBA equ BOOT_SECTORS / 2                  ; shared/remote_update.rs の INSTALLER_LBA
+INSTALL_FLAG_LBA equ BOOT_SECTORS - 2               ; shared/remote_update.rs の INSTALL_FLAG_LBA
+kernel_lba dw KERNEL_LBA                            ; 読むもの（カーネルかインストーラー）の位置と、置ける大きさ
+kernel_max dw INSTALLER_LBA - KERNEL_LBA
 load_buffer equ 0x20000
 LOAD_RUN equ 64                                     ; 一度に写すセクタ数（32KB）
 KERNEL_ADDR equ 0x200000                            ; kernel/kernel.ld と同じにする
@@ -364,6 +393,9 @@ e820_max equ 64
 fb_pitch equ 0x604
 fb_width equ 0x606
 fb_height equ 0x608
+rsdp_addr equ 0x610                                 ; RSDP の場所（kernel/src/acpi/mod.rs の RSDP_ADDR）
+                                                    ; 0x618〜0x62F: UEFI で GPT のパーティションから起動したときの、開始位置と GUID（kernel/src/disk.rs の BOOT_PARTITION）
+                                                    ; 0x630: UEFI で起動したら 1（kernel/src/disk.rs の FIRMWARE）
 
 kernel_stack equ 0x7000                             ; カーネルのスタック（ここから下に伸びる）。ブートコードと同じページに置くと、QEMU では書き込みのたびに遅くなる
 real_stack equ 0x9000                               ; change_mode がリアルモードの間に使うスタック（ここから下に伸びる）
