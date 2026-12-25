@@ -104,7 +104,7 @@ fn serve(stream: TcpStream, own: &str, other: &str, port: &str, log: &Log) -> st
         if let Some(key) = key {
             write!(stream, "HTTP/1.1 101 x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\nSet-Cookie: hidden=1; HttpOnly\r\n\r\n", web::websocket::accept(&key))?;
             let last = line.contains("/ws-last").then_some(&b"\x81\x03bye\x88\x02\x0F\xA1"[..]);
-            return echo(reader, stream, last);
+            return echo(reader, stream, last, line.contains("/ws-quiet"));
         }
         let (code, headers, body) = answer(&line);
         let fill = |text: &str| text.replace("%own%", own).replace("%other%", other).replace("%port%", port);
@@ -113,8 +113,8 @@ fn serve(stream: TcpStream, own: &str, other: &str, port: &str, log: &Log) -> st
     }
 }
 
-// 届いたフレームを、マスクを外して返す
-fn echo(mut reader: BufReader<TcpStream>, mut stream: TcpStream, last: Option<&[u8]>) -> std::io::Result<()> {
+// 届いたフレームを、マスクを外して返す。quiet なら close だけに答える
+fn echo(mut reader: BufReader<TcpStream>, mut stream: TcpStream, last: Option<&[u8]>, quiet: bool) -> std::io::Result<()> {
     loop {
         let mut head = [0; 2];
         reader.read_exact(&mut head)?;
@@ -131,7 +131,9 @@ fn echo(mut reader: BufReader<TcpStream>, mut stream: TcpStream, last: Option<&[
         if let Some(last) = last {
             return stream.write_all(last);
         }
-        stream.write_all(&[&head[..], &size, &body].concat())?;
+        if !quiet || head[0] == 0x88 {
+            stream.write_all(&[&head[..], &size, &body].concat())?;
+        }
         if head[0] == 0x88 {
             return Ok(());
         }
@@ -776,7 +778,7 @@ fn history(b: &mut Browser, outside: &str, home: &str) {
 
 fn websocket(b: &mut Browser) {
     b.open("/websocket");
-    let expected = ["own: やあ 1005 true", "cookie: seen=1", "again: 1005 true", "other: 1005 true", "big: 3000000 1005 true true", "refused: 1006 false", "many: 1", "large: bye 4001 true", "full: 1006 false 40 1", "small: true", "last: bye 4001 true", "worker: w"];
+    let expected = ["own: やあ 1005 true", "cookie: seen=1", "again: 1005 true", "other: 1005 true", "big: 3000000 1005 true true", "refused: 1006 false", "many: 1", "large: 1005 true", "full: 1006 false 60 1", "small: true", "last: bye 4001 true", "worker: w"];
     assert_eq!(b.results(), expected);
     assert_eq!(b.header("GET /ws-own", "origin"), Some(b.own.clone()));
     assert_eq!(b.header("GET /ws-own", "cookie").as_deref(), Some("seen=1"));
@@ -805,6 +807,13 @@ fn websocket(b: &mut Browser) {
     assert_eq!(opened(&mut first), 2);
     drop(third);
     assert_eq!(opened(&mut first), 4);
+
+    // ためられる量は、全部の接続で合わせて決まる。ほかがためていても、少しはためられる
+    assert!(first.room(0, 48 << 20) && !first.room(1, 49 << 20));
+    first.send(0, vec![0; 48 << 20]);
+    assert!(first.room(2, 8 << 20) && !first.room(3, 9 << 20));
+    first.send(2, vec![0; 8 << 20]);
+    assert!(!first.room(2, 1));
     drop(first);
 
     // 公開サイトの文書から、手元のサーバーへ

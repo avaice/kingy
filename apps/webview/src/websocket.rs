@@ -20,7 +20,8 @@ use web::security::Client;
 const MAX_OPEN: usize = 6; // 1 つのタスクで同時に開く数（iframe と Worker の分も合わせる。カーネルの枠は全部のアプリで 24 本）
 const MAX_THIRD: usize = 4; // そのうち、別のサイトの iframe などが開ける数
 const CHUNK: usize = 64 << 10; // 1 回に受け取る最大
-const MAX_SENDING: usize = 16 << 20; // 相手が受け取るのを待って、1 本にためておく量の上限。超えたら切る（仕様の full）
+const MAX_HELD: usize = 48 << 20; // 相手が受け取るのを待って、全部の接続でためておく量の上限。超えたら切る（仕様の full）
+const SHARE: usize = 8 << 20; // ほかの接続がどれだけためていても、1 本にためられる量
 const OPEN_MS: f64 = 30_000.0; // 空きを待つ時間と、つなぎ始めてから答えの頭が届くまでを待つ時間
 const STEP_MS: f64 = 8.0; // 1 回の poll で進める時間（画面を止めないため）
 const CLOSE_MS: f64 = 5_000.0; // 閉じるときに、残りを送るのを待つ時間
@@ -46,13 +47,14 @@ struct Wire {
     broken: bool, // もう送れない
     closing: bool,
     sending: VecDeque<Vec<u8>>,
+    held: Held, // sending の大きさ（先頭の、渡し終えた分も含む）
     at: usize, // sending の先頭のうち、渡し終えた量
-    left: usize, // sending に残っている量
     full: bool,
 }
 
 static OPENED: AtomicUsize = AtomicUsize::new(0);
 static THIRD: AtomicUsize = AtomicUsize::new(0); // OPENED のうち、別のサイトのもの
+static HELD: AtomicUsize = AtomicUsize::new(0); // 全部の接続の sending の大きさ
 
 // 開いている 1 本分
 struct Opened {
@@ -78,6 +80,23 @@ impl Drop for Opened {
     }
 }
 
+// HELD のうち、1 本の分
+struct Held(usize);
+
+impl Held {
+    fn set(&mut self, n: usize) {
+        HELD.fetch_sub(self.0, Relaxed);
+        HELD.fetch_add(n, Relaxed);
+        self.0 = n;
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.set(0);
+    }
+}
+
 // ページに渡す結果
 pub enum Event {
     Open(Vec<(String, String)>), // 要求に足すヘッダー
@@ -99,8 +118,13 @@ impl Wires {
         crate::hsts::upgrade(&mut url);
         let guard = Guard::new(Initiator::new(client.clone(), ""), "", "websocket", Credentials::Include);
         let scope = guard.cookies(&Request::get(url.clone()));
-        self.list.push(Wire { id, url, client: client.clone(), scope, stage: Stage::Waiting, conn: Conn::None, slot: None, since: now_ms(), answered: 0, broken: false, closing: false, sending: VecDeque::new(), at: 0, left: 0, full: false });
+        self.list.push(Wire { id, url, client: client.clone(), scope, stage: Stage::Waiting, conn: Conn::None, slot: None, since: now_ms(), answered: 0, broken: false, closing: false, sending: VecDeque::new(), held: Held(0), at: 0, full: false });
         true
+    }
+
+    // ページが送る 1 通を、ためておけるか。できなければ、次の poll で切る
+    pub fn room(&mut self, id: u32, len: usize) -> bool {
+        self.find(id).is_none_or(|wire| wire.room(len))
     }
 
     pub fn send(&mut self, id: u32, data: Vec<u8>) {
@@ -169,13 +193,22 @@ impl From<Trouble> for String {
 }
 
 impl Wire {
-    fn push(&mut self, mut data: Vec<u8>) {
-        self.full |= self.left > 0 && self.left + data.len() > MAX_SENDING; // 大きな 1 通だけなら受け付ける
+    fn room(&mut self, len: usize) -> bool {
+        self.full |= self.held.0 + len > SHARE && HELD.load(Relaxed) + len > MAX_HELD;
         if self.full {
-            (self.sending, self.at, self.left) = (VecDeque::new(), 0, 0);
+            self.sending.clear();
+            self.held.set(0);
+            self.at = 0;
+        }
+        !self.full
+    }
+
+    // close と pong は、room で断らずに送る
+    fn push(&mut self, mut data: Vec<u8>) {
+        if self.full {
             return;
         }
-        self.left += data.len();
+        self.held.set(self.held.0 + data.len());
         match self.sending.back_mut() {
             Some(last) if last.len() + data.len() <= CHUNK => last.append(&mut data), // 短いものはまとめる
             _ => self.sending.push_back(data),
@@ -234,10 +267,11 @@ impl Wire {
         if self.broken {
             return Ok(!self.closing);
         }
-        let before = self.left;
+        let before = self.held.0 - self.at;
         let written = self.write(until);
-        if !self.closing && self.left < before {
-            events.push((self.id, Event::Sent(before - self.left)));
+        let left = self.held.0 - self.at;
+        if !self.closing && left < before {
+            events.push((self.id, Event::Sent(before - left)));
         }
         match written {
             Ok(done) if self.closing => Ok(!done && now_ms() - self.since < CLOSE_MS),
@@ -255,8 +289,8 @@ impl Wire {
         while let Some(data) = self.sending.front() {
             let n = self.conn.write(&data[self.at..])?;
             self.at += n;
-            self.left -= n;
             if self.at == data.len() {
+                self.held.set(self.held.0 - self.at);
                 self.at = 0;
                 self.sending.pop_front();
             }

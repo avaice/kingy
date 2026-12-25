@@ -76,6 +76,10 @@ impl web::Embedder for Host {
         self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.wires.open(id, url, client))
     }
 
+    fn socket_room(&mut self, id: u32, len: usize) -> bool {
+        self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.wires.room(id, len))
+    }
+
     fn socket_send(&mut self, id: u32, data: Vec<u8>) {
         if let Ok(mut shared) = self.shared.try_borrow_mut() {
             shared.wires.send(id, data);
