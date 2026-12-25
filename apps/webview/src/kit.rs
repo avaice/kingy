@@ -1015,9 +1015,17 @@ impl Kit {
             .then(|| Key::Character(b'1' + row as u8)))
     }
 
+    pub fn candidate_rect(&self) -> Option<[i32; 4]> {
+        let rect = self.candidate_box;
+        (rect.w > 0 && rect.h > 0).then_some([rect.x, rect.y, rect.w, rect.h])
+    }
+
     fn candidate_anchor(&self) -> Option<Rect> {
-        if self.panel.menu_open() || self.panel.dialog_open() || self.ime.candidates().rows().len() == 0 {
+        if self.panel.menu_open() || self.ime.candidates().rows().len() == 0 {
             return None;
+        }
+        if self.panel.dialog_open() {
+            return self.panel.dialog_rect(); // 入力欄の場所は分からないので、ダイアログの下に出す
         }
         let id = self.panel.focused()?;
         let rect = self.panel.rect(id);

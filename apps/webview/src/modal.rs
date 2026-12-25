@@ -15,10 +15,13 @@ use core::cell::UnsafeCell;
 use kingy::ui::Keyboard;
 use kingy::{PointerKind, Received, Surface};
 use ui::{Event, Mods, Mouse, Point};
+use web::Abort;
 
 const TICK_MS: f64 = 30.0;   // カーソルの点滅などのために、部品に時刻を伝える間隔
 const SETTLE_MS: f64 = 100.0; // 手順を流しているとき、入力のあと次の手順までに待つ時間
 const MAX_WIDTH: i32 = 400;  // 文の幅（論理）
+pub const MAX_COVERS: usize = 8; // 子のタスクのページより手前に出せるもの（カーネルの embed::COVERS）
+const MAX_UNANSWERED: u32 = 100; // 出せないまま続けて頼まれたら、答えを待ち続けるスクリプトとみて打ち切る
 
 // 絵を出す所と、入力の来る所
 pub enum Place {
@@ -39,6 +42,9 @@ struct Stage {
     shown: bool,             // 出した。画面を描き直す
     steps: VecDeque<Step>,
     shots: Vec<Shot>,
+    unanswered: u32,         // 出せずに、取り消したことにした回数
+    children: Vec<(u64, Vec<[u32; 4]>)>, // 子のタスクと、その場所・手前に出すもの
+    focus: u64,              // キーを渡している子（0 なら自分）
 }
 
 static STAGE: Static<Stage> = Static(UnsafeCell::new(Stage {
@@ -52,10 +58,40 @@ static STAGE: Static<Stage> = Static(UnsafeCell::new(Stage {
     shown: false,
     steps: VecDeque::new(),
     shots: Vec::new(),
+    unanswered: 0,
+    children: Vec::new(),
+    focus: 0,
 }));
 
 pub fn set_place(place: Place) {
     STAGE.get().place = place;
+}
+
+// 子のタスクの場所と、手前に出すものをカーネルに伝える
+pub fn place_child(child: u64, rects: Vec<[u32; 4]>) {
+    kingy::place_child(child, &rects);
+    remove_child(child);
+    STAGE.get().children.push((child, rects));
+}
+
+pub fn remove_child(child: u64) {
+    STAGE.get().children.retain(|(other, _)| *other != child);
+}
+
+pub fn focus_child(child: u64) {
+    STAGE.get().focus = child;
+    kingy::focus_child(child);
+}
+
+// ダイアログを出している間、cover を子のタスクのページより手前に出す
+fn cover_children(cover: &[[u32; 4]]) {
+    for (child, rects) in &STAGE.get().children {
+        if let Some((area, covers)) = rects.split_first() {
+            let mut all = vec![*area];
+            all.extend(cover.iter().chain(covers).take(MAX_COVERS));
+            kingy::place_child(*child, &all);
+        }
+    }
 }
 
 pub fn set_size(size: (usize, usize)) {
@@ -98,6 +134,7 @@ pub fn take_shown() -> bool {
 // f の間は、ダイアログを出さない
 pub fn quietly<R>(f: impl FnOnce() -> R) -> R {
     STAGE.get().quiet = true;
+    STAGE.get().unanswered = 0;
     let result = f();
     STAGE.get().quiet = false;
     result
@@ -108,6 +145,7 @@ pub fn set_steps(steps: impl IntoIterator<Item = Step>) {
 }
 
 pub fn next_step() -> Option<Step> {
+    STAGE.get().unanswered = 0;
     STAGE.get().steps.pop_front()
 }
 
@@ -118,11 +156,19 @@ pub fn take_shots() -> Vec<Shot> {
 // 別のページへ移るか、閉じるところか
 fn leaving(stage: &Stage) -> bool {
     let away = |data: &Vec<u8>| matches!(data.first(), Some(&(message::NAVIGATE | message::BACK | message::FORWARD | message::RELOAD)));
-    stage.quiet || stage.closing || stage.mail.iter().any(away)
+    stage.closing || stage.mail.iter().any(away)
+}
+
+// 出せないので、取り消したことにする
+fn unanswered() -> Result<Option<String>, Abort> {
+    let stage = STAGE.get();
+    stage.unanswered += 1;
+    if stage.unanswered > MAX_UNANSWERED { Err(Abort) } else { Ok(None) }
 }
 
 struct Canvas {
     surface: Surface,
+    screen: (u64, u64), // surface を借りたときの画面の大きさ（論理）
     width: usize,
     height: usize,
     below: Vec<u32>, // ダイアログの下の絵（width × height）
@@ -131,6 +177,7 @@ struct Canvas {
 impl Canvas {
     fn open() -> Option<Canvas> {
         let stage = STAGE.get();
+        let screen = kingy::screen_size();
         let surface = match stage.place {
             Place::None => return None,
             Place::Window | Place::Child => kingy::surface()?,
@@ -143,7 +190,7 @@ impl Canvas {
         if width == 0 || height == 0 {
             return None;
         }
-        let mut canvas = Canvas { surface, width, height, below: vec![0; width * height] };
+        let mut canvas = Canvas { surface, screen, width, height, below: vec![0; width * height] };
         let stride = canvas.surface.stride;
         for (to, from) in canvas.below.chunks_mut(width).zip(canvas.surface.pixels().chunks(stride)) {
             to.copy_from_slice(&from[..width]);
@@ -225,13 +272,17 @@ impl Script {
     }
 }
 
-// ダイアログを出して、答えを待つ。field は入力欄の初めの字。取り消したら None
-pub fn ask(title: &str, text: &str, field: Option<&str>, cancel: bool) -> Option<String> {
-    if leaving(STAGE.get()) {
-        return None;
+// ダイアログを出して、答えを待つ。field は入力欄の初めの字。取り消したら None、ページを離れるなら Err
+pub fn ask(title: &str, text: &str, field: Option<&str>, cancel: bool) -> Result<Option<String>, Abort> {
+    let stage = STAGE.get();
+    if stage.quiet {
+        return unanswered();
     }
-    let mut canvas = Canvas::open()?;
-    let mut kit = Kit::new(canvas.surface.scale as i32)?;
+    if leaving(stage) {
+        return Err(Abort);
+    }
+    let Some(mut canvas) = Canvas::open() else { return unanswered() };
+    let Some(mut kit) = Kit::new(canvas.surface.scale as i32) else { return unanswered() };
     let room = |canvas: &Canvas| (canvas.width as i32 * 100 / canvas.surface.scale as i32, canvas.height as i32 * 100 / canvas.surface.scale as i32);
     let (width, height) = room(&canvas);
     let width = (width - 48).clamp(80, MAX_WIDTH);
@@ -250,24 +301,29 @@ pub fn ask(title: &str, text: &str, field: Option<&str>, cancel: bool) -> Option
         field: field.map(String::from),
         callback: Box::new(|_, _, _| {}),
     });
+    let window = matches!(stage.place, Place::Window);
+    if window {
+        kingy::focus_child(0);
+    }
     let answer = run(&mut kit, &mut canvas, cancel);
     canvas.restore();
-    let stage = STAGE.get();
-    if matches!(stage.place, Place::Window) {
+    if window {
         kingy::set_overlays(&[], 0);
+        cover_children(&[]);
+        kingy::focus_child(stage.focus);
     }
     stage.shown = true;
     answer
 }
 
-fn run(kit: &mut Kit, canvas: &mut Canvas, cancel: bool) -> Option<String> {
+fn run(kit: &mut Kit, canvas: &mut Canvas, cancel: bool) -> Result<Option<String>, Abort> {
     let doc = engine::parse(b"");
     let stage = STAGE.get();
     let headless = matches!(stage.place, Place::Memory(..));
-    let mut script = Script::default();
+    let mut script = Script { until: now_ms() + SETTLE_MS, ..Script::default() }; // 描いてから、手順を流す
     let mut buf = vec![0u8; if matches!(stage.place, Place::Child) { 64 << 10 } else { 0 }];
     let mut pressed = [false; 2]; // 出してから押したボタン
-    let mut overlay = None;
+    let mut overlay = Vec::new();
     let mut last = f64::MIN;
     loop {
         let mut resized = false;
@@ -284,12 +340,15 @@ fn run(kit: &mut Kit, canvas: &mut Canvas, cancel: bool) -> Option<String> {
                     stage.mail.push_back(data.to_vec());
                 }
             }
-            Place::Window => stage.closing |= kingy::poll_close_request(),
-            Place::Memory(..) if !script.advance(canvas) => return None,
+            Place::Window => {
+                stage.closing |= kingy::poll_close_request();
+                resized = kingy::screen_size() != canvas.screen;
+            }
+            Place::Memory(..) if !script.advance(canvas) => return unanswered(),
             _ => {}
         }
         if leaving(stage) {
-            return None;
+            return Err(Abort);
         }
         // 答えた後のキーは、ページに残しておく
         while !kit.answered() && let Some(code) = if headless { script.keys.pop_front() } else { kingy::get_key_code() } {
@@ -352,19 +411,21 @@ fn run(kit: &mut Kit, canvas: &mut Canvas, cancel: bool) -> Option<String> {
             if !script.keys.is_empty() {
                 stage.steps.push_front(Step::Keys(script.keys.into()));
             }
-            return (!cancel || button == 0).then_some(text);
+            stage.unanswered = 0;
+            return Ok((!cancel || button == 0).then_some(text));
         }
         if resized || !canvas.draw(kit) {
-            let empty = Canvas { surface: Surface::memory(&mut [], 0, 0, 100), width: 1, height: 0, below: Vec::new() };
-            *canvas = core::mem::replace(canvas, empty).resize()?;
+            let empty = Canvas { surface: Surface::memory(&mut [], 0, 0, 100), screen: (0, 0), width: 1, height: 0, below: Vec::new() };
+            let Some(fresh) = core::mem::replace(canvas, empty).resize() else { return unanswered() };
+            *canvas = fresh;
             kit.touch([0, 0, canvas.width as i32, canvas.height as i32]);
             canvas.draw(kit);
         }
-        let rect = kit.dialog_rect().map(|rect| rect.map(|v| v.max(0) as u32));
-        if matches!(stage.place, Place::Window) && rect != overlay {
-            // 子のタスクのページより手前に出す
-            kingy::set_overlays(rect.as_slice(), 0);
-            overlay = rect;
+        let front: Vec<[u32; 4]> = kit.dialog_rect().into_iter().chain(kit.candidate_rect()).map(|rect| rect.map(|v| v.max(0) as u32)).collect();
+        if matches!(stage.place, Place::Window) && front != overlay {
+            kingy::set_overlays(&front, 0); // デスクトップなら、ほかのウィンドウより手前に出す
+            cover_children(&front);
+            overlay = front;
         }
     }
 }

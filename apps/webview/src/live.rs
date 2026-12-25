@@ -13,6 +13,7 @@ use engine::{Document, NodeId, NodeKind, names};
 use fetch::http::Request;
 use i3engine_js::Vm;
 use kingy::ui::Key;
+use web::Abort;
 use web::frames::Packet;
 use web::events::{self, KeyInit, MouseInit, Target};
 use web::geometry::LayoutBox;
@@ -338,15 +339,15 @@ impl web::Embedder for Host {
         true
     }
 
-    fn alert(&mut self, message: &str) {
-        crate::modal::ask(&self.dialog_title(), message, None, false);
+    fn alert(&mut self, message: &str) -> Result<(), Abort> {
+        crate::modal::ask(&self.dialog_title(), message, None, false).map(|_| ())
     }
 
-    fn confirm(&mut self, message: &str) -> bool {
-        crate::modal::ask(&self.dialog_title(), message, None, true).is_some()
+    fn confirm(&mut self, message: &str) -> Result<bool, Abort> {
+        crate::modal::ask(&self.dialog_title(), message, None, true).map(|answer| answer.is_some())
     }
 
-    fn prompt(&mut self, message: &str, default: &str) -> Option<String> {
+    fn prompt(&mut self, message: &str, default: &str) -> Result<Option<String>, Abort> {
         crate::modal::ask(&self.dialog_title(), message, Some(default), true)
     }
 

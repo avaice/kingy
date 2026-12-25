@@ -170,10 +170,10 @@ impl Embed {
         let mut placed: Vec<[u32; 4]> = Vec::new();
         if let Some(area) = clip(rect) {
             placed.push(area);
-            placed.extend(self.covers.iter().filter_map(|&c| clip(c)).take(8));
+            placed.extend(self.covers.iter().filter_map(|&c| clip(c)).take(modal::MAX_COVERS));
         }
         if placed != remote.placed {
-            kingy::place_child(child, &placed);
+            modal::place_child(child, placed.clone());
             remote.placed = placed;
         }
     }
@@ -370,6 +370,7 @@ impl View {
                 None => return,
                 Some(Received::Gone) => {
                     remote.child = None;
+                    modal::remove_child(child);
                     remote.placed.clear();
                     remote.size = (0, 0, 0);
                     remote.state.loading = false;
@@ -450,6 +451,7 @@ impl View {
         for embed in self.pages.iter().filter(|embed| !found.iter().any(|(n, ..)| *n == embed.node)) {
             if let Kind::Remote(Remote { child: Some(child), .. }) = embed.kind {
                 kingy::kill(child as u8);
+                modal::remove_child(child);
             }
         }
         self.pages.retain(|embed| found.iter().any(|(n, ..)| *n == embed.node));
@@ -699,7 +701,7 @@ impl View {
             Kind::Local(_) => None,
         });
         if self.headless.is_none() {
-            kingy::focus_child(child.unwrap_or(0));
+            modal::focus_child(child.unwrap_or(0));
         }
         if let Some(i) = target {
             let node = self.pages[i].node;
