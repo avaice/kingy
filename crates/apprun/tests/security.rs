@@ -18,6 +18,7 @@ use webview::hsts;
 use webview::guard::{self, Guard, Initiator, Visiting};
 use webview::net::{Batch, Url};
 use webview::page::Page;
+use webview::session::{ORIGINS_MAX, SIZE_MAX, Sessions};
 
 struct Hit {
     line: String, // "GET /path"
@@ -50,6 +51,10 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         "GET /bounces" => (200, HTML, "<script>const up = parent; up.last = window; var bounce = (n) => { if (n === 5) up.drop(window); return up.back(n + 1); }; up.inner.push('bounces ' + bounce(0))</script>"),
         "GET /denied" => (200, "Content-Type: text/html\r\nX-Frame-Options: DENY", "<script>parent.postMessage('denied shown', '*')</script>"),
         "GET /focus" => (200, HTML, "<a href=/focused>x</a><script>document.links[0].focus()</script>"),
+        "GET /embed" => (200, HTML, "<script>window.results = []; onmessage = e => results.push(e.data)</script><iframe src='%other%/stored'></iframe><iframe src='/shared'></iframe><iframe sandbox=allow-scripts src='/stored'></iframe>"),
+        "GET /stored" => (200, HTML, "<script>let had; try { had = sessionStorage.n; sessionStorage.n = 'inner' } catch (e) { had = e.name } parent.postMessage(origin + ' ' + had, '*')</script>"),
+        "GET /shared" => (200, HTML, "<script>const had = sessionStorage.n; sessionStorage.n = 'shared'; parent.postMessage('own ' + had, '*')</script>"),
+        "GET /empty" => (200, HTML, "<script></script>"),
         "GET /csp" => (200, "Content-Type: text/html\r\nContent-Security-Policy: script-src 'nonce-a'; connect-src 'none'", "<script>window.bad = 1</script><script nonce=a>window.results = ['inline ' + window.bad]; fetch('/ok').then(() => results.push('sent'), () => results.push('blocked')).then(() => window.done = 1)</script>"),
         "GET /slow" => {
             std::thread::sleep(Duration::from_millis(1500));
@@ -219,6 +224,8 @@ fn security() {
     b.open("/csp");
     assert_eq!(b.results(), ["inline undefined", "blocked"]);
     address(&mut b);
+    sessions(&mut b);
+    session_limits();
     suffixes();
     cookies();
     cookie_dates();
@@ -334,6 +341,62 @@ fn address(b: &mut Browser) {
     assert_eq!(b.page.state().url, format!("{own}/frames"));
     b.until("slow", |b| !b.page.loading_document());
     assert_eq!(b.page.state().url, slow);
+}
+
+// sessionStorage は、ページを移っても残り、別のウィンドウや、別のサイトの中の iframe とは分かれる
+fn sessions(b: &mut Browser) {
+    let other = b.own.replace("127.0.0.1", "localhost");
+    let read = "String(sessionStorage.n)";
+    b.open("/empty");
+    b.eval("sessionStorage.n = 'mine'");
+    b.open("/csp");
+    assert_eq!(b.eval(read), "mine");
+    for had in ["undefined", "inner"] {
+        b.open("/embed");
+        b.until("frames", |b| b.eval("String(results.length)") == "3");
+        let results = b.eval("results.sort().join()");
+        assert!(results.contains(&format!("{other} {had}")) && results.contains("null ") && !results.contains("null inner"), "{results}");
+        // 同じ出どころの iframe とは、同じ中身を使う
+        assert!(results.contains("own mine") && results.matches("mine").count() == 1, "{results}");
+        assert_eq!(b.eval(read), "shared");
+        b.eval("sessionStorage.n = 'mine'");
+    }
+    let go = |b: &mut Browser, url: String| {
+        b.page.navigate(Visiting::user(Url::parse(&url, None).unwrap()), false);
+        b.until(&url, |b| !b.page.loading_document());
+    };
+    go(b, format!("{other}/empty"));
+    assert_eq!(b.eval(read), "undefined");
+    b.eval("sessionStorage.n = 'top'");
+    b.open("/empty");
+    assert_eq!(b.eval(read), "mine");
+    b.page = Page::new(100);
+    b.page.frame.place([0, 0, 600, 400], 100, &b.view);
+    b.open("/empty");
+    assert_eq!(b.eval(read), "undefined");
+}
+
+fn session_limits() {
+    let mut sessions = Sessions::default();
+    let top = "https://a.test";
+    let items = |size: usize| vec![("k".to_string(), "x".repeat(size - 1))];
+    let left = |sessions: &Sessions, count: usize| (0..count).filter(|n| !sessions.load(top, &format!("https://{n}.test")).is_empty()).count();
+    for n in 0..ORIGINS_MAX + 5 {
+        sessions.save(top, &format!("https://{n}.test"), &items(10));
+    }
+    assert_eq!(left(&sessions, ORIGINS_MAX + 5), ORIGINS_MAX);
+    assert!(sessions.load(top, "https://0.test").is_empty());
+    for n in 0..5 {
+        sessions.save(top, &format!("https://{n}.test"), &items(SIZE_MAX / 4));
+    }
+    assert_eq!(left(&sessions, ORIGINS_MAX + 5), 4);
+    sessions.save(top, "https://4.test", &[]);
+    assert_eq!(left(&sessions, 5), 3);
+    sessions.save(top, "https://4.test", &items(SIZE_MAX + 1));
+    assert_eq!(left(&sessions, 5), 3);
+    // 出どころのない文書の中では、覚えない
+    sessions.save("null", top, &items(10));
+    assert!(sessions.load("null", top).is_empty());
 }
 
 // https://github.com/publicsuffix/list の tests/test_psl.txt から

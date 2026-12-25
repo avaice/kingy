@@ -2,6 +2,7 @@
 use crate::cookie::{self, Scope};
 use crate::guard::{Guard, Visiting};
 use crate::net::{Delivery, Streams, Url};
+use crate::session::Sessions;
 use crate::styled::Screen;
 use alloc::boxed::Box;
 use alloc::format;
@@ -78,6 +79,8 @@ struct Shared {
     streams: Streams,
     url: String,
     context: Context,
+    sessions: Rc<RefCell<Sessions>>,
+    top: String, // 一番上の文書の出どころ
     navigate: Option<(String, bool)>,
     link_dialog: Option<crate::api::DialogRequest>,
     reload: bool,
@@ -321,6 +324,16 @@ impl web::Embedder for Host {
     fn cookie_set(&mut self, url: &str, value: &str) {
         if let Ok(url) = Url::parse(url, None) {
             cookie::set(&url, value, false, self.scope());
+        }
+    }
+
+    fn session_load(&mut self, origin: &str) -> Vec<(String, String)> {
+        self.shared.try_borrow().map_or(Vec::new(), |shared| shared.sessions.borrow().load(&shared.top, origin))
+    }
+
+    fn session_save(&mut self, origin: &str, items: &[(String, String)]) {
+        if let Ok(shared) = self.shared.try_borrow() {
+            shared.sessions.borrow_mut().save(&shared.top, origin, items);
         }
     }
 
@@ -705,6 +718,8 @@ impl Live {
             streams: Streams::new(),
             url: String::from(url.as_str()),
             context: context.clone(),
+            sessions: Default::default(),
+            top: context.origin(url.as_str()),
             navigate: None,
             link_dialog: None,
             reload: false,
@@ -750,6 +765,15 @@ impl Live {
     // 文書を出す前に始めた通信（先読み）を、このページの通信にする
     pub fn use_streams(&mut self, streams: Streams) {
         self.shared.borrow_mut().streams = streams;
+    }
+
+    // スクリプトを動かす前に、このウィンドウの sessionStorage を渡す。top は、iframe の中なら一番上の文書の出どころ
+    pub fn use_sessions(&mut self, sessions: Rc<RefCell<Sessions>>, top: Option<&str>) {
+        let mut shared = self.shared.borrow_mut();
+        shared.sessions = sessions;
+        if let Some(top) = top {
+            shared.top = top.into();
+        }
     }
 
     // スクリプトを動かす前に、前からある履歴を渡す

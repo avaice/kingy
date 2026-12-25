@@ -456,6 +456,7 @@ impl Frame {
         frame.screen.borrow_mut().inner = true;
         frame.scripts = !matches!(child.source, Source::Written(_));
         frame.outer = context;
+        frame.sessions = self.sessions.clone();
         frame.frames.outside = Some(outside);
         frame.asleep = self.asleep || self.frames.keyed != Some(node);
         child.told = false;
