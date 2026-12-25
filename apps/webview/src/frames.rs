@@ -658,14 +658,10 @@ impl Frame {
             frame.pointer(kingy::PointerKind::Wheel((delta / crate::frame::WHEEL as f64) as i8), to, mods);
             return true;
         }
-        let before = frame.scroll;
         if !frame.dispatch_wheel(to, delta, mods) {
             return true;
         }
-        if !frame.screen.borrow().locked() {
-            frame.scroll_by((delta * frame.scale as f64 / 100.0) as i64);
-        }
-        frame.scroll != before
+        !frame.screen.borrow().locked() && frame.glide_by(None, (0, (delta * frame.scale as f64 / 100.0) as i32))
     }
 
     // トラックパッドのスクロール。iframe の中で使ったら true

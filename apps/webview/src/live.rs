@@ -78,6 +78,8 @@ struct Shared {
     scroll: (f64, f64),        // CSS px
     scroll_to: Option<f64>,    // JS が頼んだスクロール位置（CSS px）
     scrolled: Vec<NodeId>,     // 中をスクロールして、まだ scroll を出していない要素
+    smooth: Vec<(Option<NodeId>, i32, i32)>, // JS が頼んだ、なめらかなスクロールの行き先（画素。None はページ）
+    gliding: Vec<Option<NodeId>>, // なめらかにスクロールしている所
     view: (f64, f64),          // ビューポートの大きさ（CSS px）
     outer: Option<(f64, f64)>, // ウィンドウの外側の大きさ（CSS px）。なければ view
     resize_to: Option<(f64, f64)>, // JS が頼んだウィンドウの外側の大きさ（CSS px）
@@ -459,23 +461,35 @@ impl web::Embedder for Host {
         screen.scroller(node).map_or((0.0, 0.0), |s| (s.at.0 as f64 / ratio, s.at.1 as f64 / ratio))
     }
 
-    fn scroll_to(&mut self, _doc: &Document, node: Option<NodeId>, x: f64, y: f64, _smooth: bool) {
-        let (Ok(mut shared), Ok(mut screen)) = (self.shared.try_borrow_mut(), self.screen.try_borrow_mut()) else { return };
+    fn scroll_to(&mut self, _doc: &Document, node: Option<NodeId>, x: f64, y: f64, smooth: bool) -> (f64, f64) {
+        let (Ok(mut shared), Ok(mut screen)) = (self.shared.try_borrow_mut(), self.screen.try_borrow_mut()) else { return (0.0, 0.0) };
         screen.refresh();
         let ratio = screen.scale64() as f64 / 64.0;
+        let px = |v: f64| (v * ratio + if v < 0.0 { -0.5 } else { 0.5 }) as i32;
+        shared.smooth.retain(|to| to.0 != node);
         match node {
+            Some(node) if smooth => {
+                let Some(s) = screen.scroller(node) else { return (0.0, 0.0) };
+                let to = (px(x).clamp(s.min.0, s.max.0), px(y).clamp(s.min.1, s.max.1));
+                shared.smooth.push((Some(node), to.0, to.1));
+                return (f64::from(to.0 - s.at.0) / ratio, f64::from(to.1 - s.at.1) / ratio);
+            }
             Some(node) => {
-                let px = |v: f64| (v * ratio + if v < 0.0 { -0.5 } else { 0.5 }) as i32;
                 if screen.scroll_node(node, px(x), px(y)) {
                     shared.note_scroll(node);
                 }
             }
             None => {
                 let y = y.min(screen.height() as f64 / ratio - shared.view.1).max(0.0);
+                if smooth {
+                    shared.smooth.push((None, 0, px(y)));
+                    return (0.0, y - shared.scroll.1);
+                }
                 shared.scroll_to = Some(y);
                 shared.scroll.1 = y;
             }
         }
+        (0.0, 0.0)
     }
 
     fn resize_window(&mut self, width: f64, height: f64) {
@@ -623,6 +637,8 @@ impl Live {
             scroll: (0.0, 0.0),
             scroll_to: None,
             scrolled: Vec::new(),
+            smooth: Vec::new(),
+            gliding: Vec::new(),
             view: (1024.0, 768.0),
             outer: None,
             resize_to: None,
@@ -725,11 +741,13 @@ impl Live {
         let scroll = self.shared.borrow().scroll.1;
         if scroll != self.scrolled {
             self.scrolled = scroll;
-            web::host::scrolled(vm, None);
+            let done = !self.shared.borrow().gliding.contains(&None);
+            web::host::scrolled(vm, None, done);
         }
         let nodes = core::mem::take(&mut self.shared.borrow_mut().scrolled);
         for node in nodes {
-            web::host::scrolled(vm, Some(node));
+            let done = !self.shared.borrow().gliding.contains(&Some(node));
+            web::host::scrolled(vm, Some(node), done);
         }
         // アニメーションを今の時刻に進めて、始まりや終わりを伝える
         let moved = match self.screen.try_borrow_mut() {
@@ -931,7 +949,7 @@ impl Live {
         web::host::Mods { shift: self.mods.0, ctrl: self.mods.1, alt: self.alt, meta: false }
     }
 
-    fn hit(&self, x: f64, y: f64) -> NodeId {
+    pub fn hit(&self, x: f64, y: f64) -> NodeId {
         let (sx, sy) = self.shared.borrow().scroll;
         let target = {
             let mut screen = self.screen.borrow_mut();
@@ -996,18 +1014,15 @@ impl Live {
     }
 
     // (x, y)（CSS px）から、中でスクロールできる要素を (dx, dy)（CSS px）動かす。動けば true
-    pub fn scroll_inner(&mut self, x: f64, y: f64, dx: f64, dy: f64) -> bool {
-        let target = self.hit(x, y);
-        self.scroll_from(target, dx, dy)
+    pub fn take_smooth(&mut self) -> Vec<(Option<NodeId>, i32, i32)> {
+        core::mem::take(&mut self.shared.borrow_mut().smooth)
     }
 
-    // target から外へ、中でスクロールできるいちばん近い要素を動かす
-    pub fn scroll_from(&mut self, target: NodeId, dx: f64, dy: f64) -> bool {
-        let ratio = self.screen.borrow().scale64() as f64 / 64.0;
-        self.scroll_pixels((dx * ratio) as i32, (dy * ratio) as i32, target)
+    pub fn set_gliding(&mut self, nodes: Vec<Option<NodeId>>) {
+        self.shared.borrow_mut().gliding = nodes;
     }
 
-    // 同じく (x, y)（CSS px）から、画素の数で動かす
+    // (x, y)（CSS px）にある、中でスクロールできる要素を、画素の数で動かす
     pub fn scroll_inner_pixels(&mut self, x: f64, y: f64, dx: i32, dy: i32) -> bool {
         let target = self.hit(x, y);
         self.scroll_pixels(dx, dy, target)

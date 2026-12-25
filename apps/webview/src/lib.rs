@@ -28,6 +28,7 @@ pub mod caret;
 mod clip;
 mod editor;
 mod find;
+mod glide;
 pub mod net;
 pub mod preview;
 pub mod reader;

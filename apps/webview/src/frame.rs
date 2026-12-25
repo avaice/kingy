@@ -77,6 +77,7 @@ pub struct Frame {
     clicks: (f64, Point, i32), // 最後に左を押した時刻・場所・続けて押した回数
     pub(crate) editor: Editor,
     pub(crate) finder: Finder,
+    pub(crate) glides: Vec<crate::glide::Glide>, // なめらかにスクロールしている所
     selection_version: u32,     // 画面に写した、文書の選択の版
     pub(crate) frames: Frames,
     pub(crate) scripts: bool,   // スクリプトを動かす
@@ -141,6 +142,7 @@ impl Frame {
             clicks: (f64::MIN, Point { x: 0, y: 0 }, 0),
             editor: Editor::default(),
             finder: Finder::default(),
+            glides: Vec::new(),
             selection_version: 0,
             frames: Frames::new(),
             scripts: true,
@@ -207,6 +209,8 @@ impl Frame {
         self.live = None;
         self.frames.clear();
         self.scroll = 0;
+        self.glides.clear();
+        self.finder = Finder::default();
         (self.active, self.hover, self.kit_focus) = (None, None, None);
         self.drag = None;
         (self.thumb, self.pressed) = (None, None);
@@ -319,6 +323,7 @@ impl Frame {
 
     // JS・画像の読み込みを進める。ページから頼まれたこと（移動など）を返す
     pub fn tick(&mut self, view: &Viewport) -> Option<Requests> {
+        self.glide_tick();
         self.tell_view(view);
         let ratio = self.ratio();
         let mut requests = self.live.as_mut().map(Live::tick);
@@ -1106,7 +1111,7 @@ impl Frame {
                     self.kit_event(Event::Wheel(at, i32::from(notches)));
                     self.sync_field();
                     if before == offset(self) {
-                        self.scroll_by((delta * self.scale as f64 / 100.0) as i64);
+                        self.glide_by(None, (0, (delta * self.scale as f64 / 100.0) as i32));
                     }
                     self.dirty = true;
                     return;
@@ -1131,7 +1136,7 @@ impl Frame {
     // ホストが受け取ったホイール量（CSS px）を DOM に伝えてからスクロールする。
     pub fn wheel(&mut self, at: Point, delta: f64, mods: (bool, bool)) {
         if self.dispatch_wheel(at, delta, mods) && !self.screen.borrow().locked() {
-            self.scroll_by((delta * self.scale as f64 / 100.0) as i64);
+            self.glide_by(None, (0, (delta * self.scale as f64 / 100.0) as i32));
         }
     }
 
@@ -1141,12 +1146,15 @@ impl Frame {
             return false;
         }
         let (x, y) = self.css(at);
-        self.live.as_mut().is_none_or(|live| {
-            live.mods = mods;
-            // Shift を押している間は横へ
-            let (dx, dy) = if mods.0 { (delta, 0.0) } else { (0.0, delta) };
-            live.wheel(x, y, 0.0, delta) && !live.scroll_inner(x, y, dx, dy)
-        })
+        let Some(live) = self.live.as_mut() else { return true };
+        live.mods = mods;
+        if !live.wheel(x, y, 0.0, delta) {
+            return false;
+        }
+        let target = live.hit(x, y);
+        // Shift を押している間は横へ
+        let by = (delta * self.ratio()) as i32;
+        !self.glide_from(target, if mods.0 { (by, 0) } else { (0, by) })
     }
 
     // トラックパッドでスクロールした（by は論理座標。右・下へが正）。使ったら true
@@ -1268,41 +1276,40 @@ impl Frame {
 
     // スクロールに使うキーなら動かして true
     fn scroll_key(&mut self, key: Key) -> bool {
-        let page = self.rect[3] as i64 * 9 / 10;
-        let line = WHEEL * self.scale as i64 / 100;
+        let page = self.rect[3] * 9 / 10;
+        let line = (WHEEL * self.scale as i64 / 100) as i32;
         // フォーカスか最後に押した所が、中でスクロールできる箱の中なら、その箱を動かす
         let ratio = self.ratio();
-        if let Some(live) = self.live.as_mut()
-            && let Some(node) = live.focused().or(self.pressed)
-        {
-            let (line, page, all) = (WHEEL as f64, page as f64 / ratio, 1e6);
+        if let Some(node) = self.focused().or(self.pressed) {
+            let line = (WHEEL as f64 * ratio) as i32;
             let by = match key {
-                Key::Up => (0.0, -line),
-                Key::Down => (0.0, line),
-                Key::Left => (-line, 0.0),
-                Key::Right => (line, 0.0),
-                Key::PageUp => (0.0, -page),
-                Key::PageDown | Key::Character(b' ') => (0.0, page),
-                Key::Home => (0.0, -all),
-                Key::End => (0.0, all),
-                _ => (0.0, 0.0),
+                Key::Up => (0, -line),
+                Key::Down => (0, line),
+                Key::Left => (-line, 0),
+                Key::Right => (line, 0),
+                Key::PageUp => (0, -page),
+                Key::PageDown | Key::Character(b' ') => (0, page),
+                Key::Home => (0, i32::MIN / 2),
+                Key::End => (0, i32::MAX / 2),
+                _ => (0, 0),
             };
-            if by != (0.0, 0.0) && live.scroll_from(node, by.0, by.1) {
+            if by != (0, 0) && self.glide_from(node, by) {
                 return true;
             }
         }
         if self.screen.borrow().locked() {
             return false;
         }
-        match key {
-            Key::Up => self.scroll_by(-line),
-            Key::Down => self.scroll_by(line),
-            Key::PageUp => self.scroll_by(-page),
-            Key::PageDown | Key::Character(b' ') => self.scroll_by(page),
-            Key::Home => self.scroll_by(i64::MIN / 2),
-            Key::End => self.scroll_by(i64::MAX / 2),
+        let by = match key {
+            Key::Up => -line,
+            Key::Down => line,
+            Key::PageUp => -page,
+            Key::PageDown | Key::Character(b' ') => page,
+            Key::Home => i32::MIN / 2,
+            Key::End => i32::MAX / 2,
             _ => return false,
-        }
+        };
+        self.glide_by(None, (0, by));
         true
     }
 }
