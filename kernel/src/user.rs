@@ -29,14 +29,14 @@ pub const SURFACE_BASE: usize = paging::USER_BASE + 0x0400_0000;
 #[cfg(target_arch = "x86_64")]
 pub const SURFACE_BASE: usize = paging::USER_BASE + 0x3000_0000;
 
-// 共有するシステムのファイル（shared_file）を読み取り専用で写す場所。1つにつき SHARED_SLOT ずつ
+// 共有するシステムのファイル（shared_file）を読み取り専用で写す場所
 #[cfg(target_arch = "x86")]
 pub const SHARED_BASE: usize = paging::USER_BASE + 0x1000_0000;
 #[cfg(target_arch = "x86_64")]
 pub const SHARED_BASE: usize = paging::USER_BASE + 0x6000_0000;
-pub const SHARED_SLOT: usize = 0x200_0000; // 32MB（辞書は 24MB まで。remote_update::DICTIONARY_LIMIT）
-pub const SHARED_SLOTS: usize = 8;
-pub const SHARED_END: usize = SHARED_BASE + SHARED_SLOTS * SHARED_SLOT;
+pub const SHARED_LIMIT: usize = 0x200_0000; // 1つ 32MB まで（辞書は 24MB まで。remote_update::DICTIONARY_LIMIT）
+pub const SHARED_FILES: usize = 16;
+pub const SHARED_END: usize = SHARED_BASE + 0x1000_0000; // 合わせて 256MB まで
 
 // アプリの先頭にあるヘッダ（apps/kingy/src/lib.rs の Header と同じ並び）
 //   0: "KNGY"   4: 版   5: type（0 = app, 1 = service, 2 = web）   6: コネクタの数
