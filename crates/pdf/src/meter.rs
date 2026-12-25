@@ -21,7 +21,7 @@ pub struct Held {
 /// 中身と、それが使っている分
 pub struct Metered<T> {
     value: T,
-    _held: Option<Held>,
+    held: Option<Held>,
 }
 
 impl Meter {
@@ -84,7 +84,11 @@ impl Drop for Held {
 impl<T> Metered<T> {
     /// 小さいものと、すぐ捨てるものは、held を None にして数えない
     pub fn new(value: T, held: Option<Held>) -> Metered<T> {
-        Metered { value, _held: held }
+        Metered { value, held }
+    }
+
+    pub fn is_counted(&self) -> bool {
+        self.held.is_some()
     }
 }
 

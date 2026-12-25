@@ -12,7 +12,7 @@ use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use tiny_skia::{Path, Transform};
 
 const BASE: usize = 4096; // フォント 1 つが、中身のほかに使う量
@@ -71,6 +71,7 @@ pub struct Font {
     pub resources: Option<Rc<Dict>>,
     glyphs: RefCell<BTreeMap<u32, Glyph>>,
     held: Held,
+    remade: Cell<u32>, // 覚えられずに作った字の手間（描画の命令の数に直したもの）
     pub reduced: bool, // メモリが足りず、埋め込まれたファイルを使っていない
 }
 
@@ -119,6 +120,7 @@ impl Font {
             resources: file.dict(dict, "Resources"),
             glyphs: RefCell::default(),
             held,
+            remade: Cell::new(0),
             reduced: false,
         };
         let map = font.to_unicode.as_ref().map_or(0, |map| map.size);
@@ -130,11 +132,10 @@ impl Font {
         if subtype.as_deref() == Some(b"Type3") {
             font.read_type3(file, dict);
         } else if let Some(descriptor) = &descriptor {
-            let (program, size) = program(file, descriptor);
-            if size + SPARE <= font.held.left() && font.held.add(size) {
-                font.program = program;
-            } else {
-                font.reduced = true;
+            let left = font.held.left();
+            match program(file, descriptor).filter(|(_, size)| size + SPARE <= left && font.held.add(*size)) {
+                Some((program, _)) => font.program = program,
+                None => font.reduced = true,
             }
         }
         if child.is_some() {
@@ -209,6 +210,11 @@ impl Font {
         self.held.size()
     }
 
+    /// 前に聞いてから、覚えられずに作った字の手間
+    pub fn take_remade(&self) -> u32 {
+        self.remade.take()
+    }
+
     pub fn vertical(&self) -> bool {
         self.composite.as_ref().is_some_and(|c| c.cmap.vertical)
     }
@@ -258,6 +264,13 @@ impl Font {
         let size = 64 + points * 12;
         if size + SPARE / 2 <= self.held.left() && self.held.add(size) {
             self.glyphs.borrow_mut().insert(code, glyph.clone());
+        } else {
+            let steps = match &self.program {
+                Program::Cff(font) => font.steps.get(),
+                Program::Type1(font) => font.steps.get(),
+                _ => 0,
+            };
+            self.remade.update(|v| v.saturating_add(100 + points as u32 + steps));
         }
         glyph
     }
@@ -389,15 +402,15 @@ fn truetype_path(font: &TrueType, gid: u16) -> Option<Path> {
     font.outline(gid)?.transform(Transform::from_scale(1.0 / font.upem, 1.0 / font.upem))
 }
 
-// 埋め込まれたフォントと、その大きさ。種類は、書いてあるものではなく中身で決める
-fn program(file: &File, descriptor: &Dict) -> (Program, usize) {
+// 埋め込まれたフォントと、その大きさ。大きすぎれば None。種類は、書いてあるものではなく中身で決める
+fn program(file: &File, descriptor: &Dict) -> Option<(Program, usize)> {
     let Some(stream) = ["FontFile2", "FontFile3", "FontFile"].iter().find_map(|key| file.stream(descriptor, key))
     else {
-        return (Program::None, 0);
+        return Some((Program::None, 0));
     };
     let data = file.unpack(&stream).most(MAX_FILE + 1).into_owned();
     if data.len() > MAX_FILE {
-        return (Program::None, 0);
+        return None;
     }
     let type1 = |data: &[u8]| Type1::open(data).map_or(Program::None, Program::Type1);
     let cff = |data| Cff::open(data).map_or(Program::None, Program::Cff);
@@ -422,7 +435,7 @@ fn program(file: &File, descriptor: &Dict) -> (Program, usize) {
         Program::Type1(font) => font.size(),
         _ => 0,
     };
-    (program, size)
+    Some((program, size))
 }
 
 fn composite(file: &File, dict: &Dict, child: &Dict) -> Composite {

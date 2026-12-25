@@ -1,6 +1,7 @@
 //! PDF の値と、その読み取り
 use alloc::rc::Rc;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 const MAX_DEPTH: usize = 64;
 const MAX_ITEMS: usize = 500_000; // 1 つの値の中の、配列と辞書の要素の数
@@ -20,7 +21,7 @@ pub enum Obj {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct Dict(pub Vec<(Rc<[u8]>, Obj)>);
+pub struct Dict(pub Vec<(Rc<[u8]>, Obj)>, Cell<usize>); // 後ろは、数えた後の size（まだなら 0）
 
 #[derive(Debug)]
 pub struct Stream {
@@ -32,13 +33,20 @@ pub struct Stream {
 }
 
 impl Dict {
+    pub fn new(items: Vec<(Rc<[u8]>, Obj)>) -> Dict {
+        Dict(items, Cell::new(0))
+    }
+
     /// 参照をたどらずに引く
     pub fn raw(&self, key: &str) -> Option<&Obj> {
         self.0.iter().find(|(k, _)| **k == *key.as_bytes()).map(|(_, v)| v)
     }
 
     pub fn size(&self) -> usize {
-        40 + self.0.iter().map(|(key, value)| key.len() + 32 + value.size()).sum::<usize>()
+        if self.1.get() == 0 {
+            self.1.set(40 + self.0.iter().map(|(key, value)| key.len() + 32 + value.size()).sum::<usize>());
+        }
+        self.1.get()
     }
 }
 
@@ -314,7 +322,7 @@ impl<'a> Lexer<'a> {
                 }
             }
         }
-        Dict(items)
+        Dict::new(items)
     }
 
     fn string(&mut self) -> Obj {

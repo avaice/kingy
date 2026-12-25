@@ -3,13 +3,14 @@ use crate::names;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::OnceCell;
+use core::cell::{Cell, OnceCell};
 use tiny_skia::{Path, PathBuilder};
 
 type Index = Vec<(usize, usize)>;
 
 const MAX_FONTS: usize = 256; // フォントの辞書の数（番号は 1 byte）
 const MAX_LOCALS: usize = 1 << 18; // フォントの辞書ごとのサブルーチンの合計
+const MAX_STEPS: u32 = 200_000; // 1 字の手続きの長さ
 const MAX_NAME: usize = 127; // 字の名前の長さ
 
 pub struct Cff {
@@ -25,6 +26,7 @@ pub struct Cff {
     names: OnceCell<BTreeMap<Vec<u8>, u16>>, // 名前ごとの字の番号（要るときに作る）
     pub cid: bool,
     pub matrix: [f32; 6],
+    pub steps: Cell<u32>, // 最後に輪郭を作ったときの、手続きの長さ
 }
 
 fn uint(d: &[u8], at: usize, size: usize) -> Option<usize> {
@@ -168,7 +170,21 @@ impl Cff {
             [0.001, 0.0, 0.0, 0.001, 0.0, 0.0]
         });
         let names = OnceCell::new();
-        Some(Cff { chars, global, strings, locals, select, matrices, charset, encoding, names, cid, matrix, data })
+        Some(Cff {
+            chars,
+            global,
+            strings,
+            locals,
+            select,
+            matrices,
+            charset,
+            encoding,
+            names,
+            cid,
+            matrix,
+            steps: Cell::new(0),
+            data,
+        })
     }
 
     /// 使っているメモリの目安
@@ -218,6 +234,7 @@ impl Cff {
         let mut machine = Machine::new(self, self.locals.get(font).map_or(&[], |l| &l[..]));
         machine.glyph(usize::from(gid));
         machine.close();
+        self.steps.set(MAX_STEPS - machine.steps);
         Some((machine.out.finish()?, self.matrices.get(font).copied().flatten()))
     }
 }
@@ -301,7 +318,7 @@ impl<'a> Machine<'a> {
             width: false,
             open: false,
             accent: false,
-            steps: 200_000,
+            steps: MAX_STEPS,
         }
     }
 

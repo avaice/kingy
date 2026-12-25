@@ -4,15 +4,18 @@ use crate::object::{Lexer, Obj, Token, is_space};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::Cell;
 use tiny_skia::{Path, PathBuilder};
 
 const MAX_CHARS: usize = 65536;
+const MAX_STEPS: u32 = 200_000; // 1 字の手続きの長さ
 
 pub struct Type1 {
     chars: BTreeMap<String, Vec<u8>>,
     subrs: Vec<Vec<u8>>,
     encoding: BTreeMap<u8, String>,
     pub matrix: [f32; 6],
+    pub steps: Cell<u32>, // 最後に輪郭を作ったときの、手続きの長さ
 }
 
 fn decrypt(data: &[u8], mut key: u16, skip: usize) -> Vec<u8> {
@@ -122,7 +125,7 @@ impl Type1 {
                 _ => {}
             }
         }
-        (!chars.is_empty()).then_some(Type1 { chars, subrs, encoding, matrix })
+        (!chars.is_empty()).then_some(Type1 { chars, subrs, encoding, matrix, steps: Cell::new(0) })
     }
 
     /// 使っているメモリの目安
@@ -152,10 +155,11 @@ impl Type1 {
             flex: None,
             open: false,
             accent: false,
-            steps: 200_000,
+            steps: MAX_STEPS,
         };
         machine.run(self.chars.get(name)?, 0);
         machine.close();
+        self.steps.set(MAX_STEPS - machine.steps);
         machine.out.finish()
     }
 }

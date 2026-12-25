@@ -116,6 +116,7 @@ fn many_fonts() {
     let mut rest = vec![stream("", load("").unwrap())];
     rest.extend((0..FONTS).map(|_| text(font())));
     let picture = fits(build(&format!("/Resources << /Font << {names} >> >>"), content.as_bytes(), &rest), 1.0);
+    assert!(picture.missing);
     // 上限を超えた後の字も、代わりのフォントで描く
     let lines: Vec<usize> = (0..FONTS).map(|i| dark(&picture, 10 + i * 4 - 4..10 + i * 4)).collect();
     assert!(lines.iter().all(|&n| n > 0), "{lines:?}");
@@ -262,4 +263,46 @@ fn huge_tables_of_objects() {
     data.extend(long("/Type /XRef /Root 1 0 R /Size 8000000 /W [1 0 0]", 1, 8 << 20));
     data.extend(format!(" endobj\nstartxref\n{at}\n%%EOF").bytes());
     fits(data, 1.0);
+}
+
+// まとめたストリーム。中の値は number 番の 1 つで、残りは空白
+fn packed(number: usize, value: &str, length: usize) -> Vec<u8> {
+    let head = format!("{number} 0 {value} ");
+    let first = format!("{number} 0 ").len();
+    let mut data = vec![head.len() as u8 - 1];
+    data.extend(head.bytes());
+    data.extend([129, b' '].repeat(length / 128));
+    stream(&format!("/Type /ObjStm /N 1 /First {first} /Filter /RunLengthDecode"), &data)
+}
+
+// 忘れたものを読み直し続けて、終わらなくなることがない
+#[test]
+fn ends_when_reading_again() {
+    // 覚えきれない大きさの 2 つを、交互に指す
+    let page = format!("/Annots [{}]", "1000 0 R 1001 0 R ".repeat(20_000));
+    let rest = [packed(1000, "<< >>", 20 << 20), packed(1001, "<< >>", 20 << 20)];
+    fits(build(&page, b"", &rest), 1.0);
+    let page = format!("/Annots [{}]", "5 0 R 6 0 R ".repeat(20_000));
+    let large = text(format!("[{}]", "0 ".repeat(400_000)));
+    fits(build(&page, b"", &[large.clone(), large]), 1.0);
+}
+
+#[test]
+fn ends_with_fonts_that_do_not_fit() {
+    let map: String = (0..100).map(|i| format!("<{i:04x}><{}> endbfchar\n", "41".repeat(30_000))).collect();
+    let names: String = (0..40).map(|i| format!("/F{i} {} 0 R ", i + 6)).collect();
+    let font = text("<< /Subtype /Type1 /BaseFont /A /ToUnicode 5 0 R >>");
+    let content: String = (0..2000).map(|i| format!("/F{} 9 Tf ", i % 40)).collect();
+    let mut rest = vec![stream("", map.as_bytes())];
+    rest.extend(vec![font; 40]);
+    let page = format!("/Resources << /Font << {names} >> >>");
+    assert!(fits(build(&page, content.as_bytes(), &rest), 1.0).missing);
+}
+
+#[test]
+fn ends_with_masks_that_do_not_fit() {
+    let page = format!("/Resources << /Font << /F {} >> >>", font());
+    let clips = "q 0 0 m 1000 0 l 500 1000 l W n 0 0 9 9 re f ".repeat(120);
+    let content = format!("{clips} BT /F 9 Tf ({}) Tj ET", "8".repeat(100_000));
+    assert!(fits(build(&page, content.as_bytes(), &[stream("", load("").unwrap())]), 1.4).missing);
 }

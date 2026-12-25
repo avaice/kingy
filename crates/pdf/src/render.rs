@@ -315,7 +315,7 @@ fn matrix(file: &File, dict: &Dict) -> Transform {
 
 /// 読んだフォント。次のページでも使う
 pub struct Embedded {
-    fonts: BTreeMap<u32, (Rc<Font>, bool)>, // 真なら、今のページで使った
+    fonts: BTreeMap<u32, (Option<Rc<Font>>, bool)>, // 読めなければ None。真なら、今のページで使った
     meter: Meter,
 }
 
@@ -330,7 +330,7 @@ impl Embedded {
         let number = if let Obj::Ref(n) = obj { Some(*n) } else { None };
         if let Some((font, used)) = number.and_then(|n| self.fonts.get_mut(&n)) {
             *used = true;
-            return Some(font.clone());
+            return font.clone();
         }
         let obj = file.resolve(obj);
         let dict = obj.dict()?;
@@ -341,20 +341,20 @@ impl Embedded {
             drop(font);
             font = Font::read(file, dict, &self.meter);
         }
-        let font = Rc::new(font?);
+        let font = font.map(Rc::new);
         if let Some(n) = number {
             self.fonts.insert(n, (font.clone(), true));
         }
-        Some(font)
+        font
     }
 
     // ページの終わりに、多すぎれば忘れる
     fn limit(&mut self) {
         self.fonts.retain(|_, (font, used)| {
             *used = false;
-            !font.reduced
+            font.as_ref().is_some_and(|font| !font.reduced)
         });
-        if self.fonts.values().map(|(font, _)| font.size()).sum::<usize>() > MAX_FONTS {
+        if self.fonts.values().flat_map(|(font, _)| font).map(|font| font.size()).sum::<usize>() > MAX_FONTS {
             self.fonts.clear();
         }
     }
@@ -458,11 +458,25 @@ impl<'a> Renderer<'a> {
     }
 
     pub fn is_missing(&self) -> bool {
-        self.missing || self.meter.refused()
+        self.missing || self.meter.refused() || self.file.is_spent()
+    }
+
+    // 覚えられずにやり直した手間を、命令の数から引く
+    fn spend(&mut self, steps: usize) {
+        self.steps = self.steps.saturating_sub(steps as u32);
+        self.missing |= self.steps == 0;
+    }
+
+    fn mask(&mut self, state: &State, area: Area) -> Option<Layer> {
+        let mask = state.mask(area, self.size(), &self.meter);
+        if let Some(made) = mask.as_ref().filter(|mask| !mask.is_counted()) {
+            self.spend(made.data().len() / 4096);
+        }
+        mask
     }
 
     // 描画の命令。捨てるまで、使っている分を数える
-    fn contents<'s>(&self, stream: &'s Stream) -> Option<(Cow<'s, [u8]>, Option<Held>)>
+    fn contents<'s>(&mut self, stream: &'s Stream) -> Option<(Cow<'s, [u8]>, Option<Held>)>
     where
         'a: 's,
     {
@@ -470,6 +484,7 @@ impl<'a> Renderer<'a> {
         let data = self.file.unpack(stream).most(most);
         if most < MAX_OUT && data.len() == most {
             self.meter.refuse();
+            self.spend(most / 256);
             return None;
         }
         let held = if let Cow::Owned(data) = &data { Some(self.meter.take(data.len())?) } else { None };
@@ -813,7 +828,8 @@ impl<'a> Renderer<'a> {
 
     fn read_font(&mut self, obj: &Obj) -> Option<Rc<Font>> {
         let font = self.embedded.read(self.file, obj);
-        self.missing |= font.is_none();
+        // 代わりのフォントでは、描けない字があるかもしれない
+        self.missing |= font.as_ref().is_none_or(|font| font.reduced);
         font
     }
 
@@ -947,7 +963,7 @@ impl<'a> Renderer<'a> {
 
     // 画面と同じ向きの絵を、at に重ねる
     fn lay(&mut self, layer: &Pixmap, at: (i32, i32), area: Area, state: &State) {
-        let mask = state.mask(area, self.size(), &self.meter);
+        let mask = self.mask(state, area);
         let paint = PixmapPaint { opacity: state.alphas[0], blend_mode: state.blend, quality: FilterQuality::Nearest };
         self.out.draw_pixmap(at.0, at.1, layer.as_ref(), &paint, Transform::identity(), plain(&mask));
     }
@@ -1019,7 +1035,10 @@ impl<'a> Renderer<'a> {
         let Some(path) = near else { return };
         let resolution = PathStroker::compute_resolution_scale(&state.ctm);
         let (list, phase) = &state.dash;
-        let dashed = if list.iter().sum::<f32>() * scale > 0.5 && dashes(&path, list) <= MAX_DASHES {
+        let dotted = list.iter().sum::<f32>() * scale > 0.5;
+        let many = dotted && dashes(&path, list) > MAX_DASHES;
+        self.missing |= many;
+        let dashed = if dotted && !many {
             StrokeDash::new(list.clone(), *phase).and_then(|dash| path.dash(&dash, resolution))
         } else {
             None
@@ -1066,7 +1085,7 @@ impl<'a> Renderer<'a> {
                 paint.shader = Pattern::new((*layer).as_ref(), spread, FilterQuality::Bilinear, alpha, ts);
             }
         }
-        let mask = state.mask(area, self.size(), &self.meter);
+        let mask = self.mask(state, area);
         self.out.fill_path(path, &paint, rule, Transform::identity(), plain(&mask));
     }
 
@@ -1222,7 +1241,7 @@ impl<'a> Renderer<'a> {
             self.lay(&out, (seen[0], seen[1]), seen, state);
             return;
         }
-        let mask = state.mask(area, self.size(), &self.meter);
+        let mask = self.mask(state, area);
         draw(&mut self.out, (*pixmap).as_ref(), ts, state.alphas[0], state.blend, plain(&mask));
     }
 
@@ -1231,6 +1250,10 @@ impl<'a> Renderer<'a> {
         let mut rest = text;
         while let Some((char, next)) = font.next(rest, self.unicode) {
             rest = next;
+            self.spend(font.take_remade() as usize);
+            if self.steps == 0 {
+                break;
+            }
             let state = &m.state;
             let size = Transform::from_row(state.size * state.stretch, 0.0, 0.0, state.size, 0.0, state.rise);
             let em = m.text.pre_concat(size).pre_translate(-char.origin.0, -char.origin.1);
@@ -1350,7 +1373,7 @@ impl<'a> Renderer<'a> {
         let Some(area) = bounds(ts, [0.0, 0.0, pixmap.width() as f32, pixmap.height() as f32]).map(cover) else {
             return;
         };
-        let mask = state.mask(area, self.size(), &self.meter);
+        let mask = self.mask(state, area);
         draw(&mut self.out, pixmap.as_ref(), ts, state.alphas[which], state.blend, plain(&mask));
     }
 }
@@ -1554,7 +1577,7 @@ fn inline_image(file: &File, lexer: &mut Lexer, resources: &Dict) -> Option<Stre
             _ => {}
         }
     }
-    let dict = Dict(items);
+    let dict = Dict::new(items);
     let start = (lexer.pos + 1).min(lexer.data.len());
     let rest = &lexer.data[start..];
     let int = |long: &str, short: &str| {
