@@ -9,7 +9,7 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use engine::{Document, NodeId, NodeKind, names};
 use fetch::http::Request;
 use i3engine_js::Vm;
@@ -95,7 +95,8 @@ struct Shared {
     outer: Option<(f64, f64)>, // ウィンドウの外側の大きさ（CSS px）。なければ view
     resize_to: Option<(f64, f64)>, // JS が頼んだウィンドウの外側の大きさ（CSS px）
     alike: bool,     // 外の文書すべてと出どころが同じ
-    used: bool,      // 同じサイトの前の文書、中の iframe、出どころが同じ外の文書のどれかが、操作を受けている
+    used: Rc<Cell<bool>>, // この文書か中の iframe か、同じサイトの前の文書が、操作を受けている
+    outer_used: Vec<Rc<Cell<bool>>>, // 外の文書それぞれの used
     site: Rules,     // 利用者がサイトごとに変えた権限
     blocked: bool,   // その設定で、新しいウィンドウを開かなかった
     focused: bool,   // キーを受けている
@@ -278,7 +279,7 @@ impl web::Embedder for Host {
         match shared.site.get().autoplay {
             Autoplay::Blocked => Autoplay::Blocked,
             Autoplay::Allowed if shared.alike => Autoplay::Allowed,
-            _ if shared.used => Autoplay::Allowed,
+            _ if shared.used.get() || shared.alike && shared.outer_used.iter().any(|used| used.get()) => Autoplay::Allowed,
             _ => Autoplay::AfterActivation,
         }
     }
@@ -759,7 +760,8 @@ impl Live {
             outer: None,
             resize_to: None,
             alike: false,
-            used: false,
+            used: Rc::default(),
+            outer_used: Vec::new(),
             site: Rules::default(),
             blocked: false,
             focused: false,
@@ -1105,10 +1107,10 @@ impl Live {
         let composing = ime == Some(true);
         let location = if self.numpad { 3 } else { 0 }; // DOM_KEY_LOCATION_NUMPAD
         let init = KeyInit { key: &name, code: &code, key_code, location, composing, shift, ctrl: self.mods.1, alt: self.alt, ..KeyInit::default() };
-        let vm = &mut *self.vm;
         if key != Key::Escape {
-            web::input::activate(vm);
+            self.acted();
         }
+        let vm = &mut *self.vm;
         let ok = events::fire_key(vm, target, "keydown", &init);
         if ok && ime.is_none() && matches!(key, Key::Character(_) | Key::Enter) {
             events::fire_key(vm, target, "keypress", &init);
@@ -1131,6 +1133,7 @@ impl Live {
 
     fn press(&mut self, target: NodeId, x: f64, y: f64) -> Option<NodeId> {
         let m = self.input_mods();
+        self.acted();
         web::host::pointer_down(&mut self.vm, target, x, y, 0, 1, &m);
         web::host::pointer_up(&mut self.vm, target, x, y, 0, 1, &m)
     }
@@ -1169,6 +1172,7 @@ impl Live {
     pub fn pointer_down(&mut self, x: f64, y: f64, button: i32, clicks: i32) -> (NodeId, bool) {
         let target = self.hit(x, y);
         let m = self.input_mods();
+        self.acted();
         web::host::pointer_down(&mut self.vm, target, x, y, button, clicks, &m)
     }
 
@@ -1221,16 +1225,30 @@ impl Live {
         self.shared.borrow_mut().alike = alike;
     }
 
-    pub fn alike(&self) -> bool {
-        self.shared.borrow().alike
+    // before: 同じサイトの前の文書が、操作を受けている。outer: 外の文書それぞれの used
+    pub fn set_used(&mut self, before: bool, outer: &[Rc<Cell<bool>>]) {
+        let mut shared = self.shared.borrow_mut();
+        shared.used.set(before);
+        shared.outer_used = outer.to_vec();
     }
 
-    pub fn set_used(&mut self, used: bool) {
-        self.shared.borrow_mut().used |= used;
+    // 利用者が、この文書を操作した。イベントを出す前に呼ぶ（その中で、ほかのフレームの動画を再生できるように）
+    pub fn acted(&mut self) {
+        let shared = self.shared.borrow();
+        shared.used.set(true);
+        shared.outer_used.iter().for_each(|used| used.set(true));
+        drop(shared);
+        web::input::activate(&mut self.vm);
     }
 
     pub fn used(&self) -> bool {
-        self.shared.borrow().used || web::input::has_been_active(&self.vm)
+        self.shared.borrow().used.get()
+    }
+
+    // この文書と、外の文書それぞれの used
+    pub fn all_used(&self) -> Vec<Rc<Cell<bool>>> {
+        let shared = self.shared.borrow();
+        core::iter::once(&shared.used).chain(&shared.outer_used).cloned().collect()
     }
 
     pub fn set_focused(&mut self, focused: bool) {
