@@ -93,13 +93,26 @@ pub struct Kit {
     ime: kingy::ime::Ime,
     candidate_box: Rect,
     compose: [u8; COMPOSE],
+    editing: bool,               // フォーカスが、部品ではなくページの編集できる要素にある
+    marks: Vec<(Rect, u32)>,     // その要素のカーソルと、変換中の文字列の下線
+    marked: Vec<Rect>,           // marks を最後に描いた所
+    anchor: Option<Rect>,        // 変換の候補を出す所
     bar: Option<(Id, [i32; 6])>, // ページのスクロールバーと、最後に渡した場所・total・page・top
     bar_moved: bool,             // スクロールバーが動かされた
     told: Option<(NodeId, (u32, u32, bool))>, // ページに伝えた、入力欄のカーソルと選択
     revealed: Option<(NodeId, u32, usize, [i32; 4])>, // 最後に見える所へ出したカーソル（中身の版, 位置, 欄の範囲）
     options: Vec<NodeId>,        // 出している <select> のメニューの選択肢
     menu: bool,                  // メニューかダイアログを描いた（閉じた跡を消すまで、空にしない）
-    painted: bool,               // 要素の部品を描いた
+    painted: Vec<Rect>,          // 要素の部品を描いた所
+    moved: Vec<Rect>,            // 動いた部品が、前にあった所
+}
+
+// OS のクリップボードの文字
+pub fn clipboard() -> String {
+    let size = kingy::read_clipboard(&mut []).unwrap_or(0);
+    let mut buf = alloc::vec![0; size];
+    let size = kingy::read_clipboard(&mut buf).unwrap_or(0).min(size);
+    String::from_utf8_lossy(&buf[..size]).into_owned()
 }
 
 fn kind_of(doc: &Document, node: NodeId) -> Option<Kind> {
@@ -219,7 +232,7 @@ impl Kit {
         let mut panel = Panel::new(look, ui::skin::FACE);
         let owner = panel.add(Rect::default(), Label::new(""));
         panel.hide(&fonts, owner, true);
-        Some(Kit { fonts, panel, slots: Vec::new(), owner, dialogs: Vec::new(), showing: false, answers: Vec::new(), ime: kingy::new_ime(), candidate_box: Rect::default(), compose: [0; COMPOSE], bar: None, bar_moved: false, told: None, revealed: None, options: Vec::new(), menu: false, painted: false })
+        Some(Kit { fonts, panel, slots: Vec::new(), owner, dialogs: Vec::new(), showing: false, answers: Vec::new(), ime: kingy::new_ime(), candidate_box: Rect::default(), compose: [0; COMPOSE], editing: false, marks: Vec::new(), marked: Vec::new(), anchor: None, bar: None, bar_moved: false, told: None, revealed: None, options: Vec::new(), menu: false, painted: Vec::new(), moved: Vec::new() })
     }
 
     fn slot(&self, id: Id) -> Option<usize> {
@@ -262,6 +275,29 @@ impl Kit {
 
     pub fn focused_field(&self) -> Option<NodeId> {
         self.field().map(|(node, _)| node)
+    }
+
+    // ページの入力欄の値を、文書に合わせる。cancel なら、最後の編集を先に取り消す
+    pub fn follow_value(&mut self, node: NodeId, doc: &Document, cancel: bool) {
+        let Some(index) = self.slots.iter().position(|slot| slot.used && slot.node == node) else { return };
+        if cancel && let Some(field) = self.panel.get_mut::<PageField>(self.slots[index].id) {
+            field.revert();
+            self.ime.reset();
+            self.told = None;
+        }
+        if doc.is_alive(node) {
+            self.update(index, doc);
+        }
+    }
+
+    // ページの入力欄で選んでいる字（伏せている欄は空）
+    pub fn selected_text(&self) -> Option<String> {
+        self.field()?.1.selection().map(String::from)
+    }
+
+    // フォーカスのあるページの入力欄に書き込めるか
+    pub fn writable(&self) -> bool {
+        self.field().is_some_and(|(_, field)| !field.disabled && !field.read_only)
     }
 
     // ページの入力欄で選んでいる範囲（UTF-16）
@@ -375,13 +411,18 @@ impl Kit {
     }
 
     // 前の paint で、文書の上に描いた（ページのスクロールバーは、文書の外にある）
-    pub fn covered(&self) -> bool {
-        self.painted || self.popped()
+    fn covered(&self) -> bool {
+        !self.painted.is_empty() || !self.marks.is_empty() || !self.marked.is_empty() || self.popped()
     }
 
     // 前の paint で、メニュー・ダイアログ・候補の一覧を描いた
     pub fn popped(&self) -> bool {
         self.menu || self.candidate_box.w != 0
+    }
+
+    // 前の paint で、要素の部品を描いた所
+    pub fn painted(&self) -> impl Iterator<Item = &Rect> {
+        self.painted.iter().chain(&self.marked)
     }
 
     // ページのスクロールバーを rect に出す。total・page・top は同じ単位
@@ -463,9 +504,12 @@ impl Kit {
                 && (changed || rect != slot.rect)
             {
                 // 動く前の場所は、ページを描き直してもらう
-                self.panel.damage(slot.rect);
+                self.moved.push(slot.rect);
                 slot.rect = rect;
                 self.panel.set_rect(slot.id, rect);
+            }
+            if rect.is_none() {
+                slot.rect = Rect::default();
             }
         }
         for (index, slot) in self.slots.iter_mut().enumerate() {
@@ -564,9 +608,11 @@ impl Kit {
                 let Some(field) = self.panel.get_mut::<PageField>(id) else { return false };
                 let value = html_value(doc, node);
                 let mut changed = set(&mut field.disabled, disabled) | set(&mut field.read_only, doc.attr(node, names::READONLY).is_some());
+                field.secret = doc.attr(node, names::TYPE).is_some_and(|v| v.eq_ignore_ascii_case("password"));
                 field.limit = doc.attr(node, names::MAXLENGTH).and_then(|v| v.trim().parse().ok());
                 if field.text() != value {
                     field.set_text(&value);
+                    self.told = None; // 選択も、ページのものに合わせ直す
                     changed = true;
                 }
                 changed
@@ -878,11 +924,7 @@ impl Kit {
 
     // OS のクリップボードを面に読んでから f をして、面のクリップボードが変わっていたら OS に書く
     fn with_clipboard<R>(&mut self, f: impl FnOnce(&mut Kit) -> R) -> R {
-        let size = kingy::read_clipboard(&mut []).unwrap_or(0);
-        let mut buf = alloc::vec![0; size];
-        let size = kingy::read_clipboard(&mut buf).unwrap_or(0).min(size);
-        self.panel.clipboard = String::from_utf8_lossy(&buf[..size]).into_owned();
-        drop(buf);
+        self.panel.clipboard = clipboard();
         let before = self.panel.clipboard.clone();
         let result = f(self);
         if self.panel.clipboard != before {
@@ -917,6 +959,39 @@ impl Kit {
         out
     }
 
+    // 編集できる要素のカーソルなど（色と画素の場所）と、変換の候補を出す所を決める
+    pub fn mark(&mut self, editing: bool, marks: Vec<([i32; 4], u32)>, anchor: Option<[i32; 4]>) {
+        let rect = |[x, y, w, h]: [i32; 4]| Rect::new(x, y, w, h);
+        self.editing = editing;
+        self.marks = marks.into_iter().map(|(r, color)| (rect(r), color)).collect();
+        self.anchor = anchor.map(rect);
+    }
+
+    // 未確定の文字列
+    pub fn composed(&self) -> &str {
+        core::str::from_utf8(&self.compose[..self.ime.shown()]).unwrap_or("")
+    }
+
+    // 編集できる要素の未確定の文字列を取り出して、変換を終える
+    pub fn take_composed(&mut self) -> Option<String> {
+        let text = String::from(self.composed());
+        self.ime.reset();
+        self.anchor = None;
+        (!text.is_empty()).then_some(text)
+    }
+
+    // 未確定の文字列のうち、変換している所（UTF-16）
+    pub fn segment(&self) -> Option<(u32, u32)> {
+        let range = self.ime.selected()?;
+        let units = |to: usize| self.composed().get(..to).map_or(0, |s| s.encode_utf16().count() as u32);
+        Some((units(range.start), units(range.end)))
+    }
+
+    // 字を打てる所にフォーカスがあれば Some（変換中なら true）
+    fn composing(&self) -> Option<bool> {
+        if self.editing && !self.panel.dialog_open() { Some(self.ime.shown() > 0) } else { self.panel.composing() }
+    }
+
     // 未確定の文字列を、そのまま確定する
     fn finish_compose(&mut self) -> Option<(Id, Message)> {
         let shown = self.ime.shown();
@@ -929,6 +1004,13 @@ impl Kit {
         self.panel.edit(&self.fonts, Edit::Insert(text))
     }
 
+    // 変換を終えて、確定したことをページに伝える
+    pub fn finish(&mut self, doc: &Document) -> Vec<Effect> {
+        let mut out = Vec::new();
+        self.finish_compose_into(doc, &mut out);
+        out
+    }
+
     fn finish_compose_into(&mut self, doc: &Document, out: &mut Vec<Effect>) {
         let result = self.finish_compose();
         self.effect(result, doc, out);
@@ -936,7 +1018,7 @@ impl Kit {
 
     // 日本語入力が使うキーなら Some（変換中なら true）。フォーカスのある入力欄で、日本語を打っているときの記号・英数字と、変換中のキー
     pub fn ime_key(&self, key: Key, ctrl: bool) -> Option<bool> {
-        let composing = self.panel.composing()?;
+        let composing = self.composing()?;
         if ctrl {
             return None;
         }
@@ -947,9 +1029,8 @@ impl Kit {
     }
 
     // 入力欄の手前の文字（変換の文脈）と、未確定の文字列を並べたもの。手前の文字の長さも返す
-    fn composition(&self) -> ([u8; 4 * CONTEXT + COMPOSE], usize) {
+    fn composition(&self, before: &str) -> ([u8; 4 * CONTEXT + COMPOSE], usize) {
         let mut buffer = [0; 4 * CONTEXT + COMPOSE];
-        let before = self.field().map_or("", |(_, field)| field.before());
         let before = &before[before.char_indices().rev().nth(CONTEXT - 1).map_or(0, |(at, _)| at)..];
         let context = before.len();
         buffer[..context].copy_from_slice(before.as_bytes());
@@ -960,37 +1041,47 @@ impl Kit {
 
     // キーを待つ間に呼ぶ。日本語入力の候補の一覧の続きを作る。一覧が変わったら true（描き直す）
     pub fn ime_idle(&mut self) -> bool {
-        if !self.ime.pending() || self.panel.composing().is_none() {
+        if !self.ime.pending() || self.composing().is_none() {
             return false;
         }
-        let (buffer, context) = self.composition();
+        let (buffer, context) = self.composition(self.field().map_or("", |(_, field)| field.before()));
         let end = context + self.ime.shown();
         self.ime.idle(&buffer[..context + COMPOSE], end, end)
+    }
+
+    // キーを日本語入力に渡す。使ったら、確定した字を返す（未確定の文字列は composed）。before は手前の文字
+    pub fn ime_feed(&mut self, key: Key, numpad: bool, before: &str) -> Option<String> {
+        // 確定した字は、手前の文字と未確定の文字列の間に入って返ってくる
+        let (mut buffer, context) = self.composition(before);
+        let shown = self.ime.shown();
+        let (mut len, mut cursor) = (context + shown, context + shown);
+        if !self.ime.handle_key(key, numpad, &mut buffer[..context + COMPOSE], &mut len, &mut cursor) {
+            return None;
+        }
+        let shown = self.ime.shown().min(cursor - context);
+        self.compose[..shown].copy_from_slice(&buffer[cursor - shown..cursor]);
+        Some(core::str::from_utf8(&buffer[context..cursor - shown]).unwrap_or("").into())
     }
 
     // キー。フォーカスのある入力欄では、日本語入力を先に通す。numpad は、テンキーのキー
     pub fn key(&mut self, key: Key, numpad: bool, shift: bool, ctrl: bool, doc: &Document) -> Vec<Effect> {
         let mut out = Vec::new();
         if self.panel.composing().is_some() && !ctrl {
-            // 確定した字は、手前の文字と未確定の文字列の間に入って返ってくる
-            let (mut buffer, context) = self.composition();
-            let shown = self.ime.shown();
-            let (mut len, mut cursor) = (context + shown, context + shown);
-            if self.ime.handle_key(key, numpad, &mut buffer[..context + COMPOSE], &mut len, &mut cursor) {
-                let shown = self.ime.shown().min(cursor - context);
-                let committed = cursor - shown - context;
-                if committed > 0 {
+            let before = String::from(self.field().map_or("", |(_, field)| field.before()));
+            if let Some(committed) = self.ime_feed(key, numpad, &before) {
+                if !committed.is_empty() {
                     self.panel.edit(&self.fonts, Edit::Compose("", None));
-                    let text = core::str::from_utf8(&buffer[context..context + committed]).unwrap_or("");
-                    let result = self.panel.edit(&self.fonts, Edit::Insert(text));
+                    let result = self.panel.edit(&self.fonts, Edit::Insert(&committed));
                     self.effect(result, doc, &mut out);
                 }
-                self.compose[..shown].copy_from_slice(&buffer[cursor - shown..cursor]);
-                let text = core::str::from_utf8(&self.compose[..shown]).unwrap_or("");
+                let text = core::str::from_utf8(&self.compose[..self.ime.shown()]).unwrap_or("");
                 let result = self.panel.edit(&self.fonts, Edit::Compose(text, self.ime.selected()));
                 self.effect(result, doc, &mut out);
                 return out;
             }
+        }
+        if ctrl {
+            self.finish_compose_into(doc, &mut out);
         }
         if let Some((key, mods)) = convert(key, shift, ctrl) {
             let event = Event::Key(key, mods);
@@ -1037,6 +1128,9 @@ impl Kit {
         if self.panel.dialog_open() {
             return self.panel.dialog_rect(); // 入力欄の場所は分からないので、ダイアログの下に出す
         }
+        if self.editing {
+            return self.anchor;
+        }
         let id = self.panel.focused()?;
         let rect = self.panel.rect(id);
         if let Some(field) = self.panel.get::<PageField>(id) {
@@ -1048,15 +1142,26 @@ impl Kit {
     }
 
     // 変わった部品を描いて、描いた範囲を返す（何も描かなければ None）
-    // under は、部品の下のページを描き直す
+    // under は、部品の下のページを描き直す。all なら、部品の動く前の場所は、もうページを描き直してある
     pub fn paint(&mut self, pixels: &mut [u32], width: usize, height: usize, stride: usize, all: bool, mut under: impl FnMut(&mut [u32], [i32; 4])) -> Option<[i32; 4]> {
         let look = self.panel.look;
         let anchor = self.candidate_anchor();
         self.panel.damage(core::mem::take(&mut self.candidate_box));
+        let moved = core::mem::take(&mut self.moved);
+        let marked = core::mem::take(&mut self.marked);
+        if !all {
+            moved.into_iter().chain(marked).for_each(|rect| self.panel.damage(rect));
+        }
         let mut canvas = Canvas::with_stride(pixels, width, height, stride, &mut self.fonts, look);
         let bounds = canvas.bounds();
         let mut under = |pixels: &mut [u32], rect: Rect| under(pixels, [rect.x, rect.y, rect.w, rect.h]);
         let mut rect = self.panel.paint_over(&mut canvas, all, Some(&mut under)).intersect(bounds);
+        canvas.set_clip(bounds);
+        for &(mark, color) in &self.marks {
+            canvas.fill(mark, color);
+            self.marked.push(mark);
+            rect = rect.union(mark.intersect(bounds));
+        }
         if let Some(anchor) = anchor {
             use ui::skin;
             let list = self.ime.candidates();
@@ -1086,7 +1191,8 @@ impl Kit {
             rect = rect.union(self.candidate_box);
         }
         self.menu = self.panel.menu_open() || self.panel.dialog_open();
-        self.painted = self.slots.iter().any(|slot| slot.used);
+        let margin = 2 * look.line(); // フォーカスの枠が出る分
+        self.painted = self.slots.iter().filter(|slot| slot.used && slot.rect.w > 0).map(|slot| slot.rect.inset(-margin)).collect();
         (rect.w > 0 && rect.h > 0).then_some([rect.x, rect.y, rect.w, rect.h])
     }
 }

@@ -7,7 +7,9 @@ interface Webview extends HTMLElement {
   src: string; url: string; pageTitle: string; loading: boolean; progress: number;
   canGoBack: boolean; canGoForward: boolean; secure: string; link: string;
   download: string; downloaded: number; downloadSize: number; downloadRate: number;
+  canFind: boolean; found: string;
   navigate(url: string): void; back(): void; forward(): void; reload(): void; stop(): void; cancelDownload(): void;
+  edit(command: string): void; find(text: string): void; findNext(text: string): void; findPrevious(text: string): void;
   history(): { url: string; title: string; current: boolean }[];
 }
 type MenuItem = { label: string; key?: string; off?: boolean; on?: boolean; icon?: string; run?: () => void } | "-";
@@ -85,6 +87,7 @@ let barShown = true;
 const page = $("page") as Webview;
 const urlField = $("url") as Field;
 const progress = $("s-progress") as Progress;
+const query = $("query") as Field;
 
 const isHome = (): boolean => page.url === HOME;
 const marked = (): boolean => bookmarks.some(b => b.url === page.url);
@@ -161,9 +164,38 @@ function renderAll(): void {
   renderBookmarks();
   renderStatus();
   renderDownload();
+  renderFind();
+}
+
+function renderFind(): void {
+  if (!page.canFind && finding()) closeFind();
+  $("found").textContent = page.found;
+  const on = page.found !== "" && !page.found.startsWith("0/");
+  tool("previous", on, on ? "up" : "up-off");
+  tool("next", on, on ? "down" : "down-off");
 }
 
 // ---- 操作 ----
+const finding = (): boolean => !$("findbar").className;
+
+function openFind(): void {
+  if (!page.canFind) return;
+  $("findbar").className = "";
+  query.focus();
+  page.find(query.value);
+}
+
+function closeFind(): void {
+  $("findbar").className = "hide";
+  page.find("");
+  page.focus();
+}
+
+function edit(command: string): void {
+  page.focus();
+  page.edit(command);
+}
+
 function go(url: string): void {
   page.navigate(url);
   page.focus();
@@ -191,6 +223,7 @@ function toggleBar(): void {
 // ---- メニュー ----
 const popup = $("popup");
 let menuOpen = "";
+let inField = false; // メニューを開く前に、アドレス欄か検索欄にいた
 
 function closeMenu(): void {
   popup.className = "";
@@ -234,12 +267,12 @@ function menuItems(name: string): MenuItem[] {
   }
   if (name === "edit") {
     return [
-      { label: t("cut"), key: "Ctrl+X", off: true },
-      { label: t("copy"), key: "Ctrl+C", off: true },
-      { label: t("paste"), key: "Ctrl+V", off: true },
-      { label: t("selectAll"), key: "Ctrl+A", off: true },
+      { label: t("cut"), key: "Ctrl+X", off: inField, run: () => edit("cut") },
+      { label: t("copy"), key: "Ctrl+C", off: inField, run: () => edit("copy") },
+      { label: t("paste"), key: "Ctrl+V", off: inField, run: () => edit("paste") },
+      { label: t("selectAll"), key: "Ctrl+A", off: inField, run: () => edit("selectAll") },
       "-",
-      { label: t("find"), key: "Ctrl+F", off: true },
+      { label: t("find"), key: "Ctrl+F", off: !page.canFind, run: openFind },
     ];
   }
   if (name === "view") {
@@ -276,8 +309,9 @@ for (const name of ["file", "edit", "view", "go", "bookmarksMenu"]) {
   };
   menu.addEventListener("mousedown", (e: MouseEvent) => {
     e.stopPropagation();
-    if (menuOpen === name) closeMenu();
-    else open();
+    if (menuOpen === name) return closeMenu();
+    inField = document.activeElement === urlField || document.activeElement === query;
+    open();
   });
   menu.addEventListener("mouseover", () => {
     if (menuOpen && menuOpen !== name) open();
@@ -292,7 +326,12 @@ $("reload").addEventListener("click", reloadOrStop);
 $("home").addEventListener("click", () => go(HOME));
 $("star").addEventListener("click", toggleBookmark);
 $("d-cancel").addEventListener("click", () => page.cancelDownload());
-for (const id of ["back", "forward", "home"]) $(id).setAttribute("title", t(id));
+$("previous").addEventListener("click", () => page.findPrevious(query.value));
+$("next").addEventListener("click", () => page.findNext(query.value));
+$("find-close").addEventListener("click", closeFind);
+query.addEventListener("input", () => page.find(query.value));
+for (const id of ["back", "forward", "home", "previous", "next"]) $(id).setAttribute("title", t(id));
+$("find-close").setAttribute("title", t("close"));
 $("d-cancel").setAttribute("title", t("cancelDownload"));
 urlField.addEventListener("submit", () => go(toUrl(urlField.value)));
 
@@ -314,6 +353,7 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
   if (e.ctrlKey) {
     if (key === "w") kingy.exit();
     else if (key === "l") urlField.focus();
+    else if (key === "f") openFind();
     else if (key === "d") toggleBookmark();
     else if (key === "b" && e.shiftKey) toggleBar();
     else return;
@@ -328,8 +368,15 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
   }
   if (e.key === "Escape") {
     if (popup.className) return closeMenu();
+    if (finding()) return closeFind();
     if (page.loading) return page.stop();
     return;
+  }
+  if (e.key === "Enter" && document.activeElement === query || e.key === "F3" && query.value && page.canFind) {
+    $("findbar").className = "";
+    if (e.shiftKey) page.findPrevious(query.value);
+    else page.findNext(query.value);
+    return done();
   }
   if (e.key === "F5") return done(), page.reload();
   if (e.key === "Backspace" && document.activeElement === page) return done(), page.back();

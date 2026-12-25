@@ -1,5 +1,7 @@
 // 1 つの文書を、画面の中の四角に描いて動かす。アプリの文書と、<k-webview> の中のページが使う
 use crate::api;
+use crate::editor::Editor;
+use crate::find::Finder;
 use crate::frames::Frames;
 use crate::kit::{Effect, Kit};
 use crate::live::{self, Live, Requests};
@@ -38,6 +40,7 @@ struct Drag {
     out: u32,                   // 押した所の、表示した字の位置（どちらへ広げているかを決める）
     clicks: i32,                // 1 字、2 単語、3 段落
     last: (DocPoint, DocPoint), // 最後に選んだ範囲
+    host: Option<NodeId>,       // 編集できる要素の中で選んでいる
 }
 
 pub struct Frame {
@@ -67,11 +70,15 @@ pub struct Frame {
     last_kit: f64,
     touched: f64, // 最後にキー・ボタン・ホイール・ドラッグを受けた時刻
     resync: bool, // 部品を文書に合わせ直す
-    dirty: bool,
+    pub(crate) dirty: bool,
     drag: Option<Drag>,
     thumb: Option<(NodeId, bool, i32, i32)>, // 引いているつまみ（箱, 縦か, 押した所, そのときの位置。画素）
     pressed: Option<NodeId>,    // 最後に押した要素（キーでスクロールする箱を決める）
     clicks: (f64, Point, i32), // 最後に左を押した時刻・場所・続けて押した回数
+    pub(crate) editor: Editor,
+    pub(crate) finder: Finder,
+    pub(crate) asleep: bool, // キーを受けていない（アプリのほかの所にフォーカスがある）
+    pub(crate) glides: Vec<crate::glide::Glide>, // なめらかにスクロールしている所
     selection_version: u32,     // 画面に写した、文書の選択の版
     pub(crate) frames: Frames,
     pub(crate) scripts: bool,   // スクリプトを動かす
@@ -135,6 +142,10 @@ impl Frame {
             thumb: None,
             pressed: None,
             clicks: (f64::MIN, Point { x: 0, y: 0 }, 0),
+            editor: Editor::default(),
+            finder: Finder::default(),
+            asleep: false,
+            glides: Vec::new(),
             selection_version: 0,
             frames: Frames::new(),
             scripts: true,
@@ -202,6 +213,8 @@ impl Frame {
         self.live = None;
         self.frames.clear();
         self.scroll = 0;
+        self.glides.clear();
+        self.finder = Finder::default();
         (self.active, self.hover, self.kit_focus) = (None, None, None);
         self.drag = None;
         (self.thumb, self.pressed) = (None, None);
@@ -317,6 +330,7 @@ impl Frame {
 
     // JS・画像の読み込みを進める。ページから頼まれたこと（移動など）を返す
     pub fn tick(&mut self, view: &Viewport) -> Option<Requests> {
+        self.glide_tick();
         self.tell_view(view);
         let ratio = self.ratio();
         let mut requests = self.live.as_mut().map(Live::tick);
@@ -369,13 +383,15 @@ impl Frame {
             self.frames_tick(requests, layout_changed, view);
         }
         self.dirty |= self.screen.borrow().has_fresh_frame();
-        if layout_changed || self.resync || self.scroll != self.drawn_scroll {
+        let moved = layout_changed || self.resync || self.scroll != self.drawn_scroll;
+        if moved {
             self.resync = false;
             self.sync_kit();
             self.sync_bar();
             self.dirty = true;
         }
         self.sync_field();
+        self.sync_editor(moved);
         self.dirty |= self.kit.as_mut().is_some_and(Kit::ime_idle);
         if now - self.last_kit >= KIT_MS && self.kit.as_ref().is_some_and(|kit| !kit.is_empty()) {
             self.last_kit = now;
@@ -451,7 +467,7 @@ impl Frame {
     }
 
     // JS が動かした入力欄の選択を、部品に合わせる
-    fn follow_field(&mut self) {
+    pub(crate) fn follow_field(&mut self) {
         let Some(kit) = self.kit.as_mut() else { return };
         if let (Some(node), Some(live)) = (kit.focused_field(), self.live.as_ref()) {
             kit.follow_selection(live.field_selection(node));
@@ -506,13 +522,14 @@ impl Frame {
     }
 
     // JS が focus() で動かしたフォーカスを、部品に伝える
-    fn follow_focus(&mut self) {
-        let (Some(live), Some(kit)) = (self.live.as_ref(), self.kit.as_mut()) else { return };
-        let focus = live.focused();
+    pub(crate) fn follow_focus(&mut self) {
+        let Some(focus) = self.live.as_ref().map(Live::focused) else { return };
         if focus == self.kit_focus {
             return;
         }
-        match focus {
+        self.finish_field();
+        let (Some(live), Some(kit)) = (self.live.as_ref(), self.kit.as_mut()) else { return };
+        match live.focused() {
             Some(node) if kit.focus(node) => self.kit_focus = Some(node),
             _ if self.kit_focus.is_some() => {
                 kit.blur();
@@ -523,7 +540,7 @@ impl Frame {
     }
 
     // 部品のフォーカスを、ページ（document.activeElement、focus・blur イベント）に伝える
-    fn tell_focus(&mut self) {
+    pub(crate) fn tell_focus(&mut self) {
         let focus = self.kit.as_ref().and_then(Kit::focused);
         if focus != self.kit_focus {
             self.kit_focus = focus;
@@ -540,6 +557,7 @@ impl Frame {
 
     // ページのフォーカスを node に移す（部品でない要素にも）
     pub fn focus_node(&mut self, node: Option<NodeId>) {
+        self.finish_field();
         if let Some(kit) = self.kit.as_mut() {
             kit.blur();
         }
@@ -549,9 +567,35 @@ impl Frame {
         }
     }
 
-    // 部品から外す（ほかのフレームを触った）
+    // 部品の未確定の文字列を、そのまま確定する
+    fn finish_field(&mut self) {
+        let effects = match (self.kit.as_mut(), self.screen.borrow().doc()) {
+            (Some(kit), Some(doc)) if kit.focused().is_some() => kit.finish(doc),
+            _ => return,
+        };
+        self.apply(effects);
+    }
+
+    // またキーを受ける（blur で外したフォーカスを戻す）
+    pub fn refocus(&mut self) {
+        self.asleep = false;
+        if let Some(frame) = self.frames_key() {
+            return frame.refocus();
+        }
+        if let (Some(node), Some(kit)) = (self.focused(), self.kit.as_mut()) {
+            kit.focus(node);
+        }
+        self.touch_caret(false);
+    }
+
+    // キーを受けなくなる（ほかのフレームを触った）。文書のフォーカスは残す
     pub fn blur(&mut self) {
-        self.frames_blur();
+        self.asleep = true;
+        self.finish_editor();
+        self.finish_field();
+        if let Some(frame) = self.frames_key() {
+            frame.blur();
+        }
         self.media_press = None;
         self.update_media_pointer(None, true);
         if let Some(kit) = self.kit.as_mut() {
@@ -579,7 +623,7 @@ impl Frame {
     }
 
     // 閉じたダイアログの答えを、ページに渡す
-    fn answer(&mut self) {
+    pub(crate) fn answer(&mut self) {
         let Some(kit) = self.kit.as_mut() else { return };
         let answers = kit.take_answers();
         for (callback, button, text) in answers {
@@ -588,7 +632,8 @@ impl Frame {
     }
 
     // 部品で起きたことを、文書に書いてページに伝える
-    fn apply(&mut self, effects: Vec<Effect>) {
+    pub(crate) fn apply(&mut self, effects: Vec<Effect>) {
+        let mut left = effects.iter().filter(|effect| effect.value.is_some()).count();
         for effect in effects {
             let node = effect.node;
             if let Some((name, value)) = effect.attr {
@@ -601,9 +646,22 @@ impl Frame {
                 self.resync = true;
             }
             if let (Some((value, (kind, data))), Some(selection)) = (effect.value, effect.selection) {
-                self.screen.borrow_mut().edit(node, |doc| doc.set_user_value(node, &value));
-                if let Some(live) = self.live.as_mut() {
-                    live.typed(node, data.as_deref(), kind, selection);
+                left -= 1;
+                // 続けて次の編集もしていたら、もう取り消せない
+                let ok = self.live.as_mut().is_none_or(|live| live.before_input(node, data.as_deref(), kind)) || left > 0;
+                if ok {
+                    self.screen.borrow_mut().edit(node, |doc| doc.set_user_value(node, &value));
+                    if let Some(live) = self.live.as_mut() {
+                        live.typed(node, data.as_deref(), kind, selection);
+                    }
+                }
+                // ページが値・選択・フォーカスを変えていたら、次のキーの前に部品を合わせる
+                if left == 0 {
+                    if let (Some(kit), Some(doc)) = (self.kit.as_mut(), self.screen.borrow().doc()) {
+                        kit.follow_value(node, doc, !ok);
+                    }
+                    self.follow_field();
+                    self.follow_focus();
                 }
                 self.resync = true;
             } else if let (Some((start, end, backward)), Some(live)) = (effect.selection, self.live.as_mut()) {
@@ -637,9 +695,14 @@ impl Frame {
         let height = pixels.len() / stride.max(1);
         self.scrolled = core::mem::replace(&mut self.drawn_scroll, self.scroll) != self.scroll || core::mem::take(&mut self.full);
         let mut screen = self.screen.borrow_mut();
-        if self.scrolled && (self.lidded || screen.visible_media().is_some() || self.kit.as_ref().is_some_and(Kit::covered)) {
-            // ページをずらすと、上に重ねた絵も一緒に動くので、全部描き直す
-            screen.invalidate();
+        if self.scrolled {
+            // ページをずらすと、上に重ねた絵も一緒に動くので、描き直す
+            if self.lidded || screen.visible_media().is_some() || self.kit.as_ref().is_some_and(Kit::popped) {
+                screen.invalidate();
+            }
+            for rect in self.kit.iter().flat_map(Kit::painted) {
+                screen.overlaid([rect.x, rect.y, rect.w, rect.h]);
+            }
         }
         let changed = if screen.doc().is_some() {
             screen.draw(pixels, stride, area, self.scroll as i32, None)
@@ -829,7 +892,7 @@ impl Frame {
     }
 
     // 文書の選択が変わっていたら、画面に写す
-    fn sync_selection(&mut self) {
+    pub(crate) fn sync_selection(&mut self) {
         let Some(live) = self.live.as_mut() else { return };
         let version = live.selection_version();
         if version == self.selection_version {
@@ -837,12 +900,13 @@ impl Frame {
         }
         self.selection_version = version;
         let selection = live.selection().map(|(start, end, _)| (start, end));
+        self.touch_caret(false);
         self.screen.borrow_mut().set_selection(selection);
         self.dirty = true;
     }
 
     // 利用者の操作で、文書の選択を変える
-    fn select(&mut self, range: Option<(DocPoint, DocPoint)>) {
+    pub(crate) fn select(&mut self, range: Option<(DocPoint, DocPoint)>) {
         if let Some(live) = self.live.as_mut() {
             live.select(range);
         }
@@ -853,13 +917,18 @@ impl Frame {
     fn start_select(&mut self, target: NodeId, at: Point, clicks: i32, shift: bool) {
         self.drag = None;
         let (x, y) = self.page_px(at);
+        let host = self.host_of(target);
         let (caret, unit) = {
             let mut screen = self.screen.borrow_mut();
             // user-select: none の所と、引っ張って動かすもの（リンク・画像）からは選ばない
-            if !screen.selectable(target) || screen.doc().is_some_and(|doc| draggable(doc, target)) {
+            if host.is_none() && (!screen.selectable(target) || screen.doc().is_some_and(|doc| draggable(doc, target))) {
                 return;
             }
-            let Some(caret) = screen.caret_at(x, y) else {
+            let caret = match host {
+                Some(host) => screen.editor_at(host, x, y),
+                None => screen.caret_at(x, y),
+            };
+            let Some(caret) = caret else {
                 drop(screen);
                 self.select(None);
                 return;
@@ -877,7 +946,7 @@ impl Frame {
             // 今の選択の起点から広げる
             if let Some((start, end, backward)) = live.selection() {
                 let anchor = if backward { end } else { start };
-                self.drag = Some(Drag { unit: (anchor, anchor), out: caret.out, clicks, last: (anchor, caret.point) });
+                self.drag = Some(Drag { unit: (anchor, anchor), out: caret.out, clicks, last: (anchor, caret.point), host });
                 self.select(Some((anchor, caret.point)));
                 return;
             }
@@ -885,7 +954,7 @@ impl Frame {
         if !live.select_start(caret.point.0) {
             return;
         }
-        self.drag = Some(Drag { unit, out: caret.out, clicks, last: unit });
+        self.drag = Some(Drag { unit, out: caret.out, clicks, last: unit, host });
         self.select(Some(unit));
     }
 
@@ -905,7 +974,11 @@ impl Frame {
         let Some(drag) = self.drag.as_ref() else { return };
         let range = {
             let mut screen = self.screen.borrow_mut();
-            let Some(caret) = screen.caret_at(x, y) else { return };
+            let caret = match drag.host {
+                Some(host) => screen.editor_at(host, x, y),
+                None => screen.caret_at(x, y),
+            };
+            let Some(caret) = caret else { return };
             let back = caret.out < drag.out;
             let unit = match screen.all_root(caret.point.0) {
                 Some(el) => screen.doc().map_or((caret.point, caret.point), |doc| around(doc, el)),
@@ -921,14 +994,8 @@ impl Frame {
         }
     }
 
-    // Ctrl+C: 選んだ字をクリップボードへ
-    fn copy(&mut self) -> bool {
-        let text = self.screen.borrow().selected_text();
-        !text.is_empty() && kingy::write_clipboard(&text)
-    }
-
     // Ctrl+A: 本文をすべて選ぶ
-    fn select_all(&mut self) {
+    pub(crate) fn select_all(&mut self) {
         let body = {
             let screen = self.screen.borrow();
             let Some(doc) = screen.doc() else { return };
@@ -952,7 +1019,9 @@ impl Frame {
                 let (mouse, number) = which(button);
                 if let Some(hit) = self.kit.as_ref().and_then(|kit| kit.candidate_at(at)) {
                     self.candidate_down[number / 2] = true;
-                    if number == 0 && let Some(key) = hit {
+                    if number == 0 && let Some(key) = hit && let Some(host) = self.editing_host() {
+                        self.editor_key(host, key, (false, false, false), false);
+                    } else if number == 0 && let Some(key) = hit {
                         let effects = {
                             let screen = self.screen.borrow();
                             let Some(doc) = screen.doc() else { return };
@@ -963,6 +1032,7 @@ impl Frame {
                     }
                     return;
                 }
+                self.finish_editor();
                 let kit = self.kit.as_ref().is_some_and(|kit| kit.wants(at));
                 self.kit_down[number / 2] = kit;
                 // ページの入力欄は、ふつうの要素としてイベントも受け取る
@@ -1075,7 +1145,7 @@ impl Frame {
                     self.kit_event(Event::Wheel(at, i32::from(notches)));
                     self.sync_field();
                     if before == offset(self) {
-                        self.scroll_by((delta * self.scale as f64 / 100.0) as i64);
+                        self.glide_by(None, (0, (delta * self.scale as f64 / 100.0) as i32));
                     }
                     self.dirty = true;
                     return;
@@ -1100,7 +1170,7 @@ impl Frame {
     // ホストが受け取ったホイール量（CSS px）を DOM に伝えてからスクロールする。
     pub fn wheel(&mut self, at: Point, delta: f64, mods: (bool, bool)) {
         if self.dispatch_wheel(at, delta, mods) && !self.screen.borrow().locked() {
-            self.scroll_by((delta * self.scale as f64 / 100.0) as i64);
+            self.glide_by(None, (0, (delta * self.scale as f64 / 100.0) as i32));
         }
     }
 
@@ -1110,12 +1180,15 @@ impl Frame {
             return false;
         }
         let (x, y) = self.css(at);
-        self.live.as_mut().is_none_or(|live| {
-            live.mods = mods;
-            // Shift を押している間は横へ
-            let (dx, dy) = if mods.0 { (delta, 0.0) } else { (0.0, delta) };
-            live.wheel(x, y, 0.0, delta) && !live.scroll_inner(x, y, dx, dy)
-        })
+        let Some(live) = self.live.as_mut() else { return true };
+        live.mods = mods;
+        if !live.wheel(x, y, 0.0, delta) {
+            return false;
+        }
+        let target = live.hit(x, y);
+        // Shift を押している間は横へ
+        let by = (delta * self.ratio()) as i32;
+        !self.glide_from(target, if mods.0 { (by, 0) } else { (0, by) })
     }
 
     // トラックパッドでスクロールした（by は論理座標。右・下へが正）。使ったら true
@@ -1201,6 +1274,9 @@ impl Frame {
         if !modal && self.live.as_mut().is_some_and(|live| !live.key(key, shift, ime)) && ime.is_none() {
             return true;
         }
+        if !modal {
+            self.follow_focus();
+        }
         if !modal && !ctrl && !alt {
             if self.media_key(key) {
                 self.reveal_media_focus();
@@ -1214,30 +1290,19 @@ impl Frame {
                 return true;
             }
         }
+        if !modal && ctrl && !alt && let Key::Character(c) = key && self.shortcut(c.to_ascii_lowercase(), shift) {
+            return true;
+        }
+        if !modal && let Some(host) = self.editing_host() && self.editor_key(host, key, mods, numpad) {
+            return true;
+        }
         let focused = modal || self.kit.as_ref().is_some_and(|kit| kit.focused().is_some());
         if !focused && !matches!(key, Key::Tab | Key::BackTab) {
-            if ctrl && !alt {
-                match key {
-                    Key::Character(b'c' | b'C') => return self.copy(),
-                    Key::Character(b'a' | b'A') => {
-                        self.select_all();
-                        return true;
-                    }
-                    _ => {}
-                }
-            }
             return !alt && !ctrl && self.scroll_key(key);
         }
-        self.follow_field();
-        let effects = {
-            let Some(kit) = self.kit.as_mut() else { return false };
-            let screen = self.screen.borrow();
-            let Some(doc) = screen.doc() else { return false };
-            kit.key(key, numpad, shift, ctrl, doc)
-        };
-        self.apply(effects);
-        self.answer();
-        self.tell_focus();
+        if !self.kit_key(key, numpad, shift, ctrl) {
+            return false;
+        }
         // 入力欄で使わないキー（ファンクションキー・Esc・Ctrl の組み合わせ）は、使っていないことにする
         let editing = matches!(key, Key::Character(b'a' | b'c' | b'v' | b'x' | b'y' | b'z' | b'A' | b'C' | b'V' | b'X' | b'Y' | b'Z'));
         modal || !(alt || ctrl && !editing || matches!(key, Key::Escape | Key::F1 | Key::F2 | Key::F3 | Key::F4 | Key::F5 | Key::F6 | Key::F7 | Key::F8 | Key::F9 | Key::F10 | Key::F11 | Key::F12))
@@ -1245,41 +1310,40 @@ impl Frame {
 
     // スクロールに使うキーなら動かして true
     fn scroll_key(&mut self, key: Key) -> bool {
-        let page = self.rect[3] as i64 * 9 / 10;
-        let line = WHEEL * self.scale as i64 / 100;
+        let page = self.rect[3] * 9 / 10;
+        let line = (WHEEL * self.scale as i64 / 100) as i32;
         // フォーカスか最後に押した所が、中でスクロールできる箱の中なら、その箱を動かす
         let ratio = self.ratio();
-        if let Some(live) = self.live.as_mut()
-            && let Some(node) = live.focused().or(self.pressed)
-        {
-            let (line, page, all) = (WHEEL as f64, page as f64 / ratio, 1e6);
+        if let Some(node) = self.focused().or(self.pressed) {
+            let line = (WHEEL as f64 * ratio) as i32;
             let by = match key {
-                Key::Up => (0.0, -line),
-                Key::Down => (0.0, line),
-                Key::Left => (-line, 0.0),
-                Key::Right => (line, 0.0),
-                Key::PageUp => (0.0, -page),
-                Key::PageDown | Key::Character(b' ') => (0.0, page),
-                Key::Home => (0.0, -all),
-                Key::End => (0.0, all),
-                _ => (0.0, 0.0),
+                Key::Up => (0, -line),
+                Key::Down => (0, line),
+                Key::Left => (-line, 0),
+                Key::Right => (line, 0),
+                Key::PageUp => (0, -page),
+                Key::PageDown | Key::Character(b' ') => (0, page),
+                Key::Home => (0, i32::MIN / 2),
+                Key::End => (0, i32::MAX / 2),
+                _ => (0, 0),
             };
-            if by != (0.0, 0.0) && live.scroll_from(node, by.0, by.1) {
+            if by != (0, 0) && self.glide_from(node, by) {
                 return true;
             }
         }
         if self.screen.borrow().locked() {
             return false;
         }
-        match key {
-            Key::Up => self.scroll_by(-line),
-            Key::Down => self.scroll_by(line),
-            Key::PageUp => self.scroll_by(-page),
-            Key::PageDown | Key::Character(b' ') => self.scroll_by(page),
-            Key::Home => self.scroll_by(i64::MIN / 2),
-            Key::End => self.scroll_by(i64::MAX / 2),
+        let by = match key {
+            Key::Up => -line,
+            Key::Down => line,
+            Key::PageUp => -page,
+            Key::PageDown | Key::Character(b' ') => page,
+            Key::Home => i32::MIN / 2,
+            Key::End => i32::MAX / 2,
             _ => return false,
-        }
+        };
+        self.glide_by(None, (0, by));
         true
     }
 }

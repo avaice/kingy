@@ -1,5 +1,6 @@
 // <input>・<textarea> の、字を打つ所。字・枠・プレースホルダーはページのレイアウトが描くので、ここでは
 // 編集（文字列・カーソル・選択・取り消し・未確定の文字列）と、カーソルの表示だけを受け持つ
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -168,10 +169,20 @@ struct Change {
     typing: bool,
 }
 
+// 編集する前の中身（beforeinput がキャンセルされたら戻す）
+struct Before {
+    text: String,
+    range: (usize, usize),
+    compose: Range<usize>,
+    undo: Vec<Rc<Change>>,
+    redo: Vec<Rc<Change>>,
+}
+
 pub struct PageField {
     pub multiline: bool,
     pub disabled: bool,
     pub read_only: bool,
+    pub secret: bool, // 字を伏せている（コピーさせない）
     pub limit: Option<usize>, // maxlength（UTF-16 の長さ）
     pub place: Place,
     text: String,
@@ -179,9 +190,10 @@ pub struct PageField {
     cursor: usize,
     compose: Range<usize>, // 未確定の文字列
     segment: Option<Range<usize>>,
-    undo: Vec<Change>,
-    redo: Vec<Change>,
+    undo: Vec<Rc<Change>>,
+    redo: Vec<Rc<Change>>,
     version: u32,
+    before: Option<Before>,
     action: (&'static str, Option<String>), // 最後の書き換え（InputEvent の inputType と data）
     column: Option<i32>, // 上下に動くときの x
     wheel: i32,          // 頼まれたスクロール（ホイールの目盛り）
@@ -210,6 +222,7 @@ impl PageField {
             multiline,
             disabled: false,
             read_only: false,
+            secret: false,
             limit: None,
             place: Place::default(),
             text: String::new(),
@@ -220,6 +233,7 @@ impl PageField {
             undo: Vec::new(),
             redo: Vec::new(),
             version: 0,
+            before: None,
             action: ("insertText", None),
             column: None,
             wheel: 0,
@@ -270,6 +284,22 @@ impl PageField {
         self.version
     }
 
+    fn keep(&mut self) {
+        self.before = Some(Before { text: self.text.clone(), range: (self.anchor, self.cursor), compose: self.compose.clone(), undo: self.undo.clone(), redo: self.redo.clone() });
+    }
+
+    // 最後の編集をなかったことにする
+    pub fn revert(&mut self) {
+        let Some(before) = self.before.take() else { return };
+        self.text = before.text;
+        (self.anchor, self.cursor) = before.range;
+        (self.undo, self.redo) = (before.undo, before.redo);
+        // 未確定の文字列が残るなら、確定したことにする
+        self.compose = before.compose;
+        self.commit();
+        self.version += 1;
+    }
+
     pub fn action(&self) -> &(&'static str, Option<String>) {
         &self.action
     }
@@ -307,9 +337,9 @@ impl PageField {
         let removed: String = self.text[range.clone()].into();
         let typing = typing && with != "\n";
         match self.undo.last_mut().filter(|last| typing && last.typing && removed.is_empty() && last.at + last.inserted.len() == range.start) {
-            Some(last) => last.inserted.push_str(with),
+            Some(last) => Rc::make_mut(last).inserted.push_str(with),
             None => {
-                self.undo.push(Change { at: range.start, removed, inserted: with.into(), range: (self.anchor, self.cursor), typing });
+                self.undo.push(Rc::new(Change { at: range.start, removed, inserted: with.into(), range: (self.anchor, self.cursor), typing }));
                 if self.undo.len() > UNDO {
                     self.undo.remove(0);
                 }
@@ -378,7 +408,7 @@ impl PageField {
     fn commit(&mut self) {
         if !self.compose.is_empty() {
             let at = self.compose.start;
-            self.undo.push(Change { at, removed: String::new(), inserted: self.text[self.compose.clone()].into(), range: (at, at), typing: false });
+            self.undo.push(Rc::new(Change { at, removed: String::new(), inserted: self.text[self.compose.clone()].into(), range: (at, at), typing: false }));
             self.redo.clear();
         }
         (self.compose, self.segment) = (0..0, None);
@@ -591,6 +621,7 @@ impl Widget for PageField {
                 return Reply { message: Some(Message::Submit), ..self.finish(before, true) };
             }
             Event::Key(key, mods) => {
+                self.keep();
                 used = self.key(key, mods);
                 if used {
                     self.shown_at = self.now;
@@ -606,7 +637,7 @@ impl Widget for PageField {
     }
 
     fn selection(&self) -> Option<&str> {
-        self.text.get(self.selected())
+        if self.secret { Some("") } else { self.text.get(self.selected()) }
     }
 
     fn composing(&self) -> bool {
@@ -618,6 +649,7 @@ impl Widget for PageField {
             return Reply::NONE;
         }
         let before = self.state();
+        self.keep();
         match edit {
             Edit::SelectAll => {
                 self.commit();

@@ -1,0 +1,91 @@
+// なめらかなスクロール（ホイール、キー、JS の behavior: 'smooth'）
+use engine::NodeId;
+
+use crate::frame::Frame;
+use crate::live;
+
+const USER_MS: f64 = 120.0;   // ホイールとキー
+const SMOOTH_MS: f64 = 350.0; // behavior: 'smooth'
+
+pub struct Glide {
+    node: Option<NodeId>, // 中を動かす要素（None はページ）
+    from: (i32, i32),
+    to: (i32, i32),
+    at: (i32, i32), // 最後に動かした位置
+    start: f64,
+    ms: f64,
+}
+
+impl Frame {
+    // 今の位置と、動ける範囲（画素）
+    fn scroll_range(&self, node: Option<NodeId>) -> Option<[(i32, i32); 3]> {
+        match node {
+            None => Some([(0, self.scroll as i32), (0, 0), (0, self.max_scroll() as i32)]),
+            Some(node) => self.screen.borrow().scroller(node).map(|s| [s.at, s.min, s.max]),
+        }
+    }
+
+    fn glide_to(&mut self, node: Option<NodeId>, to: (i32, i32), ms: f64) {
+        let Some([at, min, max]) = self.scroll_range(node) else { return };
+        let to = (to.0.clamp(min.0, max.0), to.1.clamp(min.1, max.1));
+        self.glides.retain(|glide| glide.node != node);
+        if to != at {
+            self.glides.push(Glide { node, from: at, to, at, start: live::now_ms(), ms });
+        }
+    }
+
+    // 利用者が by（画素）だけ動かした。続けて動かしていれば、行き先に足す。行き先が変われば true
+    pub(crate) fn glide_by(&mut self, node: Option<NodeId>, by: (i32, i32)) -> bool {
+        let Some([at, min, max]) = self.scroll_range(node) else { return false };
+        let last = self.glides.iter().find(|glide| glide.node == node && glide.at == at).map_or(at, |glide| glide.to);
+        let to = (last.0.saturating_add(by.0).clamp(min.0, max.0), last.1.saturating_add(by.1).clamp(min.1, max.1));
+        if to != last {
+            self.glide_to(node, to, USER_MS);
+        }
+        to != last
+    }
+
+    // target から外へ、中でスクロールできるいちばん近い要素を動かす
+    pub(crate) fn glide_from(&mut self, target: NodeId, by: (i32, i32)) -> bool {
+        let node = self.screen.borrow().scroller_from(target, by.0, by.1);
+        node.is_some_and(|node| {
+            self.glide_by(Some(node), by);
+            true
+        })
+    }
+
+    // 今の時刻の位置へ動かす。ほかで動かされていたら、やめる
+    pub(crate) fn glide_tick(&mut self) {
+        let asked = self.live.as_mut().map(live::Live::take_smooth).unwrap_or_default();
+        for (node, x, y) in asked {
+            self.glide_to(node, (x, y), SMOOTH_MS);
+        }
+        let now = live::now_ms();
+        for mut glide in core::mem::take(&mut self.glides) {
+            let Some([at, ..]) = self.scroll_range(glide.node) else { continue };
+            if at != glide.at {
+                continue;
+            }
+            let t = ((now - glide.start) / glide.ms).clamp(0.0, 1.0);
+            let rest = (1.0 - t) * (1.0 - t) * (1.0 - t);
+            let step = |from: i32, to: i32| to - (f64::from(to - from) * rest) as i32;
+            let to = (step(glide.from.0, glide.to.0), step(glide.from.1, glide.to.1));
+            match glide.node {
+                None => self.scroll_to(to.1 as u32),
+                Some(node) => {
+                    if let Some(live) = self.live.as_mut() {
+                        live.scroll_node(node, to.0, to.1);
+                    }
+                }
+            }
+            if let Some([at, ..]) = self.scroll_range(glide.node).filter(|[at, ..]| t < 1.0 && *at != glide.to) {
+                glide.at = at;
+                self.glides.push(glide);
+            }
+        }
+        let nodes = self.glides.iter().map(|glide| glide.node).collect();
+        if let Some(live) = self.live.as_mut() {
+            live.set_gliding(nodes);
+        }
+    }
+}
