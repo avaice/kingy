@@ -491,7 +491,8 @@ fn storage(b: &mut Browser) {
     b.until("reload", |b| b.hits("GET /shop") == count + 1);
     assert_eq!(b.cookie("GET /shop"), "");
     b.until("shop", |b| !b.page.loading_document() && b.eval("String(results.length)") == "3");
-    assert_eq!(b.eval("results.sort().join('|')"), "ad empty shop=1; ad=1|ad on any=1; ad=1|shop 1 shop=1");
+    // 出どころの同じ iframe には、外の文書が書き直した count が見える
+    assert_eq!(b.eval("results.sort().join('|')"), "ad on any=1; ad=1|ad on shop=1; ad=1|shop 1 shop=1");
 }
 
 fn address(b: &mut Browser) {
