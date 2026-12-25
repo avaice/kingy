@@ -13,6 +13,7 @@ expects=()
 uefi=
 ahci=
 nvme=
+no_pit=
 gpt=
 installer=
 dual=
@@ -25,6 +26,7 @@ while [ "$#" -gt 0 ]; do
         --uefi) uefi=1 ;;
         --ahci) ahci=1 ;;
         --nvme) nvme=1 ;;
+        --no-pit) no_pit=1 ;;
         --gpt) gpt=1 ;;
         --installer) installer=1 ;;
         --dual) dual=1 ;;
@@ -54,7 +56,7 @@ case "$arch" in
         qemu=(qemu-system-i386 -cpu pentium3)
         stage2_options=(-D KINGY_X86=1)
         ;;
-    *) echo "usage: ./dev.sh [build|artifacts|ehci|check [アプリ名... | --all] [--expect 行]] [--arch x86|x86_64] [--release] [--uefi [--gpt]] [--ahci | --nvme] [--installer [--dual | --replace]]" >&2; exit 1 ;;
+    *) echo "usage: ./dev.sh [build|artifacts|ehci|check [アプリ名... | --all] [--expect 行]] [--arch x86|x86_64] [--release] [--uefi [--gpt]] [--ahci | --nvme] [--no-pit] [--installer [--dual | --replace]]" >&2; exit 1 ;;
 esac
 if [ -n "$uefi" ] && [ "$arch" != x86_64 ]; then
     echo "error: --uefi は x86_64 だけです" >&2
@@ -316,6 +318,9 @@ if [ -n "$uefi" ]; then
     fi
     qemu+=(-drive "if=pflash,format=raw,readonly=on,file=$firmware")
 fi
+
+# --no-pit: PIT のない機種に似せる
+[ -z "$no_pit" ] || qemu+=(-machine pc,pit=off)
 
 # 起動ディスクをつなぐ先。--ahci なら SATA（AHCI）、--nvme なら NVMe（--installer のときは、インストール先が NVMe になる）
 boot_disk=(-device usb-storage,bus=usb.0,drive=bootdisk,bootindex=0)

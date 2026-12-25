@@ -254,6 +254,17 @@ fn tables(mut f: impl FnMut(&'static [u8])) -> bool {
     true
 }
 
+// HPET のレジスタの物理番地
+pub fn hpet() -> Option<u64> {
+    let mut addr = None;
+    tables(|t| {
+        if &t[..4] == b"HPET" && t.len() >= 56 && t[40] == aml::SYSTEM_MEMORY {
+            addr = Some(u64_at(t, 44));
+        }
+    });
+    addr
+}
+
 // --- 機械 ---
 
 struct Machine {

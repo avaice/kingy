@@ -56,6 +56,7 @@ mod xhci;
 mod ehci;
 mod uhci;
 mod hid;
+mod hpet;
 mod usb_input;
 mod usb_keyboard;
 mod usb_touchpad;

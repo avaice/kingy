@@ -1,9 +1,10 @@
-use crate::{entropy, io::{inb, outb}, pic, process, profile};
+use crate::{entropy, hpet::Hpet, io::{inb, outb}, log, pic, process, profile};
 
 const PIT_FREQ: u32 = 1_193_182; // PITは1秒に 1,193,182 回振動する
 const HZ: u32 = 1000; // 1秒に1000回タイマー発生
 static mut TICKS: u64 = 0;
 static mut TSC_HZ: u64 = 0; // CPU のクロック（TSC）が1秒に進む数
+static mut HPET: Option<Hpet> = None; // PIT が動かないときに使う
 
 pub fn init() {
     let divisor = PIT_FREQ / HZ;
@@ -11,12 +12,26 @@ pub fn init() {
         outb(0x43, 0x36); // 一定間隔で鳴らし続ける
         outb(0x40, divisor as u8);        // 下位8bit
         outb(0x40, (divisor >> 8) as u8); // 上位8bit
+        if !pit_running() {
+            HPET = Hpet::start(HZ);
+            log::text(if (*(&raw const HPET)).is_some() { b"timer: HPET" } else { b"timer: not running" });
+        }
     }
 
-    // TSC の進む速さを、PIT で 20ms 計って求める（途中で設定し直さないよう、一度に数えさせる）
+    // TSC の進む速さを、 20ms 計って求める（途中で設定し直さないよう、一度に数えさせる）
     let start = entropy::rdtsc();
-    pit_wait(20_000, 20_000);
+    wait(20_000, 20_000);
     unsafe { TSC_HZ = (entropy::rdtsc() - start) * 50 };
+}
+
+// PIT のチャンネル0が数えているか（クロックが止められていると、同じ数のまま変わらない）
+fn pit_running() -> bool {
+    let count = || unsafe {
+        outb(0x43, 0x00); // チャンネル0の今の数を読む
+        [inb(0x40), inb(0x40)]
+    };
+    let first = count();
+    (0..1000).any(|_| count() != first)
 }
 
 pub fn tsc_hz() -> u64 {
@@ -109,11 +124,14 @@ pub fn sleep(ms: u64) {
 // 1ms ずつ、割り込みを止めて数えさせる（割り込みの中の delay_us が途中で設定し直さないように）。
 // PIT が数え終わらなくても、TSC（測る前は読む回数）で区切って戻る
 pub fn delay_us(us: u64) {
-    pit_wait(us, 1000);
+    wait(us, 1000);
 }
 
 // delay_us の中身。一度に数えさせるのは chunk_us まで（16bit で数えられるのは約55msまで）
-fn pit_wait(us: u64, chunk_us: u64) {
+fn wait(us: u64, chunk_us: u64) {
+    if let Some(hpet) = unsafe { (*(&raw const HPET)).as_ref() } {
+        return hpet.wait(us);
+    }
     const SPINS: u32 = 1_000_000; // TSC の速さが分かる前の上限（port の読み 1 回は 1us ほど）
     let mut left = us;
     while left > 0 {
