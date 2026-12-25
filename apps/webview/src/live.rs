@@ -19,7 +19,7 @@ use web::geometry::LayoutBox;
 use web::host::Point;
 use web::location::{Environment, HistoryEntry, HistoryStep};
 use web::net::NetRequest;
-use web::security::{Context, Kind, Sandbox};
+use web::security::{Context, Kind};
 
 // JS のヒープの上限。番地を予約するだけでメモリは使わない（さわったページだけが物理メモリになる）ので、空きを見ずに固定にする
 pub const HEAP_LIMIT: usize = 256 << 20;
@@ -83,6 +83,8 @@ struct Shared {
     view: (f64, f64),          // ビューポートの大きさ（CSS px）
     outer: Option<(f64, f64)>, // ウィンドウの外側の大きさ（CSS px）。なければ view
     resize_to: Option<(f64, f64)>, // JS が頼んだウィンドウの外側の大きさ（CSS px）
+    clipboard: bool, // クリップボードに書いてよい文書
+    focused: bool,   // キーを受けている
     screen_size: (f64, f64),
     ratio: f64,                // 1 CSS px の画素数
     posts: Vec<(u32, Packet)>,     // 別のフレームへの知らせ
@@ -225,10 +227,9 @@ impl web::Embedder for Host {
         Some(code_cache())
     }
 
-    // 利用者の操作の直後か、別のサイトの iframe でないかは、エンジンが確かめている
+    // 利用者の操作の直後かどうかは、エンジンが確かめている
     fn clipboard_write(&mut self, text: &str) -> bool {
-        let opaque = self.shared.try_borrow().map_or(true, |shared| shared.context.sandbox.blocks(Sandbox::ORIGIN));
-        !opaque && kingy::write_clipboard(text)
+        self.shared.try_borrow().is_ok_and(|shared| shared.clipboard && shared.focused) && kingy::write_clipboard(text)
     }
 
     fn text_metrics(&mut self, font: &str, text: &str) -> (f64, f64, f64) {
@@ -664,6 +665,8 @@ impl Live {
             view: (1024.0, 768.0),
             outer: None,
             resize_to: None,
+            clipboard: false,
+            focused: false,
             screen_size: (1024.0, 768.0),
             ratio: 1.0,
             posts: Vec::new(),
@@ -1074,6 +1077,14 @@ impl Live {
     // (x, y)（CSS px）から、中でスクロールできる要素を (dx, dy)（CSS px）動かす。動けば true
     pub fn take_smooth(&mut self) -> Vec<(Option<NodeId>, i32, i32)> {
         core::mem::take(&mut self.shared.borrow_mut().smooth)
+    }
+
+    pub fn set_clipboard(&mut self, allowed: bool) {
+        self.shared.borrow_mut().clipboard = allowed;
+    }
+
+    pub fn set_focused(&mut self, focused: bool) {
+        self.shared.borrow_mut().focused = focused;
     }
 
     pub fn set_gliding(&mut self, nodes: Vec<Option<NodeId>>) {
