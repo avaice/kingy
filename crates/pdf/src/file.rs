@@ -10,10 +10,16 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
 const MAX_NUMBER: u32 = 1 << 23; // 番号の上限
 const MAX_LINKS: usize = 32; // 参照の参照をたどる回数
+const MAX_ENTRIES: usize = 2_000_000; // 表に書かれたものの数
+const MAX_CACHE: usize = 16 << 20; // 覚えておく値の量
+const MAX_PACKED: usize = 32 << 20; // まとめたストリームの、解いた後の大きさと、覚えておく量
+const MAX_PLACES: usize = 1 << 20; // まとめたストリームの中の値の数
+const MAX_ITEMS: usize = 48 << 20; // 配列から参照しているものの量の合計
+const MAX_WORK: usize = 1 << 30; // 開く、1 ページを描くといった 1 回の処理で、読む値の量の合計
 
 #[derive(Clone, Copy)]
 enum Entry {
@@ -31,8 +37,11 @@ pub struct File {
     pub trailer: Dict,
     crypt: Option<Crypt>,
     password: String,
-    cache: RefCell<BTreeMap<u32, Obj>>,
+    cache: RefCell<BTreeMap<u32, (Obj, usize)>>, // 値と、その大きさ
+    cached: Cell<usize>,                         // cache の量
     packed: RefCell<BTreeMap<u32, Option<Packed>>>,
+    packed_size: Cell<usize>,     // packed の量
+    work: Cell<usize>,            // あと読める量
     busy: RefCell<BTreeSet<u32>>, // 読んでいる途中のもの（自分を参照する壊れたファイルで止まらないように）
 }
 
@@ -62,7 +71,7 @@ fn plain_table(lexer: &mut Lexer) -> Option<(Vec<(u32, Entry)>, Dict)> {
             if i == 0 && first == 1 && kind == b"f" && generation == 65535 {
                 first = 0;
             }
-            if kind == b"n" && first + i <= u64::from(MAX_NUMBER) {
+            if kind == b"n" && first + i <= u64::from(MAX_NUMBER) && entries.len() < MAX_ENTRIES {
                 entries.push(((first + i) as u32, Entry::At(at as usize, generation as u16)));
             }
         }
@@ -82,7 +91,10 @@ impl File {
             crypt: None,
             password: password.into(),
             cache: RefCell::default(),
+            cached: Cell::new(0),
             packed: RefCell::default(),
+            packed_size: Cell::new(0),
+            work: Cell::new(MAX_WORK),
             busy: RefCell::default(),
         };
         // 暗号があると中を読めないので、先に鍵を作る
@@ -98,6 +110,27 @@ impl File {
             return Err(Error::Broken);
         }
         Ok(file)
+    }
+
+    /// 新しい処理を始める。忘れたものを読み直し続けて終わらなくならないように、処理ごとに量を限る
+    pub fn start(&self) {
+        self.work.set(MAX_WORK);
+    }
+
+    /// 読む量が上限に届いて、読むのをやめた
+    pub fn is_spent(&self) -> bool {
+        self.work.get() == 0
+    }
+
+    fn spend(&self, size: usize) {
+        self.work.set(self.work.get().saturating_sub(size));
+    }
+
+    fn forget(&self) {
+        self.cache.take();
+        self.cached.set(0);
+        self.packed.take();
+        self.packed_size.set(0);
     }
 
     fn has_pages(&self) -> bool {
@@ -157,6 +190,9 @@ impl File {
             let read = |b: &[u8]| b.iter().fold(0u64, |v, &b| v << 8 | u64::from(b));
             'all: for pair in index.chunks_exact(2) {
                 for i in 0..pair[1].max(0) {
+                    if entries.len() >= MAX_ENTRIES {
+                        break 'all;
+                    }
                     let Some(row) = rows.next() else { break 'all };
                     let number = pair[0].saturating_add(i);
                     if !(0..=i64::from(MAX_NUMBER)).contains(&number) {
@@ -178,7 +214,9 @@ impl File {
                 Entry::At(at, generation) => Entry::At(at.saturating_add(self.head), generation),
                 packed => packed,
             };
-            self.entries.entry(number).or_insert(entry);
+            if self.entries.len() < MAX_ENTRIES {
+                self.entries.entry(number).or_insert(entry);
+            }
         }
         Some(trailer)
     }
@@ -187,8 +225,7 @@ impl File {
     fn rebuild(&mut self) {
         self.entries.clear();
         self.crypt = None;
-        self.cache.take();
-        self.packed.take();
+        self.forget();
         let mut trailer = Dict::default();
         let mut streams = Vec::new();
         let mut at = 0;
@@ -212,7 +249,7 @@ impl File {
                 Some((value, found - (before.len() - pos)))
             };
             let (Some((generation, _)), Some((number, start))) = (back(), back()) else { continue };
-            if number > MAX_NUMBER {
+            if number > MAX_NUMBER || self.entries.len() >= MAX_ENTRIES {
                 continue;
             }
             self.entries.insert(number, Entry::At(start, generation as u16));
@@ -249,18 +286,21 @@ impl File {
         for number in streams {
             let (Some(&place), Some(packed)) = (places.get(&number), self.packed(number)) else { continue };
             for (i, &(inner, _)) in packed.1.iter().enumerate() {
-                if inner <= MAX_NUMBER && places.get(&inner).is_none_or(|&p| p < place) {
+                if inner <= MAX_NUMBER
+                    && self.entries.len() < MAX_ENTRIES
+                    && places.get(&inner).is_none_or(|&p| p < place)
+                {
                     self.entries.insert(inner, Entry::Packed(number, i as u32));
                     places.insert(inner, place);
                 }
             }
         }
         self.cache.take();
+        self.cached.set(0);
         if !self.has_pages() {
-            let root =
-                self.entries.keys().copied().find(|&n| {
-                    self.load(n).dict().is_some_and(|d| d.raw("Type").and_then(Obj::name) == Some(b"Catalog"))
-                });
+            let root = self.entries.keys().copied().find(|&n| {
+                self.load(n).0.dict().is_some_and(|d| d.raw("Type").and_then(Obj::name) == Some(b"Catalog"))
+            });
             if let Some(root) = root {
                 self.trailer.0.insert(0, (b"Root".as_slice().into(), Obj::Ref(root)));
             }
@@ -317,10 +357,9 @@ impl File {
         });
         let crypt = crypt.ok_or(Error::Password)?;
         // 鍵を作る前に読んだものには、解いていない文字列が入っている
-        self.cache.take();
-        self.packed.take();
+        self.forget();
         self.cache.borrow_mut().extend(if let Some(Obj::Ref(n)) = self.trailer.raw("Encrypt") {
-            Some((*n, encrypt.clone()))
+            Some((*n, (encrypt.clone(), encrypt.size())))
         } else {
             None
         });
@@ -373,15 +412,19 @@ impl File {
         if let Some(found) = self.packed.borrow().get(&number) {
             return found.clone();
         }
+        if self.is_spent() {
+            return None;
+        }
         let read = || {
             let Some(Entry::At(at, _)) = self.entries.get(&number) else { return None };
             let (_, Obj::Stream(stream)) = self.object_at(*at)? else { return None };
             let count = self.int(&stream.dict, "N")?;
             let first = self.int(&stream.dict, "First")? as usize;
-            let data = self.decode(&stream).into_owned();
+            let data = self.unpack(&stream).most(MAX_PACKED).into_owned();
+            self.spend(data.len() + (stream.end - stream.start));
             let mut lexer = Lexer::new(&data, 0);
             let mut places = Vec::new();
-            for _ in 0..count {
+            for _ in 0..count.min(MAX_PLACES as i64) {
                 let (Some(number), Some(at)) = (lexer.integer(), lexer.integer()) else { break };
                 places.push((number as u32, first.saturating_add(at as usize)));
             }
@@ -389,17 +432,28 @@ impl File {
         };
         let packed = read();
         if !self.source.failed() {
-            self.packed.borrow_mut().insert(number, packed.clone());
+            let places = |p: &Packed| p.0.capacity() + p.1.capacity() * size_of::<(u32, usize)>();
+            let size = 64 + packed.as_ref().map_or(0, places);
+            let mut kept = self.packed.borrow_mut();
+            if self.packed_size.get() + size > MAX_PACKED {
+                kept.clear();
+                self.packed_size.set(0);
+            }
+            self.packed_size.update(|v| v + size);
+            if !self.is_spent() {
+                kept.insert(number, packed.clone());
+            }
         }
         packed
     }
 
-    fn load(&self, number: u32) -> Obj {
-        if let Some(obj) = self.cache.borrow().get(&number) {
-            return obj.clone();
+    // 値と、その大きさ
+    fn load(&self, number: u32) -> (Obj, usize) {
+        if let Some(found) = self.cache.borrow().get(&number) {
+            return found.clone();
         }
-        if !self.busy.borrow_mut().insert(number) {
-            return Obj::Null;
+        if self.is_spent() || !self.busy.borrow_mut().insert(number) {
+            return (Obj::Null, 0);
         }
         let obj = match self.entries.get(&number) {
             Some(&Entry::At(at, generation)) => match self.object_at(at) {
@@ -417,17 +471,27 @@ impl File {
             None => Obj::Null,
         };
         self.busy.borrow_mut().remove(&number);
-        if !self.source.failed() {
-            self.cache.borrow_mut().insert(number, obj.clone());
+        let size = 64 + obj.size();
+        self.spend(size);
+        // 途中で読むのをやめたものは覚えない
+        if !self.source.failed() && !self.is_spent() {
+            // 多すぎれば忘れて、要るときに読み直す
+            let mut cache = self.cache.borrow_mut();
+            if self.cached.get() + size > MAX_CACHE {
+                cache.clear();
+                self.cached.set(0);
+            }
+            self.cached.update(|v| v + size);
+            cache.insert(number, (obj.clone(), size));
         }
-        obj
+        (obj, size)
     }
 
     // 文字列の暗号を解く
     fn open_strings(&self, obj: Obj, id: (u32, u16), depth: usize) -> Obj {
         let Some(crypt) = self.crypt.as_ref().filter(|c| c.strings != Method::None && depth < 64) else { return obj };
         let dict = |dict: &Dict| {
-            Rc::new(Dict(
+            Rc::new(Dict::new(
                 dict.0.iter().map(|(k, v)| (k.clone(), self.open_strings(v.clone(), id, depth + 1))).collect(),
             ))
         };
@@ -446,12 +510,17 @@ impl File {
 
     /// 参照なら、指しているもの
     pub fn resolve(&self, obj: &Obj) -> Obj {
-        let mut obj = obj.clone();
+        self.sized(obj).0
+    }
+
+    // 指しているものと、その大きさ（参照でなければ 0）
+    fn sized(&self, obj: &Obj) -> (Obj, usize) {
+        let mut found = (obj.clone(), 0);
         for _ in 0..MAX_LINKS {
-            let Obj::Ref(number) = obj else { return obj };
-            obj = self.load(number);
+            let Obj::Ref(number) = found.0 else { return found };
+            found = self.load(number);
         }
-        Obj::Null
+        (Obj::Null, 0)
     }
 
     pub fn get(&self, dict: &Dict, key: &str) -> Obj {
@@ -466,14 +535,27 @@ impl File {
         if let Obj::Stream(stream) = self.get(dict, key) { Some(stream) } else { None }
     }
 
-    /// 配列。中の参照もたどる
+    /// 配列。中の参照もたどる（多すぎれば、残りは Null）
     pub fn array(&self, dict: &Dict, key: &str) -> Option<Vec<Obj>> {
         self.items(&self.get(dict, key))
     }
 
     pub fn items(&self, obj: &Obj) -> Option<Vec<Obj>> {
         if let Obj::Arr(items) = self.resolve(obj) {
-            Some(items.iter().map(|v| self.resolve(v)).collect())
+            let mut left = MAX_ITEMS;
+            let resolve = |v: &Obj| {
+                if !matches!(v, Obj::Ref(_)) {
+                    return v.clone();
+                }
+                if left == 0 {
+                    return Obj::Null;
+                }
+                let (found, size) = self.sized(v);
+                let fits = size <= left;
+                left = if fits { left - size } else { 0 };
+                if fits { found } else { Obj::Null }
+            };
+            Some(items.iter().map(resolve).collect())
         } else {
             None
         }
@@ -571,18 +653,23 @@ impl<'a> Unpack<'a> {
 
     /// まとめて解く。大きすぎれば、途中まで
     pub fn all(self) -> Cow<'a, [u8]> {
+        self.most(MAX_OUT)
+    }
+
+    /// 先頭の most byte まで
+    pub fn most(self, most: usize) -> Cow<'a, [u8]> {
         if self.stages.is_empty() {
-            return self.packed(0, MAX_OUT);
+            return self.packed(0, most);
         }
         let mut out: Vec<u8> = Vec::new();
         self.run(&mut |data| {
-            let data = &data[..data.len().min(MAX_OUT - out.len())];
+            let data = &data[..data.len().min(most - out.len())];
             if out.capacity() < out.len() + data.len() {
                 // 2 倍ずつ、上限を超えないように広げる
-                out.reserve_exact(out.len().max(data.len()).min(MAX_OUT - out.len()));
+                out.reserve_exact(out.len().max(data.len()).min(most - out.len()));
             }
             out.extend_from_slice(data);
-            out.len() < MAX_OUT
+            out.len() < most
         });
         Cow::Owned(out)
     }

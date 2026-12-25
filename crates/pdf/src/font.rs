@@ -3,6 +3,7 @@ use crate::cff::Cff;
 use crate::cmap::CMap;
 use crate::file::File;
 use crate::glyf::TrueType;
+use crate::meter::{Held, Meter};
 use crate::names::{self, Base};
 use crate::object::{Dict, Obj, Stream};
 use crate::type1::Type1;
@@ -13,6 +14,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use tiny_skia::{Path, Transform};
+
+const BASE: usize = 4096; // フォント 1 つが、中身のほかに使う量
+const MAX_FILE: usize = 32 << 20; // 埋め込まれたファイルの大きさ
+const SPARE: usize = 16 << 20; // 埋め込まれたファイルには使わず、代わりのフォントで描くために空けておく量
 
 pub type Table = Rc<BTreeMap<char, u16>>;
 
@@ -65,7 +70,9 @@ pub struct Font {
     pub matrix: Transform, // Type 3 の字の座標から 1 em
     pub resources: Option<Rc<Dict>>,
     glyphs: RefCell<BTreeMap<u32, Glyph>>,
-    size: Cell<usize>, // 使っているメモリの目安
+    held: Held,
+    remade: Cell<u32>, // 覚えられずに作った字の手間（描画の命令の数に直したもの）
+    pub reduced: bool, // メモリが足りず、埋め込まれたファイルを使っていない
 }
 
 fn transform(m: [f32; 6]) -> Transform {
@@ -73,7 +80,9 @@ fn transform(m: [f32; 6]) -> Transform {
 }
 
 impl Font {
-    pub fn read(file: &File, dict: &Dict) -> Font {
+    /// メモリが足りなければ、埋め込まれたファイルを使わない。それでも足りなければ None
+    pub fn read(file: &File, dict: &Dict, meter: &Meter) -> Option<Font> {
+        let held = meter.take(BASE)?;
         let subtype = file.name(dict, "Subtype");
         let child = file.array(dict, "DescendantFonts").and_then(|list| list.first()?.dict().cloned());
         let child = child.filter(|_| subtype.as_deref() == Some(b"Type0"));
@@ -97,31 +106,50 @@ impl Font {
             names: BTreeMap::new(),
             symbolic: flags & 4 != 0,
             first: file.int(dict, "FirstChar").unwrap_or(0).clamp(0, 255) as usize,
-            widths: file.numbers(dict, "Widths").unwrap_or_default().iter().map(|&w| w as f32 / 1000.0).collect(),
+            widths: file
+                .numbers(dict, "Widths")
+                .unwrap_or_default()
+                .iter()
+                .take(256)
+                .map(|&w| w as f32 / 1000.0)
+                .collect(),
             missing: descriptor.as_ref().and_then(|d| file.num(d, "MissingWidth")).map(|w| w as f32 / 1000.0),
             name,
             style,
             matrix: Transform::identity(),
             resources: file.dict(dict, "Resources"),
             glyphs: RefCell::default(),
-            size: Cell::new(0),
+            held,
+            remade: Cell::new(0),
+            reduced: false,
         };
+        let map = font.to_unicode.as_ref().map_or(0, |map| map.size);
+        let resources = font.resources.as_ref().map_or(0, |dict| dict.size());
+        if !font.held.add(map + resources) {
+            meter.refuse();
+            return None;
+        }
         if subtype.as_deref() == Some(b"Type3") {
             font.read_type3(file, dict);
         } else if let Some(descriptor) = &descriptor {
-            let size;
-            (font.program, size) = program(file, descriptor);
-            font.size.set(size);
+            let left = font.held.left();
+            match program(file, descriptor).filter(|(_, size)| size + SPARE <= left && font.held.add(*size)) {
+                Some((program, _)) => font.program = program,
+                None => font.reduced = true,
+            }
         }
         if child.is_some() {
             let composite = composite(file, dict, inner);
-            font.size
-                .update(|size| size + composite.to_glyph.as_ref().map_or(0, Vec::len) + composite.widths.len() * 16);
+            let maps = composite.widths.len() * 16 + composite.tall.len() * 32 + composite.cmap.size;
+            if !font.held.add(maps + composite.to_glyph.as_ref().map_or(0, Vec::len)) {
+                meter.refuse();
+                return None;
+            }
             font.composite = Some(composite);
         } else {
             font.read_encoding(file, &file.get(dict, "Encoding"));
         }
-        font
+        Some(font)
     }
 
     fn read_type3(&mut self, file: &File, dict: &Dict) {
@@ -134,6 +162,9 @@ impl Font {
         if let Some(list) = file.dict(dict, "CharProcs") {
             for (name, value) in &list.0 {
                 if let Obj::Stream(stream) = file.resolve(value) {
+                    if !self.held.add(name.len() + 96 + stream.dict.size()) {
+                        break;
+                    }
                     procs.insert(name.to_vec(), stream);
                 }
             }
@@ -176,7 +207,12 @@ impl Font {
     }
 
     pub fn size(&self) -> usize {
-        self.size.get() + 4096
+        self.held.size()
+    }
+
+    /// 前に聞いてから、覚えられずに作った字の手間
+    pub fn take_remade(&self) -> u32 {
+        self.remade.take()
     }
 
     pub fn vertical(&self) -> bool {
@@ -224,8 +260,19 @@ impl Font {
         }
         let glyph = make();
         let points = if let Glyph::Path(path) = &glyph { path.points().len() } else { 0 };
-        self.size.update(|size| size + 64 + points * 12);
-        self.glyphs.borrow_mut().insert(code, glyph.clone());
+        // 残りが少なければ覚えず、毎回作る
+        let size = 64 + points * 12;
+        if size + SPARE / 2 <= self.held.left() && self.held.add(size) {
+            self.glyphs.borrow_mut().insert(code, glyph.clone());
+        } else {
+            let steps = match &self.program {
+                Program::TrueType(font) => font.steps(),
+                Program::Cff(font) => font.steps.get(),
+                Program::Type1(font) => font.steps.get(),
+                _ => 0,
+            };
+            self.remade.update(|v| v.saturating_add(100 + points as u32 + steps));
+        }
         glyph
     }
 
@@ -356,14 +403,16 @@ fn truetype_path(font: &TrueType, gid: u16) -> Option<Path> {
     font.outline(gid)?.transform(Transform::from_scale(1.0 / font.upem, 1.0 / font.upem))
 }
 
-// 埋め込まれたフォントと、その大きさ。種類は、書いてあるものではなく中身で決める
-fn program(file: &File, descriptor: &Dict) -> (Program, usize) {
+// 埋め込まれたフォントと、その大きさ。大きすぎれば None。種類は、書いてあるものではなく中身で決める
+fn program(file: &File, descriptor: &Dict) -> Option<(Program, usize)> {
     let Some(stream) = ["FontFile2", "FontFile3", "FontFile"].iter().find_map(|key| file.stream(descriptor, key))
     else {
-        return (Program::None, 0);
+        return Some((Program::None, 0));
     };
-    let data = file.decode(&stream).into_owned();
-    let size = data.len();
+    let data = file.unpack(&stream).most(MAX_FILE + 1).into_owned();
+    if data.len() > MAX_FILE {
+        return None;
+    }
     let type1 = |data: &[u8]| Type1::open(data).map_or(Program::None, Program::Type1);
     let cff = |data| Cff::open(data).map_or(Program::None, Program::Cff);
     let program = if data.starts_with(b"%!") || data.first() == Some(&0x80) {
@@ -381,7 +430,13 @@ fn program(file: &File, descriptor: &Dict) -> (Program, usize) {
     } else {
         type1(&data)
     };
-    (program, size)
+    let size = match &program {
+        Program::TrueType(font) => font.size(),
+        Program::Cff(font) => font.size(),
+        Program::Type1(font) => font.size(),
+        _ => 0,
+    };
+    Some((program, size))
 }
 
 fn composite(file: &File, dict: &Dict, child: &Dict) -> Composite {
@@ -400,7 +455,7 @@ fn composite(file: &File, dict: &Dict, child: &Dict) -> Composite {
     let [height, advance] = file.floats::<2>(child, "DW2").unwrap_or([880.0, -1000.0]).map(|v| v as f32 / 1000.0);
     let mut out = Composite {
         cmap: cmap.unwrap_or_else(|| CMap::named(b"Identity-H").unwrap()),
-        to_glyph: file.stream(child, "CIDToGIDMap").map(|s| file.decode(&s).into_owned()),
+        to_glyph: file.stream(child, "CIDToGIDMap").map(|s| file.unpack(&s).most(65536 * 2).into_owned()),
         japanese: ordering.as_deref() == Some(b"Japan1"),
         default: file.num(child, "DW").unwrap_or(1000.0) as f32 / 1000.0,
         widths: BTreeMap::new(),
@@ -415,7 +470,7 @@ fn composite(file: &File, dict: &Dict, child: &Dict) -> Composite {
             let first = first.clamp(0, 65535) as u32;
             if let Some(list) = items.get(at + 1).and_then(|v| file.items(v)) {
                 let list: Vec<f32> = list.iter().map(|v| v.num().unwrap_or(0.0) as f32 / 1000.0).collect();
-                list.chunks_exact(size).enumerate().for_each(|(i, v)| put(first + i as u32, v));
+                (first..=65535).zip(list.chunks_exact(size)).for_each(|(cid, v)| put(cid, v));
                 at += 2;
             } else {
                 let Some(last) = items.get(at + 1).and_then(Obj::int) else { break };
