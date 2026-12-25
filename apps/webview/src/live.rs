@@ -19,7 +19,7 @@ use web::geometry::LayoutBox;
 use web::host::Point;
 use web::location::{Environment, HistoryEntry, HistoryStep};
 use web::net::NetRequest;
-use web::security::{Context, Kind};
+use web::security::{Context, Kind, Sandbox};
 
 // JS のヒープの上限。番地を予約するだけでメモリは使わない（さわったページだけが物理メモリになる）ので、空きを見ずに固定にする
 pub const HEAP_LIMIT: usize = 256 << 20;
@@ -223,6 +223,12 @@ pub(crate) fn code_cache() -> Rc<web::CodeCache> {
 impl web::Embedder for Host {
     fn code_cache(&mut self) -> Option<Rc<web::CodeCache>> {
         Some(code_cache())
+    }
+
+    // 利用者の操作の直後か、別のサイトの iframe でないかは、エンジンが確かめている
+    fn clipboard_write(&mut self, text: &str) -> bool {
+        let opaque = self.shared.try_borrow().map_or(true, |shared| shared.context.sandbox.blocks(Sandbox::ORIGIN));
+        !opaque && kingy::write_clipboard(text)
     }
 
     fn text_metrics(&mut self, font: &str, text: &str) -> (f64, f64, f64) {
