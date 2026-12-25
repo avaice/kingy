@@ -420,3 +420,50 @@ pub fn paragraph(doc: &Document, styles: &Styles, node: NodeId) -> (Point, Point
     }
     ((node, 0), (node, 0))
 }
+
+// 描いてある字から query を全部探す（大文字と小文字、続く空白の違いは見ない）。文書の順
+pub fn find(list: &DisplayList, doc: &Document, styles: &Styles, query: &str) -> Vec<(Point, Point)> {
+    let fold = |c: char| if c.is_whitespace() { ' ' } else { c.to_lowercase().next().unwrap_or(c) };
+    let mut want: Vec<char> = Vec::new();
+    for c in query.chars().map(fold) {
+        if !(c == ' ' && want.last() == Some(&' ')) {
+            want.push(c);
+        }
+    }
+    let mut drawn: Vec<u32> = list.sources.iter().map(|s| s.node).collect();
+    drawn.sort_unstable();
+    drawn.dedup();
+    // ページの字と、その文書の位置（始まりと終わり）
+    let mut page: Vec<(char, Point, u32)> = Vec::new();
+    let mut last: Option<NodeId> = None;
+    for node in doc.flat_descendants(doc.root()) {
+        if doc.kind(node) != NodeKind::Text || drawn.binary_search(&(node.index() as u32)).is_err() {
+            continue;
+        }
+        if last.is_some_and(|last| gap(doc, styles, last, node) != Gap::None) {
+            page.push(('\n', (node, 0), 0));
+        }
+        last = Some(node);
+        let mut at = 0;
+        for c in doc.text(node).chars() {
+            let folded = fold(c);
+            let end = at + c.len_utf16() as u32;
+            if !(folded == ' ' && page.last().is_some_and(|p| p.0 == ' ')) {
+                page.push((folded, (node, at), end));
+            }
+            at = end;
+        }
+    }
+    let mut out = Vec::new();
+    let mut at = 0;
+    while !want.is_empty() && at + want.len() <= page.len() {
+        if page[at..at + want.len()].iter().zip(&want).all(|(p, w)| p.0 == *w) {
+            let (_, (node, _), end) = page[at + want.len() - 1];
+            out.push((page[at].1, (node, end)));
+            at += want.len();
+        } else {
+            at += 1;
+        }
+    }
+    out
+}
