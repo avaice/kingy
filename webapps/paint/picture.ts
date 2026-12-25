@@ -67,8 +67,8 @@ export function readPixels(sheet: Sheet, rect: Rect, out: Uint8Array, stride: nu
   });
 }
 
-export function crop(sheet: Sheet, rect: Rect): Sheet {
-  const result = blank(rect.w, rect.h);
+export function crop(sheet: Sheet, rect: Rect, background?: string): Sheet {
+  const result = blank(rect.w, rect.h, background);
   eachTile(sheet, rect, (index, left, top, part) => {
     const pixels = context(sheet.tiles[index]).getImageData(part.x - left, part.y - top, part.w, part.h);
     const [x, y] = [part.x - rect.x, part.y - rect.y];
@@ -154,6 +154,21 @@ export class Picture {
     }
   }
 
+  // source を重ねる。はみ出すなら広げる。1 回で元に戻る
+  paste(source: Sheet, x: number, y: number): void {
+    const { width, height } = this.sheet;
+    const [right, bottom] = [Math.max(width, x + source.width), Math.max(height, y + source.height)];
+    const before = this.sheet;
+    const grown = right > width || bottom > height;
+    if (grown) this.show(resize(before, right, bottom));
+    else this.begin();
+    eachTile(source, { x: 0, y: 0, w: source.width, h: source.height }, (index, left, top, part) => {
+      this.paint([{ ...part, x: x + left, y: y + top }], c => c.drawImage(source.tiles[index], x + left, y + top));
+    });
+    if (grown) this.remember(before);
+    else this.commit();
+  }
+
   // rects を begin のときの絵に戻す
   restore(rects: readonly Rect[]): void {
     const base = this.base;
@@ -224,4 +239,9 @@ export class Picture {
     const tiles = [...new Set(sheets.flatMap(sheet => sheet.tiles))].filter(tile => !used.has(tile));
     discard({ width: 0, height: 0, tiles });
   }
+}
+
+// 左上を固定し、増えた部分だけ白で埋める。元の透明部分はそのまま写す。
+export function resize(sheet: Sheet, width: number, height: number): Sheet {
+  return crop(sheet, { x: 0, y: 0, w: width, h: height }, "#ffffff");
 }
