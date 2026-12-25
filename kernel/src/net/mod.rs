@@ -71,7 +71,10 @@ fn detach_wifi() {
 fn forget_addresses() {
     set_config(Config { ip: [0; 4], mask: [0; 4], gateway: [0; 4], dns: [0; 4] });
     arp::forget();
-    critical(dns::forget);
+    critical(|| {
+        dns::forget();
+        socket::forget();
+    });
 }
 
 // LAN の機器の名前。機器がなければ None

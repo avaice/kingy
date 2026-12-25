@@ -67,6 +67,7 @@ impl From<dhcp::Error> for ResolveError {
 static mut BUSY: bool = false; // DHCP のやりとりの途中
 static mut JOINING: bool = false; // 待たない呼び出しのために、IPアドレスをもらっている途中（join）
 static mut JOIN_FAILED: Option<(dhcp::Error, u64)> = None; // もらえなかった理由と、それを忘れる時刻
+static mut NETWORK: u32 = 0; // 別のネットワークに移るたびに変わる番号
 static mut OWNERS: [Option<usize>; tcp::MAX] = [None; tcp::MAX]; // TCP の接続ごとの、使っているタスク
 
 fn owners() -> &'static mut [Option<usize>; tcp::MAX] {
@@ -124,10 +125,21 @@ fn join() -> Result<bool, dhcp::Error> {
 }
 
 extern "C" fn run_join() {
-    let result = locked(up);
     unsafe {
-        JOIN_FAILED = result.err().map(|error| (error, timer::ticks() + KEEP_FAILED));
+        let network = NETWORK;
+        let result = locked(up);
+        if network == NETWORK {
+            JOIN_FAILED = result.err().map(|error| (error, timer::ticks() + KEEP_FAILED));
+        }
         JOINING = false;
+    }
+}
+
+// 別のネットワークに移ったら、前のネットワークでの失敗を忘れる（割り込みを止めた状態で呼ぶ）
+pub fn forget() {
+    unsafe {
+        JOIN_FAILED = None;
+        NETWORK = NETWORK.wrapping_add(1);
     }
 }
 

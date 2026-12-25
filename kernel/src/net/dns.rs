@@ -135,6 +135,13 @@ pub fn forget() {
     entries().fill(Entry::FREE);
 }
 
+// ip につながらなかった。次は聞き直して、別のIPアドレスを試せるようにする（割り込みを止めた状態で呼ぶ）
+pub fn forget_ip(ip: Ip) {
+    for e in entries().iter_mut().filter(|e| e.done && e.ip == Some(ip)) {
+        *e = Entry::FREE;
+    }
+}
+
 // 1ms ごとに呼ばれる（割り込みを止めた状態で呼ぶ）
 pub fn flush() {
     let now = timer::ticks();

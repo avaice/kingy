@@ -5,7 +5,7 @@
 //   残りは ack が届くたびに送る。同じ ack が続くか、ack が来なければ送り直す（NewReno）
 //   アプリが閉じた後も、残りを送り終えるまで接続を残す（left）
 //   フレームはタイマー割り込みの中で届くので、接続（Conn）は割り込みを止めている間だけ触る
-use super::{Ip, Mac, ipv4};
+use super::{Ip, Mac, dns, ipv4};
 use crate::{entropy, memory};
 
 const FIN: u8 = 0x01; // もう送るものはない
@@ -366,6 +366,7 @@ impl Conn {
         }
         if super::config().ip == [0; 4] || now - self.progress_at >= CONNECT {
             self.state = State::Closed;
+            dns::forget_ip(self.remote);
             return;
         }
         if self.mac.is_none() {
@@ -638,6 +639,7 @@ impl Conn {
                 }
                 if flags & RST != 0 {
                     self.state = State::Closed; // 断られた
+                    dns::forget_ip(self.remote);
                 } else if flags & SYN != 0 {
                     self.read_options(&packet[HEADER_SIZE..offset]);
                     self.rcv_nxt = seq.wrapping_add(1);
