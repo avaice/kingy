@@ -1,3 +1,5 @@
+import { findRelease, type Release } from "./releases.ts";
+
 type Vars = Record<string, string | number>;
 interface Usage { used: number; total: number } // KB
 interface System { arch: string; cpu: string; usb: string; sound: string; network: string; ip: string; build: string; version: string; storage: Usage | null }
@@ -28,6 +30,8 @@ document.title = t("title");
 for (const e of Array.from(document.querySelectorAll("[data-t]")) as HTMLElement[]) e.textContent = t(e.dataset.t as string);
 for (const tab of tabs) tab.textContent = t(tab.dataset.tab as string);
 $("ok").textContent = t("ok");
+$("check").textContent = t("check");
+$("upgrade").textContent = t("upgrade");
 $("update").textContent = t("run");
 $("install").textContent = t("install");
 
@@ -57,43 +61,71 @@ if (system.build) $("build").textContent = t("build", { build: system.build });
 else $("build").remove();
 
 // ---- アップデート ----
-const server = $("server") as HTMLElement & { value: string; disabled: boolean };
-const update = $("update");
-const installer = $("install") as HTMLElement & { disabled: boolean };
+type Control = HTMLElement & { value: string; disabled: boolean };
+const server = $("server") as Control;
+const [check, upgrade, update, installer] = ["check", "upgrade", "update", "install"].map(id => $(id) as Control);
 const progress = $("progress") as HTMLElement & { value: number; max: number };
+let release: Release | null = null;
+let checking = false;
 let running = false;
 server.value = kingy.updateServer();
+$("latest").textContent = $("version").textContent;
 
-// 入れられたら再起動するので、戻ってくるのは入れられなかったときだけ
-async function run(): Promise<void> {
+async function find(): Promise<void> {
+  if (checking) return;
+  checking = true;
+  release = null;
+  $("release").className = "";
+  $("latest").textContent = t("checking");
+  try {
+    release = await findRelease(system.version, system.arch);
+    $("latest").textContent = release === null ? t("up_to_date") : t("available", { version: release.version });
+  } catch {
+    $("latest").textContent = t("check_failed");
+  }
+  if (release !== null) {
+    $("notes").textContent = release.notes;
+    $("notes").scrollTop = 0;
+    $("release").className = "on";
+  }
+  checking = false;
+}
+
+// from は配信サーバーかパッケージの URL。入れられたら再起動するので、戻ってくるのは入れられなかったときだけ
+async function run(from: string, button: Control): Promise<void> {
   if (running) return;
   running = true;
-  server.disabled = true;
-  installer.disabled = true;
-  update.textContent = t("cancel");
+  const label = button.textContent;
+  const others = [server, check, upgrade, update, installer].filter(control => control !== button);
+  for (const control of others) control.disabled = true;
+  button.textContent = t("cancel");
   progress.value = 0;
   $("received").textContent = t("connecting");
   $("download").className = "row on";
-  const reason = await kingy.update(server.value, (received: number, total: number): void => {
+  const reason = await kingy.update(from, (received: number, total: number): void => {
     progress.max = total;
     progress.value = received;
     $("received").textContent = `${Math.round(received / 1024 / 1024)} / ${Math.round(total / 1024 / 1024)} MB`;
   });
   running = false;
-  server.disabled = false;
-  installer.disabled = false;
-  update.textContent = t("run");
+  for (const control of others) control.disabled = false;
+  button.textContent = label;
   $("download").className = "row";
   if (reason === "cancelled") return;
   await kingy.dialog({ text: t(reason === "memory" ? "memory_short" : reason), icon: "warning", buttons: [{ label: t("ok"), value: 0 }] });
 }
 
+check.addEventListener("click", () => void find());
+upgrade.addEventListener("click", () => {
+  if (running) kingy.cancelUpdate();
+  else if (release !== null) void run(release.url, upgrade);
+});
 update.addEventListener("click", () => {
   if (running) kingy.cancelUpdate();
-  else void run();
+  else void run(server.value, update);
 });
 server.addEventListener("keydown", (e: KeyboardEvent) => {
-  if (e.key === "Enter") void run();
+  if (e.key === "Enter") void run(server.value, update);
 });
 
 // ---- インストール ----

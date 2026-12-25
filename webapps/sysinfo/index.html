@@ -24,9 +24,15 @@
       <div class="row" id="ip-row"><label data-t="ip"></label><span id="ip"></span></div>
     </div>
     <div class="panel" data-panel="update">
-      <div class="row"><label data-t="server"></label><k-field id="server"></k-field></div>
+      <div class="row"><span id="latest"></span><k-button id="check"></k-button></div>
+      <div id="release">
+        <div id="notes"></div>
+        <div class="actions"><k-button id="upgrade"></k-button></div>
+      </div>
       <div class="row" id="download"><k-progress id="progress"></k-progress><span id="received"></span></div>
-      <div id="actions"><k-button id="install"></k-button><k-button id="update"></k-button></div>
+      <div class="line"></div>
+      <div class="row"><label data-t="server"></label><k-field id="server"></k-field><k-button id="update"></k-button></div>
+      <div class="actions"><k-button id="install"></k-button></div>
     </div>
   </div>
   <div id="foot"><k-button id="ok"></k-button></div>
