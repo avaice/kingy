@@ -109,7 +109,7 @@ pub fn draw_details(x: usize, y: usize, fault: Fault) {
 }
 
 fn show_error(message: &[u8], fault: Option<Fault>) -> ! {
-    graphics::set_canvas(None);
+    graphics::reset_target();
     graphics::clear(0);
     
     let left = (graphics::width() - 320) / 2;

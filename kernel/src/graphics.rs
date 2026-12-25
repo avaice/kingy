@@ -364,6 +364,15 @@ pub fn set_canvas(canvas: Option<usize>) {
     unsafe { (CANVAS, CANVAS_IS_APP) = (canvas.unwrap_or(0), canvas.is_some()) };
 }
 
+// 描く先を画面の全体に戻す。描いている途中で止まっても、エラーの画面が見えるように
+pub fn reset_target() {
+    unsafe {
+        (CANVAS, CANVAS_IS_APP) = (0, false);
+        (SHIFT, CLIP) = (0, None);
+        CURSOR.visible = false;
+    }
+}
+
 // draw の間だけ、描く先を画面にする（割り込みの中から画面に描くとき用）
 pub fn on_screen(draw: impl FnOnce()) {
     let saved = unsafe { (CANVAS, CANVAS_IS_APP) };

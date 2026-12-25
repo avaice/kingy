@@ -16,6 +16,7 @@ static mut NOTICE: Notice = Notice::None;
 #[derive(Clone, Copy, PartialEq)]
 enum BootScreen {
     Splash,
+    Stalled,     // デスクトップが出ないまま時間がたった。点を止めて、ログを出す
     Fading(u64), // 始めたときの TSC
     Finished,
 }
@@ -265,6 +266,18 @@ pub fn paint_background() {
     let kbmp = kbmp::read_kbmp(KINGY_BMP);
     let (w, h) = (kbmp.width as usize * SCALE, kbmp.height as usize * SCALE);
     kbmp::draw_kbmp(kbmp, (graphics::width() - w) / 2, graphics::height().saturating_sub(h) / 2, SCALE, true);
+}
+
+// デスクトップが出ないまま時間がたったら、点を止めて画面の上にログを出す（実機で原因を調べられるように）
+pub fn show_stalled_boot() {
+    unsafe {
+        if BOOT_SCREEN == BootScreen::Splash {
+            BOOT_SCREEN = BootScreen::Stalled;
+        }
+        if BOOT_SCREEN == BootScreen::Stalled {
+            graphics::on_screen(crate::launcher::draw_log);
+        }
+    }
 }
 
 // タイマー割り込みから 1ms ごとに呼ばれる

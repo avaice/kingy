@@ -278,8 +278,7 @@ impl Xhci {
         Some(event)
     }
 
-    fn next_event(&mut self) -> Option<Event> {
-        let end = timer::ticks() + TIMEOUT;
+    fn next_event(&mut self, end: u64) -> Option<Event> {
         loop {
             if let Some(event) = self.take_event() {
                 return Some(event);
@@ -293,8 +292,9 @@ impl Xhci {
 
     // trb への返事を待つ。slot は転送している機器（コマンドなら 0）
     fn wait(&mut self, kind: u32, trb: usize, slot: usize) -> Option<Event> {
+        let end = timer::ticks() + TIMEOUT; // レポートが届き続けていても、ここで諦める
         loop {
-            let event = self.next_event()?;
+            let event = self.next_event(end)?;
             if self.mouse_event(&event) {
                 continue;
             }

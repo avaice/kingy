@@ -16,12 +16,48 @@ pub trait Host {
     fn timer(&mut self) -> u64; // 100ns 単位
 }
 
-// 実行できなかった命令（0x5Bxx は拡張命令）。0 は表があふれた、壊れている、などの理由
+// 実行できなかった理由
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Error(pub u16);
+pub enum Error {
+    Broken, // 表が壊れている
+    Full,   // 名前や値を置く場所が足りない
+    Calls,  // メソッドの呼び出しが深すぎる
+    Deep,   // 式と命令の入れ子が深すぎる
+    Type,   // 値の型が合わない（値のないものを使った、など）
+    Name,   // 名前が見つからない
+    Io,     // 番地の空間を読み書きできない
+    Range,  // 0 で割った、範囲の外を指した
+    Time,   // While が終わらない（LOOP_TIME か MAX_LOOPS を超えた）
+    Op,     // 知らない命令
+}
+
+impl Error {
+    pub fn text(self) -> &'static [u8] {
+        match self {
+            Error::Broken => b"broken",
+            Error::Full => b"full",
+            Error::Calls => b"too many calls",
+            Error::Deep => b"too deep",
+            Error::Type => b"type",
+            Error::Name => b"no name",
+            Error::Io => b"io",
+            Error::Range => b"range",
+            Error::Time => b"loop timeout",
+            Error::Op => b"unknown op",
+        }
+    }
+}
+
+// 失敗した命令（いちばん内側のもの）
+#[derive(Clone, Copy, Debug)]
+pub struct Trace {
+    pub at: usize,   // 命令の先頭の番地（表の中）
+    pub op: u16,     // 命令（0x5Bxx は拡張命令）
+    pub method: u16, // 実行していたメソッド。表を読み込んでいたときは NONE
+}
 
 type Res<T> = Result<T, Error>;
-const BROKEN: Error = Error(0);
+use Error::Broken as BROKEN;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Span {
@@ -45,6 +81,7 @@ pub enum Value {
     Node(u16), // 名前のついたもの（RefOf の結果や、パッケージの中の名前）
     Slot(u32), // パッケージの要素（Index の結果）
     Byte(u32), // バッファの 1 バイト（Index の結果）
+    Var(u16),  // ArgX・LocalX（RefOf の結果。vars の位置）
 }
 
 pub type Code = &'static [u8];
@@ -87,17 +124,36 @@ impl Node {
 }
 
 pub const ROOT: u16 = 0;
-const NONE: u16 = u16::MAX;
+pub const NONE: u16 = u16::MAX;
 const MAX_DEPTH: u8 = 32; // メソッドの呼び出しの深さ
-const MAX_NEST: u16 = 96; // 式と命令の入れ子の深さ（スタックに収まるように）
+const MAX_NEST: u16 = 256; // 式と命令の入れ子の深さ。呼び出しをまたいで数える（1 段 1KB 弱。mod.rs の STACK_PAGES に収まるように）
 const MAX_LOOPS: u32 = 0xFFFF;
+const LOOP_TIME: u64 = 30 * 10_000_000; // 1 つの While にかけてよい時間（100ns 単位で 30 秒）。機器が応えないときに抜ける
+// 1 つの呼び出しの ArgX（7 個）と LocalX（8 個）。呼び出しの深さごとに vars に並ぶ。最後の段は、メソッドの外で使う
+const VARS: usize = 15;
+const SCRATCH: usize = MAX_DEPTH as usize + 1;
 
 struct Frame {
     code: Code,
     pos: usize,
     scope: u16,
-    args: [Value; 7],
-    locals: [Value; 8],
+    method: u16,
+    vars: usize, // vars の中の、この呼び出しの ArgX の先頭
+}
+
+impl Frame {
+    // メソッドの外（表の読み込み、Name の値、OperationRegion の位置）
+    fn outside(code: Code, scope: u16) -> Frame {
+        Frame { code, pos: 0, scope, method: NONE, vars: SCRATCH * VARS }
+    }
+
+    fn arg(&self, i: usize) -> usize {
+        self.vars + i
+    }
+
+    fn local(&self, i: usize) -> usize {
+        self.vars + 7 + i
+    }
 }
 
 enum Flow {
@@ -109,7 +165,7 @@ enum Flow {
 
 enum Target {
     None,
-    Local(usize),
+    Local(usize), // vars の位置
     Arg(usize),
     Node(u16),
     Ref(Value),
@@ -137,6 +193,12 @@ pub struct Aml<H: Host> {
     ones: u64, // 整数の幅。DSDT の版が 2 より前なら 32bit
     depth: u8,
     nest: u16,
+    in_pci: bool, // ルートブリッジの _BBN を求めている
+    vars: [Value; VARS * (SCRATCH + 1)],
+    pub trace: Option<Trace>,
+    // 表を読み込むときに飛ばした定義（最初のいくつか）と、その数
+    pub skipped: [Option<(Error, Trace)>; 4],
+    pub skip_count: usize,
 }
 
 fn is_name_start(b: u8) -> bool {
@@ -243,6 +305,11 @@ impl<H: Host> Aml<H> {
             ones: u64::MAX,
             depth: 0,
             nest: 0,
+            in_pci: false,
+            vars: [Value::None; VARS * (SCRATCH + 1)],
+            trace: None,
+            skipped: [None; 4],
+            skip_count: 0,
         };
         aml.nodes[0] = Node { name: *b"\\___", parent: NONE, child: NONE, next: NONE, obj: Obj::Scope };
         aml.count = 1;
@@ -267,7 +334,8 @@ impl<H: Host> Aml<H> {
         if &table[..4] == b"DSDT" && table[8] < 2 {
             self.ones = 0xFFFF_FFFF;
         }
-        let mut f = Frame { code: &table[36..], pos: 0, scope: ROOT, args: [Value::None; 7], locals: [Value::None; 8] };
+        let mut f = Frame::outside(&table[36..], ROOT);
+        self.trace = None;
         let result = self.block(&mut f, table.len() - 36, true);
         self.fixed = self.count;
         self.reset();
@@ -304,13 +372,44 @@ impl<H: Host> Aml<H> {
         None
     }
 
-    // scope の直下の name を求める。なければ None
+    // scope の直下の name を求める。なければ None。失敗したら、その場所が trace に残る
     pub fn eval(&mut self, scope: u16, name: &[u8; 4], args: &[Value]) -> Option<Res<Value>> {
+        self.trace = None;
+        self.get(scope, name, args)
+    }
+
+    fn get(&mut self, scope: u16, name: &[u8; 4], args: &[Value]) -> Option<Res<Value>> {
         let node = self.child(scope, *name)?;
         Some(match self.nodes[node as usize].obj {
             Obj::Method { .. } => self.call(node, args),
             _ => self.read_node(node),
         })
+    }
+
+    // 名前の木で n を表す道すじ（\_SB_.PCI0 のように）。out に入るだけ書く
+    pub fn path<'a>(&self, mut n: u16, out: &'a mut [u8]) -> &'a [u8] {
+        let mut segs = [[0u8; 4]; 16];
+        let mut count = 0;
+        while n != ROOT && n != NONE && count < segs.len() {
+            segs[count] = self.nodes[n as usize].name;
+            count += 1;
+            n = self.nodes[n as usize].parent;
+        }
+        let mut len = 0;
+        let mut put = |b: u8| {
+            if let Some(slot) = out.get_mut(len) {
+                *slot = b;
+                len += 1;
+            }
+        };
+        put(b'\\');
+        for (i, seg) in segs[..count].iter().rev().enumerate() {
+            if i > 0 {
+                put(b'.');
+            }
+            seg.iter().for_each(|&b| put(b));
+        }
+        &out[..len]
     }
 
     pub fn int(&mut self, v: Value) -> Res<u64> {
@@ -321,7 +420,7 @@ impl<H: Host> Aml<H> {
     pub fn element(&mut self, pkg: Value, i: usize) -> Res<Value> {
         match self.resolve(pkg)? {
             Value::Pkg(s) if i < s.len as usize => self.resolve(self.vals[s.start as usize + i]),
-            _ => Err(BROKEN),
+            _ => Err(Error::Type),
         }
     }
 
@@ -353,7 +452,7 @@ impl<H: Host> Aml<H> {
             return Ok(n);
         }
         if self.count >= self.nodes.len() {
-            return Err(BROKEN);
+            return Err(Error::Full);
         }
         let n = self.count as u16;
         let next = self.nodes[parent as usize].child;
@@ -411,7 +510,7 @@ impl<H: Host> Aml<H> {
         if name.segs.is_empty() {
             return Err(BROKEN);
         }
-        let parent = self.parent_of(scope, name).ok_or(BROKEN)?;
+        let parent = self.parent_of(scope, name).ok_or(Error::Name)?;
         self.add(parent, seg(&name.segs[name.segs.len() - 4..]), obj)
     }
 
@@ -420,7 +519,7 @@ impl<H: Host> Aml<H> {
     fn alloc_bytes(&mut self, len: usize, keep: bool) -> Res<Span> {
         let (top, end) = if keep { (self.keep_bytes, self.bytes.len() / 2) } else { (self.temp_bytes, self.bytes.len()) };
         if top + len > end {
-            return Err(BROKEN);
+            return Err(Error::Full);
         }
         self.bytes[top..top + len].fill(0);
         if keep {
@@ -434,7 +533,7 @@ impl<H: Host> Aml<H> {
     fn alloc_vals(&mut self, len: usize, keep: bool) -> Res<Span> {
         let (top, end) = if keep { (self.keep_vals, self.vals.len() / 2) } else { (self.temp_vals, self.vals.len()) };
         if top + len > end {
-            return Err(BROKEN);
+            return Err(Error::Full);
         }
         self.vals[top..top + len].fill(Value::None);
         if keep {
@@ -468,7 +567,7 @@ impl<H: Host> Aml<H> {
                 }
                 Value::Pkg(to)
             }
-            Value::Slot(_) | Value::Byte(_) => {
+            Value::Slot(_) | Value::Byte(_) | Value::Var(_) => {
                 let v = self.resolve(v)?;
                 self.keep(v)?
             }
@@ -488,27 +587,33 @@ impl<H: Host> Aml<H> {
         let code = match self.nodes[node as usize].obj {
             Obj::Method { code, .. } => code,
             Obj::Osi => {
-                let name = self.to_str(*args.first().ok_or(BROKEN)?)?;
+                let name = self.to_str(*args.first().ok_or(Error::Type)?)?;
                 let name = &self.bytes[name.range()];
                 let known = name.starts_with(b"Windows ") || matches!(name, b"Module Device" | b"Processor Device" | b"3.0 Thermal Model" | b"Extended Address Space Descriptor");
                 return Ok(Value::Int(if known { self.ones } else { 0 }));
             }
-            _ => return Err(BROKEN),
+            _ => return Err(Error::Type),
         };
         if self.depth >= MAX_DEPTH {
-            return Err(BROKEN);
+            return Err(Error::Calls);
         }
-        let mut f = Frame { code, pos: 0, scope: node, args: [Value::None; 7], locals: [Value::None; 8] };
-        f.args[..args.len().min(7)].copy_from_slice(&args[..args.len().min(7)]);
         let mark = self.count;
         self.depth += 1;
+        let mut f = Frame { code, pos: 0, scope: node, method: node, vars: self.depth as usize * VARS };
+        let vars = &mut self.vars[f.vars..f.vars + VARS];
+        vars.fill(Value::None);
+        vars[..args.len().min(7)].copy_from_slice(&args[..args.len().min(7)]);
         let flow = self.block(&mut f, code.len(), false);
+        // この呼び出しの ArgX・LocalX を指す参照は、返す前に値にする
+        let result = match flow {
+            Ok(Flow::Return(v @ Value::Var(i))) if i as usize >= f.vars => self.resolve(v),
+            Ok(Flow::Return(v)) => Ok(v),
+            Ok(_) => Ok(Value::None),
+            Err(e) => Err(e),
+        };
         self.depth -= 1;
         self.drop_nodes(mark);
-        match flow? {
-            Flow::Return(v) => Ok(v),
-            _ => Ok(Value::None),
-        }
+        result
     }
 
     // end までの命令を順に実行する。load なら、表を読み込むとき（名前を作るだけで、命令は実行しない）
@@ -518,7 +623,7 @@ impl<H: Host> Aml<H> {
 
     fn nested<T>(&mut self, inner: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
         if self.nest >= MAX_NEST {
-            return Err(BROKEN);
+            return Err(Error::Deep);
         }
         self.nest += 1;
         let result = inner(self);
@@ -536,17 +641,45 @@ impl<H: Host> Aml<H> {
         Ok(Flow::Next)
     }
 
-    // 中身を持つ定義（Scope など）の中を読む。読み込みのときは、中で失敗しても次へ進む
+    // 中身を持つ定義（Scope など）の中を読む。読み込みのときは、中で失敗しても次へ進む（失敗は skipped に残す）
     fn body(&mut self, f: &mut Frame, end: usize, scope: u16, load: bool) -> Res<()> {
         let outer = f.scope;
         f.scope = scope;
         let result = self.block(f, end, load);
         f.scope = outer;
         f.pos = end;
-        if load { Ok(()) } else { result.map(|_| ()) }
+        match result {
+            Err(e) if load => {
+                if let (Some(slot), Some(trace)) = (self.skipped.get_mut(self.skip_count), self.trace) {
+                    *slot = Some((e, trace));
+                }
+                self.skip_count += 1;
+                self.trace = None;
+                Ok(())
+            }
+            result => result.map(|_| ()),
+        }
+    }
+
+    // 失敗した命令を trace に残す（いちばん内側のものだけ）
+    fn mark(&mut self, f: &Frame, start: usize) {
+        if self.trace.is_none() {
+            let op = f.code.get(start).copied().unwrap_or(0);
+            let op = if op == 0x5B { 0x5B00 | f.code.get(start + 1).copied().unwrap_or(0) as u16 } else { op as u16 };
+            self.trace = Some(Trace { at: f.code.as_ptr() as usize + start, op, method: f.method });
+        }
     }
 
     fn statement(&mut self, f: &mut Frame, load: bool) -> Res<Flow> {
+        let start = f.pos;
+        let result = self.statement_inner(f, load);
+        if result.is_err() {
+            self.mark(f, start);
+        }
+        result
+    }
+
+    fn statement_inner(&mut self, f: &mut Frame, load: bool) -> Res<Flow> {
         let start = f.pos;
         let op = byte(f)?;
         let ext = if op == 0x5B { byte(f)? } else { 0 };
@@ -558,7 +691,7 @@ impl<H: Host> Aml<H> {
                 match self.lookup(f.scope, &name) {
                     Some(scope) => self.body(f, end, scope, load)?,
                     None if load => f.pos = end,
-                    None => return Err(Error(0x10)),
+                    None => return Err(Error::Name),
                 }
             }
             (0x5B, 0x82 | 0x83 | 0x84 | 0x85) => {
@@ -690,6 +823,7 @@ impl<H: Host> Aml<H> {
                 let end = pkg_end(f)?;
                 let top = f.pos;
                 let mut loops = 0;
+                let deadline = if load { 0 } else { self.host.timer() + LOOP_TIME };
                 while !load {
                     f.pos = top;
                     let predicate = self.term(f, true)?;
@@ -697,8 +831,8 @@ impl<H: Host> Aml<H> {
                         break;
                     }
                     loops += 1;
-                    if loops > MAX_LOOPS {
-                        return Err(Error(0xA2));
+                    if loops > MAX_LOOPS || self.host.timer() > deadline {
+                        return Err(Error::Time);
                     }
                     match self.block(f, end, false)? {
                         Flow::Break => break,
@@ -768,11 +902,11 @@ impl<H: Host> Aml<H> {
             }
             0x60..=0x67 => {
                 f.pos += 1;
-                Target::Local((b - 0x60) as usize)
+                Target::Local(f.local((b - 0x60) as usize))
             }
             0x68..=0x6E => {
                 f.pos += 1;
-                Target::Arg((b - 0x68) as usize)
+                Target::Arg(f.arg((b - 0x68) as usize))
             }
             0x5B if peek(f, 1) == 0x31 => {
                 f.pos += 2;
@@ -783,33 +917,44 @@ impl<H: Host> Aml<H> {
                 if !run {
                     return Ok(Target::None);
                 }
-                Target::Node(self.lookup(f.scope, &name).ok_or(Error(b as u16))?)
+                Target::Node(self.lookup(f.scope, &name).ok_or(Error::Name)?)
             }
             _ => Target::Ref(self.term(f, run)?),
         })
     }
 
-    fn read_target(&mut self, f: &Frame, t: &Target) -> Res<Value> {
+    // RefOf の結果。ArgX にすでに参照が入っていれば、その参照
+    fn reference(&self, t: Target) -> Value {
+        match t {
+            Target::Node(n) => Value::Node(n),
+            Target::Ref(v) => v,
+            Target::Arg(i) if matches!(self.vars[i], Value::Node(_) | Value::Slot(_) | Value::Byte(_) | Value::Var(_)) => self.vars[i],
+            Target::Local(i) | Target::Arg(i) => Value::Var(i as u16),
+            Target::None => Value::None,
+        }
+    }
+
+    fn read_target(&mut self, t: &Target) -> Res<Value> {
         match *t {
             Target::None => Ok(Value::None),
-            Target::Local(i) => Ok(f.locals[i]),
-            Target::Arg(i) => Ok(f.args[i]),
+            Target::Local(i) | Target::Arg(i) => self.resolve(self.vars[i]),
             Target::Node(n) => self.read_node(n),
             Target::Ref(v) => self.resolve(v),
         }
     }
 
-    fn store(&mut self, f: &mut Frame, t: Target, v: Value) -> Res<()> {
+    // LocalX には、そのまま置く。ArgX が参照（RefOf の結果）なら、その先に書く
+    fn store(&mut self, t: Target, v: Value) -> Res<()> {
         match t {
             Target::None => Ok(()),
             Target::Local(i) => {
-                f.locals[i] = v;
+                self.vars[i] = self.own(v, i)?;
                 Ok(())
             }
-            Target::Arg(i) => match f.args[i] {
-                r @ (Value::Node(_) | Value::Slot(_) | Value::Byte(_)) => self.store_ref(r, v),
+            Target::Arg(i) => match self.vars[i] {
+                r @ (Value::Node(_) | Value::Slot(_) | Value::Byte(_) | Value::Var(_)) => self.store_ref(r, v),
                 _ => {
-                    f.args[i] = v;
+                    self.vars[i] = self.own(v, i)?;
                     Ok(())
                 }
             },
@@ -818,12 +963,28 @@ impl<H: Host> Aml<H> {
         }
     }
 
+    // vars の i 番目に置く値。そこより内側の呼び出しの ArgX・LocalX を指す参照は、値にする（呼び出しが終わると消えるので）
+    fn own(&mut self, v: Value, i: usize) -> Res<Value> {
+        match v {
+            Value::Var(to) if to as usize / VARS > i / VARS => self.resolve(v),
+            _ => Ok(v),
+        }
+    }
+
     fn store_ref(&mut self, r: Value, v: Value) -> Res<()> {
         match r {
             Value::Node(n) => self.store_node(n, v),
-            Value::Slot(i) => {
+            Value::Var(i) => {
                 let v = match v {
                     Value::Slot(_) | Value::Byte(_) => self.resolve(v)?,
+                    _ => self.own(v, i as usize)?,
+                };
+                self.vars[i as usize] = v;
+                Ok(())
+            }
+            Value::Slot(i) => {
+                let v = match v {
+                    Value::Slot(_) | Value::Byte(_) | Value::Var(_) => self.resolve(v)?,
                     _ => v,
                 };
                 let v = if (i as usize) < self.vals.len() / 2 { self.keep(v)? } else { v };
@@ -834,14 +995,14 @@ impl<H: Host> Aml<H> {
                 self.bytes[i as usize] = self.to_int(v)? as u8;
                 Ok(())
             }
-            _ => Err(BROKEN),
+            _ => Err(Error::Type),
         }
     }
 
     // 読み込みのときに後回しにした Name の値を作る
     fn materialize(&mut self, n: u16) -> Res<()> {
         if let Obj::Lazy(code) = self.nodes[n as usize].obj {
-            let mut f = Frame { code, pos: 0, scope: self.nodes[n as usize].parent, args: [Value::None; 7], locals: [Value::None; 8] };
+            let mut f = Frame::outside(code, self.nodes[n as usize].parent);
             let value = self.term(&mut f, true)?;
             let value = self.keep(value)?;
             self.nodes[n as usize].obj = Obj::Data(value);
@@ -855,7 +1016,7 @@ impl<H: Host> Aml<H> {
         match self.nodes[n as usize].obj {
             Obj::Data(old) => {
                 let v = match v {
-                    Value::Slot(_) | Value::Byte(_) => self.resolve(v)?,
+                    Value::Slot(_) | Value::Byte(_) | Value::Var(_) => self.resolve(v)?,
                     _ => v,
                 };
                 let keep = (n as usize) < self.fixed;
@@ -886,7 +1047,7 @@ impl<H: Host> Aml<H> {
                 Ok(())
             }
             Obj::Field { .. } | Obj::BufField { .. } => self.write_field(n, v),
-            _ => Err(BROKEN),
+            _ => Err(Error::Type),
         }
     }
 
@@ -904,6 +1065,10 @@ impl<H: Host> Aml<H> {
     // 参照をたどって値にする
     fn resolve(&mut self, v: Value) -> Res<Value> {
         match v {
+            Value::Var(i) => match self.vars[i as usize] {
+                Value::Var(next) if next == i => Err(Error::Type),
+                inner => self.nested(|aml| aml.resolve(inner)),
+            },
             Value::Slot(i) => Ok(self.vals[i as usize]),
             Value::Byte(i) => Ok(Value::Int(self.bytes[i as usize] as u64)),
             Value::Node(n) => match self.nodes[n as usize].obj {
@@ -933,7 +1098,7 @@ impl<H: Host> Aml<H> {
                 }
                 value & self.ones
             }
-            _ => return Err(BROKEN),
+            _ => return Err(Error::Type),
         })
     }
 
@@ -953,7 +1118,7 @@ impl<H: Host> Aml<H> {
                 let (data, len) = self.int_bytes(i);
                 self.copy_bytes(&data[..len], false)
             }
-            _ => Err(BROKEN),
+            _ => Err(Error::Type),
         }
     }
 
@@ -966,7 +1131,7 @@ impl<H: Host> Aml<H> {
                 Ok(Span { start: s.start, len: len as u32 })
             }
             Value::Int(i) => self.hex(i),
-            _ => Err(BROKEN),
+            _ => Err(Error::Type),
         }
     }
 
@@ -1031,12 +1196,12 @@ impl<H: Host> Aml<H> {
 
     // OperationRegion の空間・番地・長さ。初めて使うときに式を求める
     fn region(&mut self, r: u16) -> Res<(u8, u64)> {
-        let Obj::Region { space, base, args } = self.nodes.get(r as usize).ok_or(BROKEN)?.obj else {
-            return Err(BROKEN);
+        let Obj::Region { space, base, args } = self.nodes.get(r as usize).ok_or(Error::Name)?.obj else {
+            return Err(Error::Name);
         };
         let Some(code) = args else { return Ok((space, base)) };
         let parent = self.nodes[r as usize].parent;
-        let mut f = Frame { code, pos: 0, scope: parent, args: [Value::None; 7], locals: [Value::None; 8] };
+        let mut f = Frame::outside(code, parent);
         let base = self.term(&mut f, true)?;
         self.term(&mut f, true)?;
         let mut base = self.to_int(base)?;
@@ -1047,24 +1212,75 @@ impl<H: Host> Aml<H> {
         Ok((space, base))
     }
 
-    // PCI の設定空間の番地。node を含む機器の _ADR（機器と機能の番号）と、上の _BBN（バスの番号）
+    // 機器の _ADR（機器と機能の番号）を、設定空間の番地の形（バスを除く）にする
+    fn pci_function(&mut self, node: u16) -> Res<u64> {
+        let address = match self.get(node, b"_ADR", &[]) {
+            Some(v) => self.to_int(v?)?,
+            None => 0,
+        };
+        Ok((address >> 16 & 0x1F) << 15 | (address & 7) << 12)
+    }
+
+    // ルートブリッジ（PNP0A03・PNP0A08）か。_HID か _CID で見る
+    fn is_root_bridge(&mut self, node: u16) -> bool {
+        let ids = [eisa_id(b"PNP0A03"), eisa_id(b"PNP0A08")];
+        [b"_HID", b"_CID"].into_iter().any(|name| match self.get(node, name, &[]) {
+            Some(Ok(v)) => match self.resolve(v) {
+                Ok(Value::Int(id)) => ids.contains(&id),
+                Ok(v @ Value::Str(_)) => matches!(self.bytes(v), b"PNP0A03" | b"PNP0A08"),
+                Ok(Value::Pkg(s)) => (0..s.len as usize).any(|i| matches!(self.element(Value::Pkg(s), i), Ok(Value::Int(id)) if ids.contains(&id))),
+                _ => false,
+            },
+            _ => false,
+        })
+    }
+
+    // PCI の設定空間の番地。バスの番号は、ルートブリッジの _BBN から始めて、途中の PCI ブリッジの二次バス番号をたどる
     fn pci_address(&mut self, mut node: u16) -> Res<u64> {
         while node != NONE && !self.is_device(node) {
             node = self.nodes[node as usize].parent;
         }
-        let address = match (node != NONE).then(|| self.eval(node, b"_ADR", &[])).flatten() {
-            Some(v) => self.to_int(v?)?,
-            None => 0,
+        if node == NONE {
+            return Ok(0);
+        }
+        // node から上へ、ルートブリッジまでの機器
+        let mut path = [NONE; 16];
+        let mut count = 0;
+        let mut n = node;
+        let root = loop {
+            if n == NONE || count == path.len() {
+                break NONE;
+            }
+            if self.is_device(n) {
+                if self.is_root_bridge(n) {
+                    break n;
+                }
+                path[count] = n;
+                count += 1;
+            }
+            n = self.nodes[n as usize].parent;
         };
+        if root == node {
+            count = 0;
+        }
+        // ルートブリッジの _BBN。設定空間を読むメソッドで、また番地を求めに来たら 0 とする
         let mut bus = 0;
-        while node != NONE {
-            if let Some(v) = self.eval(node, b"_BBN", &[]) {
-                bus = self.to_int(v?)?;
+        if root != NONE && !self.in_pci {
+            self.in_pci = true;
+            let value = self.get(root, b"_BBN", &[]).map(|v| v.and_then(|v| self.to_int(v)));
+            self.in_pci = false;
+            bus = value.unwrap_or(Ok(0))?;
+        }
+        // ルートブリッジの下から node の手前まで。ブリッジ（ヘッダーの種類が 1・2）なら、その先のバスへ進む
+        for i in (1..count).rev() {
+            let at = bus << 20 | self.pci_function(path[i])?;
+            let header = self.host.read(PCI_CONFIG, at + 0x0E, 1).ok_or(Error::Io)?;
+            if !matches!(header & 0x7F, 1 | 2) {
                 break;
             }
-            node = self.nodes[node as usize].parent;
+            bus = self.host.read(PCI_CONFIG, at + 0x19, 1).ok_or(Error::Io)?;
         }
-        Ok(bus << 20 | (address >> 16 & 0x1F) << 15 | (address & 7) << 12)
+        Ok(bus << 20 | self.pci_function(node)?)
     }
 
     // 1 回で読み書きするバイト数
@@ -1090,7 +1306,7 @@ impl<H: Host> Aml<H> {
                     self.store_node(bank, Value::Int(value))?;
                 }
                 let (space, base) = self.region(r)?;
-                self.host.read(space, base + offset, width as u8).ok_or(Error(0x5B81))
+                self.host.read(space, base + offset, width as u8).ok_or(Error::Io)
             }
             FieldKind::Index(index, data) => {
                 self.store_node(index, Value::Int(offset))?;
@@ -1107,7 +1323,7 @@ impl<H: Host> Aml<H> {
                     self.store_node(bank, Value::Int(value))?;
                 }
                 let (space, base) = self.region(r)?;
-                self.host.write(space, base + offset, width as u8, value).ok_or(Error(0x5B81))
+                self.host.write(space, base + offset, width as u8, value).ok_or(Error::Io)
             }
             FieldKind::Index(index, data) => {
                 self.store_node(index, Value::Int(offset))?;
@@ -1137,7 +1353,7 @@ impl<H: Host> Aml<H> {
             Obj::BufField { buf, bit, len } => {
                 for i in 0..len {
                     let at = bit + i;
-                    let b = self.bytes.get((buf.start + at / 8) as usize).filter(|_| at / 8 < buf.len).ok_or(BROKEN)?;
+                    let b = self.bytes.get((buf.start + at / 8) as usize).filter(|_| at / 8 < buf.len).ok_or(Error::Range)?;
                     put(self, i, b >> (at % 8) & 1 != 0);
                 }
             }
@@ -1155,7 +1371,7 @@ impl<H: Host> Aml<H> {
                     }
                 }
             }
-            _ => return Err(BROKEN),
+            _ => return Err(Error::Type),
         }
         Ok(match out {
             Some(s) => Value::Buf(s),
@@ -1177,7 +1393,7 @@ impl<H: Host> Aml<H> {
                 for i in 0..len {
                     let at = bit + i;
                     if at / 8 >= buf.len {
-                        return Err(BROKEN);
+                        return Err(Error::Range);
                     }
                     let set = get(self, i);
                     let b = &mut self.bytes[(buf.start + at / 8) as usize];
@@ -1208,7 +1424,7 @@ impl<H: Host> Aml<H> {
                     i += count;
                 }
             }
-            _ => return Err(BROKEN),
+            _ => return Err(Error::Type),
         }
         Ok(())
     }
@@ -1224,14 +1440,19 @@ impl<H: Host> Aml<H> {
     fn finish(&mut self, f: &mut Frame, run: bool, result: Value) -> Res<Value> {
         let t = self.target(f, run)?;
         if run {
-            self.store(f, t, result)?;
+            self.store(t, result)?;
         }
         Ok(result)
     }
 
     // 式を 1 つ読んで値を求める。run が false なら、読み飛ばすだけ
     fn term(&mut self, f: &mut Frame, run: bool) -> Res<Value> {
-        self.nested(|aml| aml.term_inner(f, run))
+        let start = f.pos;
+        let result = self.nested(|aml| aml.term_inner(f, run));
+        if result.is_err() {
+            self.mark(f, start);
+        }
+        result
     }
 
     fn term_inner(&mut self, f: &mut Frame, run: bool) -> Res<Value> {
@@ -1284,8 +1505,8 @@ impl<H: Host> Aml<H> {
                 }
                 Ok(Value::Pkg(s))
             }
-            0x60..=0x67 => Ok(f.locals[(op - 0x60) as usize]),
-            0x68..=0x6E => Ok(f.args[(op - 0x68) as usize]),
+            0x60..=0x67 => Ok(self.vars[f.local((op - 0x60) as usize)]),
+            0x68..=0x6E => Ok(self.vars[f.arg((op - 0x68) as usize)]),
             0x70 => {
                 // Store
                 let v = self.term(f, run)?;
@@ -1301,8 +1522,8 @@ impl<H: Host> Aml<H> {
                             let v = if (n as usize) < self.fixed { self.keep(v)? } else { v };
                             self.nodes[n as usize].obj = Obj::Data(v);
                         }
-                        Target::Arg(i) => f.args[i] = v,
-                        t => self.store(f, t, v)?,
+                        Target::Arg(i) | Target::Local(i) => self.vars[i] = self.own(v, i)?,
+                        t => self.store(t, v)?,
                     }
                 }
                 Ok(v)
@@ -1310,13 +1531,7 @@ impl<H: Host> Aml<H> {
             0x71 => {
                 // RefOf
                 let t = self.target(f, run)?;
-                Ok(match t {
-                    Target::Node(n) => Value::Node(n),
-                    Target::Ref(v) => v,
-                    Target::Local(i) => f.locals[i],
-                    Target::Arg(i) => f.args[i],
-                    Target::None => Value::None,
-                })
+                Ok(self.reference(t))
             }
             0x72..=0x74 | 0x77 | 0x79..=0x7F | 0x85 => {
                 let a = self.term(f, run)?;
@@ -1340,7 +1555,7 @@ impl<H: Host> Aml<H> {
                             0x7D => a | b,
                             0x7E => !(a | b),
                             0x7F => a ^ b,
-                            _ => a.checked_rem(b).ok_or(Error(op as u16))?,
+                            _ => a.checked_rem(b).ok_or(Error::Range)?,
                         } & self.ones,
                     )
                 };
@@ -1362,7 +1577,7 @@ impl<H: Host> Aml<H> {
                 // Divide
                 let a = self.int_term(f, run)?;
                 let b = self.int_term(f, run)?;
-                let (quotient, remainder) = if run { (a.checked_div(b).ok_or(Error(0x78))?, a % b) } else { (0, 0) };
+                let (quotient, remainder) = if run { (a.checked_div(b).ok_or(Error::Range)?, a % b) } else { (0, 0) };
                 self.finish(f, run, Value::Int(remainder))?;
                 self.finish(f, run, Value::Int(quotient))
             }
@@ -1372,10 +1587,10 @@ impl<H: Host> Aml<H> {
                 if !run {
                     return Ok(Value::None);
                 }
-                let v = self.read_target(f, &t)?;
+                let v = self.read_target(&t)?;
                 let v = self.to_int(v)?;
                 let v = Value::Int(if op == 0x75 { v.wrapping_add(1) } else { v.wrapping_sub(1) } & self.ones);
-                self.store(f, t, v)?;
+                self.store(t, v)?;
                 Ok(v)
             }
             0x80..=0x82 | 0x96..=0x99 => {
@@ -1497,7 +1712,7 @@ impl<H: Host> Aml<H> {
                         Obj::Data(v) => v,
                         _ => self.read_node(n)?,
                     },
-                    t => self.read_target(f, &t)?,
+                    t => self.read_target(&t)?,
                 };
                 let v = self.resolve(v)?;
                 Ok(Value::Int(if op == 0x8E {
@@ -1505,7 +1720,7 @@ impl<H: Host> Aml<H> {
                 } else {
                     match v {
                         Value::Str(s) | Value::Buf(s) | Value::Pkg(s) => s.len as u64,
-                        _ => return Err(Error(0x87)),
+                        _ => return Err(Error::Type),
                     }
                 }))
             }
@@ -1519,7 +1734,7 @@ impl<H: Host> Aml<H> {
                 let r = match self.resolve(v)? {
                     Value::Pkg(s) if i < s.len as u64 => Value::Slot(s.start + i as u32),
                     Value::Buf(s) | Value::Str(s) if i < s.len as u64 => Value::Byte(s.start + i as u32),
-                    _ => return Err(Error(0x88)),
+                    _ => return Err(Error::Range),
                 };
                 self.finish(f, run, r)
             }
@@ -1534,7 +1749,7 @@ impl<H: Host> Aml<H> {
                 if !run {
                     return Ok(Value::None);
                 }
-                let Value::Pkg(s) = self.resolve(pkg)? else { return Err(Error(0x89)) };
+                let Value::Pkg(s) = self.resolve(pkg)? else { return Err(Error::Type) };
                 for i in start..s.len as u64 {
                     let element = self.vals[(s.start as u64 + i) as usize];
                     if matches!(self.resolve(element)?, Value::None) {
@@ -1610,13 +1825,13 @@ impl<H: Host> Aml<H> {
                 if !run {
                     return Ok(Value::None);
                 }
-                let node = node.ok_or(Error(op as u16))?;
+                let node = node.ok_or(Error::Name)?;
                 match self.nodes[node as usize].obj {
                     Obj::Method { .. } | Obj::Osi => self.call(node, &args[..argc]),
                     _ => self.read_node(node),
                 }
             }
-            _ => Err(Error(op as u16)),
+            _ => Err(Error::Op),
         }
     }
 
@@ -1630,9 +1845,7 @@ impl<H: Host> Aml<H> {
                     self.lookup(f.scope, &name).map(Value::Node)
                 } else {
                     match self.target(f, run)? {
-                        Target::Local(i) => Some(f.locals[i]),
-                        Target::Arg(i) => Some(f.args[i]),
-                        Target::Ref(v) => Some(v),
+                        t @ (Target::Local(_) | Target::Arg(_) | Target::Ref(_)) => Some(self.reference(t)),
                         _ => None,
                     }
                 };
@@ -1641,7 +1854,7 @@ impl<H: Host> Aml<H> {
                     return Ok(Value::None);
                 }
                 if let Some(r) = found {
-                    self.store(f, t, r)?;
+                    self.store(t, r)?;
                 }
                 Ok(self.boolean(found.is_some()))
             }
@@ -1702,17 +1915,17 @@ impl<H: Host> Aml<H> {
             0x30 => Ok(Value::Int(2)),
             0x31 => Ok(Value::None),
             0x33 => Ok(Value::Int(if run { self.host.timer() } else { 0 })),
-            _ => Err(Error(0x5B00 | op as u16)),
+            _ => Err(Error::Op),
         }
     }
 
     fn buffer_field(&mut self, scope: u16, name: &Name, buf: Value, bit: u64, len: u64) -> Res<()> {
         let buf = match self.resolve(buf)? {
             Value::Buf(s) => s,
-            _ => return Err(Error(0x8A)),
+            _ => return Err(Error::Type),
         };
         if bit + len > buf.len as u64 * 8 {
-            return Err(Error(0x8A));
+            return Err(Error::Range);
         }
         self.define(scope, name, Obj::BufField { buf, bit: bit as u32, len: len as u32 })?;
         Ok(())
