@@ -7,21 +7,26 @@ use web::host::{self, Point};
 use crate::frame::Frame;
 use crate::kit;
 
+// 編集の名前に当たる、Ctrl と押すキー
+pub(crate) fn key(name: &str) -> Option<u8> {
+    Some(match name {
+        "undo" => b'z',
+        "redo" => b'y',
+        "cut" => b'x',
+        "copy" => b'c',
+        "paste" => b'v',
+        "selectAll" => b'a',
+        _ => return None,
+    })
+}
+
 impl Frame {
     // アプリのメニューで選んだ編集を、フォーカスのある所にする
     pub fn command(&mut self, name: &str) {
         if let Some(frame) = self.frames_key() {
             return frame.command(name);
         }
-        let key = match name {
-            "undo" => b'z',
-            "redo" => b'y',
-            "cut" => b'x',
-            "copy" => b'c',
-            "paste" => b'v',
-            "selectAll" => b'a',
-            _ => return,
-        };
+        let Some(key) = key(name) else { return };
         // メニューを押したときに、部品のフォーカスは外れている
         self.refocus();
         self.shortcut(key, false);

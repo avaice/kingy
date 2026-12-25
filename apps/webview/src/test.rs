@@ -14,6 +14,7 @@
 // console にエラー（[error] の行）が出たら、expect によらず失敗にする
 // 時刻は、どちらで流しても 2026-01-01 00:00 UTC から始まる仮の時計で、入力を待つたびに 10ms 進む
 // （apprun は元から。Kingy の上では kingy::use_virtual_clock）。同じ手順なら同じ画面になる
+use crate::modal;
 use crate::preview::{START_MS, play, settle};
 use crate::script::{self, Step};
 use crate::view::View;
@@ -139,14 +140,12 @@ pub fn run(name: &str, test: Test, apprun: bool) -> Result<(Outcome, View), Stri
     kingy::use_virtual_clock(EPOCH);
     let argument = test.argument.map_or("", |a| String::leak(format!("{DIR}/{name}/{a}")));
     kingy::set_argument(argument);
+    modal::set_steps(test.steps.into_iter().filter(|(_, only_apprun)| apprun || !only_apprun).map(|(step, _)| step));
     let mut view = View::open_headless(&format!("apps/{name}/index.html"), width, height)?;
     settle(&mut view, START_MS);
-    let mut shots = Vec::new();
+    let mut shots = modal::take_shots();
     let mut failures = Vec::new();
-    for (step, only_apprun) in test.steps {
-        if only_apprun && !apprun {
-            continue;
-        }
+    while let Some(step) = modal::next_step() {
         match step {
             Step::Shot(name) => {
                 if let Some((width, height, pixels)) = view.pixels() {
@@ -154,7 +153,9 @@ pub fn run(name: &str, test: Test, apprun: bool) -> Result<(Outcome, View), Stri
                 }
             }
             step => {
-                if let Err(e) = play(&mut view, step) {
+                let played = play(&mut view, step);
+                shots.append(&mut modal::take_shots());
+                if let Err(e) = played {
                     failures.push(e);
                     break;
                 }

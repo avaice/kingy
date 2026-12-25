@@ -5,6 +5,7 @@
 //   アプリの権限は、app.json の権限のうち、このタスクが持ち、AI に禁止していないものにする。
 //   このタスクの権限も同じだけに減らすので、アプリはそれより多くのことができない（戻せない）
 use crate::api::{self, require};
+use crate::modal;
 use crate::script::{self, Step};
 use crate::view::View;
 use alloc::format;
@@ -182,20 +183,28 @@ fn preview(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     crate::net::mount(&name, bytes);
     api::drop_permissions(keep);
     api::set_previewing();
+    // ダイアログが出ている間に流す分も合わせて、上限までにする
+    let mut left = MAX_WAIT_MS;
+    for step in &mut steps {
+        if let Step::Wait(ms) = step {
+            *ms = (*ms).min(left);
+            left -= *ms;
+        }
+    }
+    modal::set_steps(steps);
     let mut view = match View::open_headless(&format!("apps/{name}/index.html"), width, height) {
         Ok(view) => view,
         Err(e) => return Ok(failure(vm, &e)),
     };
     settle(&mut view, START_MS);
-    let mut waited = 0;
     let mut shot = None;
-    for step in steps {
+    loop {
+        // ダイアログが出ている間に撮ったもの
+        if let Some(taken) = modal::take_shots().pop() {
+            shot = Some(png(taken.width, taken.height, &taken.pixels));
+        }
+        let Some(step) = modal::next_step() else { break };
         match step {
-            Step::Wait(ms) => {
-                let ms = ms.min(MAX_WAIT_MS.saturating_sub(waited));
-                waited += ms;
-                settle(&mut view, ms);
-            }
             Step::Shot(_) => shot = view.pixels().map(|(w, h, pixels)| png(w, h, pixels)),
             step => {
                 if let Err(e) = play(&mut view, step) {
