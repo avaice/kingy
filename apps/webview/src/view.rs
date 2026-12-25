@@ -506,7 +506,7 @@ impl Remote {
             WebviewOp::CancelDownload => self.send(message::CANCEL_DOWNLOAD, &[]),
             WebviewOp::ClearData(text) => {
                 let Some(url) = net::parse(&text) else { return };
-                if let (Some(_), Some(other)) = (&self.coming, &mut self.other) {
+                if let Some(other) = self.other.as_mut().filter(|other| self.coming.is_some() || other.leaving.is_some()) {
                     other.desk.forget(url.clone());
                     other.send(message::CLEAR_DATA, text.as_bytes());
                 }

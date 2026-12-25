@@ -991,6 +991,28 @@ fn desk() {
     desk.serve(&order(15, &["https://sub.desk.example/", "max-age=1000"], &[]), false);
     assert_eq!(other.serve(&order(14, &["sub.desk.example"], &[]), false).unwrap(), [1]);
     assert!(other.serve(&order(14, &["desk.example"], &[]), false).unwrap().is_empty());
+    // 範囲（strict、lax、keep）。手元のファイルの子には、SameSite=None のものだけを渡す
+    for scope in (0..8).map(webview::cookie::Scope::from_bits) {
+        assert_eq!(webview::cookie::Scope::from_bits(scope.bits()), scope);
+    }
+    assert_eq!((webview::cookie::Scope::ALL.bits(), webview::cookie::Scope::CROSS.bits()), (7, 0));
+    for (name, scope) in [("Strict", 7), ("Lax", 7), ("None", 0), ("Strict", 0), ("Lax", 0)] {
+        let value = if scope == 0 { "x" } else { "" };
+        desk.serve(&order(13, &["https://scope.example", &format!("{name}{value}=1; Secure; SameSite={name}")], &[1, scope]), false);
+    }
+    for (scope, local, sent) in [(7, false, "Strict=1; Lax=1; Nonex=1"), (6, false, "Lax=1; Nonex=1"), (0, false, "Nonex=1"), (7, true, "Nonex=1")] {
+        assert_eq!(other.serve(&order(12, &["https://scope.example"], &[1, scope]), local).unwrap(), sent.as_bytes());
+    }
+    // 手元のファイルを開いて戻っても、大きい sessionStorage が残る。大きすぎるものは展開しない
+    let long = "v".repeat(1 << 20);
+    desk.serve(&order(19, &[origin, origin, "key", &long], &[]), false);
+    other.serve(&order(16, &["null"], &[]), true);
+    assert!(desk.serve(&session, false).unwrap().len() > 1 << 20);
+    assert!(other.serve(&session, true).unwrap().is_empty());
+    let many: Vec<&str> = std::iter::repeat_n(["k", ""], 300_000).flatten().collect();
+    desk.serve(&order(19, &[&[origin, origin], &many[..]].concat(), &[]), false);
+    assert!(desk.serve(&session, false).unwrap().is_empty());
+    desk.serve(&order(19, &[origin, origin, "key", "value"], &[]), false);
     other.forget(Url::parse(origin, None).unwrap());
     other.serve(&ask(11, None, ""), false);
     assert!(desk.serve(&order(12, &[origin], &[1, 7]), false).unwrap().is_empty() && desk.serve(&session, false).unwrap().is_empty());

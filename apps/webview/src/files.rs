@@ -58,6 +58,7 @@ const SESSION_VISIT: u64 = 16; // 一番上の文書の出どころ
 const SESSION_EMBED: u64 = 17; // 一番上の文書の出どころ、読み込む文書の出どころ、URL
 const SESSION_LOAD: u64 = 18; // 一番上の文書の出どころ、使う文書の出どころ → 名前と値
 const SESSION_SAVE: u64 = 19; // 一番上の文書の出どころ、使う文書の出どころ、名前と値
+const PLACE_MAX: usize = 64 << 10; // 頼みに入れる URL の長さ
 const CHECK_EVERY: usize = 1 << 20; // 書けたかを確かめる間隔（byte）
 const OPENED: usize = 256;
 
@@ -195,18 +196,16 @@ pub fn forget(url: &Url, sessions: &RefCell<Sessions>) {
     }
 }
 
-fn scope_bits(scope: Scope) -> u64 {
-    u64::from(scope.strict) | u64::from(scope.lax) << 1 | u64::from(scope.keep) << 2
-}
-
-fn scope_of(bits: u64) -> Scope {
-    Scope { strict: bits & 1 != 0, lax: bits & 2 != 0, keep: bits & 4 != 0 }
+// url のうち、cookie を選ぶのに要る所（? より前）
+fn cookie_place(url: &Url) -> &str {
+    let place = url.as_str().split(['?', '#']).next().unwrap_or("");
+    place.get(..PLACE_MAX).unwrap_or(place)
 }
 
 // ここから session_save までは、cookie.rs、hsts.rs、session.rs が、子のタスクで親に頼むときに使う
 pub fn cookie(url: &Url, http: bool, scope: Scope) -> String {
     let mut fields = order(COOKIE);
-    let order = fields.text(url.as_str()).number(http.into()).number(scope_bits(scope));
+    let order = fields.text(cookie_place(url)).number(http.into()).number(scope.bits());
     if let Some((_, cookies)) = COOKIES.get().as_ref().filter(|(asked, _)| *asked == order.0) {
         return cookies.clone();
     }
@@ -225,7 +224,7 @@ pub fn refresh() {
 
 pub fn set_cookie(url: &Url, value: &str, http: bool, scope: Scope) {
     refresh();
-    tell(order(SET_COOKIE).text(url.as_str()).text(value).number(http.into()).number(scope_bits(scope)));
+    tell(order(SET_COOKIE).text(cookie_place(url)).text(value).number(http.into()).number(scope.bits()));
 }
 
 pub fn secure(host: &str) -> bool {
@@ -245,7 +244,7 @@ pub fn session_embed(top: &str, by: &str, url: &str) {
 }
 
 pub fn session_load(top: &str, origin: &str) -> Items {
-    read_items(&mut Reader(&ask(order(SESSION_LOAD).text(top).text(origin))))
+    read_items(&mut Reader(&ask(order(SESSION_LOAD).text(top).text(origin)))).unwrap_or_default()
 }
 
 pub fn session_save(top: &str, origin: &str, items: &[(String, String)]) {
@@ -259,8 +258,17 @@ fn write_items<'a>(out: &'a mut Fields, items: &[(String, String)]) -> &'a mut F
     out
 }
 
-fn read_items(from: &mut Reader) -> Items {
-    core::iter::from_fn(|| Some((from.text()?, from.text()?))).collect()
+// 覚えられない大きさなら、途中でやめて None
+fn read_items(from: &mut Reader) -> Option<Items> {
+    let (mut items, mut size) = (Items::new(), 0);
+    while let Some(item) = from.text().zip(from.text()) {
+        size += session::size(core::slice::from_ref(&item));
+        if size > session::TOP_SIZE {
+            return None;
+        }
+        items.push(item);
+    }
+    Some(items)
 }
 
 // localStorage のファイル 1 つ
@@ -543,6 +551,8 @@ impl Desk {
     pub fn serve(&mut self, order: &[u8], local: bool) -> Option<Vec<u8>> {
         let mut order = Reader(order);
         let kind = order.number()?;
+        // 手元のファイルから見ると、どのサイトも別のサイト
+        let scope = |bits: u64| if local { Scope::CROSS } else { Scope::from_bits(bits) };
         match kind {
             LOAD => return Some(order.text().zip(order.number()).map_or(Vec::new(), |(origin, frame)| load_storage(&origin, frame != 0))),
             SAVE => {
@@ -591,12 +601,15 @@ impl Desk {
             }
             FORGET => forget(&self.forgetting.pop_front()?, &self.sessions),
             COOKIE => {
-                let cookies = address(&mut order).and_then(|url| Some(cookie::get(&url, order.number()? != 0, scope_of(order.number()?))));
+                let cookies = address(&mut order).and_then(|url| Some(cookie::get(&url, order.number()? != 0, scope(order.number()?))));
                 return Some(cookies.unwrap_or_default().into_bytes());
             }
-            SET_COOKIE => cookie::set(&address(&mut order)?, &order.text()?, order.number()? != 0, scope_of(order.number()?)),
+            SET_COOKIE => cookie::set(&address(&mut order)?, &order.text()?, order.number()? != 0, scope(order.number()?)),
             SECURE => return Some(if order.text().is_some_and(|host| hsts::known(&host)) { vec![1] } else { Vec::new() }),
             SET_SECURE => hsts::keep(&address(&mut order)?, &order.text()?),
+            // 手元のファイルは sessionStorage を持たない。前のサイトへ戻ることがあるので、離れたことにもしない
+            SESSION_VISIT | SESSION_EMBED | SESSION_SAVE if local => {}
+            SESSION_LOAD if local => return Some(Vec::new()),
             SESSION_VISIT => self.sessions.borrow_mut().visit(&order.text()?),
             SESSION_EMBED => self.sessions.borrow_mut().embed(&order.text()?, &order.text()?, &order.text()?),
             SESSION_LOAD => {
@@ -605,7 +618,7 @@ impl Desk {
             }
             SESSION_SAVE => {
                 let (top, origin) = (order.text()?, order.text()?);
-                self.sessions.borrow_mut().save(&top, &origin, &read_items(&mut order));
+                self.sessions.borrow_mut().save(&top, &origin, &read_items(&mut order).unwrap_or_default());
             }
             _ => {}
         }

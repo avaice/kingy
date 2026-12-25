@@ -13,6 +13,7 @@ const MAX: usize = 3000; // 覚えておく数（超えたら、最後に使っ�
 const MAX_PER_SITE: usize = 180; // そのうち、同じサイトのもの
 const MAX_PAIR: usize = 4096; // 名前と値の長さ
 const MAX_ATTRIBUTE: usize = 1024;
+const MAX_HEADER: usize = 64 << 10; // Set-Cookie の値の全体
 const MAX_AGE: u64 = 400 * 86400;
 
 // 別のサイトから頼まれた通信に付けてよいか（SameSite。指定がなければ Lax）
@@ -24,7 +25,7 @@ enum SameSite {
 }
 
 // 通信で扱う cookie の範囲
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Scope {
     pub strict: bool, // SameSite=Strict も送る
     pub lax: bool,    // SameSite=Lax も送る
@@ -35,6 +36,15 @@ impl Scope {
     pub const ALL: Scope = Scope { strict: true, lax: true, keep: true };
     // 別のサイトから頼まれた、ページの移動でない通信
     pub const CROSS: Scope = Scope { strict: false, lax: false, keep: false };
+
+    // 別のタスクへ渡す形
+    pub fn bits(self) -> u64 {
+        u64::from(self.strict) | u64::from(self.lax) << 1 | u64::from(self.keep) << 2
+    }
+
+    pub fn from_bits(bits: u64) -> Scope {
+        Scope { strict: bits & 1 != 0, lax: bits & 2 != 0, keep: bits & 4 != 0 }
+    }
 }
 
 struct Cookie {
@@ -81,13 +91,9 @@ fn default_path(url: &Url) -> String {
 
 // Set-Cookie の値（http は応答のヘッダから、false は document.cookie から）
 pub fn set(url: &Url, header: &str, http: bool, scope: Scope) {
-    if !matches!(url.scheme(), "http" | "https") || header.bytes().any(|b| b < 0x20 && b != b'\t' || b == 0x7f) {
+    if !matches!(url.scheme(), "http" | "https") || header.bytes().any(|b| b < 0x20 && b != b'\t' || b == 0x7f) || header.len() > MAX_HEADER {
         return;
     }
-    if !files::own() {
-        return files::set_cookie(url, header, http, scope);
-    }
-    let safe = guard::trustworthy(url);
     let mut parts = header.split(';');
     let Some((name, value)) = parts.next().and_then(|pair| pair.split_once('=')) else {
         return;
@@ -96,6 +102,10 @@ pub fn set(url: &Url, header: &str, http: bool, scope: Scope) {
     if name.is_empty() || name.len() + value.len() > MAX_PAIR {
         return;
     }
+    if !files::own() {
+        return files::set_cookie(url, header, http, scope);
+    }
+    let safe = guard::trustworthy(url);
     let host = host_of(url);
     let now = kingy::time();
     let mut cookie = Cookie {
@@ -212,6 +222,9 @@ fn trim(jar: &mut Vec<Cookie>, now: u64, site: &str) {
 
 // url に送る cookie（"a=1; b=2"）。http でなければ HttpOnly のものは入れない
 pub fn get(url: &Url, http: bool, scope: Scope) -> String {
+    if !matches!(url.scheme(), "http" | "https") {
+        return String::new();
+    }
     if !files::own() {
         return files::cookie(url, http, scope);
     }

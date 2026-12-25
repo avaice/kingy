@@ -62,7 +62,7 @@ pub fn host(site: &str) -> &str {
 }
 
 // 使うメモリ。String の分と、確保のたびに要る分も数える
-fn size(items: &[(String, String)]) -> usize {
+pub fn size(items: &[(String, String)]) -> usize {
     items.iter().map(|(key, value)| key.len() + value.len() + size_of::<(String, String)>() + 32).sum()
 }
 
@@ -109,10 +109,10 @@ impl Sessions {
     // top の中の、出どころが by の文書が、iframe で url を読み始める。
     // 開いたサイトごとに数え、多すぎれば覚えない。リダイレクトなどで着いただけのサイトも、着いたかどうかを知られないように、覚えない
     pub fn embed(&mut self, top: &str, by: &str, url: &str) {
-        if !files::own() {
-            return files::session_embed(top, by, url);
-        }
         let (Some(top), Some(by), Some(name)) = (site(top), site(by), site(url)) else { return };
+        if !files::own() {
+            return files::session_embed(&top, &by, &name);
+        }
         let Some(top) = self.tops.iter_mut().find(|found| found.name == top) else { return };
         let Some(at) = top.sites.iter().position(|site| site.name == by) else { return };
         let max = match at {
@@ -152,7 +152,8 @@ impl Sessions {
     // 上限を超えたら、同じサイトの古いものから消す
     pub fn save(&mut self, top: &str, origin: &str, items: &[(String, String)]) {
         if !files::own() {
-            return files::session_save(top, origin, items);
+            let kept = size(items) <= TOP_SIZE;
+            return files::session_save(top, origin, if kept { items } else { &[] });
         }
         let (Some(top), Some(name)) = (site(top), site(origin)) else { return };
         let Some(at) = self.tops.iter().position(|found| found.name == top) else { return };
