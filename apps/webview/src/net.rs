@@ -1305,7 +1305,7 @@ impl Batch {
                     }
                     let body = verified(&sheet, tainting, body)?;
                     if sheet.cors.is_none() {
-                        KeptSheet { js: false, ahead: self.ahead, owner, tainting, url: bare(sheet.url.as_str()).into(), status, reason, headers, body: body.clone() }.keep();
+                        KeptSheet { js: false, ahead: self.ahead, owner, tainting, url: sent(sheet.url.as_str()), status, reason, headers, body: body.clone() }.keep();
                     }
                     Ok(decode(body, kind.as_ref()))
                 }
@@ -1375,8 +1375,8 @@ impl KeptSheet {
     }
 
     fn take(js: bool, url: &str, owner: &str) -> Option<KeptSheet> {
-        let sheets = &mut pool().sheets;
-        let at = sheets.iter().position(|sheet| sheet.js == js && sheet.url == bare(url) && sheet.owner == owner)?;
+        let (sheets, url) = (&mut pool().sheets, sent(url));
+        let at = sheets.iter().position(|sheet| sheet.js == js && sheet.url == url && sheet.owner == owner)?;
         Some(sheets.remove(at))
     }
 
@@ -1423,9 +1423,21 @@ fn bare(url: &str) -> &str {
     url.split('#').next().unwrap_or("")
 }
 
+// 取りに行く URL（HSTS で変わった後のもの）。断片は外す
+fn sent(url: &str) -> String {
+    match Url::parse(url, None) {
+        Ok(mut url) if url.scheme() == "http" => {
+            hsts::upgrade(&mut url);
+            bare(url.as_str()).into()
+        }
+        _ => bare(url).into(),
+    }
+}
+
 impl Picture {
     fn find(url: &str) -> Option<Rc<Picture>> {
-        pool().pictures.iter().find(|picture| picture.url == bare(url)).cloned()
+        let url = sent(url);
+        pool().pictures.iter().find(|picture| picture.url == url).cloned()
     }
 
     // 中身を受け取る。もう覚えておかない。ほかにも待っていれば写しを渡す

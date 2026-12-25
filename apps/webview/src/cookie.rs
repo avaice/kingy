@@ -9,7 +9,7 @@ use fetch::http::Request;
 use crate::guard;
 
 // 上限（RFC 6265bis）
-const MAX: usize = 3000; // 覚えておく数（超えたら古いものから捨てる）
+const MAX: usize = 3000; // 覚えておく数（超えたら、最後に使ったのが古いものから捨てる）
 const MAX_PER_SITE: usize = 180; // そのうち、同じサイトのもの
 const MAX_PAIR: usize = 4096; // 名前と値の長さ
 const MAX_ATTRIBUTE: usize = 1024;
@@ -47,6 +47,7 @@ struct Cookie {
     http_only: bool,
     same_site: SameSite,
     expires: Option<u64>, // 1970 年からの秒。None はアプリを閉じるまで
+    used: u64,            // 最後に使った時刻（kingy::ticks）
 }
 
 struct Jar(UnsafeCell<Vec<Cookie>>);
@@ -104,6 +105,7 @@ pub fn set(url: &Url, header: &str, http: bool, scope: Scope) {
         http_only: false,
         same_site: SameSite::Lax,
         expires: None,
+        used: kingy::ticks(),
     };
     let mut rooted = false; // Path=/ と書いてある
     let (mut max_age, mut until) = (None, None);
@@ -194,12 +196,14 @@ fn trim(jar: &mut Vec<Cookie>, now: u64, site: &str) {
     jar.retain(|c| c.expires.is_none_or(|t| t > now));
     let own = |c: &Cookie| domain_match(&c.domain, site);
     if jar.iter().filter(|c| own(c)).count() > MAX_PER_SITE
-        && let Some(at) = jar.iter().position(|c| own(c) && !c.secure).or_else(|| jar.iter().position(own))
+        && let Some((at, _)) = jar.iter().enumerate().filter(|(_, c)| own(c)).min_by_key(|(_, c)| (c.secure, c.used))
     {
         jar.remove(at);
     }
-    if jar.len() > MAX {
-        jar.remove(0);
+    if jar.len() > MAX
+        && let Some((at, _)) = jar.iter().enumerate().min_by_key(|(_, c)| c.used)
+    {
+        jar.remove(at);
     }
 }
 
@@ -210,8 +214,9 @@ pub fn get(url: &Url, http: bool, scope: Scope) -> String {
     let secure = guard::trustworthy(url);
     let now = kingy::time();
     jar().retain(|c| c.expires.is_none_or(|t| t > now));
+    let used = kingy::ticks();
     let mut found: Vec<&Cookie> = Vec::new();
-    for c in jar().iter() {
+    for c in jar().iter_mut() {
         let host_ok = if c.host_only { host == c.domain } else { domain_match(&host, &c.domain) };
         let site_ok = match c.same_site {
             SameSite::None => true,
@@ -221,6 +226,7 @@ pub fn get(url: &Url, http: bool, scope: Scope) -> String {
         if !site_ok || !host_ok || !path_match(path, &c.path) || c.secure && !secure || c.http_only && !http {
             continue;
         }
+        c.used = used;
         found.push(c);
     }
     found.sort_by_key(|c| Reverse(c.path.len())); // 長い Path が先

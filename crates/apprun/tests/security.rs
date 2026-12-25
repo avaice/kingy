@@ -279,11 +279,16 @@ fn cookie_limits() {
     let url = |text: &str| Url::parse(text, None).unwrap();
     let count = |url: &Url| cookie::get(url, true, Scope::ALL).split("; ").filter(|pair| !pair.is_empty()).count();
     let (quiet, noisy) = (url("https://quiet.example.net/"), url("https://a.noisy.example/"));
+    let login = url("https://login.noisy.example/");
     cookie::set(&quiet, "keep=1", true, Scope::ALL);
+    cookie::set(&login, "id=1", true, Scope::ALL);
     for n in 0..4000 {
-        cookie::set(&noisy, &format!("n{n}=1; Domain=noisy.example"), true, Scope::ALL);
+        cookie::set(&noisy, &format!("n{n}=1"), true, Scope::ALL);
+        cookie::get(&login, true, Scope::ALL);
     }
-    assert_eq!((count(&noisy), count(&quiet)), (180, 1));
+    // 使い続けているものは残る
+    assert_eq!(count(&login), 1);
+    assert_eq!((count(&noisy), count(&quiet)), (179, 1));
     let long = url("https://long.example.net/dir/page");
     cookie::set(&long, &format!("big={}", "x".repeat(4094)), true, Scope::ALL);
     assert_eq!(count(&long), 0);
