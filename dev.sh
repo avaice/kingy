@@ -413,9 +413,9 @@ check_app() {
     if [ -n "$installer" ] && [ "$result" = 0 ]; then
         local installed=(--expect "$boots")
         [ -z "$uefi" ] || installed+=(--expect "disk: boot partition at LBA $installed_at")
-        # ほかの OS を残したときは、USB メモリのローダーが起動項目を登録して、入れた Kingy で起動し直す。
+        # UEFI なら、USB メモリのローダーが起動項目を登録して、入れた Kingy で起動し直す。
         # bootindex を付けると、QEMU の UEFI が登録した項目を消すので、付けない（USB が先に起動する）
-        if [ -n "$uefi" ] && [ -n "$dual" ]; then
+        if [ -n "$uefi" ]; then
             cp "$(dirname "$firmware")/edk2-i386-vars.fd" "$disk.vars" || return 1 # UEFI の変数を、起動し直しても残す
             chmod u+w "$disk.vars"
             python3 tools/check.py --timeout "$CHECK_TIMEOUT" --hold "$CHECK_HOLD" "${installed[@]}" --expect '"Kingy" from HD(' -- "${qemu[@]}" \
