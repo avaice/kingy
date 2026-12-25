@@ -18,6 +18,7 @@ use webview::hsts;
 use webview::guard::{self, Guard, Initiator, Visiting};
 use webview::net::{Batch, Url};
 use webview::page::Page;
+use webview::session::{FRAME_SIZE, FRAMES_MAX, LEFT_TOP_SIZE, ORIGINS_MAX, Sessions, TOP_SIZE, TOPS_MAX};
 
 struct Hit {
     line: String, // "GET /path"
@@ -50,6 +51,13 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         "GET /bounces" => (200, HTML, "<script>const up = parent; up.last = window; var bounce = (n) => { if (n === 5) up.drop(window); return up.back(n + 1); }; up.inner.push('bounces ' + bounce(0))</script>"),
         "GET /denied" => (200, "Content-Type: text/html\r\nX-Frame-Options: DENY", "<script>parent.postMessage('denied shown', '*')</script>"),
         "GET /focus" => (200, HTML, "<a href=/focused>x</a><script>document.links[0].focus()</script>"),
+        "GET /embed" => (200, HTML, "<script>window.results = []; onmessage = e => results.push(e.data)</script><iframe src='%other%/stored'></iframe><iframe src='/shared'></iframe><iframe sandbox=allow-scripts src='/stored'></iframe>"),
+        "GET /embed-moved" => (200, HTML, "<script>window.results = []; onmessage = e => results.push(e.data)</script><iframe src='/moves'></iframe>"),
+        "GET /embed-form" => (200, HTML, "<script>window.results = []; onmessage = e => results.push(e.data)</script><iframe name=f></iframe><form method=post target=f action='%other%/stored'></form><script>onload = () => document.forms[0].submit()</script>"),
+        "GET /moves" => (302, "Location: %other%/stored", ""),
+        "GET /stored" | "POST /stored" => (200, HTML, "<script>let had; try { had = sessionStorage.n; sessionStorage.n = 'inner' } catch (e) { had = e.name } parent.postMessage(origin + ' ' + had, '*')</script>"),
+        "GET /shared" => (200, HTML, "<script>const had = sessionStorage.n; sessionStorage.n = 'shared'; parent.postMessage('own ' + had, '*')</script>"),
+        "GET /empty" => (200, HTML, "<script></script>"),
         "GET /csp" => (200, "Content-Type: text/html\r\nContent-Security-Policy: script-src 'nonce-a'; connect-src 'none'", "<script>window.bad = 1</script><script nonce=a>window.results = ['inline ' + window.bad]; fetch('/ok').then(() => results.push('sent'), () => results.push('blocked')).then(() => window.done = 1)</script>"),
         "GET /slow" => {
             std::thread::sleep(Duration::from_millis(1500));
@@ -224,6 +232,8 @@ fn security() {
     b.open("/csp");
     assert_eq!(b.results(), ["inline undefined", "blocked"]);
     address(&mut b);
+    sessions(&mut b);
+    session_limits();
     suffixes();
     cookies();
     cookie_dates();
@@ -396,6 +406,134 @@ fn address(b: &mut Browser) {
     assert_eq!(b.page.state().url, format!("{own}/frames"));
     b.until("slow", |b| !b.page.loading_document());
     assert_eq!(b.page.state().url, slow);
+}
+
+// sessionStorage は、ページを移っても残り、別のウィンドウや、別のサイトの中の iframe とは分かれる
+fn sessions(b: &mut Browser) {
+    let other = b.own.replace("127.0.0.1", "localhost");
+    let read = "String(sessionStorage.n)";
+    b.open("/empty");
+    b.eval("sessionStorage.n = 'mine'");
+    b.open("/csp");
+    assert_eq!(b.eval(read), "mine");
+    for had in ["undefined", "inner"] {
+        b.open("/embed");
+        b.until("frames", |b| b.eval("String(results.length)") == "3");
+        let results = b.eval("results.sort().join()");
+        assert!(results.contains(&format!("{other} {had}")) && results.contains("null ") && !results.contains("null inner"), "{results}");
+        // 同じ出どころの iframe とは、同じ中身を使う
+        assert!(results.contains("own mine") && results.matches("mine").count() == 1, "{results}");
+        assert_eq!(b.eval(read), "shared");
+        b.eval("sessionStorage.n = 'mine'");
+    }
+    let go = |b: &mut Browser, url: String| {
+        b.page.navigate(Visiting::user(Url::parse(&url, None).unwrap()), false);
+        b.until(&url, |b| !b.page.loading_document());
+    };
+    go(b, format!("{other}/empty"));
+    assert_eq!(b.eval(read), "undefined");
+    b.eval("sessionStorage.n = 'top'");
+    b.open("/empty");
+    assert_eq!(b.eval(read), "mine");
+    b.page = Page::new(100);
+    b.page.frame.place([0, 0, 600, 400], 100, &b.view);
+    b.open("/empty");
+    assert_eq!(b.eval(read), "undefined");
+    // リダイレクトで着いた別のサイトの iframe は、使えるが覚えない
+    for _ in 0..2 {
+        b.open("/embed-moved");
+        b.until("frames", |b| b.eval("String(results.length)") == "1");
+        assert_eq!(b.eval("results.join()"), format!("{other} undefined"));
+    }
+    // フォームで開いたものは覚える
+    for had in ["undefined", "inner"] {
+        b.open("/embed-form");
+        b.until("frames", |b| b.eval("String(results.length)") == "1");
+        assert_eq!(b.eval("results.join()"), format!("{other} {had}"));
+    }
+}
+
+fn session_limits() {
+    let items = |size: usize| vec![("k".to_string(), "x".repeat(size))];
+    let has = |sessions: &Sessions, top: &str, origin: &str| !sessions.load(top, origin).is_empty();
+    let (top, other) = ("https://www.a.test", "https://pay.test");
+    let sub = |n: usize| format!("https://{n}.a.test");
+    let frame = |n: usize| format!("https://ad{n}.test");
+    let page = |n: usize| format!("https://page{n}.test");
+    let left = |sessions: &Sessions| (0..ORIGINS_MAX + 5).filter(|&n| has(sessions, top, &sub(n))).collect::<Vec<_>>();
+    let mut sessions = Sessions::default();
+    sessions.visit(top);
+    sessions.embed(top, top, other);
+    sessions.save(top, other, &items(1000));
+    // 1 つのサイトの、数と大きさ
+    for n in 0..ORIGINS_MAX + 5 {
+        sessions.save(top, &sub(n), &items(10));
+    }
+    assert_eq!(left(&sessions), (5..ORIGINS_MAX + 5).collect::<Vec<_>>());
+    for n in 0..5 {
+        sessions.save(top, &sub(n), &items(TOP_SIZE / 4));
+    }
+    assert_eq!(left(&sessions), [2, 3, 4]);
+    sessions.save(top, &sub(4), &[]);
+    assert_eq!(left(&sessions), [2, 3]);
+    sessions.save(top, &sub(3), &items(TOP_SIZE));
+    assert_eq!(left(&sessions), [2]);
+    // 短いキーは、使うメモリで数える
+    let short: Vec<_> = (0..TOP_SIZE / 40).map(|n| (n.to_string(), String::new())).collect();
+    sessions.save(top, &sub(2), &short);
+    assert!(left(&sessions).is_empty());
+
+    // iframe のサイトが多すぎれば、後から開いたものを覚えない。書いたかどうかは関係ない
+    for n in 1..FRAMES_MAX + 5 {
+        sessions.embed(top, top, &frame(n));
+    }
+    for n in 1..FRAMES_MAX + 5 {
+        sessions.save(top, &frame(n), &items(FRAME_SIZE / 2));
+    }
+    assert_eq!((1..FRAMES_MAX + 5).filter(|&n| has(&sessions, top, &frame(n))).collect::<Vec<_>>(), (1..FRAMES_MAX).collect::<Vec<_>>());
+    sessions.save(top, &frame(1), &items(FRAME_SIZE));
+    assert!(!has(&sessions, top, &frame(1)) && has(&sessions, top, &frame(2)) && has(&sessions, top, other));
+
+    // iframe が中で開いたものは、その iframe のサイトごとに数える。開かずに着いたサイトは覚えず、数にも入れない
+    for (by, inner) in [(2, "https://x1.test"), (2, "https://x2.test"), (2, "https://x3.test"), (3, "https://y1.test")] {
+        sessions.save(top, "https://moved.test", &items(10));
+        sessions.embed(top, &frame(by), inner);
+        sessions.embed(top, inner, "https://deep.test");
+        sessions.save(top, inner, &items(10));
+    }
+    let inner = ["https://x1.test", "https://x2.test", "https://x3.test", "https://y1.test", "https://moved.test", "https://deep.test"].map(|name| has(&sessions, top, name));
+    assert_eq!(inner, [true, true, false, true, false, false]);
+
+    // ほかのサイトへ移ると、小さいものだけを残す
+    sessions.save(top, &sub(0), &items(LEFT_TOP_SIZE));
+    sessions.save(top, &sub(1), &items(LEFT_TOP_SIZE / 2));
+    sessions.visit(&sub(9));
+    assert_eq!(left(&sessions), [0, 1]);
+    sessions.visit(&page(0));
+    assert!(left(&sessions) == [1] && !has(&sessions, top, &frame(2)) && has(&sessions, top, other));
+    sessions.save(top, &sub(1), &items(LEFT_TOP_SIZE));
+    sessions.save(top, top, &items(10));
+    assert!(left(&sessions).is_empty());
+    for n in 1..TOPS_MAX - 1 {
+        sessions.visit(&page(n));
+    }
+    assert!(has(&sessions, top, top) && has(&sessions, top, other));
+    sessions.visit(&page(TOPS_MAX));
+    assert!(!has(&sessions, top, top) && !has(&sessions, top, other));
+
+    // つなげない長さのホスト名と、出どころのない文書の中では、覚えない
+    let host = |len: usize| format!("{}.test", "x".repeat(len - 5));
+    for (host, kept) in [(host(253), true), (host(253) + ".", true), (host(255), false), (format!("1{}", ".".repeat(1000)), false)] {
+        let long = format!("https://{host}");
+        sessions.visit(top);
+        sessions.embed(top, top, &long);
+        sessions.save(top, &long, &items(10));
+        assert_eq!(has(&sessions, top, &long), kept, "{host}");
+    }
+    sessions.visit("null");
+    sessions.embed("null", "null", top);
+    sessions.save("null", top, &items(10));
+    assert!(!has(&sessions, "null", top));
 }
 
 // https://github.com/publicsuffix/list の tests/test_psl.txt から

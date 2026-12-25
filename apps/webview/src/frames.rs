@@ -167,7 +167,7 @@ impl Frame {
             let Ok(url) = Url::parse(&url, None) else { continue };
             let go = Visiting::asked(self.initiator(), url);
             if !matches!(to, PARENT | TOP | POPUP) {
-                self.frame_load(NodeId::from_index(to as usize), go);
+                self.frame_open(NodeId::from_index(to as usize), go);
             } else if self.may_leave(to == POPUP) {
                 requests.open = Some(go);
             }
@@ -244,7 +244,7 @@ impl Frame {
             Some((to, s)) => {
                 let go = Visiting::form(self.initiator(), s.url, s.body);
                 match to {
-                    Destination::Frame(frame) => self.frame_load(frame, go),
+                    Destination::Frame(frame) => self.frame_open(frame, go),
                     to if self.may_leave(to == Destination::New) => requests.open = Some(go),
                     _ => {}
                 }
@@ -309,6 +309,13 @@ impl Frame {
         true
     }
 
+    // この文書が、iframe の中を移す
+    fn frame_open(&mut self, node: NodeId, go: Visiting) {
+        let origins = self.frame_origins();
+        self.sessions.borrow_mut().embed(&origins[origins.len() - 1], &origins[0], go.url.as_str());
+        self.frame_load(node, go);
+    }
+
     // iframe の中を移す
     fn frame_load(&mut self, node: NodeId, go: Visiting) {
         let embedder = self.initiator();
@@ -362,7 +369,7 @@ impl Frame {
                     let same = |other: &str| bare(other) == bare(&url);
                     let inside = same(self.url.as_str()) || self.frames.outside.as_ref().is_some_and(|outside| outside.urls.iter().any(|other| same(other)));
                     match Url::parse(&url, None) {
-                        Ok(url) if !inside => self.frame_load(node, Visiting::user(url)),
+                        Ok(url) if !inside => self.frame_open(node, Visiting::user(url)),
                         _ => self.frame_told(node),
                     }
                 }
@@ -465,6 +472,7 @@ impl Frame {
         frame.screen.borrow_mut().inner = true;
         frame.scripts = !matches!(child.source, Source::Written(_));
         frame.outer = context;
+        frame.sessions = self.sessions.clone();
         frame.frames.outside = Some(outside);
         frame.asleep = self.asleep || self.frames.keyed != Some(node);
         child.told = false;
