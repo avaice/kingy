@@ -27,5 +27,11 @@
   "response": "Invalid or incomplete update.",
   "memory_short": "Not enough memory.",
   "verification": "Update verification failed.",
-  "write": "USB write failed. Retry before restarting."
+  "write": "USB write failed. Retry before restarting.",
+  "install": "Install",
+  "install_confirm": "Restart into the installer?",
+  "restart": "Restart",
+  "install_unavailable": "Install unavailable.",
+  "install_missing": "Installer not found.",
+  "install_write": "Could not restart into the installer."
 }

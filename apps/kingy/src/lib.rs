@@ -138,6 +138,7 @@ const RENAME_FILE: u64 = 113;
 const RUN_FOLDER: u64 = 107;
 const DROP_PERMISSIONS: u64 = 108;
 const LOG: u64 = 109;
+const RESTART_INSTALLER: u64 = 114;
 const RESERVE: u64 = 70;
 const RELEASE: u64 = 71;
 const DISCARD: u64 = 72;
@@ -489,6 +490,11 @@ pub fn read_syscall_log(buf: &mut [u8]) -> Option<usize> {
 /// 署名付きの更新パッケージを確かめて入れ、再起動する。戻ったら 1: 検証失敗、2: 取り消し、3: 書き込み失敗
 pub fn apply_update(package: &[u8]) -> u64 {
     syscall(APPLY_UPDATE, [package.as_ptr() as u64, package.len() as u64, 0, 0, 0, 0])
+}
+
+/// インストーラーで再起動する。戻ったら 1: インストーラーがない、2: 印を書けなかった
+pub fn restart_installer() -> u64 {
+    syscall(RESTART_INSTALLER, [0; 6])
 }
 
 pub enum Power {

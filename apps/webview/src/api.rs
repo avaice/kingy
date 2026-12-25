@@ -31,6 +31,7 @@
 //! edit(textarea, command, text) → 入力欄に編集を頼む（画面のあるときだけ）。command は undo・redo・cut・copy・paste・selectAll・insert（text を入れる）。
 //!   次に描くまでに、フォーカスを移してから行う。結果は input と selectionchange で届く
 //! audio → 音を鳴らす（画面のあるときだけ。audio.rs）
+//! restartInstaller() → インストーラーで再起動する。戻るのは再起動できなかったときで、理由を返す: unavailable（更新の権限がない）・missing（インストーラーがない）・write（画面のあるときだけ。update.rs）
 //! dialog({ title, text, icon, buttons: [{ label, value }], default, cancel, field }) → Promise<{ button, text }>（画面のあるときだけ）
 //!   画面の中央に出すダイアログ。button は押したボタンの value。cancel は Esc・閉じるボタンで選ぶボタンの番号（省くと最後）、
 //!   default は Enter で押すボタンの番号（省くと 0）。icon は "warning" か省く。field を渡すと入力欄を出し、その字が text に入る
@@ -337,6 +338,7 @@ const PRELUDE: &str = r#"(() => {
             });
             return wait(done => { id = n.socketOpen(String(host), Number(port), Boolean(tls), String(certificate), done); }).then(() => connection);
         }),
+        restartInstaller: n.restartInstaller,
         audio: n.audioOpen && Object.freeze({
             open: n.audioOpen,
             play: n.audioPlay,
