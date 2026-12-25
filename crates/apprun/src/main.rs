@@ -141,8 +141,8 @@ fn main() {
         size = test.size;
     }
     // test.json は、Wi-Fi のない QEMU（./dev.sh check）と同じ画面になるように、既定を none にする
-    // （トラックパッドも同じ）
-    let touchpad = test.is_none();
+    // （トラックパッドも同じ。test.json の touchpad でつなぐ）
+    let touchpad = test.as_ref().is_none_or(|test| test.touchpad);
     let wifi = wifi.unwrap_or(if test.is_some() { host::Wifi::None } else { host::Wifi::Ready });
     let name = app.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| usage());
 
