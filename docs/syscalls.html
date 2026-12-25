@@ -386,6 +386,12 @@ int 0x80
       <td>0</td>
       <td>閉じる。待たずに戻り、受け付けたデータの残りはその後に送る。閉じ忘れた接続は、タスクが終わるときに切られる</td>
     </tr>
+    <tr>
+      <td>121</td><td>NETWORK_TIME</td>
+      <td>name, len</td>
+      <td>ミリ秒、または失敗</td>
+      <td>NTP サーバー name に、1970 年 1 月 1 日 0 時からのミリ秒を聞く。待たず、まだ分からなければ <code>u64::MAX - 1</code>。分かるまで同じ名前で呼び直す。失敗は <code>ERROR</code></td>
+    </tr>
   </tbody>
 </table>
 
@@ -491,9 +497,15 @@ int 0x80
   <tbody>
     <tr>
       <td>14</td><td>TIME</td><td>-</td>
-      <td>-</td>
+      <td>changes</td>
+      <td>秒、または番号</td>
+      <td>1970 年 1 月 1 日 0 時からの秒数。changes が 0 以外なら、時計やタイムゾーンが変わるたびに変わる番号</td>
+    </tr>
+    <tr>
+      <td>118</td><td>SET_TIME</td><td>WRITE</td>
       <td>秒</td>
-      <td>1970 年 1 月 1 日 0 時からの秒数</td>
+      <td>0、<code>ERROR</code></td>
+      <td>時計（RTC）を合わせる。1970 年 1 月 1 日 0 時からの秒数で、2000 年から 2099 年（UTC）まで</td>
     </tr>
     <tr>
       <td>35</td><td>TICKS_PER_SECOND</td><td>-</td>

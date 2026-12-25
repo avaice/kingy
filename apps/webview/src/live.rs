@@ -47,11 +47,41 @@ pub(crate) fn sleep(ms: f64) {
     }
 }
 
+// now_ms が at のときの時刻
+struct Base {
+    wall: f64,
+    at: f64,
+    revision: u64, // 読んだときの kingy::clock_revision
+    checked: f64,  // 時計が変わっていないかを最後に調べた時刻
+}
+
+static mut BASE: Option<Base> = None;
+const CLOCK_CHECK_MS: f64 = 100.0; // 時計が変わったかを調べる間隔
+
+// 次の wall_ms で、時計が変わったかを調べる
+pub fn check_clock() {
+    if let Some(base) = unsafe { (*(&raw mut BASE)).as_mut() } {
+        base.checked = f64::NEG_INFINITY;
+    }
+}
+
 // Date.now()（1970 年からのミリ秒）
 pub fn wall_ms() -> f64 {
-    static mut BASE: Option<(f64, f64)> = None;
-    let base = unsafe { *(&raw mut BASE).as_mut().unwrap().get_or_insert_with(|| (kingy::time() as f64 * 1000.0, now_ms())) };
-    base.0 + now_ms() - base.1
+    let base = unsafe { &mut *(&raw mut BASE) };
+    let now = now_ms();
+    if base.as_ref().is_none_or(|base| now - base.checked >= CLOCK_CHECK_MS) {
+        let revision = kingy::clock_revision();
+        match base {
+            Some(base) if base.revision == revision => base.checked = now,
+            _ => {
+                if base.is_some() {
+                    crate::api::sync_time_zone();
+                }
+                *base = Some(Base { wall: kingy::time() as f64 * 1000.0, at: now, revision, checked: now });
+            }
+        }
+    }
+    base.as_ref().map_or(0.0, |base| base.wall + now - base.at)
 }
 
 // 文書に JS があるか（srcset のある画像を選ぶのも JS の側）

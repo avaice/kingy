@@ -1,6 +1,6 @@
-// UDP: 1回送って1回返事をもらう、短いやりとり用（DHCP・DNS）
-// DNS の返事は dns.rs にすぐ渡す。それ以外で返事を待てるのは、一度に1つのポートだけ
-use super::{Ip, Mac, dns, ipv4};
+// UDP: 1回送って1回返事をもらう、短いやりとり用（DHCP・DNS・NTP）
+// DNS と NTP の返事は dns.rs と ntp.rs にすぐ渡す。それ以外で返事を待てるのは、一度に1つのポートだけ
+use super::{Ip, Mac, dns, ipv4, ntp};
 
 const HEADER_SIZE: usize = 8;
 
@@ -38,6 +38,7 @@ pub fn receive(src: Ip, packet: &[u8]) {
     }
     let (src_port, port, data) = (super::get16(packet), super::get16(&packet[2..]), &packet[HEADER_SIZE..len]);
     dns::receive(src, src_port, port, data);
+    ntp::receive(src, src_port, port, data);
     if port != unsafe { PORT } || src_port != unsafe { PEER_PORT } || unsafe { ARRIVED } {
         return;
     }

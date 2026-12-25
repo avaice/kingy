@@ -98,6 +98,8 @@
 <tr><td><code>timeZone</code></td><td>現在の IANA タイムゾーン識別子。</td><td>—</td></tr>
 <tr><td><code>timeZones()</code></td><td><code>[{id, offset}]</code>。現在時刻での UTC からのオフセット（分）。</td><td>—</td></tr>
 <tr><td><code>setTimeZone(id)</code></td><td>IANA 識別子を設定に書いて反映。未知の識別子や失敗は <code>false</code>。</td><td>Write</td></tr>
+<tr><td><code>setTime(ms)</code></td><td>時計を 1970 年からのミリ秒に合わせる（秒に丸める）。2000〜2099 年（UTC）以外や失敗は <code>false</code>。</td><td>Write</td></tr>
+<tr><td><code>networkTime(server)</code></td><td>NTP サーバーに聞いた今の時刻（1970 年からのミリ秒）の <code>Promise</code>。失敗は <code>null</code>。時計は変えない。</td><td>画面、External</td></tr>
 <tr><td><code>restartShell()</code></td><td>アプリを終了させ、デスクトップを起動し直す。戻る場合は失敗（<code>false</code>）。</td><td>Write</td></tr>
 </tbody>
 </table>
