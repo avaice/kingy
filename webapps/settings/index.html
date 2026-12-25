@@ -5,7 +5,7 @@
 <div id="app">
   <div id="tabs">
     <div class="tab" data-tab="appearance" tabindex="-1"></div>
-    <div class="tab" data-tab="display" tabindex="0"></div><div class="tab" data-tab="desktop" tabindex="-1"></div><div class="tab" data-tab="language" tabindex="-1"></div><div class="tab" data-tab="sound" tabindex="-1"></div><div class="tab" data-tab="trackpad" tabindex="-1"></div><div class="tab" data-tab="wifi" tabindex="-1"></div><div class="tab" data-tab="ai" tabindex="-1"></div>
+    <div class="tab" data-tab="display" tabindex="0"></div><div class="tab" data-tab="desktop" tabindex="-1"></div><div class="tab" data-tab="language" tabindex="-1"></div><div class="tab" data-tab="sound" tabindex="-1"></div><div class="tab" data-tab="input" tabindex="-1"></div><div class="tab" data-tab="wifi" tabindex="-1"></div><div class="tab" data-tab="ai" tabindex="-1"></div>
   </div>
   <div id="panels">
     <div class="panel" data-panel="appearance">
@@ -35,9 +35,15 @@
     <div class="panel" data-panel="sound">
       <div class="row"><label data-t="volume"></label><k-slider id="volume"></k-slider><span id="volume-value"></span></div>
     </div>
-    <div class="panel" data-panel="trackpad">
+    <div class="panel" data-panel="input">
+      <div class="group"><span data-t="keyboard"></span><span class="line"></span></div>
+      <div class="row"><label data-t="layout"></label><k-select id="layout"><option value="us" data-t="layoutUs"></option><option value="jis" data-t="layoutJis"></option></k-select></div>
+      <div class="row"><k-checkbox id="swap" data-t="swapCtrl"></k-checkbox></div>
+      <div id="trackpad">
+      <div class="group"><span data-t="trackpad"></span><span class="line"></span></div>
       <div class="row"><label data-t="pointerSpeed"></label><k-slider id="pointer-speed" min="1"></k-slider><span id="pointer-speed-value"></span></div>
       <div class="row"><k-checkbox id="tap" data-t="tapToClick"></k-checkbox></div>
+      </div>
     </div>
     <div class="panel" data-panel="wifi">
       <div id="wifi-error" hidden><img src="icons/warning-32.png" width="32" height="32" alt=""><span data-t="noFirmware"></span></div>

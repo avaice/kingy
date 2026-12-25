@@ -107,6 +107,8 @@
 <table border="1">
 <thead><tr><th scope="col">API</th><th scope="col">結果と動作</th><th scope="col">条件</th></tr></thead>
 <tbody>
+<tr><td><code>keyboard.settings()</code></td><td><code>{layout, swap}</code>。<code>layout</code> は <code>us</code>・<code>jis</code>。<code>swap</code> は Ctrl と Super（Cmd・Windows キー）の入れ替え。</td><td>—</td></tr>
+<tr><td><code>keyboard.set({layout, swap})</code></td><td>省いた項目はそのままにして設定し、<code>system/config/keyboard.ini</code> に保存。成功なら <code>true</code>。</td><td>Write</td></tr>
 <tr><td><code>touchpad.settings()</code></td><td><code>{speed, max, tap}</code>。<code>speed</code> は 1〜<code>max</code>。トラックパッドがなければ <code>null</code>。</td><td>—</td></tr>
 <tr><td><code>touchpad.set({speed, tap})</code></td><td>省いた項目はそのままにして設定し、<code>system/config/touchpad.ini</code> に保存。成功なら <code>true</code>。</td><td>Write</td></tr>
 <tr><td><code>wifi.status()</code></td><td><code>{state, error, ssid, scanning, scanError, networks: [{ssid, signal, security}]}</code>。</td><td>Read</td></tr>
