@@ -630,19 +630,16 @@ fn create_dir(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     Ok(Value::bool(kingy::create_dir(&path).is_some()))
 }
 
+// 1 行に 1 つ。ディレクトリは末尾に "/"
 fn read_dir(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     require(vm, kingy::Permission::Read)?;
     let path = str_arg(vm, args, 0)?;
-    Ok(dir_names(&path).map_or(Value::NULL, |names| vm.new_str(&names)))
-}
-
-// 1 行に 1 つ。ディレクトリは末尾に "/"
-pub(crate) fn dir_names(path: &str) -> Option<String> {
     let mut size = DIR_BUF;
     loop {
         let mut buf = vec![0u8; size];
+        let Some(entries) = kingy::read_dir(&path, &mut buf) else { return Ok(Value::NULL) };
         let mut list = String::new();
-        for entry in kingy::read_dir(path, &mut buf)? {
+        for entry in entries {
             list.push_str(entry.name);
             if entry.dir {
                 list.push('/');
@@ -651,7 +648,7 @@ pub(crate) fn dir_names(path: &str) -> Option<String> {
         }
         // 残りに 1 件が入らないなら、途中で切れたかもしれない
         if list.len() + DIR_ENTRY <= size {
-            return Some(list);
+            return Ok(vm.new_str(&list));
         }
         size *= 2;
     }
@@ -953,7 +950,31 @@ fn argument(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
 
 fn exit(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     web::Page::flush_storage(vm);
+    if *EXIT.get() == Exit::Later {
+        *EXIT.get() = Exit::Asked;
+        return Ok(Value::UNDEFINED);
+    }
     kingy::exit(0)
+}
+
+// 子のタスクがあれば、書いている途中のものを受け取ってから終わる（view.rs）
+#[derive(PartialEq)]
+enum Exit {
+    Now,
+    Later,
+    Asked,
+}
+
+static EXIT: Static<Exit> = Static(UnsafeCell::new(Exit::Now));
+
+pub(crate) fn exit_later() {
+    if *EXIT.get() == Exit::Now {
+        *EXIT.get() = Exit::Later;
+    }
+}
+
+pub(crate) fn exiting() -> bool {
+    *EXIT.get() == Exit::Asked
 }
 
 pub(crate) struct Static<T>(pub(crate) UnsafeCell<T>);

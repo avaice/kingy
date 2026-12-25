@@ -17,6 +17,8 @@ use webview::frame::Viewport;
 use webview::hsts;
 use webview::guard::{self, Guard, Initiator, Visiting};
 use webview::net::{Batch, Url};
+use webview::wire::Fields;
+use webview::files::{self, Desk, Opened};
 use webview::page::Page;
 use webview::session::{FRAME_SIZE, FRAMES_MAX, LEFT_TOP_SIZE, ORIGINS_MAX, Sessions, TOP_SIZE, TOPS_MAX};
 use webview::websocket::{Event, Wires};
@@ -57,13 +59,13 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         "GET /embed-moved" => (200, HTML, "<script>window.results = []; onmessage = e => results.push(e.data)</script><iframe src='/moves'></iframe>"),
         "GET /embed-form" => (200, HTML, "<script>window.results = []; onmessage = e => results.push(e.data)</script><iframe name=f></iframe><form method=post target=f action='%other%/stored'></form><script>onload = () => document.forms[0].submit()</script>"),
         "GET /moves" => (302, "Location: %other%/stored", ""),
-        "GET /stored" | "POST /stored" => (200, HTML, "<script>let had; try { had = sessionStorage.n; sessionStorage.n = 'inner' } catch (e) { had = e.name } parent.postMessage(origin + ' ' + had, '*')</script>"),
+        "GET /stored" | "POST /stored" => (200, HTML, "<script>let had; try { had = sessionStorage.n; sessionStorage.n = 'inner'; localStorage.n = 1 } catch (e) { had = e.name } parent.postMessage(origin + ' ' + had, '*')</script>"),
         "GET /shared" => (200, HTML, "<script>const had = sessionStorage.n; sessionStorage.n = 'shared'; parent.postMessage('own ' + had, '*')</script>"),
         "GET /empty" => (200, HTML, "<script></script>"),
         "GET /csp" => (200, "Content-Type: text/html\r\nContent-Security-Policy: script-src 'nonce-a'; connect-src 'none'", "<script>window.bad = 1</script><script nonce=a>window.results = ['inline ' + window.bad]; fetch('/ok').then(() => results.push('sent'), () => results.push('blocked')).then(() => window.done = 1)</script>"),
         "GET /slow" => {
             std::thread::sleep(Duration::from_millis(1500));
-            (200, HTML, "slow")
+            (200, "Content-Type: text/html\r\nSet-Cookie: slow=1", "slow")
         }
         "GET /login" => (200, "Content-Type: text/plain\r\nSet-Cookie: id=1; SameSite=Strict\r\nSet-Cookie: any=1; SameSite=None; Secure\r\nAccess-Control-Allow-Origin: %own%\r\nAccess-Control-Allow-Credentials: true", "in"),
         "GET /allowed" => (200, "Content-Type: text/plain\r\nAccess-Control-Allow-Origin: *", "allowed"),
@@ -156,6 +158,7 @@ fn echo(mut reader: BufReader<TcpStream>, mut stream: TcpStream, last: Option<&[
 }
 
 struct Browser {
+    disk: PathBuf,
     page: Page,
     view: Viewport,
     pixels: Vec<u32>,
@@ -182,6 +185,7 @@ impl Browser {
         }
         let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("security");
         let disk = out.join("disk");
+        let keep = disk.clone();
         let _ = std::fs::remove_dir_all(&disk);
         std::fs::create_dir_all(disk.join("system/storage")).unwrap();
         std::fs::create_dir_all(disk.join("system/config")).unwrap();
@@ -194,7 +198,7 @@ impl Browser {
         let mut page = Page::new(100);
         page.frame.use_host_scrollbar();
         page.frame.place([0, 0, size.0 as i32, size.1 as i32], 100, &view);
-        Browser { page, view, pixels: vec![0; size.0 * size.1], own, log }
+        Browser { disk: keep, page, view, pixels: vec![0; size.0 * size.1], own, log }
     }
 
     fn step(&mut self) {
@@ -279,6 +283,9 @@ fn security() {
     address(&mut b);
     sessions(&mut b);
     session_limits();
+    storage_limits(&b);
+    desk();
+    opened();
     suffixes();
     cookies();
     cookie_dates();
@@ -539,7 +546,10 @@ fn autoplay(b: &mut Browser) {
 fn storage(b: &mut Browser) {
     let own = b.own.clone();
     let write = |text: &str| kingy::write_file("system/config/sites.txt", text.as_bytes()).unwrap();
-    let files = || std::fs::read_dir(PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("security/disk/system/storage")).unwrap().filter_map(|file| std::fs::read_to_string(file.unwrap().path()).ok()).collect::<Vec<_>>();
+    let files = {
+        let dir = b.disk.join("system/storage");
+        move || std::fs::read_dir(&dir).unwrap().map(|file| file.unwrap().path()).filter(|path| !path.ends_with("index.txt")).map(|path| std::fs::read_to_string(path).unwrap()).collect::<Vec<_>>()
+    };
     // ページの結果（自分の localStorage・cookie、別のサイトの iframe、同じサイトの iframe）と、2 回目の通信に付いた cookie
     let shop = |b: &mut Browser| {
         for _ in 0..2 {
@@ -575,7 +585,7 @@ fn storage(b: &mut Browser) {
     b.until("shop", |b| b.eval("String(results.length)") == "3"); // 途中の通信が、消したあとに cookie を足さないように
     let other = own.replace("127.0.0.1", "localhost");
     let origins = |list: Vec<String>| {
-        let mut list: Vec<_> = list.iter().map(|text| text.lines().next().unwrap_or("").to_string()).collect();
+        let mut list: Vec<_> = list.iter().map(|text| text.lines().next().unwrap_or("").to_string()).filter(|origin| origin.ends_with(own.rsplit(':').next().unwrap())).collect();
         list.sort();
         list
     };
@@ -615,6 +625,22 @@ fn storage(b: &mut Browser) {
     assert_eq!(b.cookie("GET /slow"), "");
     b.open("/ok");
     assert_eq!(b.eval("document.cookie"), "mine=1");
+    // 新しいウィンドウの最初の読み込みの途中で断ると、読み込み直し、前の通信の cookie も残さない
+    b.page.op(WebviewOp::ClearData(other.clone()));
+    let count = b.hits("GET /slow");
+    b.page = Page::new(100);
+    b.page.navigate(Visiting::decode(&format!("{slow}\n0 {own}/ok\n\n")).unwrap(), false);
+    b.until("request", |b| b.hits("GET /slow") == count + 1);
+    write(&format!("{other}\tstorage=block\n"));
+    b.page.op(WebviewOp::Reload);
+    b.until("slow", |b| !b.page.loading_document());
+    assert_eq!((b.page.state().url, b.hits("GET /slow"), b.cookie("GET /slow")), (slow.clone(), count + 2, String::new()));
+    write("");
+    b.open("/ok");
+    b.page.navigate(Visiting::user(Url::parse(&slow, None).unwrap()), false);
+    b.until("slow", |b| !b.page.loading_document());
+    assert_eq!(b.cookie("GET /slow"), "");
+    b.page.op(WebviewOp::ClearData(other.clone()));
     // MIDI のリンク
     for (storage, from, sent) in [(Storage::Allowed, &own, "mine=1"), (Storage::FirstParty, &own, "mine=1"), (Storage::FirstParty, &other, ""), (Storage::Blocked, &own, "")] {
         let client = Context { storage, space: Space::Loopback, ..Context::default() }.client(from);
@@ -673,7 +699,13 @@ fn sessions(b: &mut Browser) {
         b.page.navigate(Visiting::user(Url::parse(&url, None).unwrap()), false);
         b.until(&url, |b| !b.page.loading_document());
     };
+    // 別のサイトの中の iframe だけが使った localStorage は、分けて数える。開いたページが読めば、そのページのものになる
+    let index = b.disk.join("system/storage/index.txt");
+    let listed = |b: &mut Browser, end: &str| b.until(end, |_| std::fs::read_to_string(&index).is_ok_and(|text| text.lines().any(|line| line.ends_with(end))));
+    listed(b, " 1 http://localhost");
     go(b, format!("{other}/empty"));
+    assert_eq!(b.eval("String(localStorage.n)"), "1");
+    listed(b, " 0 http://localhost");
     assert_eq!(b.eval(read), "undefined");
     b.eval("sessionStorage.n = 'top'");
     b.open("/empty");
@@ -787,6 +819,131 @@ fn session_limits() {
     }
     sessions.forget("http://a.test:8080/");
     assert_eq!([top, other].map(|origin| has(&sessions, top, origin)), [false, true]);
+}
+
+// localStorage の上限。1 つのサイトは 16MB と 50 個、全体は 256MB
+fn storage_limits(b: &Browser) {
+    let data = |origin: &str| format!("{origin}\n{}", "x".repeat(5 << 20)).into_bytes();
+    let files = || std::fs::read_dir(b.disk.join("system/storage")).unwrap().count() - 1; // index.txt を除く
+    let kept = |origin: &str| !files::load_storage(origin, true).is_empty();
+    files::save_storage("https://old.test", &data("https://old.test"), false);
+    for n in 0..9 {
+        let origin = format!("https://{n}.noisy.example");
+        files::save_storage(&origin, &data(&origin), false);
+    }
+    assert!(kept("https://old.test") && !kept("https://5.noisy.example") && kept("https://6.noisy.example"));
+    // 数だけ多くても、同じサイトの古いものから消す
+    for n in 0..60 {
+        let origin = format!("https://{n}.many.example");
+        files::save_storage(&origin, format!("{origin}\na\tb\n").as_bytes(), false);
+    }
+    assert!(kept("https://old.test") && !kept("https://9.many.example") && kept("https://10.many.example"));
+    // 一覧から消えたものは、サイトをファイルから読んで、新しいものとする
+    let index = b.disk.join("system/storage/index.txt");
+    let lines = std::fs::read_to_string(&index).unwrap();
+    std::fs::write(&index, lines.lines().filter(|line| !line.ends_with("//old.test")).map(|line| format!("{line}\n")).collect::<String>()).unwrap();
+    files::save_storage("https://60.many.example", b"https://60.many.example\n", false);
+    let lines = std::fs::read_to_string(&index).unwrap();
+    assert!(lines.lines().rev().take(2).any(|line| line.ends_with(" 0 https://old.test")), "{lines}");
+    // iframe は、数と 1 つの大きさが決まっていて、開いたページのものを消さない
+    assert!(!files::save_storage("https://big.frame.example", &data(""), true) && !kept("https://big.frame.example"));
+    // 直に開いて書いたものは、iframe の中でも、開いたページのものとして書ける
+    assert!(files::save_storage("https://old.test", &data("https://old.test"), true));
+    for n in 0..210 {
+        files::save_storage(&format!("https://frame{n}.test"), b"x", true);
+    }
+    assert!(kept("https://old.test") && !kept("https://frame9.test") && kept("https://frame10.test") && kept("https://frame209.test"));
+    // 開いたページが読んだものは、新しいものとする
+    for n in 0..30 {
+        let origin = format!("https://site{n}.test");
+        files::save_storage(&origin, &data(&origin), false);
+    }
+    assert!(!files::load_storage("https://old.test", false).is_empty());
+    for n in 30..60 {
+        let origin = format!("https://site{n}.test");
+        files::save_storage(&origin, &data(&origin), false);
+    }
+    assert!(kept("https://old.test") && !kept("https://site9.test") && kept("https://site10.test") && kept("https://site59.test") && kept("https://frame10.test"));
+    let count = files();
+    files::save_storage("https://site59.test", &[], false);
+    assert_eq!(files(), count - 1);
+}
+
+// 子のタスクが頼めるのは、決まった用だけ
+fn desk() {
+    let mut desk = Desk::default();
+    let ask = |kind: u64, id: Option<u64>, text: &str| {
+        let mut fields = Fields::default();
+        fields.number(kind);
+        if let Some(id) = id {
+            fields.number(id);
+        }
+        fields.text(text);
+        fields.0
+    };
+    let (create, append, finish, play, check) = (4, 5, 6, 8, 10);
+    // 名前に入れた道すじでは、downloads/ の外に書けない
+    let path = String::from_utf8(desk.serve(&ask(create, Some(1), "../../system/evil.txt"), false).unwrap()).unwrap();
+    assert!(path.starts_with("downloads/") && !path.contains(".."), "{path}");
+    assert!(desk.serve(&ask(create, Some(1), "again.txt"), false).unwrap().is_empty());
+    desk.serve(&ask(append, Some(1), "body"), false);
+    assert_eq!(desk.serve(&ask(check, Some(1), ""), false).unwrap(), [1]);
+    assert!(desk.serve(&ask(check, Some(2), ""), false).unwrap().is_empty());
+    // 書き終えたもの以外は開けない
+    assert!(desk.serve(&ask(play, None, "secret.txt"), false).unwrap().is_empty());
+    assert!(desk.serve(&ask(play, None, &path), false).unwrap().is_empty());
+    assert_eq!(desk.serve(&ask(finish, Some(1), ""), false).unwrap(), [1]);
+    assert_eq!(kingy::read_file(&path, &mut []), Some(4));
+    // 同時に書けるのは 4 つまで。捨てれば消える
+    let paths: Vec<Vec<u8>> = (10..15).map(|id| desk.serve(&ask(create, Some(id), "many.txt"), false).unwrap()).collect();
+    assert_eq!(paths.iter().filter(|path| !path.is_empty()).count(), 4);
+    drop(desk);
+    assert_eq!(kingy::read_file(std::str::from_utf8(&paths[0]).unwrap(), &mut []), None);
+    // サイトの設定は、変えた権限だけを答える
+    kingy::write_file("system/config/sites.txt", b"https://a.example\tpopups=block\tautoplay=allow\tstorage=first-party\nhttps://c.example\tautoplay=block\tstorage=block\n").unwrap();
+    let mut desk = Desk::default();
+    for (name, site) in [("https://a.example", [1, 0, 2, 1]), ("https://b.example", [1, 1, 1, 2]), ("https://c.example", [1, 1, 0, 0])] {
+        assert_eq!(desk.serve(&ask(9, None, name), false).unwrap(), site);
+    }
+    kingy::write_file("system/config/sites.txt", b"").unwrap();
+    // localStorage を消すサイトは、子には選べない。子が頼まずに終わっても、消す
+    let kept = |origin: &str| !files::load_storage(origin, true).is_empty();
+    for origin in ["https://a.example", "https://b.example", "https://c.example"] {
+        files::save_storage(origin, format!("{origin}\na\tb\n").as_bytes(), false);
+    }
+    desk.serve(&ask(11, None, "https://c.example/"), false);
+    assert!(kept("https://a.example") && kept("https://c.example"));
+    desk.forget(Url::parse("https://a.example/", None).unwrap());
+    desk.serve(&ask(11, None, "https://c.example/"), false);
+    assert!(!kept("https://a.example") && kept("https://b.example") && kept("https://c.example"));
+    desk.forget(Url::parse("http://b.example/", None).unwrap());
+    drop(desk);
+    assert!(!kept("https://b.example") && kept("https://c.example"));
+    // 壊れた頼み
+    for order in [&b""[..], &[1, 0, 0], &[0xFF; 40], &ask(create, None, "x")[..9]] {
+        assert!(Desk::default().serve(order, false).is_none_or(|answer| answer.is_empty()));
+    }
+}
+
+// ページのタスクが、開いてよい手元のファイルを増やせない
+fn opened() {
+    let url = |text: &str| Url::parse(text, None).unwrap();
+    let (web, secret) = (url("https://a.example/"), url("file:///secret.txt"));
+    let (first, second) = (url("file:///a.html"), url("file:///b.html"));
+    let mut opened = Opened::default();
+    opened.add(&first);
+    // Web のページのタスク
+    assert!(opened.shows(false, &web) && opened.shows(false, &url("file:///a.html#x")) && !opened.shows(false, &secret));
+    assert!(opened.hands_over(Some(false), &first, &[&web]));
+    assert!(!opened.hands_over(Some(false), &secret, &[&web]) && !opened.hands_over(Some(false), &first, &[&secret]));
+    // 種類の同じ子や、まだ何も開いていない子は引き継げない
+    assert!(!opened.hands_over(Some(false), &web, &[]) && !opened.hands_over(Some(true), &first, &[]) && !opened.hands_over(None, &web, &[]));
+    assert!(!opened.shows(false, &second));
+    // 手元のファイルのタスクがたどったものには、数が多くても戻れる
+    let many: Vec<Url> = (0..300).map(|n| url(&format!("file:///{n}.html"))).collect();
+    let history: Vec<&Url> = many.iter().chain([&second]).collect();
+    assert!(opened.hands_over(Some(true), &web, &history));
+    assert!(opened.hands_over(Some(false), &second, &history) && !opened.shows(false, &secret));
 }
 
 // https://github.com/publicsuffix/list の tests/test_psl.txt から

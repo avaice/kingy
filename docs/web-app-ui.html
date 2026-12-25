@@ -91,7 +91,7 @@
 <li><code>edit(command)</code> は、ページのフォーカスのある所で <code>undo</code>・<code>redo</code>・<code>cut</code>・<code>copy</code>・<code>paste</code>・<code>selectAll</code> をします。</li>
 <li><code>find(text)</code>・<code>findNext(text)</code>・<code>findPrevious(text)</code> はページと、その中の iframe の字を探し、結果を <code>found</code> に出します。空文字で終えます。</li>
 <li><code>history()</code> は過去・現在・将来の順で <code>[{url, title, current}]</code> を返します。新しい方から 50 件までで、URL が 2048 byte を超えるページは、現在のページでも含みません。履歴がなければ <code>[]</code>。</li>
-<li><code>window.open()</code> や <code>target=&quot;_blank&quot;</code> のリンクは、WebTraveler の新しいウィンドウで開きます。WebTraveler が 4 つ以上あるとき、メモリの空きが 64MB より少ないとき、URL が長くて起動の引数（1024 byte）に収まらないときは、同じ場所で開きます。</li>
+<li><code>window.open()</code> や <code>target=&quot;_blank&quot;</code> のリンクは、WebTraveler の新しいウィンドウで開きます。WebTraveler が 6 つ以上あるとき、メモリの空きが 64MB より少ないとき、URL が長くて起動の引数（1024 byte）に収まらないときは、同じ場所で開きます。</li>
 <li><code>change</code> は <code>link</code> を除く状態の変化、<code>linkhover</code> はポインター下のリンクの変化、<code>crash</code> は別タスクで動くページのタスクが失われたことを表します。</li>
 </ul>
 

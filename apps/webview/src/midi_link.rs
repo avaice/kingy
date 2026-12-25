@@ -1,5 +1,5 @@
 // WebTraveler で選んだ MIDI は、ページと履歴を残して Player に渡す。
-use crate::{api::DialogRequest, download, net::{self, Url}};
+use crate::{api::DialogRequest, download, files, net::{self, Url}};
 use alloc::{boxed::Box, string::String, vec};
 use fetch::url::percent_decode;
 use web::security::Client;
@@ -50,5 +50,5 @@ fn play(url: Url, from: Client) -> Option<()> {
         }
         download::save(&download::safe_name(&String::from_utf8_lossy(&path)), &result.body)?
     };
-    kingy::launch("player", &path).ok()
+    files::play(&path)
 }

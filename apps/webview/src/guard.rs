@@ -10,6 +10,7 @@ use web::net::{Credentials, NetRequest, Redirect, Tainting};
 use web::security::{self, Client, Context, Kind, Policies, ScriptMeta, Space, Storage};
 
 use crate::cookie::Scope;
+use crate::wire::{Fields, Reader};
 use crate::{hsts, sites};
 
 pub const FAILED: &str = "net::ERR_FAILED";
@@ -238,6 +239,30 @@ impl Visiting {
         let short = Url::parse(&referrer, None).map_or(String::new(), |url| format!("{}/", origin_of(&url)));
         let text = |referrer: &str| format!("{}\n{}\n{}\n{referrer}", self.url.as_str(), encode_limit(Some(&from.client)), from.policy);
         [text(&referrer), text(&short)].into_iter().find(|text| text.len() <= max)
+    }
+
+    // 別の子のタスクへ渡す（files::confine）
+    pub fn pack(&self, out: &mut Fields) {
+        out.text(self.url.as_str()).number(self.form.into()).number(self.body.is_some().into()).text(self.body.as_deref().unwrap_or(""));
+        out.number(self.from.is_some().into());
+        if let Some(from) = &self.from {
+            out.text(&from.client.url).text(&encode_limit(Some(&from.client))).text(&from.policy);
+        }
+        out.text(&encode_limit(self.limit.as_ref()));
+    }
+
+    pub fn unpack(from: &mut Reader) -> Option<Visiting> {
+        let url = Url::parse(&from.text()?, None).ok()?;
+        let form = from.number()? != 0;
+        let body = (from.number()? != 0, from.text()?);
+        let asked = from.number()? != 0;
+        let initiator = if asked {
+            let referrer = from.text()?;
+            Some(Initiator { client: Client { url: referrer, ..decode_limit(&from.text()?)? }, policy: from.text()? })
+        } else {
+            None
+        };
+        Some(Visiting { url, form, body: body.0.then_some(body.1), from: initiator, limit: decode_limit(&from.text()?) })
     }
 
     pub fn decode(text: &str) -> Option<Visiting> {

@@ -49,11 +49,16 @@ pub struct Sessions {
     staying: bool, // 最後のものが、今開いている
 }
 
-// 出どころを持たない文書のものか、つなげない長さのホスト名なら None
-fn site(origin: &str) -> Option<String> {
+// 出どころのサイト。出どころを持たない文書のものか、つなげない長さのホスト名なら None
+pub fn site(origin: &str) -> Option<String> {
     let url = Url::parse(origin, None).ok().filter(|url| matches!(url.scheme(), "http" | "https"))?;
     let host = url.host().unwrap_or("");
     (host.len() <= HOST_MAX).then(|| format!("{}://{}", url.scheme(), guard::site(host)))
+}
+
+// site の返す名前の、:// より後ろ
+pub fn host(site: &str) -> &str {
+    site.split_once("://").map_or("", |(_, host)| host)
 }
 
 // 使うメモリ。String の分と、確保のたびに要る分も数える
@@ -122,7 +127,6 @@ impl Sessions {
     // url と同じサイト（http と https を分けない）の分を、どのサイトの中で使ったものも消す。opened は数の上限に使うので残す
     pub fn forget(&mut self, url: &str) {
         let Some(name) = site(url) else { return };
-        let host = |name: &str| name.split_once("://").map(|(_, host)| String::from(host));
         self.tops.iter_mut().flat_map(|top| &mut top.sites).filter(|site| host(&site.name) == host(&name)).for_each(|site| site.areas.clear());
     }
 
