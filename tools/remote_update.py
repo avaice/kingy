@@ -1,6 +1,7 @@
 """Build signed update packages and serve a private snapshot of those files."""
 
 import argparse
+import gzip
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
@@ -265,13 +266,15 @@ def local_address():
             return "127.0.0.1"
 
 
-def serve(bind, port):
+def system_package():
     binary, public_key = prepare_key()
     if (BUILD / "update-public.bin").read_bytes() != public_key:
         raise SystemExit("The signing key changed during the build")
-    resources = {
-        "/system.upd": package(binary, pack_parts((BUILD / "kernel.bin").read_bytes(), area_payload())),
-    }
+    return package(binary, pack_parts((BUILD / "kernel.bin").read_bytes(), area_payload()))
+
+
+def serve(bind, port):
+    resources = {"/system.upd": system_package()}
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -305,6 +308,8 @@ def main():
     subparsers.add_parser("drivers", help="sign the drivers only")
     install = subparsers.add_parser("install-area")
     install.add_argument("image")
+    release = subparsers.add_parser("package", help="write the gzipped update package for a release")
+    release.add_argument("output", type=Path)
     server = subparsers.add_parser("serve")
     server.add_argument("--bind", default="0.0.0.0")
     server.add_argument("--port", type=int, default=8080)
@@ -325,6 +330,8 @@ def main():
             signed.write_bytes(public_key + message)
     elif args.action == "install-area":
         install_area(args.image)
+    elif args.action == "package":
+        args.output.write_bytes(gzip.compress(system_package(), mtime=0))
     else:
         serve(args.bind, args.port)
 

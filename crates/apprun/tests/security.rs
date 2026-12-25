@@ -2,18 +2,21 @@
 use apprun::host;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use kingy::ui::Key;
 use ui::Point;
 use web::net::Credentials;
-use web::security::Context;
+use web::security::{Context, Space};
+use webview::api::WebviewOp;
 use webview::cookie::{self, Scope};
 use webview::frame::Viewport;
 use webview::hsts;
 use webview::guard::{self, Guard, Initiator, Visiting};
-use webview::net::Url;
+use webview::net::{Batch, Url};
 use webview::page::Page;
 
 struct Hit {
@@ -21,13 +24,18 @@ struct Hit {
     headers: HashMap<String, String>,
 }
 
+static TURNS: AtomicUsize = AtomicUsize::new(0);
+
 type Log = Arc<Mutex<Vec<Hit>>>;
 
 const OK: &str = "Content-Type: text/plain";
 const JS: &str = "Content-Type: text/javascript";
 const HTML: &str = "Content-Type: text/html";
 
-// 応答（状態、ヘッダー、本文）。%own% と %other% は、悪いサイトと相手のサイトになる
+// 押すと、URL をクリップボードに書いてみる
+const COPY: &str = "<body style='margin:0;height:50px'><p id=p></p><script>p.textContent = location.href; const copy = () => { getSelection().selectAllChildren(p); return document.execCommand('copy'); }; onclick = () => parent.postMessage(copy(), '*');</script>";
+
+// 応答（状態、ヘッダー、本文）。%own%、%other%、%port% は、悪いサイト、相手のサイト、悪いサイトの別のポートになる
 fn answer(line: &str) -> (u16, String, &'static str) {
     let (code, headers, body) = match line {
         "GET /attack" => (200, HTML, include_str!("security/attack.html")),
@@ -45,7 +53,17 @@ fn answer(line: &str) -> (u16, String, &'static str) {
         "GET /allowed" => (200, "Content-Type: text/plain\r\nAccess-Control-Allow-Origin: *", "allowed"),
         "OPTIONS /allowed" => (204, "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: PUT", ""),
         "PUT /allowed" => (200, "Content-Type: text/plain\r\nAccess-Control-Allow-Origin: *", "put"),
+        "GET /copies" => (200, HTML, include_str!("security/copies.html")),
+        "GET /copy" => (200, HTML, COPY),
+        "GET /sandboxed" => (200, "Content-Type: text/html\r\nContent-Security-Policy: sandbox allow-scripts", COPY),
+        "GET /home" | "GET /home?q=1" | "POST /home" => (200, HTML, "<title>home</title>home"),
+        "GET /plain-page" => (200, HTML, "page"),
+        // 2 回目からは移す
+        "GET /turn" if TURNS.fetch_add(1, Ordering::Relaxed) == 0 => (200, HTML, "turn"),
+        "GET /turn" => (302, "Location: %other%/home", ""),
+        "GET /jump-home" => (302, "Location: %other%/home", ""),
         "GET /jump" => (302, "Location: %other%/private", ""),
+        "GET /worker" => (200, JS, "onmessage = e => fetch(e.data, { mode: 'no-cors' }).then(() => postMessage('ok'), () => postMessage('blocked'))"),
         "GET /script" => (200, JS, "window.ran = 1"),
         "GET /plain" => (200, "Content-Type: text/plain\r\nX-Content-Type-Options: nosniff", "window.ran = 2"),
         _ => (200, OK, "private"),
@@ -53,7 +71,7 @@ fn answer(line: &str) -> (u16, String, &'static str) {
     (code, headers.into(), body)
 }
 
-fn serve(stream: TcpStream, own: &str, other: &str, log: &Log) -> std::io::Result<()> {
+fn serve(stream: TcpStream, own: &str, other: &str, port: &str, log: &Log) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut stream = stream;
     loop {
@@ -73,7 +91,7 @@ fn serve(stream: TcpStream, own: &str, other: &str, log: &Log) -> std::io::Resul
         reader.read_exact(&mut vec![0; length])?;
         log.lock().unwrap().push(Hit { line: line.clone(), headers });
         let (code, headers, body) = answer(&line);
-        let fill = |text: &str| text.replace("%own%", own).replace("%other%", other);
+        let fill = |text: &str| text.replace("%own%", own).replace("%other%", other).replace("%port%", port);
         let (headers, body) = (fill(&headers), fill(body));
         write!(stream, "HTTP/1.1 {code} x\r\n{headers}\r\nContent-Length: {}\r\n\r\n{body}", body.len())?;
     }
@@ -88,16 +106,18 @@ struct Browser {
 
 impl Browser {
     fn new() -> Browser {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = TcpListener::bind("0.0.0.0:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let (own, other) = (format!("http://127.0.0.1:{port}"), format!("http://localhost:{port}"));
+        let second = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = format!("http://{}", second.local_addr().unwrap());
         let log = Log::default();
-        {
-            let (own, log) = (own.clone(), log.clone());
+        for listener in [listener, second] {
+            let (own, other, port, log) = (own.clone(), other.clone(), port.clone(), log.clone());
             std::thread::spawn(move || {
                 for stream in listener.incoming().flatten() {
-                    let (own, other, log) = (own.clone(), other.clone(), log.clone());
-                    std::thread::spawn(move || serve(stream, &own, &other, &log));
+                    let (own, other, port, log) = (own.clone(), other.clone(), port.clone(), log.clone());
+                    std::thread::spawn(move || serve(stream, &own, &other, &port, &log));
                 }
             });
         }
@@ -182,6 +202,7 @@ fn security() {
     let mut b = Browser::new();
     attack(&mut b);
     frames(&mut b);
+    clipboard(&mut b);
     b.open("/csp");
     assert_eq!(b.results(), ["inline undefined", "blocked"]);
     address(&mut b);
@@ -191,6 +212,7 @@ fn security() {
     cookie_limits();
     mixed();
     strict_transport();
+    local_network(&mut b);
 }
 
 fn attack(b: &mut Browser) {
@@ -227,6 +249,49 @@ fn frames(b: &mut Browser) {
     b.click(300, 300);
     b.wait(200);
     assert_eq!(b.hits("GET /focused"), 0);
+}
+
+// スクリプトがクリップボードに書けるのは、操作の直後で、フォーカスのある、出どころの同じ文書だけ
+fn clipboard(b: &mut Browser) {
+    let clip = || {
+        let mut buf = [0; 256];
+        let len = kingy::read_clipboard_as(kingy::ClipFormat::Text, &mut buf).unwrap_or(0);
+        String::from_utf8_lossy(&buf[..len]).into_owned()
+    };
+    let own = b.own.clone();
+    kingy::write_clipboard("before");
+    b.open("/copies");
+    b.until("load", |b| b.eval("String(window.loaded)") == "true");
+    assert_eq!(b.eval("String(copy())"), "false");
+    // 別のサイト、別のポート、sandbox の iframe
+    for (i, y) in [75, 125, 175].into_iter().enumerate() {
+        b.click(50, y);
+        b.until("copy", |b| b.eval("String(results.length)") == (i + 1).to_string());
+        assert_eq!((b.eval("String(results.at(-1))"), clip()), ("false".into(), "before".into()), "{y}");
+    }
+    b.click(50, 225);
+    b.until("copy", |b| b.eval("String(results.length)") == "4");
+    assert_eq!((b.eval("String(results.at(-1))"), clip()), ("true".into(), format!("{own}/copy")));
+    b.click(50, 275);
+    b.until("copy", |b| b.eval("String(results.length)") == "5");
+    assert_eq!((b.eval("String(results.at(-1))"), clip()), ("true".into(), "srcdoc".into()));
+    b.click(50, 25);
+    b.step();
+    assert_eq!((b.eval("String(copy())"), clip()), ("true".into(), "top".into()));
+    // ほかの所へ移ったら書けず、戻れば書ける
+    kingy::write_clipboard("before");
+    b.page.frame.blur();
+    assert_eq!((b.eval("String(copy())"), clip()), ("false".into(), "before".into()));
+    b.page.frame.refocus();
+    assert_eq!(b.eval("String(copy())"), "true");
+    b.wait(5100);
+    assert_eq!(b.eval("String(copy())"), "false");
+    // 出どころのないトップの文書
+    kingy::write_clipboard("before");
+    b.open("/sandboxed");
+    b.click(50, 25);
+    b.step();
+    assert_eq!((b.eval("String(copy())"), clip()), ("false".into(), "before".into()));
 }
 
 fn address(b: &mut Browser) {
@@ -327,6 +392,269 @@ fn cookies() {
     assert_eq!(get("https://a.example.co.jp/"), "site=1; __Host-b=1");
     assert_eq!(get("https://b.example.co.jp/"), "site=1");
     assert_eq!(get("http://a.example.co.jp/"), "");
+}
+
+// 公開サイトの文書から、手元のサーバーへ
+fn local_network(b: &mut Browser) {
+    let url = |path: &str| format!("{}{path}", b.own);
+    let fetch = |context: Context, from: &str, dest, to: String| {
+        let mut batch = Batch::new(Initiator::new(context.client(from), ""));
+        batch.start(0, Url::parse(&to, None).unwrap(), dest);
+        loop {
+            if let Some(fetched) = batch.poll().pop() {
+                return fetched.body.map(|_| ()).map_err(|message| message.contains("LOCAL_NETWORK"));
+            }
+        }
+    };
+    let context = |space| Context { space, ..Default::default() };
+    let public = "http://public.example/";
+    webview::net::release();
+    assert_eq!(fetch(context(Space::Public), public, "image", url("/lna1")), Err(true));
+    assert_eq!(fetch(context(Space::Public), public, "font", url("/lna1")), Err(true)); // CORS
+    assert_eq!(fetch(context(Space::Local), public, "image", url("/lna1")), Err(true));
+    assert_eq!(b.hits("GET /lna1"), 0);
+    // 空いている接続があっても使わない
+    assert_eq!(fetch(context(Space::Loopback), public, "image", url("/lna2")), Ok(()));
+    assert_eq!(fetch(context(Space::Public), public, "image", url("/lna3")), Err(true));
+    assert_eq!(b.hits("GET /lna3"), 0);
+    // 同じ出どころで、途中で書き換えられないもの
+    assert_eq!(fetch(context(Space::Public), &url("/"), "image", url("/lna4")), Ok(()));
+    public_page(b);
+    navigations(b);
+    // 文書の場所は、取ってきた相手から決まる
+    b.open("/frames");
+    assert_eq!(b.page.frame.initiator().client.space, Space::Loopback);
+}
+
+// 公開サイトの文書の JS から。文書の出どころは手元のサーバーなので、そこへはつながり、別の名前（localhost）へは断る
+fn public_page(b: &mut Browser) {
+    let other = b.own.replace("127.0.0.1", "localhost");
+    let html = include_str!("security/public.html").replace("%other%", &other);
+    let url = Url::parse(&format!("{}/public", b.own), None).unwrap();
+    let mut page = Page::new(100); // 取ってきた相手の場所は、初めは public
+    page.frame.use_host_scrollbar();
+    page.frame.place([0, 0, 600, 400], 100, &b.view);
+    page.frame.show(url, &[], html.as_bytes(), webview::live::HEAP_LIMIT, &b.view).unwrap();
+    assert_eq!(page.frame.initiator().client.space, Space::Public);
+    b.page = page;
+    let count = |b: &Browser| ["GET /allowed", "PUT /allowed", "OPTIONS /allowed", "GET /private", "GET /boxed", "GET /script"].map(|line| b.hits(line));
+    let (before, jumps) = (count(b), b.hits("GET /jump"));
+    assert_eq!(b.results(), ["own: ok", "fetch: blocked", "no-cors: blocked", "preflight: blocked", "redirect: blocked", "xhr: blocked", "script: blocked", "worker: blocked"]);
+    b.wait(500);
+    assert_eq!(b.eval("String(window.framed)"), "undefined");
+    assert_eq!(b.hits("GET /jump"), jumps + 1);
+    assert_eq!(count(b), before);
+}
+
+// ページ全体の移動。公開サイトの文書やサーバーが LAN などへ移そうとしたら、利用者が選ぶまで何も送らない
+fn navigations(b: &mut Browser) {
+    let (own, other) = (b.own.clone(), b.own.replace("127.0.0.1", "localhost"));
+    let home = format!("{other}/home");
+    let url = |text: &str| Url::parse(text, None).unwrap();
+    let hits = |b: &Browser| ["GET /home", "GET /home?q=1", "POST /home"].map(|line| b.hits(line)).iter().sum::<usize>();
+    let public = |b: &mut Browser, body: &str| {
+        b.page = Page::new(100);
+        b.page.frame.use_host_scrollbar();
+        b.page.frame.place([0, 0, 600, 400], 100, &b.view);
+        b.page.frame.show(url(&format!("{own}/public")), &[], body.as_bytes(), webview::live::HEAP_LIMIT, &b.view).unwrap();
+        assert_eq!(b.page.frame.initiator().client.space, Space::Public);
+    };
+    let settle = |b: &mut Browser| b.until("navigation", |b| !b.page.loading_document());
+    let asked = |b: &mut Browser| b.until("dialog", |b| b.page.frame.dialog_rect().is_some());
+    // 出てすぐの答えは受け付けないので、待ってから選ぶ。初めは「やめる」が選ばれている
+    let choose = |b: &mut Browser, open: bool| {
+        b.wait(600);
+        if open {
+            b.page.frame.key(Key::BackTab, (true, false, false), false);
+        }
+        b.page.frame.key(Key::Enter, (false, false, false), false);
+        b.step();
+    };
+    let jump = format!("<script>location.href = '{home}'</script>");
+    let form = |method: &str| format!("<form method={method} action='{home}'><input name=q value=1></form><script>document.forms[0].submit()</script>");
+    webview::net::release();
+    for (body, line) in [
+        (format!("<a href='{home}'>x</a><script>document.links[0].click()</script>"), "GET /home"),
+        (jump.clone(), "GET /home"),
+        (format!("<script>location.replace('{home}')</script>"), "GET /home"),
+        ("<script>location.href = '/jump-home'</script>".into(), "GET /home"),
+        (form("get"), "GET /home?q=1"),
+        (form("post"), "POST /home"),
+        (format!("<a target=_top href='{home}'>x</a><script>document.links[0].click()</script>"), "GET /home"),
+    ] {
+        for open in [false, true] {
+            let (before, sent) = (hits(b), b.hits(line));
+            public(b, &body);
+            asked(b);
+            choose(b, open);
+            settle(b);
+            assert_eq!((hits(b), b.hits(line)), (before + open as usize, sent + open as usize), "{body}");
+            assert_eq!(b.eval("document.title") == "home", open, "{body}");
+            assert!(b.page.frame.dialog_rect().is_none());
+        }
+    }
+
+    // 新しいウィンドウで開くものは、開いた文書の制限を引き継ぐ
+    for (space, asks) in [(Space::Public, true), (Space::Loopback, false)] {
+        let before = hits(b);
+        let from = Initiator::new(Context { space, ..Default::default() }.client(&format!("{own}/public")), "");
+        let text = Visiting::asked(from, url(&home)).encode(1024).unwrap();
+        b.page = Page::new(100);
+        b.page.frame.use_host_scrollbar();
+        b.page.frame.place([0, 0, 600, 400], 100, &b.view);
+        b.page.navigate(Visiting::decode(&text).unwrap(), false);
+        if asks {
+            asked(b);
+            choose(b, false);
+            assert_eq!((hits(b), b.page.state().url), (before, home.clone()));
+            b.page.op(WebviewOp::Reload);
+            asked(b);
+            choose(b, true);
+        }
+        settle(b);
+        assert_eq!(hits(b), before + 1);
+    }
+
+    // 出た直後の答え、答えを待つ間のページの移動、やめたあとの繰り返し
+    let before = hits(b);
+    public(b, &format!("<script>setInterval(() => location.href = '{home}', 50)</script>"));
+    asked(b);
+    b.page.frame.key(Key::BackTab, (true, false, false), false);
+    b.page.frame.key(Key::Enter, (false, false, false), false);
+    b.step();
+    asked(b);
+    b.wait(300);
+    choose(b, false);
+    b.wait(500);
+    assert!(b.page.frame.dialog_rect().is_none());
+    assert_eq!(hits(b), before);
+
+    // 読み直し、戻る、落ちたページの開き直しでも聞く。利用者がほかへ移れば、質問も閉じる
+    public(b, &jump);
+    asked(b);
+    choose(b, true);
+    settle(b);
+    assert_eq!(hits(b), before + 1);
+    let limit = b.page.state().limit;
+    assert!(!limit.is_empty());
+    b.page.navigate(Visiting::user(url(&format!("{own}/frames"))), false);
+    settle(b);
+    b.page.op(WebviewOp::Back);
+    asked(b);
+    b.page.op(WebviewOp::Stop);
+    b.until("closed", |b| b.page.frame.dialog_rect().is_none());
+    assert_eq!(b.page.state().url, format!("{own}/frames"));
+    b.page.navigate(Visiting::again(url(&home), guard::decode_limit(&limit)), false);
+    asked(b);
+    b.page.op(WebviewOp::Navigate(format!("{own}/frames")));
+    settle(b);
+    assert!(b.page.frame.dialog_rect().is_none());
+    // 行き先が決まる前にやめて、読み直す
+    public(b, &jump);
+    b.until("asked", |b| b.page.loading_document());
+    b.page.op(WebviewOp::Stop);
+    b.page.op(WebviewOp::Reload);
+    asked(b);
+    choose(b, false);
+    assert_eq!(hits(b), before + 1);
+
+    // 利用者が開いたもの、手元のページからの移動、出ているページの読み直しは、聞かない
+    b.page.op(WebviewOp::Navigate(home.clone()));
+    settle(b);
+    b.open("/frames");
+    b.eval(&format!("location.href = '{home}'"));
+    b.until("local", |b| hits(b) == before + 3);
+    settle(b);
+    b.page.op(WebviewOp::Reload);
+    b.until("reload", |b| hits(b) == before + 4);
+    settle(b);
+
+    // 利用者が開いても、外側のサーバーのリダイレクトなら聞く。許した機器から別の機器へ移るときも、また聞く
+    let socket = UdpSocket::bind("0.0.0.0:0").unwrap();
+    socket.connect("192.0.2.1:9").unwrap();
+    let outside = own.replace("127.0.0.1", &socket.local_addr().unwrap().ip().to_string());
+    b.page.op(WebviewOp::Navigate(format!("{outside}/jump-home")));
+    asked(b);
+    choose(b, false);
+    settle(b);
+    assert_eq!(hits(b), before + 4);
+    // 答えるまで、アドレスは出ているページのまま
+    b.page.op(WebviewOp::Navigate(format!("{outside}/frames")));
+    settle(b);
+    b.eval(&format!("location.href = '{home}'"));
+    asked(b);
+    assert_eq!(b.page.state().url, format!("{outside}/frames"));
+    choose(b, false);
+    settle(b);
+    assert_eq!(b.page.state().url, format!("{outside}/frames"));
+    history(b, &outside, &home);
+    let before = hits(b) - 4;
+    let device = own.replace("127.0.0.1", "127.0.0.2");
+    public(b, &format!("<script>location.href = '{device}/jump-home'</script>"));
+    let jumps = b.hits("GET /jump-home");
+    asked(b);
+    choose(b, true);
+    b.until("jump", |b| b.hits("GET /jump-home") == jumps + 1);
+    asked(b);
+    assert_eq!(hits(b), before + 4);
+    choose(b, true);
+    settle(b);
+    assert_eq!(hits(b), before + 5);
+}
+
+// 履歴の項目ごとに、開き直すときの制限が残るか
+fn history(b: &mut Browser, outside: &str, home: &str) {
+    let settle = |b: &mut Browser| b.until("navigation", |b| !b.page.loading_document() && !b.page.state().loading);
+    let open = |b: &mut Browser, op: WebviewOp, asks: bool| {
+        let before = b.hits("GET /home");
+        b.page.op(op);
+        if asks {
+            b.until("dialog", |b| b.page.frame.dialog_rect().is_some());
+            b.wait(600);
+            assert_eq!(b.hits("GET /home"), before);
+            b.page.frame.key(Key::BackTab, (true, false, false), false);
+            b.page.frame.key(Key::Enter, (false, false, false), false);
+        }
+        settle(b);
+        assert!(b.page.frame.dialog_rect().is_none());
+    };
+    let page = format!("{outside}/plain-page");
+    open(b, WebviewOp::Navigate(format!("{outside}/ok")), false);
+    open(b, WebviewOp::Navigate(page.clone()), false);
+    assert_eq!(b.page.state().limit, "");
+    b.eval(&format!("location.href = '{home}'"));
+    b.until("dialog", |b| b.page.frame.dialog_rect().is_some());
+    b.wait(600);
+    b.page.frame.key(Key::BackTab, (true, false, false), false);
+    b.page.frame.key(Key::Enter, (false, false, false), false);
+    settle(b);
+    assert_eq!(b.page.state().url, home);
+    open(b, WebviewOp::Reload, false);
+    open(b, WebviewOp::Back, false);
+    open(b, WebviewOp::Forward, true); // 読み直しても、項目の制限は残る
+    open(b, WebviewOp::Back, false);
+    assert_eq!(b.page.state().url, page);
+
+    // 同じ文書の中の項目。ページが決めた URL には、ページの制限が付く
+    let limited = |b: &Browser| b.page.state().limit.contains(outside);
+    b.eval("history.pushState(1, '', '/pushed')");
+    b.until("push", |b| b.page.state().url.ends_with("/pushed"));
+    assert!(limited(b));
+    open(b, WebviewOp::Back, false);
+    assert_eq!((b.page.state().url, b.page.state().limit), (page.clone(), String::new()));
+    b.eval("history.replaceState(1, '', '/replaced')");
+    b.until("replace", |b| b.page.state().url.ends_with("/replaced"));
+    assert!(limited(b));
+    open(b, WebviewOp::Forward, false);
+    assert!(b.page.state().url.ends_with("/pushed") && limited(b));
+
+    // 戻った先で転送される
+    open(b, WebviewOp::Navigate(format!("{outside}/turn")), false);
+    open(b, WebviewOp::Navigate(page), false);
+    open(b, WebviewOp::Back, true);
+    assert_eq!(b.page.state().url, home);
+    open(b, WebviewOp::Forward, false);
+    open(b, WebviewOp::Back, true);
 }
 
 fn strict_transport() {

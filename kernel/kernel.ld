@@ -10,6 +10,7 @@ SECTIONS {
         LONG(__kernel_file_end - __kernel_start) /* kernel.bin の大きさ */
         LONG(_start)
         LONG(__bss_end)                       /* カーネルの終わり。UEFI のローダーがここまでを確保する */
+        KEEP(*(.version))                     /* update.rs の VERSION。更新の確認に出す */
     }
     .text : { *(.text .text.*) }       /* 機械語 */
     .rodata : { *(.rodata .rodata.*) } /* 読み取り専用データ */
