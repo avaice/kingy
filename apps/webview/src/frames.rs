@@ -89,7 +89,7 @@ impl Frames {
         (self.over, self.grab, self.keyed) = (None, None, None);
     }
 
-    fn frame(&mut self, node: NodeId) -> Option<&mut Frame> {
+    pub(crate) fn frame(&mut self, node: NodeId) -> Option<&mut Frame> {
         self.list.iter_mut().find(|child| child.node == node)?.frame.as_deref_mut()
     }
 
@@ -636,9 +636,17 @@ impl Frame {
         }
         self.frames.grab = Some(node);
         if let Some(frame) = self.frames.frame(node) {
+            if frame.asleep {
+                frame.refocus();
+            }
             frame.pointer(kind, to, mods);
         }
         true
+    }
+
+    // 中を探せる iframe と、親のページの中の場所（画素）
+    pub(crate) fn frames_shown(&self) -> Vec<(NodeId, [i32; 4])> {
+        self.frames.list.iter().filter(|child| child.frame.is_some() && child.place[2] > 0 && child.place[3] > 0).map(|child| (child.node, child.place)).collect()
     }
 
     pub(crate) fn frames_up(&mut self, kind: kingy::PointerKind, at: Point, mods: (bool, bool)) -> bool {
@@ -658,14 +666,10 @@ impl Frame {
             frame.pointer(kingy::PointerKind::Wheel((delta / crate::frame::WHEEL as f64) as i8), to, mods);
             return true;
         }
-        let before = frame.scroll;
         if !frame.dispatch_wheel(to, delta, mods) {
             return true;
         }
-        if !frame.screen.borrow().locked() {
-            frame.scroll_by((delta * frame.scale as f64 / 100.0) as i64);
-        }
-        frame.scroll != before
+        !frame.screen.borrow().locked() && frame.glide_by(None, (0, (delta * frame.scale as f64 / 100.0) as i32))
     }
 
     // トラックパッドのスクロール。iframe の中で使ったら true

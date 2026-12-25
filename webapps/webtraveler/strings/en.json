@@ -10,6 +10,8 @@
  "paste": "Paste",
  "selectAll": "Select All",
  "find": "Find in Page",
+ "previous": "Previous",
+ "next": "Next",
  "bookmarkBar": "Bookmarks Bar",
  "reload": "Reload",
  "stop": "Stop",

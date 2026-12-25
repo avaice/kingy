@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<title>Input</title>
+<div id="rich" contenteditable style="height: 24px; border: 1px solid"></div>
+<p><input id="field"></p>
+<script>
+// 最初の「元に戻す」だけを断る
+let refused = false;
+const rich = document.getElementById("rich");
+const field = document.getElementById("field");
+field.addEventListener("beforeinput", e => {
+  if (e.inputType !== "historyUndo" || refused) return;
+  refused = true;
+  e.preventDefault();
+});
+document.addEventListener("input", () => { document.title = `${rich.textContent}, ${field.value}`; });
+</script>
