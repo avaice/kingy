@@ -430,7 +430,7 @@ fn storage(b: &mut Browser) {
     let write = |text: &str| kingy::write_file("system/config/sites.txt", text.as_bytes()).unwrap();
     let files = || std::fs::read_dir(PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("security/disk/system/storage")).unwrap().filter_map(|file| std::fs::read_to_string(file.unwrap().path()).ok()).collect::<Vec<_>>();
     // ページの結果（自分の localStorage・cookie、別のサイトの iframe、同じサイトの iframe）と、2 回目の通信に付いた cookie
-    let mut shop = |b: &mut Browser| {
+    let shop = |b: &mut Browser| {
         for _ in 0..2 {
             b.open("/shop");
             b.until("shop", |b| b.eval("String(results.length)") == "3");
