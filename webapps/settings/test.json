@@ -3,13 +3,19 @@
   "touchpad": true,
   "steps": [
     "shot appearance",
+    "click .tab[data-tab=\"language\"]", "shot language",
+    "click #time", "key Ctrl+a", "text 9:08", "click #apply",
+    {"step": "click #network-time", "only": "apprun"}, {"step": "wait 500", "only": "apprun"},
+    "click #date", "key Ctrl+a", "text 2027/3/5", "click #apply", "wait 1200",
     "click .tab[data-tab=\"input\"]", "click #layout", "key Down", "key Enter", "click #swap",
     {"step": "click #tap", "only": "apprun"}, "shot input",
-    "click .tab[data-tab=\"language\"]", "shot language"
+    "click .tab[data-tab=\"language\"]"
   ],
   "expect": [
     {"text": ".tab.on[data-tab=\"language\"]", "is": "Language & Time"},
     {"text": ".panel.on[data-panel=\"language\"] [data-t=\"languageLabel\"]", "is": "Language:"},
+    {"text": "#date[value=\"2027/03/05\"]", "is": ""},
+    {"text": "#time[value^=\"12:3\"]", "is": "", "only": "apprun"},
     {"file": "system/config/keyboard.ini", "is": "layout=jis\nswap=1\n"},
     {"text": "#pointer-speed-value", "is": "5", "only": "apprun"},
     {"file": "system/config/touchpad.ini", "is": "speed=5\ntap=0\n", "only": "apprun"}

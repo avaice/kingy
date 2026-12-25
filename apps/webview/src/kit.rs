@@ -1129,12 +1129,21 @@ impl Kit {
             // Ctrl+C・X・V は、面がクリップボードを使う
             let result = if ctrl { self.with_clipboard(|kit| kit.panel.event(&kit.fonts, event)) } else { self.panel.event(&self.fonts, event) };
             self.effect(result, doc, &mut out);
-            // Tab で <input> に入ったら、全部選ぶ
-            if key == ui::Key::Tab && self.focused() != before && self.field().is_some_and(|(_, field)| !field.multiline) {
-                self.panel.edit(&self.fonts, Edit::SelectAll);
+            if key == ui::Key::Tab && self.focused() != before {
+                out.extend(self.select_line());
             }
         }
         self.caret(&mut out);
+        out
+    }
+
+    // Tab で入った <input> の字を、全部選ぶ
+    pub fn select_line(&mut self) -> Vec<Effect> {
+        let mut out = Vec::new();
+        if self.field().is_some_and(|(_, field)| !field.multiline) {
+            self.panel.edit(&self.fonts, Edit::SelectAll);
+            self.caret(&mut out);
+        }
         out
     }
 

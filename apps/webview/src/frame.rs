@@ -71,6 +71,8 @@ pub struct Frame {
     media_deadline: Option<f64>,
     pub hover: Option<NodeId>,
     kit_focus: Option<NodeId>, // ページに伝えた、フォーカスのある部品
+    pub(crate) left: Option<NodeId>, // 外の文書へフォーカスが移る前に、フォーカスのあった要素
+    passed: bool, // Tab で、この文書の端を越えた
     app: Option<String>,       // アプリの文書なら、strings/ を探すフォルダ（kingy を使える）
     own_scrollbar: bool,
     last_kit: f64,
@@ -144,6 +146,8 @@ impl Frame {
             media_deadline: None,
             hover: None,
             kit_focus: None,
+            left: None,
+            passed: false,
             own_scrollbar: app.is_none(),
             app,
             last_kit: 0.0,
@@ -234,7 +238,7 @@ impl Frame {
         self.scroll = 0;
         self.glides.clear();
         self.finder = Finder::default();
-        (self.active, self.hover, self.kit_focus) = (None, None, None);
+        (self.active, self.hover, self.kit_focus, self.left) = (None, None, None, None);
         self.drag = None;
         (self.thumb, self.pressed) = (None, None);
         self.media_press = None;
@@ -497,6 +501,11 @@ impl Frame {
         self.kit.as_ref().and_then(|kit| kit.dialog_rect())
     }
 
+    // 出ている変換の候補の [x, y, 幅, 高さ]（画素）
+    pub fn candidate_rect(&self) -> Option<[i32; 4]> {
+        self.kit.as_ref().and_then(|kit| kit.candidate_rect())
+    }
+
     // 出しているダイアログを、もう描いたか
     pub fn dialog_drawn(&self) -> bool {
         self.kit.as_ref().is_some_and(Kit::dialog_drawn)
@@ -661,6 +670,12 @@ impl Frame {
     pub fn refocus(&mut self) {
         self.asleep = false;
         self.live.iter_mut().for_each(|live| live.set_focused(true));
+        if let Some(node) = self.left.take().filter(|_| self.focused().is_none())
+            && self.screen.borrow().doc().is_some_and(|doc| doc.is_alive(node))
+            && let Some(live) = self.live.as_mut()
+        {
+            web::input::focus_element(live.vm(), node);
+        }
         if let Some(frame) = self.frames_key() {
             return frame.refocus();
         }
@@ -962,6 +977,23 @@ impl Frame {
             self.media_pointer = None;
             screen.media_pointer(None, None, None);
         }
+    }
+
+    // Tab。文書の順で、次（back なら前）の要素へフォーカスを移す
+    fn step_focus(&mut self, back: bool) {
+        let Some(live) = self.live.as_mut() else { return };
+        web::input::focus_next(live.vm(), back);
+        let node = self.focused();
+        self.passed = node.is_none() && self.frames.outside.is_some();
+        // iframe の中は、端から始める
+        if let Some(frame) = node.and_then(|node| self.frames.frame(node)) {
+            frame.left = None;
+        }
+        self.frames_focus();
+        self.follow_focus();
+        let effects = self.kit.as_mut().map(Kit::select_line).unwrap_or_default();
+        self.apply(effects);
+        self.reveal_media_focus();
     }
 
     fn media_key(&mut self, key: Key) -> bool {
@@ -1364,7 +1396,12 @@ impl Frame {
         let (shift, ctrl, alt) = mods;
         let modal = self.kit.as_ref().is_some_and(|kit| kit.dialog_open() || kit.menu_open());
         if !modal && let Some(frame) = self.frames_key() {
-            return frame.key(key, mods, numpad);
+            let used = frame.key(key, mods, numpad);
+            if core::mem::take(&mut frame.passed) {
+                self.step_focus(shift || key == Key::BackTab);
+                return true;
+            }
+            return used;
         }
         if let Some(live) = self.live.as_mut() {
             live.mods = (shift, ctrl);
@@ -1386,11 +1423,10 @@ impl Frame {
                 self.reveal_media_focus();
                 return true;
             }
-            if matches!(key, Key::Tab | Key::BackTab) && self.screen.borrow().has_media_controls()
-                && let Some(live) = self.live.as_mut()
-            {
-                web::input::focus_next(live.vm(), shift || key == Key::BackTab);
-                self.reveal_media_focus();
+            // iframe の中では、端を越えたら外の文書へ移る
+            let steps = matches!(key, Key::Tab | Key::BackTab) && ime.is_none();
+            if steps && (self.frames.outside.is_some() || self.screen.borrow().has_media_controls()) {
+                self.step_focus(shift || key == Key::BackTab);
                 return true;
             }
         }

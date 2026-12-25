@@ -432,8 +432,8 @@ impl Embed {
         }
     }
 
-    // 子に場所と大きさを伝える。dialog は、アプリのダイアログの場所
-    fn place(&mut self, scale: u32, dialog: Option<[i32; 4]>) {
+    // 子に場所と大きさを伝える
+    fn place(&mut self, scale: u32) {
         let Kind::Remote(remote) = &mut self.kind else { return };
         let Some(child) = remote.child() else { return };
         let rect = self.rect;
@@ -454,7 +454,7 @@ impl Embed {
         let mut placed: Vec<[u32; 4]> = Vec::new();
         if let Some(area) = clip(rect) {
             placed.push(area);
-            placed.extend(dialog.iter().chain(&self.covers).filter_map(|&c| clip(c)).take(modal::MAX_COVERS));
+            placed.extend(self.covers.iter().filter_map(|&c| clip(c)).take(modal::MAX_COVERS));
         }
         if placed != remote.placed {
             modal::place_child(child, placed.clone());
@@ -819,7 +819,8 @@ impl View {
     fn find_pages(&mut self) {
         let scale = self.surface.scale as u32;
         let view = self.viewport();
-        let dialog = self.app.dialog_rect();
+        // アプリのダイアログと変換の候補は、どのページよりも手前に出す（数の上限で落ちないように、先頭に置く）
+        let front: Vec<[i32; 4]> = self.app.dialog_rect().into_iter().chain(self.app.candidate_rect()).collect();
         let found: Vec<(NodeId, Option<[i32; 4]>, Option<String>, Vec<[i32; 4]>)> = {
             let screen = self.app.screen.borrow();
             let Some(doc) = screen.doc() else { return };
@@ -832,11 +833,11 @@ impl View {
                     let src = doc.attr(n, names::SRC).map(String::from);
                     // 祖先でない、z-index が正の要素は手前に出る
                     let ancestor = |root: NodeId| core::iter::successors(doc.parent(n), |&a| doc.parent(a)).any(|a| a == root);
-                    let covers = layers
+                    let layers = layers
                         .iter()
                         .filter(|(root, ..)| !ancestor(*root))
-                        .flat_map(|(_, _, rects)| rects.iter().map(|r| [r.x, r.y - scroll, r.w, r.h]))
-                        .collect();
+                        .flat_map(|(_, _, rects)| rects.iter().map(|r| [r.x, r.y - scroll, r.w, r.h]));
+                    let covers = front.iter().copied().chain(layers).collect();
                     (n, rect, src, covers)
                 })
                 .collect()
@@ -882,7 +883,7 @@ impl View {
                 }
                 page.frame.place(rect, scale, &view);
             }
-            embed.place(scale, dialog);
+            embed.place(scale);
             if src != embed.src {
                 embed.src = src.clone();
                 if let Some(url) = src.as_deref().filter(|s| !s.is_empty()).and_then(net::parse) {

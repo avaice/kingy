@@ -163,6 +163,7 @@ impl Frame {
             return false;
         }
         let fresh = self.frames_sync();
+        self.frames_focus();
         if self.context.sandbox.blocks(Sandbox::FORMS) {
             requests.submit = None;
         }
@@ -685,6 +686,8 @@ impl Frame {
         }
         self.frames.grab = Some(node);
         if let Some(frame) = self.frames.frame(node) {
+            // フォーカスは、押した所で決まる
+            frame.left = None;
             frame.pointer(kind, to, mods);
         }
         true
@@ -726,19 +729,37 @@ impl Frame {
 
     // キーを渡す iframe。フォーカスがほかへ移っていたら、やめる
     pub(crate) fn frames_key(&mut self) -> Option<&mut Frame> {
-        let node = self.frames.keyed?;
-        if self.focused() != Some(node) {
-            self.frames_blur();
-            return None;
+        self.frames_focus();
+        self.frames.frame(self.frames.keyed?)
+    }
+
+    // キーを渡す iframe を、文書のフォーカスに合わせる（ページが focus() で移すこともある）
+    pub(crate) fn frames_focus(&mut self) {
+        if self.frame_focused() == self.frames.keyed {
+            return;
         }
-        self.frames.frame(node)
+        self.frames_blur();
+        // 中の blur や change のリスナーが、フォーカスを動かしていることがある
+        let node = self.frame_focused();
+        self.frames.keyed = node;
+        let asleep = self.asleep;
+        if let Some(frame) = node.and_then(|node| self.frames.frame(node)).filter(|_| !asleep) {
+            frame.refocus();
+        }
     }
 
     pub(crate) fn frames_blur(&mut self) {
         if let Some(frame) = self.frames.keyed.take().and_then(|node| self.frames.frame(node)) {
             frame.blur();
+            let left = frame.focused();
             frame.focus_node(None);
+            frame.left = left;
         }
+    }
+
+    // 文書のフォーカスがある iframe
+    fn frame_focused(&mut self) -> Option<NodeId> {
+        self.focused().filter(|&node| self.frames.frame(node).is_some())
     }
 
     // ポインタの下の、いちばん内側のフレーム
