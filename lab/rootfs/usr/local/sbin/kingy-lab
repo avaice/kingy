@@ -1,0 +1,214 @@
+#!/usr/bin/python3
+"""実機側のツール。Mac の lab/lab.py が SSH で呼ぶ。
+
+  setup               起動時に、USB の設定（SSH の鍵・無線）を読み込む
+  probe               機器の情報を集めて、tar.gz を標準出力に出す
+  boot 秒数 [アプリ 引数]  次の1回だけ Kingy を起動する
+  install             届いたカーネルとローダーを USB に書く
+  result              前に起動した Kingy のログを出す
+"""
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+
+LAB = Path("/lab")      # USB の Linux・設定の領域
+KINGY = Path("/kingy")  # USB の Kingy のユーザー領域
+STAGE = Path("/run/kingy-boot")  # lab.py がカーネルとローダーを送る場所
+BOOT_ID_LBA = 16383     # shared/remote_update.rs
+KERNEL_LIMIT = (8192 - 8) * 512  # 同じ
+RAM, RAM_SIZE = 0x6000100, 0xFF00  # kernel/src/lab.rs
+
+
+class Work:
+    """作業用のフォルダ（python3-minimal には tempfile がない）"""
+
+    def __init__(self, parent):
+        self.path = Path(parent, f"kingy-lab-{os.getpid()}")
+
+    def __enter__(self):
+        self.path.mkdir()
+        return self.path
+
+    def __exit__(self, *_):
+        run("rm", "-r", self.path)
+
+
+def run(*args, **options):
+    return subprocess.run(args, check=True, **options)
+
+
+def output(*args):
+    try:
+        return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"{error}\n".encode()
+
+
+def disk():
+    """起動した USB のディスク（/dev/sdX）"""
+    part = output("findmnt", "-no", "SOURCE", "/run/live/medium").decode().strip()
+    name = output("lsblk", "-no", "PKNAME", part).decode().split()
+    if not name:
+        sys.exit("USB not found")
+    return "/dev/" + name[0]
+
+
+def partition(number):
+    base = disk()
+    return f"{base}p{number}" if base[-1].isdigit() else f"{base}{number}"
+
+
+def setup():
+    run("mount", "-o", "remount,rw", "/run/live/medium")
+    LAB.mkdir(exist_ok=True)
+    run("mount", "--bind", "/run/live/medium", LAB)
+    config = LAB / "config"
+    for source, target, mode in (
+        ("host_key", "/etc/ssh/ssh_host_ed25519_key", 0o600),
+        ("authorized_keys", "/root/.ssh/authorized_keys", 0o600),
+        ("wifi.conf", "/run/kingy-wifi.conf", 0o600),
+    ):
+        if (config / source).exists():
+            target = Path(target)
+            target.parent.mkdir(mode=0o700, exist_ok=True)
+            target.touch(mode=mode)
+            target.write_bytes((config / source).read_bytes())
+            target.chmod(mode)
+    KINGY.mkdir(exist_ok=True)
+    run("mount", "-o", "utf8", partition(2), KINGY)
+
+
+def probe():
+    with Work("/run") as directory:
+        out = Path(directory, "probe")
+        out.mkdir()
+        for name, args in {
+            "lspci.txt": ("lspci", "-nnvvxxx"),
+            "lsusb.txt": ("lsusb", "-v"),
+            "lsusb-tree.txt": ("lsusb", "-t"),
+            "dmidecode.txt": ("dmidecode",),
+            "dmesg.txt": ("dmesg",),
+            "cpu.txt": ("cat", "/proc/cpuinfo"),
+            "memory.txt": ("cat", "/proc/meminfo", "/proc/iomem"),
+            "ports.txt": ("cat", "/proc/ioports"),
+            "interrupts.txt": ("cat", "/proc/interrupts"),
+            "input.txt": ("cat", "/proc/bus/input/devices"),
+            "modules.txt": ("lsmod",),
+            "network.txt": ("ip", "addr"),
+            "iw.txt": ("iw", "list"),
+            "disks.txt": ("lsblk", "-O"),
+        }.items():
+            (out / name).write_bytes(output(*args))
+        groups = sorted(Path("/sys/kernel/iommu_groups").glob("*/devices/*"))
+        (out / "iommu.txt").write_text("".join(f"{path.parts[-3]} {path.name}\n" for path in groups))
+        (out / "firmware.txt").write_text("uefi\n" if Path("/sys/firmware/efi").exists() else "bios\n")
+        for source, pattern in (("/sys/firmware/acpi/tables", "*"), ("/sys/firmware/acpi/tables/dynamic", "*")):
+            for table in Path(source).glob(pattern):
+                if table.is_file():
+                    (out / "acpi").mkdir(exist_ok=True)
+                    (out / "acpi" / f"{table.name}.aml").write_bytes(table.read_bytes())
+        for source in list(Path("/proc/asound").glob("card*/codec*")) + list(Path("/sys/class/drm").glob("*/edid")):
+            data = source.read_bytes()
+            if data:
+                (out / "-".join(source.parts[-2:])).write_bytes(data)
+        run("tar", "-C", directory, "-czf", "-", "probe")
+
+
+def ram(clear=False):
+    """Kingy がメモリの決まった場所に残したログ"""
+    try:
+        fd = os.open("/dev/mem", os.O_RDWR | os.O_SYNC)
+        try:
+            if clear:
+                os.pwrite(fd, bytes(16), RAM)
+                return b""
+            memory = b""
+            while len(memory) < RAM_SIZE:
+                memory += os.pread(fd, min(4096, RAM_SIZE - len(memory)), RAM + len(memory))
+        finally:
+            os.close(fd)
+        size = struct.unpack("<I", memory[8:12])[0]
+        if memory[:8] == b"KNGYLOG1" and size <= RAM_SIZE - 16:
+            return memory[16:16 + size]
+    except OSError as error:
+        print(f"ram: {error}", file=sys.stderr)
+    return b""
+
+
+def boot(seconds, autorun):
+    seconds = int(seconds)
+    if not 1 <= seconds <= 3600:
+        sys.exit("seconds: 1-3600")
+    platform = Path("/sys/firmware/efi/fw_platform_size")
+    if platform.exists() and platform.read_text().strip() == "32":
+        sys.exit("Kingy does not boot on 32-bit UEFI")
+    text = " ".join(autorun).encode()
+    if len(text) > 256:
+        sys.exit("autorun: too long")
+    ram(clear=True)
+    (KINGY / "lab").mkdir(exist_ok=True)
+    (KINGY / "lab/log.txt").unlink(missing_ok=True)
+    run("umount", KINGY)
+    with open(disk(), "r+b", buffering=0) as device:
+        device.seek(BOOT_ID_LBA * 512)
+        sector = bytearray(device.read(512))
+        if sector[:8] != b"KNGYUP1!":
+            sys.exit("Kingy is not on this USB")
+        sector[24:] = (b"KNGYLAB1" + struct.pack("<HH", seconds, len(text)) + text).ljust(512 - 24, b"\0")
+        device.seek(BOOT_ID_LBA * 512)
+        device.write(sector)
+        os.fsync(device.fileno())
+    run("grub-editenv", LAB / "boot/grub/grubenv", "set", "next_entry=kingy")
+    os.sync()
+    subprocess.Popen(["systemd-run", "--on-active=1", "systemctl", "reboot"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).wait()
+
+
+def install():
+    """STAGE に届いた、ブート領域とローダーを USB に書く（ユーザー領域のファイルは lab.py が rsync で送る）"""
+    kernel = (STAGE / "kernel.bin").read_bytes()
+    stage2 = (STAGE / "stage2.bin").read_bytes()
+    if kernel[:4] != b"KNGY" or len(kernel) > KERNEL_LIMIT or len(stage2) > 7 * 512:
+        sys.exit("broken kernel")
+    for name, target in (("BOOTX64.EFI", "EFI/kingy/BOOTX64.EFI"), ("boot.bin", "kingy/boot.bin")):
+        if (STAGE / name).exists():
+            (LAB / target).write_bytes((STAGE / name).read_bytes())
+    with open(disk(), "r+b", buffering=0) as device:
+        for lba, data in ((1, stage2), (8, kernel)):
+            device.seek(lba * 512)
+            device.write(data.ljust(-(-len(data) // 512) * 512, b"\0"))
+        os.fsync(device.fileno())
+    os.sync()
+
+
+def result():
+    memory = ram()
+    path = KINGY / "lab/log.txt"
+    saved = path.read_bytes() if path.exists() else b""
+    # 止まる直前の行は、USB に書けずにメモリにだけ残っていることがある
+    best = memory if len(memory) >= len(saved) else saved
+    if not best:
+        sys.exit("no log")
+    sys.stdout.buffer.write(best)
+    if b"lab: result" not in best:
+        print("lab: result reset (no final line)")
+
+
+def main():
+    command, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
+    if command == "setup":
+        setup()
+    elif command == "probe":
+        probe()
+    elif command == "boot" and args:
+        boot(args[0], args[1:])
+    elif command == "install":
+        install()
+    elif command == "result":
+        result()
+    else:
+        sys.exit(__doc__)
+
+
+main()

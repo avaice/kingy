@@ -1,0 +1,3 @@
+<?xml version="1.0"?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<service-group><name>kingy-lab</name><service><type>_kingy-lab._tcp</type><port>22</port></service></service-group>

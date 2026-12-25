@@ -1,0 +1,4 @@
+# Mac とつなぐのは USB の無線だけ（内蔵のものは試験に使う）
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="wlan*", SUBSYSTEMS=="usb", TAG+="systemd", ENV{SYSTEMD_WANTS}+="kingy-wifi@%k.service"
+# USB のほかのディスクには書き込ませない
+ACTION=="add", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="sd*|nvme*|mmcblk*|hd*", ENV{ID_BUS}!="usb", RUN+="/sbin/blockdev --setro /dev/%k"

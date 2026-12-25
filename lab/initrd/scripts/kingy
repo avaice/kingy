@@ -1,0 +1,23 @@
+# initramfs-tools の boot=kingy。ラベル KINGYLAB の USB にある squashfs を重ねて、書き込みはメモリに置く
+mountroot()
+{
+	modprobe -a usb-storage uas sd_mod vfat nls_cp437 nls_ascii nls_utf8 loop squashfs overlay 2>/dev/null
+	medium=/run/live/medium
+	mkdir -p $medium /run/live/base /run/live/config /run/live/memory
+
+	# 古い機械の USB は、見つかるまでに時間がかかる
+	count=0
+	until device=$(blkid -L KINGYLAB) && mount -t vfat -o ro,umask=077 "$device" $medium; do
+		count=$((count + 1))
+		[ $count -lt 120 ] || panic "KINGYLAB not found"
+		sleep 1
+	done
+
+	live=$medium/live/$kingy_arch
+	mount -t squashfs -o ro,loop $live/filesystem.squashfs /run/live/base || panic "cannot mount filesystem.squashfs"
+	mount -t squashfs -o ro,loop $live/zz-kingy.squashfs /run/live/config || panic "cannot mount zz-kingy.squashfs"
+	mount -t tmpfs -o mode=755,size=80% tmpfs /run/live/memory
+	mkdir /run/live/memory/upper /run/live/memory/work
+	mount -t overlay -o lowerdir=/run/live/config:/run/live/base,upperdir=/run/live/memory/upper,workdir=/run/live/memory/work overlay "$rootmnt" || panic "cannot mount overlay"
+	: > "$rootmnt/etc/fstab"
+}
