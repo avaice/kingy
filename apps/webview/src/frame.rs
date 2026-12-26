@@ -311,6 +311,7 @@ impl Frame {
                 live.use_sessions(self.sessions.clone(), self.frames.outside.as_ref().and_then(|outside| outside.origins.last()).map(String::as_str));
                 let top = self.frames.outside.as_ref().and_then(|outside| outside.urls.last());
                 live.set_site(top.map_or(url.as_str(), String::as_str));
+                live.set_refresh(headers);
                 if let Some(history) = self.history.take() {
                     live.set_history(&history);
                 }
@@ -375,6 +376,22 @@ impl Frame {
                 live.set_outer(outer);
             }
         }
+    }
+
+    // 変えたスクロール位置を、次の tick を待たずに、当たり判定と部品に伝える
+    pub(crate) fn settle_scroll(&mut self) {
+        let ratio = self.ratio();
+        let scroll = (self.scroll_x as f64 / ratio, self.scroll as f64 / ratio);
+        if let Some(live) = self.live.as_mut() {
+            live.set_scroll(scroll);
+        }
+        {
+            let mut screen = self.screen.borrow_mut();
+            screen.refresh();
+            screen.set_scroll((self.scroll_x, self.scroll as i32));
+        }
+        self.sync_kit();
+        self.sync_bar();
     }
 
     // 場所と大きさを変える。大きさが変われば並べ直す

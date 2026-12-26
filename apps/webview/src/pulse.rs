@@ -45,7 +45,7 @@ impl Gliding {
 }
 
 // at から to へ動くときに、lead まで進んだ位置。行き過ぎず、戻らない
-fn further(lead: (i32, i32), at: (i32, i32), to: (i32, i32)) -> (i32, i32) {
+pub fn further(lead: (i32, i32), at: (i32, i32), to: (i32, i32)) -> (i32, i32) {
     let axis = |lead: i32, at: i32, to: i32| lead.clamp(at.min(to), at.max(to));
     (axis(lead.0, at.0, to.0), axis(lead.1, at.1, to.1))
 }
