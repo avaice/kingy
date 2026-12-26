@@ -8,13 +8,14 @@ use apprun::host;
 use kingy::ui::Key;
 use kingy::{MouseButton, PointerKind};
 use ui::Point;
+use webview::api::WebviewOp;
 use webview::frame::Viewport;
 use webview::guard::Visiting;
 use webview::net::Url;
 use webview::page::Page;
 
 const SIZE: (usize, usize) = (400, 300);
-const PAGES: [(&str, &str); 21] = [
+const PAGES: [(&str, &str); 22] = [
     ("/wide", "<body style='margin:0'><div id=a style='width:1000px;height:900px;background:linear-gradient(90deg, red 500px, blue 500px)'></div>"),
     ("/vertical", "<html style='writing-mode:vertical-rl'><body style='margin:0'><div style='width:400px;background:red'></div><div id=a style='width:600px;background:blue'></div>"),
     ("/rtl", "<html dir=rtl><body style='margin:0'><div id=a style='width:1000px;height:10px'></div>"),
@@ -34,6 +35,7 @@ const PAGES: [(&str, &str); 21] = [
     ("/deep", "<iframe id=d src=/two></iframe>"),
     ("/meta", "<meta http-equiv=refresh content='0; url=/narrow'>"),
     ("/header", "header"),
+    ("/later", "<meta http-equiv=refresh content='2; url=/narrow'>"),
     ("/submit", "<form id=f method=post action=/narrow></form><script>f.submit()</script>"),
     ("/two", "<input id=p value=pp><a id=q href=#>q</a>"),
 ];
@@ -336,6 +338,18 @@ fn passing(b: &mut Browser) {
         b.wait();
         assert_eq!(b.eval("location.pathname"), "/plain", "{path}");
     }
+    // 移る時刻の前に別のページを読み始めたら、そちらに出る
+    b.open("/later");
+    b.until("performance.now() > 1800", "true");
+    b.open("/slow");
+    b.wait();
+    assert_eq!(b.eval("location.pathname"), "/slow");
+    // 中止したら移らない
+    b.open("/later");
+    b.page.op(WebviewOp::Stop);
+    b.until("performance.now() > 2500", "true");
+    b.wait();
+    assert_eq!(b.eval("location.pathname"), "/later");
 }
 
 #[test]

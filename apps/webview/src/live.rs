@@ -885,6 +885,11 @@ impl Live {
         }
     }
 
+    // ほかの文書へ移り始めたか、読み込みを中止した
+    pub fn cancel_refresh(&mut self) {
+        web::Page::cancel_refresh(&mut self.vm);
+    }
+
     // スクリプトを動かす前に、前からある履歴を渡す
     pub fn set_history(&mut self, history: &History) {
         web::Page::set_history(&mut self.vm, history.before, &history.entries, history.at, history.after);

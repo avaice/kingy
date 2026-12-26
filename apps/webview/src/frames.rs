@@ -334,6 +334,9 @@ impl Frame {
         if let Some(old) = child.loading.take() {
             frames.streams.abort(old.id);
         }
+        if let Some(live) = child.frame.as_mut().and_then(|frame| frame.live.as_mut()) {
+            live.cancel_refresh();
+        }
         let mut request = net::page_request(if body.is_some() { "POST" } else { "GET" }, url.clone());
         if let Some(body) = body {
             request.headers.set("Content-Type", b"application/x-www-form-urlencoded");

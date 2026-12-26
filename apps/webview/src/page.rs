@@ -737,6 +737,7 @@ impl Page {
 
     fn go(&mut self, mut to: Visiting, place: Place, asked: bool) {
         hsts::upgrade(&mut to.url); // 任せる子は、つなぐ URL で決まる
+        self.cancel_refresh();
         self.close_question();
         self.dropped |= matches!(self.load, Some(Load::Elsewhere(..)));
         let active = self.active();
@@ -923,7 +924,14 @@ impl Page {
         }
     }
 
+    fn cancel_refresh(&mut self) {
+        if let Some(live) = self.frame.live.as_mut() {
+            live.cancel_refresh();
+        }
+    }
+
     fn stop(&mut self) {
+        self.cancel_refresh();
         if let (Some(go), true) = (self.going(), self.entries.is_empty() && !self.vacant) {
             // まだ何も出していない。行き先だけ覚えておく
             let source = Source::of(&go.to);
