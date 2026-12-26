@@ -15,7 +15,7 @@ const TYPE_PTR: u16 = 12;
 const TYPE_TXT: u16 = 16;
 const TYPE_SRV: u16 = 33;
 const CLASS_IN: u16 = 1;
-const MAX_NAME: usize = 255;
+const MAX_NAME: usize = 255; // 終わりの 0 も入れた長さ
 const RECORD: usize = 6; // 返事の前に付いている、送り主の IP アドレスと長さ
 
 // DNS の名前。[長さ, 文字, …] の並びで、終わりの 0 は付けない
@@ -51,7 +51,7 @@ fn read_name(msg: &[u8], mut at: usize) -> Option<(Name, usize)> {
             at = to;
             continue;
         }
-        if len > 63 || name.len() + len >= MAX_NAME {
+        if len > 63 || name.len() + 1 + len >= MAX_NAME {
             return None;
         }
         name.extend_from_slice(msg.get(at..at + 1 + len)?);

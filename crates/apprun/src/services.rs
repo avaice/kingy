@@ -5,6 +5,8 @@ const PTR: u8 = 12;
 const TXT: u8 = 16;
 const SRV: u8 = 33;
 const A: u8 = 1;
+const MAX_QUESTION: usize = 255 + 4;
+const MAX_QUESTIONS: usize = 1024;
 const KIND: &[u8] = b"\x04_ipp\x04_tcp\x05local\0";
 
 pub struct Finding {
@@ -16,25 +18,19 @@ pub struct Finding {
 
 impl Finding {
     // questions は DNS の質問の並び。1つずつ送る
-    pub fn start(mut questions: &[u8], test: bool, now: u64) -> Option<Finding> {
+    pub fn start(questions: &[u8], test: bool, now: u64) -> Option<Finding> {
+        let each = split(questions)?;
         if test {
             return Some(Finding { questions: questions.to_vec(), socket: None, started: now, found: if questions.starts_with(KIND) { first_replies() } else { more_replies() } });
         }
-        let all = questions.to_vec();
         let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
         socket.set_nonblocking(true).ok()?;
         socket.set_multicast_ttl_v4(255).ok()?;
-        while !questions.is_empty() {
-            let mut at = 0;
-            while questions[at] != 0 {
-                at += 1 + questions[at] as usize;
-            }
-            let (question, rest) = questions.split_at(at + 5);
+        for question in each {
             let msg = [&[0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0], question].concat();
             socket.send_to(&msg, ("224.0.0.251", 5353)).ok()?;
-            questions = rest;
         }
-        Some(Finding { questions: all, socket: Some(socket), started: now, found: Vec::new() })
+        Some(Finding { questions: questions.to_vec(), socket: Some(socket), started: now, found: Vec::new() })
     }
 
     pub fn collect(&mut self) {
@@ -43,6 +39,24 @@ impl Finding {
             self.found.extend(reply(from.ip().octets(), &msg[..size]));
         }
     }
+}
+
+// 質問を1つずつに分ける。カーネル（kernel/src/net/mdns.rs）が断るものは None
+fn split(mut questions: &[u8]) -> Option<Vec<&[u8]>> {
+    if questions.is_empty() || questions.len() > MAX_QUESTIONS {
+        return None;
+    }
+    let mut out = Vec::new();
+    while !questions.is_empty() {
+        let mut at = 0;
+        while *questions.get(at)? != 0 {
+            at += 1 + Some(questions[at] as usize).filter(|&len| len < 64)?;
+        }
+        let (question, rest) = questions.split_at_checked(at + 5).filter(|(question, _)| question.len() <= MAX_QUESTION)?;
+        out.push(question);
+        questions = rest;
+    }
+    Some(out)
 }
 
 fn reply(src: [u8; 4], msg: &[u8]) -> Vec<u8> {
@@ -86,6 +100,8 @@ fn first_replies() -> Vec<u8> {
     let mut cut = message(12, &good(b"Cut"));
     cut.truncate(6 + 60); // SRV の途中まで
     cut[4] = 60;
+    // 終わりの 0 を除いて 255 バイト。1 バイトだけ長すぎる
+    let over = [&label(&[b'b'; 63]).repeat(3)[..], &label(&[b'b'; 46]), KIND].concat();
     let long = [&label(&[b'a'; 63]).repeat(5)[..], b"\0"].concat();
     [
         message(10, &[pointer(b"Test Printer"), server(b"Test Printer", b"printer"), text(b"Test Printer"), address(b"printer", [192, 0, 2, 10])]),
@@ -94,6 +110,7 @@ fn first_replies() -> Vec<u8> {
         message(13, &[record(b"\xC0\x0C", PTR, b"\0")]),      // 自分を指す名前
         message(13, &[record(b"\xC0\xFF", PTR, b"\0")]),      // 後ろを指す名前
         message(13, &[record(&long, PTR, b"\0")]),             // 長すぎる名前
+        message(13, &[record(KIND, PTR, &over)]),
         message(13, &[record(KIND, PTR, b"\0")]),              // 空の名前
         message(13, &[pointer(b"Short"), record(&[label(b"Short"), KIND.to_vec()].concat(), SRV, &[0, 0, 0])]),
         message(14, &[pointer(b"Bad Address"), record(b"\x03bad\0", A, &[1, 2, 3]), server(b"Bad Address", b"bad"), text(b"Bad Address")]),

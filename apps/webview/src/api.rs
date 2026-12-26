@@ -81,6 +81,7 @@ const PRELUDE: &str = r#"(() => {
     const n = globalThis.__kingy;
     delete globalThis.__kingy;
     const finding = new Map(); // findServices で探している途中のもの
+    let last = Promise.resolve(); // 最後に始めたものの結果
     // k- 部品。状態は属性にあり、同じ名前のプロパティで読み書きする
     const part = (tag, props) => {
         if (typeof HTMLElement === "undefined") return; // 画面のないとき（コネクタ）
@@ -205,7 +206,7 @@ const PRELUDE: &str = r#"(() => {
             }
         }),
         findServices: n.findServices && (type => {
-            // 同じものを続けて探すときは、前に始めた分の結果を待つ
+            // 同じものを続けて探すときは、前に始めた分の結果を待つ。違うものは、1つずつ順に探す
             type = String(type);
             const ask = async () => {
                 for (;;) {
@@ -214,7 +215,10 @@ const PRELUDE: &str = r#"(() => {
                     await new Promise(resolve => setTimeout(resolve, 20));
                 }
             };
-            if (!finding.has(type)) finding.set(type, ask().finally(() => finding.delete(type)));
+            if (!finding.has(type)) {
+                last = last.catch(() => {}).then(ask).finally(() => finding.delete(type));
+                finding.set(type, last);
+            }
             return finding.get(type).then(JSON.parse);
         }),
         restartShell: n.restartShell,
