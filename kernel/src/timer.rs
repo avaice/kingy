@@ -108,6 +108,7 @@ pub extern "C" fn core_entry() {
 #[cfg(target_arch = "x86_64")]
 extern "C" fn core_handler(frame: &Frame) {
     crate::cores::end_of_interrupt();
+    crate::cores::answer_forget(crate::cores::index());
     profile::sample(process::current(), frame.rip as u64);
     if !process::slice_over() {
         return;

@@ -115,7 +115,7 @@ pub struct Call {
     pub last: u32,  // 最後に届いた時刻（ms）
     pub count: u32, // まとめた回数
     pub number: u8,
-    pub task: u8,
+    pub task: u16,
     pub app: u8,
     pub error: bool,
     pub noisy: bool, // 描画・入力のように、何度も呼ばれるもの（引数と戻り値は最後のものだけ）
