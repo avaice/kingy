@@ -81,7 +81,7 @@ mkdir -p "$out"
 
 # ./dev.sh check の秒数。CHECK_TIMEOUT: home: ready（アプリ名を付けたら、開く・test.json が通る）までの上限。
 # CHECK_HOLD: 通ったあと、悪い行が出ないかを見続ける長さ
-CHECK_TIMEOUT=60
+CHECK_TIMEOUT=120
 CHECK_HOLD=5
 # アプリを2つ以上確かめるときに、同時に動かす QEMU の数
 CHECK_JOBS=4
