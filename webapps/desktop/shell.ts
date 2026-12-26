@@ -280,6 +280,7 @@ function updateConnections(): void {
 }
 
 addInfo(netBox, netInfo, updateConnections);
+netInfo.addEventListener("mousedown", (e: MouseEvent) => e.stopPropagation()); // 接続先を選ぶドラッグで、デスクトップの範囲選択を始めない
 
 // ---- バッテリー ----
 function updateBattery(): void {
