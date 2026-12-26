@@ -1,12 +1,13 @@
-// スクリプトが長く動いている間のスクロール。エンジンが一定の仕事の量ごとに beat を呼ぶ（jsparse::pulse）。
+// スクリプトが長く動いている間のスクロールと、動画の再生。エンジンが一定の仕事の量ごとに beat を呼ぶ（jsparse::pulse）。
 // スクリプトから見えるもの（スクロール位置や文書）は変えず、最後に描いた並びをずらして出すだけにする。
 // 入力は捨てずに modal に残し、スクリプトが終わってから、いつもの道でページに渡す
 use crate::api::Static;
 use crate::frame::{Frame, union};
 use crate::kit::Kit;
-use crate::live::now_ms;
+use crate::live::{self, MEDIA_MS, now_ms};
 use crate::modal;
 use crate::styled::Screen;
+use crate::view::intersect;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::{RefCell, UnsafeCell};
@@ -89,9 +90,18 @@ impl Turn {
     }
 }
 
+// 動画のあるページ。画面に出せないとき（ground がないとき）も、音は進める
+struct Playing {
+    vm: *const Vm,
+    screen: Rc<RefCell<Screen>>,
+    pcm: Rc<RefCell<Vec<i16>>>, // まだ音の機器に渡せていない音
+}
+
 struct Stage {
     surface: *mut Surface, // ページのループが持つ面。null なら動かさない
     base: usize,           // start を呼んだときのスタックの位置
+    playing: Vec<Playing>,
+    play_at: f64, // 次に動画を進める時刻
     ground: Option<Ground>,
     giving: Option<Turn>, // ページに渡している途中のイベント
     busy: bool,
@@ -108,6 +118,8 @@ struct Stage {
 static STAGE: Static<Stage> = Static(UnsafeCell::new(Stage {
     surface: core::ptr::null_mut(),
     base: 0,
+    playing: Vec::new(),
+    play_at: 0.0,
     ground: None,
     giving: None,
     busy: false,
@@ -139,9 +151,25 @@ pub fn running() -> bool {
 
 // vm を捨てる
 pub fn forget(vm: *const Vm) {
+    play(vm, None);
     let stage = STAGE.get();
     if stage.ground.as_ref().is_some_and(|ground| ground.vm == vm) {
         stage.ground = None;
+    }
+}
+
+// vm の動画を、スクリプトの間も進める。None なら進めない
+pub fn play(vm: *const Vm, page: Option<(Rc<RefCell<Screen>>, Rc<RefCell<Vec<i16>>>)>) {
+    let stage = STAGE.get();
+    match page {
+        Some(_) if !running() => {}
+        Some((screen, pcm)) => {
+            stage.play_at = now_ms() + MEDIA_MS;
+            if !stage.playing.iter().any(|playing| playing.vm == vm) {
+                stage.playing.push(Playing { vm, screen, pcm });
+            }
+        }
+        None => stage.playing.retain(|playing| playing.vm != vm),
     }
 }
 
@@ -219,17 +247,29 @@ fn travel(ground: &Ground, fine: &[(i32, i32)], from: (i32, i32), clamp: impl Fn
 
 fn beat() {
     let stage = STAGE.get();
-    if stage.busy || stage.ground.is_none() || stage.base.saturating_sub(stack()) > STACK {
+    if stage.busy || stage.ground.is_none() && stage.playing.is_empty() || stage.base.saturating_sub(stack()) > STACK {
         return;
+    }
+    let start = now_ms();
+    stage.busy = true;
+    let played = !stage.playing.is_empty() && start >= stage.play_at;
+    if played {
+        for playing in &stage.playing {
+            // SAFETY: Vm は Live の Box の中にあり、Live を捨てるときに forget を呼ぶ
+            if let Some(vm) = unsafe { playing.vm.as_ref() } {
+                live::play_on(vm, &playing.screen, &playing.pcm, start);
+            }
+        }
     }
     let now = now_ms();
-    if now - stage.drawn < FRAME_MS {
-        return;
+    let drew = now - stage.drawn >= FRAME_MS && show(stage, now);
+    // 復号や描画が遅くても、スクリプトに同じだけの時間を残す
+    let end = now_ms();
+    if played {
+        stage.play_at = end + MEDIA_MS.max(end - start);
     }
-    stage.busy = true;
-    if scroll(stage, now) {
-        stage.moved = true;
-        stage.drawn = now_ms();
+    if drew {
+        stage.drawn = end + (end - start - FRAME_MS).max(0.0);
     }
     stage.busy = false;
 }
@@ -245,7 +285,8 @@ fn turn(event: u64, scale: u32) -> Option<Turn> {
     Some(Turn { at: Point { x: px(pointer.x), y: px(pointer.y) }, by: (0, 0), notches: notches.into() })
 }
 
-fn scroll(stage: &mut Stage, now: f64) -> bool {
+// スクロールした位置と、動画の新しいフレームを画面に出す
+fn show(stage: &mut Stage, now: f64) -> bool {
     let Some(ground) = stage.ground.as_mut() else { return false };
     // 並べている途中なら、次に回す
     let Ok(mut screen) = ground.screen.try_borrow_mut() else { return false };
@@ -313,7 +354,8 @@ fn scroll(stage: &mut Stage, now: f64) -> bool {
     }
     let base = stage.glide.map_or(ground.at, |glide| glide.at(now));
     let to = travel(ground, &fine, base, clamp);
-    if to == stage.shown {
+    let still = to == stage.shown;
+    if still && !screen.has_fresh_video() {
         return false;
     }
     let (width, height, stride) = (surface.width, surface.height, surface.stride);
@@ -321,10 +363,15 @@ fn scroll(stage: &mut Stage, now: f64) -> bool {
     if surface.scale as u32 != ground.scale || x < 0 || y < 0 || (x + w) as usize > width || (y + h) as usize > height {
         return false; // 大きさが変わった。並べ直してから出す
     }
-    let mut changed = screen.draw_moved(surface.pixels(), stride, ground.area, to, &core::mem::take(&mut ground.over));
+    let over = if still { Vec::new() } else { core::mem::take(&mut ground.over) };
+    let mut changed = screen.draw_moved(surface.pixels(), stride, ground.area, to, &over);
     drop(screen);
-    (stage.shown, stage.seen, stage.lead) = (to, Some(to), Some((base.0 - ground.at.0, base.1 - ground.at.1)));
-    if let Some(bar) = ground.bar {
+    if !still {
+        (stage.shown, stage.seen, stage.lead) = (to, Some(to), Some((base.0 - ground.at.0, base.1 - ground.at.1)));
+    }
+    // 上に重ねた部品を消したら、ページのループに描き直してもらう
+    stage.moved |= !still || changed.is_some_and(|rect| ground.over.iter().any(|&over| intersect(over, rect).is_some()));
+    if let Some(bar) = ground.bar.filter(|_| !still) {
         if stage.bar.as_ref().is_none_or(|(scale, _)| *scale != ground.scale) {
             stage.bar = Kit::new(ground.scale as i32).map(|kit| (ground.scale, kit));
         }
