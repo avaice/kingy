@@ -80,7 +80,12 @@ impl Turn {
 
     // 続けて届いたトラックパッドのスクロールを、1 つにまとめて渡すか
     pub fn joins(&self, next: &Turn) -> bool {
-        (self.at, self.way()) == (next.at, next.way())
+        let turned = |a: i32, b: i32| a.signum() * b.signum() < 0;
+        self.at == next.at && !turned(self.by.0, next.by.0) && !turned(self.by.1, next.by.1)
+    }
+
+    pub fn join(&mut self, next: &Turn) {
+        self.by = (self.by.0.saturating_add(next.by.0), self.by.1.saturating_add(next.by.1));
     }
 }
 
@@ -95,6 +100,7 @@ struct Stage {
     glide: Option<Gliding>, // 画面でのなめらかなスクロール。渡していない目盛りの分も進める
     notches: i32,      // glide の行き先に足してある、渡していないホイールの目盛り
     moved: bool,       // lend の後で描いた
+    seen: Option<(i32, i32)>, // 先に描いた、画面に出ている位置
     lead: Option<(i32, i32)>, // glide を、ページの位置より先に描いた量
     bar: Option<(u32, Kit)>,
 }
@@ -110,6 +116,7 @@ static STAGE: Static<Stage> = Static(UnsafeCell::new(Stage {
     glide: None,
     notches: 0,
     moved: false,
+    seen: None,
     lead: None,
     bar: None,
 }));
@@ -163,6 +170,11 @@ pub fn reclaim() -> bool {
 // なめらかなスクロールを、ページの位置より先に描いた量
 pub fn take_lead() -> Option<(i32, i32)> {
     STAGE.get().lead.take()
+}
+
+// ページのループより先に描いていれば、画面に出ている位置
+pub fn take_seen() -> Option<(i32, i32)> {
+    STAGE.get().seen.take()
 }
 
 // take_lead のうち、まだページに移していない分を戻す
@@ -261,12 +273,14 @@ fn scroll(stage: &mut Stage, now: f64) -> bool {
         if modal::keyboard().shift_pressed() || modal::keyboard().ctrl_pressed() {
             break;
         }
-        if let (Some(turn), Some(by)) = (open, fine.last_mut())
-            && next.notches == 0
-            && turn.joins(&next)
+        // まとめた後の向きで調べる
+        let mut next = next;
+        if next.notches == 0
+            && let Some(mut turn) = open.take_if(|turn| turn.joins(&next))
         {
-            *by = (by.0.saturating_add(next.by.0), by.1.saturating_add(next.by.1));
-            continue;
+            fine.pop();
+            turn.join(&next);
+            next = turn;
         }
         // なめらかなスクロールに重なると、渡すときの位置は前もって分からない
         if !fine.is_empty() && (ground.glide.is_some() || notches != 0) {
@@ -309,7 +323,7 @@ fn scroll(stage: &mut Stage, now: f64) -> bool {
     }
     let mut changed = screen.draw_moved(surface.pixels(), stride, ground.area, to, &core::mem::take(&mut ground.over));
     drop(screen);
-    (stage.shown, stage.lead) = (to, Some((base.0 - ground.at.0, base.1 - ground.at.1)));
+    (stage.shown, stage.seen, stage.lead) = (to, Some(to), Some((base.0 - ground.at.0, base.1 - ground.at.1)));
     if let Some(bar) = ground.bar {
         if stage.bar.as_ref().is_none_or(|(scale, _)| *scale != ground.scale) {
             stage.bar = Kit::new(ground.scale as i32).map(|kit| (ground.scale, kit));

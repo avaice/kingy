@@ -321,17 +321,40 @@ fn presses_what_is_shown(b: &mut Browser) {
         b.eval("mark.blur()");
     }
     b.eval("mark.remove()");
+    // 斜めに動かして片方の軸が止まっても、1 回にまとめて届く
+    b.eval("scrollTo(0, 0); log = []");
+    b.settle();
+    host::point([scroll(350, 150, 2) | 1 << 36, scroll(350, 150, 2), scroll(350, 150, 3) | 1 << 36]);
+    b.settle();
+    assert_eq!(b.eval("String(log)"), "wheel 7,scroll 7");
     // なめらかなスクロールの途中や、トラックパッドとホイールが重なったとき。赤と緑の境（420）で、画面の位置を調べる
     let fine = scroll(350, 150, 130);
     let wheel = WHEEL + (150 << 16);
-    for (smooth, under, events) in [(true, false, vec![fine]), (true, false, vec![wheel, fine]), (false, false, vec![fine, wheel]), (false, false, vec![wheel, fine]), (false, false, vec![wheel, fine, wheel, wheel]), (false, false, vec![fine, scroll(350, 150, -20), fine]), (false, true, vec![fine, wheel])] {
-        // スクロールしなければ押す所か、トラックパッドで動かすとポインタの下に来る所に、iframe を置く
-        let place = if under { "left:300px;top:200px;width:80px;height:140px" } else { "left:180px;top:130px;width:100px;height:140px" };
-        b.eval(&format!("scrollTo(0, 0); child.style.cssText = '{place}'"));
+    let up = scroll(350, 150, -20);
+    let back = 4 << 48 | 0xFF << 40 | 350 << 16 | 150;
+    let near = "left:180px;top:130px;width:100px;height:140px"; // スクロールしなければ押す所
+    let below = "left:300px;top:200px;width:80px;height:140px"; // トラックパッドで動かすと、ポインタの下に来る所
+    let cases = [
+        (0, true, near, "", vec![fine]),
+        (0, true, near, "", vec![wheel, fine]),
+        (0, false, near, "", vec![fine, wheel]),
+        (0, false, near, "", vec![wheel, fine]),
+        (0, false, near, "", vec![wheel, fine, wheel, wheel]),
+        (0, false, near, "", vec![fine, up, fine]),
+        (0, false, below, "", vec![fine, wheel]),
+        (0, false, near, below, vec![fine, up]),
+        // 下の端を越えてから戻る
+        (2710, false, near, "", vec![scroll(350, 150, 40), back]),
+        (2710, false, near, "", vec![scroll(350, 150, 40), up]),
+        (2710, true, near, "", vec![back]),
+    ];
+    for (start, smooth, frame, field, events) in cases {
+        let (edge, bottom) = if start == 0 { (420, 200) } else { (2820, 2720) };
+        b.eval(&format!("page.style.background = 'linear-gradient(#f00 {0}px, #0f0 {0}px)'; scrollTo(0, {start}); child.style.cssText = '{frame}'; inner.style.cssText = '{field}'; inner.scrollTop = 100", edge - 20));
         b.settle();
         if smooth {
-            b.eval("scrollTo({ top: 200, behavior: 'smooth' })");
-            while b.page.frame.scroll == 0 {
+            b.eval(&format!("scrollTo({{ top: {bottom}, behavior: 'smooth' }})"));
+            while b.page.frame.scroll == start {
                 b.tick();
             }
         }
@@ -344,12 +367,16 @@ fn presses_what_is_shown(b: &mut Browser) {
         }
         assert!(b.page.frame.ahead);
         b.page.take_pointers(100, || ());
-        let shown = 420 - (20..SIZE.1).find(|y| b.pixels[y * SIZE.0 + 370] & 0xFF_FFFF == 0x00FF00).expect("境が見えない");
+        let shown = edge - (20..SIZE.1).find(|y| b.pixels[y * SIZE.0 + 290] & 0xFF_FFFF == 0x00FF00).expect("境が見えない");
         let log = b.eval("log.filter((e) => String(e).startsWith('down') || e == 1).join()");
-        assert_eq!(log, format!("down pagediv {}", 150 + shown), "{smooth} {under} {events:x?}");
+        assert_eq!(log, format!("down pagediv {}", 150 + shown), "{start} {smooth} {frame} {field} {events:x?}");
         host::point([RELEASE]);
         b.settle();
+        if !field.is_empty() {
+            assert_eq!(b.eval("scrollY + ',' + inner.scrollTop"), "130,80");
+        }
     }
+    b.eval("page.style.background = inner.style.cssText = ''; inner.scrollTop = 0");
     b.eval("scrollTo(0, 0); child.style.cssText = ''; onmousedown = null");
 }
 

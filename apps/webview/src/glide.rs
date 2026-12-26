@@ -63,7 +63,7 @@ impl Frame {
     }
 
     // 画面に出ている位置へ、ページの位置を合わせる。なめらかなスクロールは、そこから続ける。
-    // 待っているスクロールを渡し終えたときと、見えている所に届けるボタンを渡す前に呼ぶ。返すのは、まだ動かしていない分
+    // 返すのは、まだ動かしていない分
     pub(crate) fn catch_up(&mut self) -> Option<(i32, i32)> {
         let (dx, dy) = pulse::take_lead()?;
         let at = self.at();
@@ -77,6 +77,21 @@ impl Frame {
         let now = self.at();
         self.glides[i] = Glide { node: None, from: glide.from, to, at: now, start: glide.start, ms: glide.ms };
         Some((lead.0 - now.0, lead.1 - now.1))
+    }
+
+    // ボタンを渡す前に、ページを、最後に描いた位置に合わせる。渡したスクロールの届き方が先に描いたときと違っても、見えている所に届く
+    pub(crate) fn face_pointer(&mut self) {
+        self.catch_up();
+        let at = self.at();
+        if let Some((x, y)) = pulse::take_seen().filter(|&seen| seen != at) {
+            self.scroll_across(x);
+            self.scroll_to(y.max(0) as u32);
+            let now = self.at();
+            if let Some(glide) = self.glides.iter_mut().find(|glide| glide.node.is_none() && glide.at == at) {
+                (glide.from, glide.at, glide.start) = (now, now, live::now_ms());
+            }
+        }
+        self.settle_scroll();
     }
 
     // 今の位置と、動ける範囲（画素）

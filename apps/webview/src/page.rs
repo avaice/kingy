@@ -601,7 +601,7 @@ pub(crate) fn json_str(text: &str) -> String {
 
 impl Page {
     // 届いているポインタのイベントを渡す（カーネルは、このページに向いたものだけを渡す）。
-    // 続けて届いた動きと、同じ場所と向きのスクロールは、1 つにまとめる。ボタンを押したら、渡す前に pressed を呼ぶ
+    // 続けて届いた動きと、同じ場所で逆を向かないスクロールは、1 つにまとめる。ボタンを押したら、渡す前に pressed を呼ぶ
     pub fn take_pointers(&mut self, scale: usize, pressed: impl Fn()) {
         let px = |v: i64| (v * scale as i64 / 100) as i32;
         let mods = || (modal::keyboard().shift_pressed(), modal::keyboard().ctrl_pressed());
@@ -623,13 +623,17 @@ impl Page {
                 pulse::giving(Some(turn));
                 self.frame.scroll_fine(turn.at, turn.by, mods());
                 self.frame.reclaim();
+                // 次のイベントは、動かした後の位置で届く
+                self.frame.settle_scroll();
                 pulse::giving(None);
             }
             // 渡している間に続きの動きが届くと、新しいほうに替わっている
             let Some(event) = next.and_then(|_| modal::pointer_event()) else { break };
             if let Some(turn) = more {
-                let (dx, dy) = scrolled.map_or((0, 0), |turn| turn.by);
-                scrolled = Some(pulse::Turn { by: (dx.saturating_add(turn.by.0), dy.saturating_add(turn.by.1)), ..turn });
+                match scrolled.as_mut() {
+                    Some(scrolled) => scrolled.join(&turn),
+                    None => scrolled = Some(turn),
+                }
                 continue;
             }
             let Some(pointer) = kingy::pointer_event(event) else { break };
@@ -642,8 +646,7 @@ impl Page {
                 pressed();
             }
             if matches!(pointer.kind, PointerKind::Down(_) | PointerKind::Up(_)) {
-                self.frame.catch_up();
-                self.frame.settle_scroll();
+                self.frame.face_pointer();
             }
             // 押した後のスクロールがどこに届くかは、渡し終えるまで分からない
             if !matches!(pointer.kind, PointerKind::Down(_)) {
@@ -657,6 +660,7 @@ impl Page {
             pulse::giving(None);
         }
         self.frame.catch_up();
+        pulse::take_seen();
     }
 
     pub fn new(scale: u32) -> Page {

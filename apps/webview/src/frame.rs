@@ -428,6 +428,9 @@ impl Frame {
         let mut requests = self.live.as_mut().map(Live::tick);
         self.reclaim();
         if let Some((x, y)) = requests.as_ref().and_then(|r| r.scroll_to) {
+            if self.frames.outside.is_none() {
+                pulse::take_seen();
+            }
             (self.scroll_x, self.scroll) = ((x * ratio) as i32, (y * ratio) as u32);
             self.dirty = true;
         }
