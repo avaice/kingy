@@ -177,6 +177,7 @@ fn main() {
         }
     }
     std::fs::create_dir_all(disk.join("apps")).unwrap();
+    std::fs::create_dir_all(disk.join("downloads")).unwrap();
     if test.as_ref().is_some_and(|test| test.usb) {
         let dir = out.join("usb");
         let _ = std::fs::remove_dir_all(&dir);
