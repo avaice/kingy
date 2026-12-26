@@ -9,6 +9,7 @@ use crate::modal;
 use crate::net::{self, Url};
 use crate::session::Sessions;
 use crate::page::{self, Asked, Handover, LAUNCH_MAX, Page, Question, State, message};
+use crate::pulse::Turn;
 use crate::swipe::Swipe;
 use crate::wire::{self, Fields, Joiner, Reader};
 use alloc::format;
@@ -1253,7 +1254,7 @@ impl View {
                 let (at, mods) = (Point { x: px(scroll.x), y: px(scroll.y) }, self.mods());
                 let target = self.page_at(at);
                 let mut swipe = core::mem::take(&mut self.swipe);
-                let key = swipe.scroll(self.frame(target), at, scroll, mods);
+                let key = swipe.scroll(self.frame(target), &Turn::fine(at, &scroll), mods);
                 self.swipe = swipe;
                 if let Some(key) = key {
                     self.app.swiped(key);

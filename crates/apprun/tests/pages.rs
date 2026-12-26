@@ -15,6 +15,7 @@ use webview::frame::Viewport;
 use webview::guard::Visiting;
 use webview::net::Url;
 use webview::page::Page;
+use webview::pulse::Turn;
 use webview::swipe::Swipe;
 
 const SIZE: (usize, usize) = (400, 300);
@@ -335,7 +336,7 @@ fn focus_returns(b: &mut Browser) {
 fn swipes(b: &mut Browser) {
     use ScrollPhase::{Inertia, Move, Start};
     let mut swipe = Swipe::default();
-    let mut go = |b: &mut Browser, phase, dx, dy| swipe.scroll(&mut b.page.frame, Point { x: 200, y: 100 }, Scroll { dx, dy, x: 200, y: 100, phase }, (false, false));
+    let mut go = |b: &mut Browser, phase, dx, dy| swipe.scroll(&mut b.page.frame, &Turn::fine(Point { x: 200, y: 100 }, &Scroll { dx, dy, x: 200, y: 100, phase }), (false, false));
 
     b.open("/wide");
     // 端まで動いても、同じ動きの続きでは進まない
@@ -370,7 +371,7 @@ fn swipes(b: &mut Browser) {
     // 前のページを離れた動きの残りでは、開いたページを動かさない
     b.open("/wide");
     let mut left = Swipe::done();
-    let mut rest = |b: &mut Browser, phase| left.scroll(&mut b.page.frame, Point { x: 200, y: 100 }, Scroll { dx: 100, dy: 0, x: 200, y: 100, phase }, (false, false));
+    let mut rest = |b: &mut Browser, phase| left.scroll(&mut b.page.frame, &Turn::fine(Point { x: 200, y: 100 }, &Scroll { dx: 100, dy: 0, x: 200, y: 100, phase }), (false, false));
     rest(b, Move);
     rest(b, Inertia);
     b.step();

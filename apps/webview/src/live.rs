@@ -31,7 +31,7 @@ use web::security::{Context, Kind};
 // JS のヒープの上限。番地を予約するだけでメモリは使わない（さわったページだけが物理メモリになる）ので、空きを見ずに固定にする
 pub const HEAP_LIMIT: usize = 256 << 20;
 pub const FRAME_MS: f64 = 16.0;        // requestAnimationFrame の間隔
-const MEDIA_MS: f64 = 8.0;         // 動画を進める間隔
+pub(crate) const MEDIA_MS: f64 = 8.0;         // 動画を進める間隔
 const PCM_MS: f64 = 10.0;          // 音の機器が空くのを待つ間隔
 const CONSOLE_MAX: usize = 64 << 10;
 
@@ -782,7 +782,7 @@ pub struct Live {
     page: Box<web::Page>,  // Screen が Doc::Js で指している
     shared: Rc<RefCell<Shared>>,
     screen: Rc<RefCell<Screen>>,
-    pcm: Vec<i16>,         // まだ音の機器に渡せていない音
+    pcm: Rc<RefCell<Vec<i16>>>, // まだ音の機器に渡せていない音
     workers: crate::workers::Workers,
     last_frame: f64,
     last_media: f64,
@@ -859,7 +859,7 @@ impl Live {
         // Core2 Duo の 1 コアで間に合う大きさまで
         web::media::set_limits(&vm, web::media::Limits { max_long: 640, max_short: 360, max_fps: 30, max_level: 40 });
         let now = now_ms();
-        Ok(Live { vm, page, shared, screen, pcm: Vec::new(), workers: Default::default(), last_frame: 0.0, last_media: 0.0, last_flush: now, started: now, stirred: false, parsing: true, scrolled: (0.0, 0.0), mods: (false, false), alt: false, numpad: false, stats: Stats { heap, ..Stats::default() } })
+        Ok(Live { vm, page, shared, screen, pcm: Rc::default(), workers: Default::default(), last_frame: 0.0, last_media: 0.0, last_flush: now, started: now, stirred: false, parsing: true, scrolled: (0.0, 0.0), mods: (false, false), alt: false, numpad: false, stats: Stats { heap, ..Stats::default() } })
     }
 
     // 文書を出す前に始めた通信（先読み）を、このページの通信にする
@@ -919,6 +919,10 @@ impl Live {
         &mut self.vm
     }
 
+    pub(crate) fn vm_ptr(&self) -> *const Vm {
+        &raw const *self.vm
+    }
+
     // フォーカスのある要素
     pub fn focused(&self) -> Option<NodeId> {
         web::Page::focused(&self.vm)
@@ -961,9 +965,16 @@ impl Live {
             shared.view = view;
             shared.screen_size = screen;
             shared.ratio = ratio;
-            if shared.scroll_to.is_none() {
-                shared.scroll = scroll;
-            }
+        }
+        self.set_scroll(scroll);
+    }
+
+    // スクロール位置（CSS px）を伝える
+    pub fn set_scroll(&mut self, scroll: (f64, f64)) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut()
+            && shared.scroll_to.is_none()
+        {
+            shared.scroll = scroll;
         }
     }
 
@@ -1039,10 +1050,9 @@ impl Live {
         } else {
             if !media_active {
                 self.screen.borrow_mut().set_media_states(Vec::new());
+                crate::pulse::play(self.vm_ptr(), None);
             }
-            if !self.pcm.is_empty() {
-                self.feed_audio();
-            }
+            feed_audio(&mut self.pcm.borrow_mut());
         }
         for (node, width, height, pixels) in web::canvas::take_changes(&mut self.vm) {
             if let Ok(mut screen) = self.screen.try_borrow_mut() {
@@ -1096,45 +1106,21 @@ impl Live {
         }
         let now = now_ms();
         let media = if web::media::active(&self.vm) { self.last_media + MEDIA_MS - now } else { f64::INFINITY };
-        let pcm = if self.pcm.is_empty() { f64::INFINITY } else { PCM_MS };
+        let pcm = if self.pcm.borrow().is_empty() { f64::INFINITY } else { PCM_MS };
         [due - now, media, pcm, shared.streams.rest(), self.workers.rest()].into_iter().fold(f64::INFINITY, f64::min)
     }
 
-    // 動画を進めて、フレームを Screen に、音を音の機器に渡す
+    // 動画を進めて、フレームを Screen に、音を音の機器に渡す。イベントの処理の間からは、pulse が続きを進める
     fn media(&mut self, now: f64) {
-        let queued = kingy::audio_queued().map(|bytes| bytes / 4 + self.pcm.len() / 2);
-        let outputs = web::media::tick(&mut self.vm, now as u64, queued);
-        for output in outputs {
-            if output.stop_audio {
-                kingy::audio_stop();
-                self.pcm.clear();
-            }
-            if queued.is_some() {
-                self.pcm.extend_from_slice(&output.pcm);
-            }
-            if let Some(frame) = output.frame {
-                self.stats.frames += 1;
-                if let Ok(mut screen) = self.screen.try_borrow_mut() {
-                    screen.set_frame(output.node, frame);
-                }
-            }
-        }
+        crate::pulse::play(self.vm_ptr(), Some((self.screen.clone(), self.pcm.clone())));
+        let queued = queued(&self.pcm.borrow());
+        let Live { vm, screen, pcm, stats, .. } = self;
+        web::media::tick(vm, now as u64, queued, |output| {
+            stats.frames += u64::from(output.frame.is_some());
+            deliver(output, queued.is_some(), screen, &mut pcm.borrow_mut());
+        });
         self.screen.borrow_mut().set_media_states(web::media::control_states(&self.vm));
-        self.feed_audio();
-    }
-
-    // 書けるだけ書いて、残りは次に回す
-    fn feed_audio(&mut self) {
-        if self.pcm.is_empty() {
-            return;
-        }
-        let bytes = unsafe { core::slice::from_raw_parts(self.pcm.as_ptr() as *const u8, self.pcm.len() * 2) };
-        match kingy::audio_write(&bytes[..bytes.len() & !3]) {
-            Some(written) => {
-                self.pcm.drain(..(written / 2).min(self.pcm.len()));
-            }
-            None => self.pcm.clear(),
-        }
+        feed_audio(&mut self.pcm.borrow_mut());
     }
 
     // console に出た文
@@ -1490,9 +1476,54 @@ impl Live {
     }
 }
 
+// 音の機器とその手前で待っている標本の数。機器がなければ None
+fn queued(pcm: &[i16]) -> Option<usize> {
+    kingy::audio_queued().map(|bytes| bytes / 4 + pcm.len() / 2)
+}
+
+fn deliver(output: web::media::Output, audible: bool, screen: &RefCell<Screen>, pcm: &mut Vec<i16>) {
+    if output.stop_audio {
+        kingy::audio_stop();
+        pcm.clear();
+    }
+    if audible {
+        pcm.extend_from_slice(&output.pcm);
+    }
+    if let Some(frame) = output.frame
+        && let Ok(mut screen) = screen.try_borrow_mut()
+    {
+        screen.set_frame(output.node, frame);
+    }
+}
+
+// 書けるだけ書いて、残りは次に回す
+fn feed_audio(pcm: &mut Vec<i16>) {
+    if pcm.is_empty() {
+        return;
+    }
+    let bytes = unsafe { core::slice::from_raw_parts(pcm.as_ptr() as *const u8, pcm.len() * 2) };
+    match kingy::audio_write(&bytes[..bytes.len() & !3]) {
+        Some(written) => {
+            pcm.drain(..(written / 2).min(pcm.len()));
+        }
+        None => pcm.clear(),
+    }
+}
+
+// スクリプトの途中で、音とフレームだけを進める
+pub(crate) fn play_on(vm: &Vm, screen: &RefCell<Screen>, pcm: &RefCell<Vec<i16>>, now: f64) {
+    let Ok(mut pcm) = pcm.try_borrow_mut() else { return };
+    let queued = queued(&pcm);
+    for output in web::media::advance(vm, now as u64, queued) {
+        deliver(output, queued.is_some(), screen, &mut pcm);
+    }
+    feed_audio(&mut pcm);
+}
+
 impl Drop for Live {
     fn drop(&mut self) {
-        if !self.pcm.is_empty() || web::media::active(&self.vm) {
+        crate::pulse::forget(self.vm_ptr());
+        if !self.pcm.borrow().is_empty() || web::media::active(&self.vm) {
             kingy::audio_stop();
         }
         crate::socket::leave(&self.vm);

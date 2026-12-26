@@ -267,6 +267,24 @@ pub fn pm_timer() -> Option<u16> {
     (table.get(91) == Some(&4)).then(|| port(table, 76, 208)).flatten()
 }
 
+// 使えるプロセッサの、ローカル APIC の番号ごとに f を呼ぶ
+#[cfg(target_arch = "x86_64")]
+pub fn processors(mut f: impl FnMut(u8)) {
+    tables(|t| {
+        if &t[..4] != b"APIC" {
+            return;
+        }
+        let mut at = 44;
+        while let Some(&[kind, len]) = t.get(at..at + 2).and_then(|head| head.first_chunk()) {
+            let Some(entry) = t.get(at..at + len as usize).filter(|entry| entry.len() >= 2) else { return };
+            if kind == 0 && len >= 8 && u32_at(entry, 4) & 1 != 0 {
+                f(entry[3]);
+            }
+            at += len as usize;
+        }
+    });
+}
+
 // HPET のレジスタの物理番地
 pub fn hpet() -> Option<u64> {
     let mut addr = None;

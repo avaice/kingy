@@ -1,8 +1,8 @@
 // トラックパッドの2本指で、戻る・進む
 use crate::frame::Frame;
+use crate::pulse::Turn;
 use kingy::ui::Key;
-use kingy::{Scroll, ScrollPhase};
-use ui::Point;
+use kingy::ScrollPhase;
 
 const SWIPE: i32 = 150; // 横にこれだけ（論理座標）動かしたら、戻る・進む
 
@@ -25,21 +25,25 @@ impl Swipe {
         Swipe { state: State::Done }
     }
 
+    pub fn is_done(&self) -> bool {
+        matches!(self.state, State::Done)
+    }
+
     // frame をスクロールする。指を動かし始めてから何も動かず、横に十分動かしたら、戻る（左）か進む（右）のキーを返す
-    pub fn scroll(&mut self, frame: &mut Frame, at: Point, scroll: Scroll, mods: (bool, bool)) -> Option<Key> {
-        if scroll.phase == ScrollPhase::Start {
+    pub fn scroll(&mut self, frame: &mut Frame, turn: &Turn, mods: (bool, bool)) -> Option<Key> {
+        if turn.phase == ScrollPhase::Start {
             self.state = State::Across(0);
         }
-        if matches!(self.state, State::Done) {
+        if self.is_done() {
             return None;
         }
-        let used = frame.scroll_fine(at, (scroll.dx, scroll.dy), mods);
+        let used = frame.scroll_fine(turn.at, turn.by, mods);
         let State::Across(moved) = &mut self.state else { return None };
-        if used || scroll.dy != 0 || mods != (false, false) || scroll.phase == ScrollPhase::Inertia {
+        if used || turn.by.1 != 0 || mods != (false, false) || turn.phase == ScrollPhase::Inertia {
             self.state = State::Scrolling;
             return None;
         }
-        *moved += scroll.dx;
+        *moved += turn.by.0;
         if moved.abs() < SWIPE {
             return None;
         }

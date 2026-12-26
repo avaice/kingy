@@ -1,9 +1,16 @@
-use crate::{acpi, io, lock, timer};
+use crate::{acpi, cores, io, lock, process, timer};
+
+// 起動したコアだけにする（電源を切る手順は、ほかのコアから始めると効かない機種がある）
+fn take_over() {
+    lock::enter();
+    process::move_to_first_core();
+    cores::stop_others();
+}
 
 // 効く方法は機械ごとに違うので、ACPI の表に書かれた方法から順に試す
 pub fn restart() -> ! {
     unsafe {
-        lock::enter();
+        take_over();
         acpi::reset();
         // キーボードコントローラ
         for _ in 0..10_000 {
@@ -26,7 +33,7 @@ pub fn restart() -> ! {
 }
 
 pub fn shutdown() -> ! {
-    lock::enter();
+    take_over();
     acpi::shutdown();
     unsafe {
         // ACPI で切れなければ、QEMU（q35 / piix4）と Bochs の決まった番地に書く
