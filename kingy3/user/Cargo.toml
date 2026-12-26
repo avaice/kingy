@@ -5,3 +5,4 @@ edition = "2024"
 
 [dependencies]
 abi = { path = "../abi" }
+i3engine-js = { path = "../../i3engine/crates/i3engine-js" }

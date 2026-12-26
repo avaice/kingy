@@ -16,7 +16,7 @@ pub enum Kind {
     Memory,
     /// a = エンドポイント
     Endpoint,
-    /// a = 先頭の番地、b = ページ数、badge = 共有メモリの番号
+    /// a = 先頭の番地、b = ページ数、badge = 共有メモリの番号。0 なら機器の番地
     Region,
     /// a = 先頭、b = 個数
     Ports,
@@ -232,7 +232,7 @@ impl Kernel {
                     self.processes[cap.owner].space.unmap(cap.attached, cap.b);
                     self.stale = true;
                 }
-                if !self.caps.iter().any(|c| c.kind == Kind::Region && c.badge == cap.badge) {
+                if cap.badge != 0 && !self.caps.iter().any(|c| c.kind == Kind::Region && c.badge == cap.badge) {
                     let (address, pages) = self.regions[cap.badge as usize];
                     memory::free(address, pages);
                 }

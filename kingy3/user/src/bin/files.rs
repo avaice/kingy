@@ -4,18 +4,25 @@
 
 use user::*;
 
-const FILES: [(u32, &str, &str); 2] = [(1, "a.txt", "hello from memo"), (2, "key", "top secret")];
+const FILES: [(u32, &str, &str); 4] = [
+    (1, "a.txt", "hello from memo"),
+    (2, "key", "top secret"),
+    (3, "hello.ts", include_str!("../../../apps/hello.ts")),
+    (3, "note.txt", "このファイルは、渡されたフォルダにあります"),
+];
 const AREA: u32 = 0x5000_0000;
 
 #[unsafe(no_mangle)]
 extern "C" fn main() -> ! {
     let mut regions = [(0, 0); FILES.len()];
+    let mut address = AREA;
     for (i, (_, _, text)) in FILES.iter().enumerate() {
-        let region = create(2, REGION, 1).unwrap();
-        let address = AREA + i as u32 * PAGE;
+        let pages = (text.len() as u32).div_ceil(PAGE);
+        let region = create(2, REGION, pages).unwrap();
         attach(region, address, 0).unwrap();
         unsafe { core::ptr::copy_nonoverlapping(text.as_ptr(), address as *mut u8, text.len()) };
-        regions[i] = (derive(region, right::READ, 0, 1).unwrap(), derive(region, right::READ | right::WRITE, 0, 1).unwrap());
+        regions[i] = (derive(region, right::READ, 0, pages).unwrap(), derive(region, right::READ | right::WRITE, 0, pages).unwrap());
+        address += pages * PAGE;
     }
     let mut event = recv(1);
     loop {

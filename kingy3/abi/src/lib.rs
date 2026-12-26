@@ -65,6 +65,8 @@ pub mod boot {
     pub const PORTS: u32 = 2;
     pub const IRQS: u32 = 3;
     pub const PROGRAMS: u32 = 4;
+    /// 機器が使う番地（0xC000_0000 から）
+    pub const DEVICES: u32 = 5;
 }
 
 pub const PAGE: u32 = 4096;

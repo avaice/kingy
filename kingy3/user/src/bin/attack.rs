@@ -74,7 +74,16 @@ extern "C" fn main(arg: u32) -> ! {
                 );
                 exit(1);
             }
-            12 => asm!("fld1"),
+            12 => {
+                // init が xmm0 に入れた値が残っていれば、ほかのプロセスの計算が見える
+                let mut seen = [0u32; 4];
+                asm!("movups [{}], xmm0", in(reg) &mut seen);
+                if seen != [0; 4] {
+                    exit(0);
+                }
+                asm!("movups xmm0, [{}]", in(reg) &[1u32; 4]);
+                exit(1);
+            }
             13 => asm!("mov esp, 0", "push 0"),
             // init が終わらせるまで CPU を離さない
             _ => loop {

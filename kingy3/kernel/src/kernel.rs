@@ -1,6 +1,6 @@
 //! プロセスと、カーネルの入口
 use crate::caps::{CAPS, Cap, HANDLES, Kind};
-use crate::cpu::{self, Frame, SYSCALL, TIMER};
+use crate::cpu::{self, Fpu, Frame, PORT_BYTES, SYSCALL, TIMER};
 use crate::ipc::{Endpoint, State};
 use crate::memory::{self, Space};
 use abi::{PAGE, USER_END, op, right, status};
@@ -12,6 +12,8 @@ static ARRIVED: AtomicU32 = AtomicU32::new(0);
 const PROCESSES: usize = 16;
 const ENDPOINTS: usize = 64;
 const STACK_PAGES: u32 = 4;
+/// 画面などの機器が使う番地。物理メモリより後ろ
+const DEVICES: Cap = Cap { kind: Kind::Region, rights: right::ALL, a: 0xC000_0000, b: 0x3EC00, ..Cap::FREE };
 
 include!(concat!(env!("OUT_DIR"), "/programs.rs"));
 
@@ -23,8 +25,11 @@ pub struct Process {
     pub state: State,
     pub space: Space,
     pub handles: [u16; HANDLES],
-    pub io: [u8; 128],
+    pub io: [u8; PORT_BYTES],
     pub has_io: bool,
+    fpu: Fpu,
+    /// 小数の計算をしたことがある
+    uses_fpu: bool,
     pub dying: bool,
     pub since: u64,
     /// 呼び出しに使った権利と、一緒に渡す権利
@@ -39,8 +44,8 @@ pub struct Process {
 
 impl Process {
     const NEW: Process = Process {
-        spare: [0; 4], frame: Frame::ZERO, state: State::Free, space: Space(0), handles: [0; HANDLES], io: [0xFF; 128],
-        has_io: false, dying: false, since: 0, call_cap: 0, sending: 0, caller: None, on_exit: None, exit_code: 0,
+        spare: [0; 4], frame: Frame::ZERO, state: State::Free, space: Space(0), handles: [0; HANDLES], io: [0xFF; PORT_BYTES],
+        has_io: false, fpu: Fpu::CLEAN, uses_fpu: false, dying: false, since: 0, call_cap: 0, sending: 0, caller: None, on_exit: None, exit_code: 0,
     };
 }
 
@@ -55,6 +60,8 @@ pub struct Kernel {
     /// 取り上げたページが TLB に残っているかもしれない
     pub stale: bool,
     loaded: Space,
+    /// レジスタに小数の計算の途中が残っているプロセス
+    fpu_owner: Option<usize>,
     /// 終わったプロセスのページ表。別のページ表に移ってから空ける
     dead_spaces: [Option<Space>; PROCESSES],
     any_dead: bool,
@@ -70,6 +77,7 @@ pub static mut KERNEL: Kernel = Kernel {
     tick: 0,
     stale: false,
     loaded: Space(0),
+    fpu_owner: None,
     dead_spaces: [None; PROCESSES],
     any_dead: false,
 };
@@ -101,6 +109,7 @@ impl Kernel {
 
     pub fn resume(&mut self, process: usize) -> *mut Frame {
         self.current = process;
+        self.switch_fpu(process);
         let p = &mut self.processes[process];
         let end = &raw mut p.frame as u32 + size_of::<Frame>() as u32;
         cpu::set_process(end, p.has_io.then_some(&p.io));
@@ -110,6 +119,21 @@ impl Kernel {
             cpu::load_space(p.space.0);
         }
         &mut p.frame
+    }
+
+    /// 前のプロセスの値をレジスタに残さない
+    fn switch_fpu(&mut self, process: usize) {
+        let uses = self.processes[process].uses_fpu;
+        if self.fpu_owner == uses.then_some(process) {
+            return;
+        }
+        cpu::allow_fpu(true);
+        if let Some(owner) = self.fpu_owner {
+            self.processes[owner].fpu.save();
+        }
+        if uses { &self.processes[process].fpu } else { &Fpu::CLEAN }.load();
+        cpu::allow_fpu(uses);
+        self.fpu_owner = uses.then_some(process);
     }
 
     pub fn spawn(&mut self, program: usize, arg: u32) -> Result<usize, u32> {
@@ -207,6 +231,7 @@ impl Kernel {
         let p = &mut self.processes[process];
         let (on_exit, failed) = (p.on_exit, p.exit_code != 0);
         p.dying = false;
+        p.uses_fpu = false;
         p.state = State::Free;
         p.call_cap = 0;
         p.caller = None;
@@ -294,6 +319,10 @@ impl Kernel {
                 self.ready(me);
                 self.pick()
             }
+            7 if !self.processes[me].uses_fpu => {
+                self.processes[me].uses_fpu = true;
+                me
+            }
             v => {
                 crate::log!("process {me} killed: vector {v} error {:#x} eip {:#x} address {:#x}", f.error, f.eip, cpu::fault_address());
                 self.kill(me, u32::MAX);
@@ -327,7 +356,7 @@ pub fn start() -> *mut Frame {
     let init = kernel.spawn(0, 0).expect("init");
     cpu::enable_paging(kernel.processes[init].space.0);
     let cap = |kind, b| Cap { kind, rights: right::ALL, b, ..Cap::FREE };
-    for cap in [cap(Kind::Memory, 0), cap(Kind::Ports, 1024), cap(Kind::Irqs, 16), cap(Kind::Programs, PROGRAMS.len() as u32)] {
+    for cap in [cap(Kind::Memory, 0), cap(Kind::Ports, cpu::PORTS as u32), cap(Kind::Irqs, 16), cap(Kind::Programs, PROGRAMS.len() as u32), DEVICES] {
         kernel.grant(init, cap).unwrap();
     }
     crate::log!("free pages {}", memory::free_pages());

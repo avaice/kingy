@@ -4,6 +4,8 @@
 pub use abi::{ENDPOINT, PAGE, REGION, USER_END, USER_START, boot, op, right, status};
 use core::arch::global_asm;
 
+pub mod heap;
+
 global_asm!(
     ".globl start", "start:", "pushl %ebx", "call main", "ud2",
     ".globl kernel_enter", "kernel_enter:",
@@ -112,6 +114,8 @@ pub mod program {
     pub const APP: u32 = 3;
     pub const ATTACK: u32 = 4;
     pub const BENCH: u32 = 5;
+    pub const SCREEN: u32 = 6;
+    pub const RUNTIME: u32 = 7;
 }
 
 /// 記録。1 回の呼び出しで 11 文字まで送る
@@ -133,6 +137,28 @@ impl core::fmt::Write for Log {
 #[macro_export]
 macro_rules! say {
     ($log:expr, $($t:tt)*) => {{ use core::fmt::Write; let _ = writeln!($crate::Log($log), $($t)*); }};
+}
+
+/// 画面のサービスとの決まり。呼び出しは words[0] = 操作
+pub mod screen {
+    /// 返事は [幅, 高さ] と、描く先の共有メモリ（1 画素 4 バイト）
+    pub const SURFACE: u32 = 0;
+    /// 描いたものを画面に出す
+    pub const PRESENT: u32 = 1;
+}
+
+pub fn outl(port: u16, value: u32) {
+    unsafe { core::arch::asm!("out dx, eax", in("dx") port, in("eax") value, options(nomem, nostack)) }
+}
+
+pub fn inl(port: u16) -> u32 {
+    let value;
+    unsafe { core::arch::asm!("in eax, dx", in("dx") port, out("eax") value, options(nomem, nostack)) }
+    value
+}
+
+pub fn outw(port: u16, value: u16) {
+    unsafe { core::arch::asm!("out dx, ax", in("dx") port, in("ax") value, options(nomem, nostack)) }
 }
 
 /// ファイルサービスとの決まり
@@ -166,3 +192,12 @@ pub fn inb(port: u16) -> u8 {
 fn panic(_: &core::panic::PanicInfo) -> ! {
     exit(101)
 }
+
+// 配布されている alloc は、巻き戻しのあるビルドのもの。panic = "abort" なので呼ばれない
+#[unsafe(no_mangle)]
+extern "C" fn _Unwind_Resume() -> ! {
+    exit(101)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_eh_personality() {}

@@ -6,8 +6,8 @@ use user::*;
 
 const DIED: u32 = 1;
 const LOG_AREA: u32 = 1;
-/// QEMU の isa-debug-exit
-const RESULT: u16 = 0xF4;
+/// アプリに渡すメモリ（48MB）
+const HEAP: u32 = 48 << 8;
 
 struct Init {
     events: Handle,
@@ -81,16 +81,21 @@ extern "C" fn main() -> ! {
     let region = derive(region, right::READ, 0, 1).unwrap();
     let bell = derive(events, right::NOTIFY, 5, 0).unwrap();
     let attack = programs(program::ATTACK);
+    let mine = [0x1234_5678u32; 4];
+    unsafe { core::arch::asm!("movups xmm0, [{}]", in(reg) &mine) };
     for (n, name) in [
         "read kernel memory", "write kernel memory", "jump into the kernel", "use another driver's port", "reset the machine",
         "disable interrupts", "change the page table", "write its own code", "write read-only memory", "guess handles",
-        "gain rights", "enter the kernel with TF and NT", "use the FPU", "overflow the stack",
+        "gain rights", "enter the kernel with TF and NT", "read the FPU of another process", "overflow the stack",
     ].iter().enumerate() {
         let child = spawn(attack, 0, n as u32, [bell, region, 0, 0], events, 4).unwrap();
         let blocked = !init.wait(4, || ());
         let _ = close(child);
         init.check(name, blocked);
     }
+    let mut kept = [0u32; 4];
+    unsafe { core::arch::asm!("movups [{}], xmm0", in(reg) &mut kept) };
+    init.check("own FPU kept", kept == mine);
     let spinner = spawn(attack, 0, 99, [bell, region, 0, 0], events, 4).unwrap();
     init.check("endless loop does not stop others", true);
     close(spinner).unwrap();
@@ -103,8 +108,22 @@ extern "C" fn main() -> ! {
     let ok = init.wait(8, || ());
     init.check("bench", ok);
 
+    let screens = endpoint();
+    let screens_in = derive(screens, right::RECV, 0, 0).unwrap();
+    // PCI の設定（0xCF8〜0xCFF）と、画面の設定（0x1CE、0x1CF）
+    let ports = derive(boot::PORTS, right::READ, 0x1CE, 0xD00 - 0x1CE).unwrap();
+    spawn(programs(program::SCREEN), 0, 0, [screens_in, boot::MEMORY, ports, boot::DEVICES], events, 0).unwrap();
+    let window = derive(screens, right::SEND, 1, 0).unwrap();
+    let folder = derive(folders, right::SEND, 3 | files::READ, 0).unwrap();
+    // アプリのメモリはこれで全部
+    let heap = create(boot::MEMORY, REGION, HEAP).unwrap();
+    spawn(programs(program::RUNTIME), 0, 0, [log, folder, heap, window], events, 16).unwrap();
+    let ok = init.wait(16, || ());
+    init.check("TypeScript app", ok);
+
     say!(log, "{}", if init.failed { "status: failed" } else { "status: ok" });
-    attach(derive(boot::PORTS, right::READ, RESULT as u32, 1).unwrap(), 0, 0).unwrap();
-    outb(RESULT, init.failed as u8);
-    exit(0)
+    // 終わると、配った権利が全部なくなる
+    loop {
+        let _ = recv(events);
+    }
 }

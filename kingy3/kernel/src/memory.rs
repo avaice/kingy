@@ -153,6 +153,14 @@ impl Space {
             }
             let data = elf.get(offset as usize..offset.checked_add(size)? as usize)?;
             let first = address & !(PAGE - 1);
+            // 書けない部分は、カーネルにある 1 つを全部のプロセスで共有する
+            let physical = data.as_ptr() as u32 - (address - first);
+            if flags & 2 == 0 && size == total && physical % PAGE == 0 {
+                if !self.map(first, physical, (address - first + total).div_ceil(PAGE), false, false) {
+                    return None;
+                }
+                continue;
+            }
             for page in 0..(address - first).checked_add(total)?.div_ceil(PAGE) {
                 let frame = alloc(1)?;
                 if !self.map(first.checked_add(page * PAGE)?, frame, 1, flags & 2 != 0, true) {

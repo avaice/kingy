@@ -5,7 +5,9 @@ use core::ptr::addr_of_mut;
 pub const TIMER: u32 = 32;
 /// sysenter で入ったフレームの vector
 pub const SYSCALL: u32 = 0x100;
-const PORT_BYTES: usize = 128;
+/// I/O ポートの権利が届く範囲。PCI の設定（0xCF8〜0xCFF）まで
+pub const PORTS: usize = 0xD00;
+pub const PORT_BYTES: usize = PORTS / 8;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -99,12 +101,45 @@ pub fn load_space(directory: u32) {
     unsafe { asm!("mov cr3, {}", in(reg) directory, options(nostack)) }
 }
 
+/// 小数の計算に使うレジスタ（fxsave の形）
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+pub struct Fpu([u32; 128]);
+
+impl Fpu {
+    pub const CLEAN: Fpu = {
+        let mut words = [0; 128];
+        words[0] = 0x37F;
+        words[6] = 0x1F80;
+        Fpu(words)
+    };
+
+    pub fn save(&mut self) {
+        unsafe { asm!("fxsave [{}]", in(reg) self, options(nostack)) }
+    }
+
+    pub fn load(&self) {
+        unsafe { asm!("fxrstor [{}]", in(reg) self, options(nostack)) }
+    }
+}
+
+/// 許していない間に使うと、例外 7 になる
+pub fn allow_fpu(allow: bool) {
+    unsafe {
+        if allow {
+            asm!("clts", options(nostack));
+        } else {
+            asm!("mov {t}, cr0", "or {t}, 8", "mov cr0, {t}", t = out(reg) _, options(nostack));
+        }
+    }
+}
+
 pub fn enable_paging(directory: u32) {
     unsafe {
         asm!(
-            "mov {t}, cr4", "or {t}, 0x90", "mov cr4, {t}", // 4MB ページと、切り替えで消えない TLB
+            "mov {t}, cr4", "or {t}, 0x690", "mov cr4, {t}", // 4MB ページ、切り替えで消えない TLB、fxsave と SSE
             "mov cr3, {d}",
-            "mov {t}, cr0", "or {t}, 0x80010004", "mov cr0, {t}", // PG、WP。小数の命令は例外にする
+            "mov {t}, cr0", "and {t}, ~4", "or {t}, 0x8001002A", "mov cr0, {t}", // PG、WP、NE、TS、MP
             t = out(reg) _, d = in(reg) directory,
         )
     }
