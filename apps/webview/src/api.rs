@@ -10,21 +10,21 @@
 //! ファイルの関数は、app.json の permissions に Read・Write がなければ例外になる
 //! apps/ に書けるのは copy・remove だけで、カーネルがユーザーに確かめる（画面のあるときだけ）
 //! display() → { width, height, scale } / resolutions() → [{ width, height }] / applyDisplay() → system/config/display.ini のとおりの画面にする。真偽
-//! applyLanguage() → system/config/language.ini の言語にする。真偽（applyDisplay・applyLanguage は Write がなければ例外）
-//! restartShell() → アプリをすべて終わらせて、シェルを起動し直す（Write がなければ例外）
-//! timeZone（今のタイムゾーンの識別子） / timeZones() → [{ id, offset }]（IANA の識別子と、今の UTC からのオフセット（分）） / setTimeZone(id) → system/config/timezone.ini に書いてそのタイムゾーンにする。真偽（Write がなければ例外）
-//! setTime(ms) → 時計を合わせる（1970 年からのミリ秒。秒に丸める。2000〜2099 年）。真偽（Write がなければ例外）
+//! applyLanguage() → system/config/language.ini の言語にする。真偽（applyDisplay・applyLanguage は Settings がなければ例外）
+//! restartShell() → アプリをすべて終わらせて、シェルを起動し直す（Settings がなければ例外）
+//! timeZone（今のタイムゾーンの識別子） / timeZones() → [{ id, offset }]（IANA の識別子と、今の UTC からのオフセット（分）） / setTimeZone(id) → system/config/timezone.ini に書いてそのタイムゾーンにする。真偽（Write・Settings がなければ例外）
+//! setTime(ms) → 時計を合わせる（1970 年からのミリ秒。秒に丸める。2000〜2099 年）。真偽（Settings がなければ例外）
 //! networkTime(server) → Promise<ミリ秒か null>。NTP サーバーに今の時刻を聞く。時計は変えない（画面のあるときだけ。External がなければ例外）
 //! findServices("_ipp._tcp") → Promise<[{ name, address, port, text }] か null>。LAN のサービスを探す（画面のあるときだけ。services.rs）
 //! revision() → ファイルや背景、音量が変わるたびに変わる文字列
 //! launch(app, argument) → apps/ の app を起動する。真偽（画面のあるときだけ）
 //! runFolder(dir) → フォルダ（app.json のあるところ）のアプリを、パッケージにせず app.json の権限で動かす。初めてなら確認が出る。うまくいけば null、だめならその理由（画面のあるときだけ）
 //! overlay(rects) → rects（{ x, y, width, height, glass? }。7 つまで）を、ほかのウィンドウより前に表示する（デスクトップだけ。前面でなくても出し、その上のポインターはデスクトップに届く）。glass が真なら後ろをぼかして透かす
-//! wallpaper() → デスクトップの背景の画像のパスか null / applyWallpaper(path) → その画像（PNG・JPEG・GIF・WebP）を背景にする。null なら単色。真偽（Write がなければ例外）
-//! touchpad → { settings() → { speed, max, tap }（トラックパッドがなければ null）, set({ speed, tap }) → 省いたものはそのままにして設定し、system/config/touchpad.ini にも書く。真偽（Write がなければ例外） }
+//! wallpaper() → デスクトップの背景の画像のパスか null / applyWallpaper(path) → その画像（PNG・JPEG・GIF・WebP）を背景にする。null なら単色。真偽（Write・Settings がなければ例外）
+//! touchpad → { settings() → { speed, max, tap }（トラックパッドがなければ null）, set({ speed, tap }) → 省いたものはそのままにして設定し、system/config/touchpad.ini にも書く。真偽（Write・Settings がなければ例外） }
 //! wifi → { status() → { state, error, ssid, scanning, scanError, networks: [{ ssid, signal, security }] }, scan(), connect(ssid, password), disconnect() }
 //!   state は none（機器がない）・off・connecting・connected・failed。error と scanError は firmware・notFound・password・device か ""。security は open・password・unsupported。
-//!   scan・connect・disconnect は始めるだけで、様子は status() で見る。connect と disconnect は system/config/wifi.ini を書く。真偽（Write がなければ例外）
+//!   scan・connect・disconnect は始めるだけで、様子は status() で見る。connect と disconnect は system/config/wifi.ini を書く。真偽（Write・Settings がなければ例外）
 //! language（"ja" か "en"）/ argument（開くファイル。なければ null）/ exit()（画面のあるときだけ）
 //! t(key, vars) → strings/<language>.json の文（なければ en、それもなければ key）。{name} を vars で埋める
 //! packageInfo(path) → .kpkg の { name, size, files }（全体のバイト数とデータの数）か null（画面のあるときだけ。unpack.rs）
@@ -847,17 +847,17 @@ fn resolutions(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
 }
 
 fn apply_display(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
-    require(vm, kingy::Permission::Write)?;
+    require(vm, kingy::Permission::Settings)?;
     Ok(Value::bool(kingy::apply_display().is_some()))
 }
 
 fn apply_language(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
-    require(vm, kingy::Permission::Write)?;
+    require(vm, kingy::Permission::Settings)?;
     Ok(Value::bool(kingy::apply_language().is_some()))
 }
 
 fn restart_shell(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
-    require(vm, kingy::Permission::Write)?;
+    require(vm, kingy::Permission::Settings)?;
     kingy::restart_shell();
     Ok(Value::FALSE) // 戻るのは失敗したとき
 }
@@ -888,6 +888,7 @@ fn time_zones(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
 
 fn set_time_zone(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     require(vm, kingy::Permission::Write)?;
+    require(vm, kingy::Permission::Settings)?;
     let id = str_arg(vm, args, 0)?;
     let Some(i) = builtins::tz::lookup(&id) else { return Ok(Value::FALSE) };
     let name = builtins::tz::primary(builtins::tz::zone_of(i));
@@ -902,7 +903,7 @@ fn set_time_zone(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
 }
 
 fn set_time(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
-    require(vm, kingy::Permission::Write)?;
+    require(vm, kingy::Permission::Settings)?;
     let ms = vm.to_number(builtins::arg(args, 0))?;
     let done = ms >= 0.0 && kingy::set_time(((ms + 500.0) / 1000.0) as u64).is_some();
     crate::live::check_clock();
@@ -947,6 +948,7 @@ fn wifi_scan(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
 // ssid が空なら、設定を消して切る
 fn wifi_connect(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     require(vm, kingy::Permission::Write)?;
+    require(vm, kingy::Permission::Settings)?;
     let ssid = str_arg(vm, args, 0)?;
     let password = str_arg(vm, args, 1)?;
     if [&ssid, &password].iter().any(|text| text.contains(['\r', '\n'])) {
@@ -972,6 +974,7 @@ fn touchpad(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
 
 fn set_touchpad(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     require(vm, kingy::Permission::Write)?;
+    require(vm, kingy::Permission::Settings)?;
     let Some(now) = kingy::touchpad() else { return Ok(Value::FALSE) };
     let speed = vm.to_number(builtins::arg(args, 0))?;
     let speed = if speed.is_finite() { speed.clamp(1.0, f64::from(now.max)) as u8 } else { now.speed };
@@ -986,6 +989,7 @@ fn keyboard(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
 
 fn set_keyboard(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     require(vm, kingy::Permission::Write)?;
+    require(vm, kingy::Permission::Settings)?;
     let layout = vm.to_string(builtins::arg(args, 0))?;
     let jis = match vm.to_rust(layout).as_str() {
         "us" => false,
@@ -1006,6 +1010,7 @@ fn wallpaper(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
 
 fn apply_wallpaper(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     require(vm, kingy::Permission::Write)?;
+    require(vm, kingy::Permission::Settings)?;
     let path = match args.first() {
         Some(&v) if !v.is_nullish() => Some(str_arg(vm, args, 0)?),
         _ => None,
@@ -1484,6 +1489,7 @@ pub(crate) fn permission_name(permission: kingy::Permission) -> &'static str {
         kingy::Permission::Read => "Read",
         kingy::Permission::Write => "Write",
         kingy::Permission::External => "External",
+        kingy::Permission::Settings => "Settings",
     }
 }
 

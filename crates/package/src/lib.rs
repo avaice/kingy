@@ -107,7 +107,8 @@ fn permissions(v: Option<&Json>, what: &str) -> Result<u8, String> {
             "read" => 1,
             "write" => 2,
             "external" => 4,
-            other => return Err(format!("{MANIFEST}: {what}: unknown permission '{other}' (Read, Write or External)")),
+            "settings" => 0x20,
+            other => return Err(format!("{MANIFEST}: {what}: unknown permission '{other}' (Read, Write, External or Settings)")),
         };
     }
     Ok(permissions)
@@ -402,7 +403,7 @@ fn connector_name(c: &[u8]) -> &str {
 }
 
 /// ヘッダが web の種類か（中身までは確かめない）
-/// pack が作ったパッケージの、アプリの権限（app.json の permissions。Read=1, Write=2, External=4）
+/// pack が作ったパッケージの、アプリの権限（app.json の permissions。Read=1, Write=2, External=4, Settings=0x20）
 pub fn app_permissions(bytes: &[u8]) -> u8 {
     bytes.get(PERMISSIONS).copied().unwrap_or(0)
 }
@@ -459,7 +460,7 @@ impl<'a> Package<'a> {
         self.table().map(connector_name)
     }
 
-    /// コネクタの権限（Read=1, Write=2, External=4）
+    /// コネクタの権限（Read=1, Write=2, External=4, Settings=0x20）
     pub fn connector_permissions(&self, name: &str) -> Option<u8> {
         self.table().find(|c| connector_name(c) == name).map(|c| c[ARGUMENT - 1])
     }

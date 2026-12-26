@@ -97,7 +97,7 @@ pub fn confine(url: &Url) -> bool {
     match ROLE.get() {
         Role::Own => return true,
         Role::Fresh => {
-            let dropped = Permission::Write as u8 | if local { 0 } else { Permission::Read as u8 };
+            let dropped = Permission::Write as u8 | Permission::Settings as u8 | if local { 0 } else { Permission::Read as u8 };
             api::drop_permissions(kingy::permissions() & !dropped);
         }
         Role::Page(None) if !local => {}
