@@ -120,7 +120,7 @@ struct Shared {
     reload: bool,
     traverse: Vec<i32>,
     changes: Vec<HistoryChange>,
-    submit: Option<(NodeId, Option<NodeId>)>,
+    submit: Option<(NodeId, Option<NodeId>, bool)>,
     scroll: (f64, f64),        // CSS px
     scroll_to: Option<(f64, f64)>, // JS が頼んだスクロール位置（CSS px）
     scrolled: Vec<NodeId>,     // 中をスクロールして、まだ scroll を出していない要素
@@ -727,9 +727,9 @@ impl web::Embedder for Host {
         }
     }
 
-    fn submit_form(&mut self, _doc: &Document, form: NodeId, submitter: Option<NodeId>) {
+    fn submit_form(&mut self, _doc: &Document, form: NodeId, submitter: Option<NodeId>, replace: bool) {
         if let Ok(mut shared) = self.shared.try_borrow_mut() {
-            shared.submit = Some((form, submitter));
+            shared.submit = Some((form, submitter, replace));
         }
     }
 }
@@ -757,7 +757,7 @@ pub struct Requests {
     pub reload: bool,
     pub traverse: Vec<i32>, // 別の文書まで履歴をたどる
     pub changes: Vec<HistoryChange>,
-    pub submit: Option<(NodeId, Option<NodeId>)>,
+    pub submit: Option<(NodeId, Option<NodeId>, bool)>, // フォームと、押したボタンと、履歴を置き換えるか
     pub scroll_to: Option<(f64, f64)>,
     pub resize_to: Option<(f64, f64)>, // ウィンドウの外側の大きさ（CSS px）
     pub posts: Vec<(u32, Packet)>,     // 別のフレームへの知らせ
@@ -876,6 +876,28 @@ impl Live {
             sessions.borrow_mut().visit(&shared.top);
         }
         shared.sessions = sessions;
+    }
+
+    // スクリプトを動かす前に、応答の Refresh ヘッダーを渡す
+    pub fn set_refresh(&mut self, headers: &[(String, String)]) {
+        if let Some((_, value)) = headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("refresh")) {
+            web::Page::set_refresh(&mut self.vm, value);
+        }
+    }
+
+    // ほかの文書へ移り始めたか、読み込みを中止した
+    pub fn cancel_refresh(&mut self) {
+        web::Page::cancel_refresh(&mut self.vm);
+    }
+
+    // ほかの文書へ移り始めた
+    pub fn hold_refresh(&mut self) {
+        web::Page::hold_refresh(&mut self.vm);
+    }
+
+    // 文書が替わらずに移動が終わった
+    pub fn resume_refresh(&mut self) {
+        web::Page::resume_refresh(&mut self.vm);
     }
 
     // スクリプトを動かす前に、前からある履歴を渡す
