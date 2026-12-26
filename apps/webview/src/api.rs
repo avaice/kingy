@@ -80,6 +80,7 @@ const DIR_ENTRY: usize = 255 * 3 + 2; // 一覧の 1 件の最大の長さ（名
 const PRELUDE: &str = r#"(() => {
     const n = globalThis.__kingy;
     delete globalThis.__kingy;
+    const finding = new Map(); // findServices で探している途中のもの
     // k- 部品。状態は属性にあり、同じ名前のプロパティで読み書きする
     const part = (tag, props) => {
         if (typeof HTMLElement === "undefined") return; // 画面のないとき（コネクタ）
@@ -203,12 +204,18 @@ const PRELUDE: &str = r#"(() => {
                 await new Promise(resolve => setTimeout(resolve, 20));
             }
         }),
-        findServices: n.findServices && (async type => {
-            for (;;) {
-                const found = n.findServices(`${type}.local`);
-                if (found !== undefined) return JSON.parse(found);
-                await new Promise(resolve => setTimeout(resolve, 20));
-            }
+        findServices: n.findServices && (type => {
+            // 同じものを続けて探すときは、前に始めた分の結果を待つ
+            type = String(type);
+            const ask = async () => {
+                for (;;) {
+                    const found = n.findServices(`${type}.local`);
+                    if (found !== undefined) return found;
+                    await new Promise(resolve => setTimeout(resolve, 20));
+                }
+            };
+            if (!finding.has(type)) finding.set(type, ask().finally(() => finding.delete(type)));
+            return finding.get(type).then(JSON.parse);
         }),
         restartShell: n.restartShell,
         revision: n.revision,

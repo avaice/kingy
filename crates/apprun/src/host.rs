@@ -1,8 +1,9 @@
 // カーネルの代わりにシステムコールを受ける（apps/kingy の host 機能から呼ばれる）
 use crate::script::Step;
+use crate::services::Finding;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{ErrorKind, Read as _, Seek as _, Write as _};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -17,13 +18,6 @@ const SETTLE_MS: u64 = 100; // 入力のあと、次の手順までに待つ時�
 const FIRST_MS: u64 = 500; // 開いてから最初の手順までの時間
 const LAST_MS: u64 = 1100; // 最後に待つ時間（console.txt は 1 秒ごとに書かれる）
 const TEST_NETWORK_TIME: u64 = 1_783_168_496_000; // 2026年7月4日 12:34:56 UTC
-// test.json を流すときの FIND_SERVICES の返事。192.0.2.10（説明用のアドレス）の「Test Printer」
-const TEST_SERVICE: &[u8] = b"\xC0\x00\x02\x0A\x7B\x00\
-    \x00\x00\x84\x00\x00\x00\x00\x01\x00\x00\x00\x03\
-    \x04_ipp\x04_tcp\x05local\x00\x00\x0C\x00\x01\x00\x00\x00\x0A\x00\x0F\x0CTest Printer\xC0\x0C\
-    \xC0\x27\x00\x21\x80\x01\x00\x00\x00\x0A\x00\x10\x00\x00\x00\x00\x02\x77\x07printer\xC0\x16\
-    \xC0\x27\x00\x10\x80\x01\x00\x00\x00\x0A\x00\x0D\x0Crp=ipp/print\
-    \xC0\x48\x00\x01\x80\x01\x00\x00\x00\x0A\x00\x04\xC0\x00\x02\x0A";
 const TOTAL_MEMORY: u64 = 512 << 20;
 const TEST_MEMORY: u64 = 64 << 20; // test.json を流すときの使用量
 const USB_SIZE: u64 = 64 << 20; // 外部の USB メモリの大きさ
@@ -273,40 +267,6 @@ fn network_time(server: &str) -> Option<u64> {
 }
 
 // LAN のサービスを探している途中（kernel/src/net/mdns.rs）
-struct Finding {
-    socket: Option<UdpSocket>, // test.json を流すときは None
-    started: u64,
-    found: Vec<u8>,
-}
-
-impl Finding {
-    fn start(name: &str, test: bool, now: u64) -> Option<Finding> {
-        if test {
-            return Some(Finding { socket: None, started: now, found: TEST_SERVICE.to_vec() });
-        }
-        let mut msg = vec![0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
-        for label in name.split('.') {
-            msg.push(u8::try_from(label.len()).ok().filter(|len| (1..64).contains(len))?);
-            msg.extend_from_slice(label.as_bytes());
-        }
-        msg.extend_from_slice(&[0, 0, 12, 0, 1]);
-        let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
-        socket.set_nonblocking(true).ok()?;
-        socket.set_multicast_ttl_v4(255).ok()?;
-        socket.send_to(&msg, ("224.0.0.251", 5353)).ok()?;
-        Some(Finding { socket: Some(socket), started: now, found: Vec::new() })
-    }
-
-    fn collect(&mut self) {
-        let mut msg = [0; 1500];
-        while let Some((size, SocketAddr::V4(from))) = self.socket.as_ref().and_then(|socket| socket.recv_from(&mut msg).ok()) {
-            self.found.extend_from_slice(&from.ip().octets());
-            self.found.extend_from_slice(&(size as u16).to_le_bytes());
-            self.found.extend_from_slice(&msg[..size]);
-        }
-    }
-}
-
 // dir の中のファイルの大きさの合計
 fn used(dir: &Path) -> u64 {
     std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| match e.metadata() {
@@ -795,8 +755,10 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 const LISTEN: u64 = 3_000_000_000;
                 const KEEP: u64 = 1_000_000_000;
                 let now = h.ticks();
-                if h.finding.as_ref().is_none_or(|finding| now >= finding.started + LISTEN + KEEP) {
-                    h.finding = std::str::from_utf8(bytes(a[0], a[1])).ok().and_then(|name| Finding::start(name, h.setup.test, now));
+                let questions = bytes(a[0], a[1]);
+                let keep = |finding: &Finding| if finding.questions == questions { KEEP } else { 0 };
+                if h.finding.as_ref().is_none_or(|finding| now >= finding.started + LISTEN + keep(finding)) {
+                    h.finding = Finding::start(questions, h.setup.test, now);
                 }
                 let Some(finding) = &mut h.finding else { return ERROR };
                 if now < finding.started + LISTEN {

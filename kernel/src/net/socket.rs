@@ -190,9 +190,9 @@ pub fn network_time(server: &[u8]) -> Option<Result<u64, ()>> {
 }
 
 // LAN のサービスを探し、届いた返事（mdns.rs）を buf に写す。待たず、まだ探していれば None（呼び直すと続きを見る）
-pub fn find(name: &[u8], buf: &mut [u8]) -> Option<Result<usize, ()>> {
+pub fn find(questions: &[u8], buf: &mut [u8]) -> Option<Result<usize, ()>> {
     match link().and_then(|()| Ok(join()?)) {
-        Ok(true) => mdns::find(name, buf),
+        Ok(true) => mdns::find(questions, buf),
         Ok(false) => None,
         Err(_) => Some(Err(())),
     }

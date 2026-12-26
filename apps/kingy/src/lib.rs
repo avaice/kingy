@@ -602,11 +602,12 @@ pub fn network_time(server: &str) -> Option<Option<u64>> {
 }
 
 pub const SERVICES_MAX: usize = 16 << 10;
+pub const QUESTIONS_MAX: usize = 1024;
 
-// LAN のサービス（_ipp._tcp.local など）を探す。待たずに戻り、探している間は None（同じ名前で呼び直す）
+// LAN のサービスを探す。questions は DNS の質問（名前、種類、クラス）の並び。待たずに戻り、探している間は None（同じ質問で呼び直す）
 // 届いた返事は、[送り主の IP アドレス（4 バイト）, 長さ（u16）, DNS のメッセージ] の並びで buf に入り、そのバイト数を返す
-pub fn find_services(name: &str, buf: &mut [u8; SERVICES_MAX]) -> Option<Option<usize>> {
-    match syscall(FIND_SERVICES, [name.as_ptr() as u64, name.len() as u64, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0]) {
+pub fn find_services(questions: &[u8], buf: &mut [u8; SERVICES_MAX]) -> Option<Option<usize>> {
+    match syscall(FIND_SERVICES, [questions.as_ptr() as u64, questions.len() as u64, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0]) {
         NOT_YET => None,
         size => Some(ok(size).map(|size| size as usize)),
     }

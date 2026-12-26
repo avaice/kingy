@@ -245,6 +245,7 @@ async function search(): Promise<void> {
   const mine = answerAddress;
   found = [];
   foundList.replaceChildren();
+  foundList.selected = -1;
   $("searching").textContent = t("searching");
   const services = await kingy.findServices("_ipp._tcp") ?? [];
   if (mine !== answerAddress) return;

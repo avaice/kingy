@@ -1,7 +1,7 @@
 // mDNS（RFC 6762）: LAN のサービス（プリンターなど）を探す
 //   ntp.rs と同じく、聞くのも返事を受け取るのもタイマー割り込みの中で進む。一度に探すのは1つだけ
 //   5353 以外のポートから聞くと、返事は聞いた相手だけに届く（6.7）。届いたメッセージの中身は、アプリが読む
-use super::{Ip, Mac, udp};
+use super::{Ip, Mac, ipv4, udp};
 use crate::timer;
 
 const GROUP: Ip = [224, 0, 0, 251];
@@ -9,11 +9,10 @@ const GROUP_MAC: Mac = [0x01, 0x00, 0x5E, 0x00, 0x00, 0xFB];
 const GROUP_PORT: u16 = 5353;
 const FIRST_PORT: u16 = 1024; // こちら側のポートは、ここから上の中から毎回選ぶ
 const HEADER_SIZE: usize = 12;
-const QUESTION: usize = 5; // 質問の、名前の終わりの 0 と、種類とクラス
-const TYPE_PTR: u16 = 12;
-const CLASS_IN: u16 = 1;
 const RESPONSE: u8 = 0x80;
-const MAX_NAME: usize = 253;
+const MAX_LABEL: usize = 63;
+const MAX_QUESTION: usize = 255 + 4; // 名前、種類とクラス
+const MAX_QUESTIONS: usize = 1024;
 
 const TRIES: u8 = 2;       // 聞く回数
 const AGAIN: u64 = 1000;   // 聞き直すまでの時間（ms）
@@ -23,10 +22,11 @@ const SPACE: usize = 16 << 10;
 const RECORD: usize = 6; // 返事の前に付ける、送り主の IP アドレスと長さ
 
 struct Search {
-    name: [u8; MAX_NAME],
+    questions: [u8; MAX_QUESTIONS],
     len: usize,
     started: u64,
     tries: u8,
+    taken: bool, // 聞いた側が、返事を取りに来た
     port: u16,
     id: u16,
 }
@@ -45,29 +45,47 @@ fn found() -> &'static [u8] {
 }
 
 impl Search {
+    // 質問を1つずつ送る。まとめて聞くと、1つの返事（512 バイトまでのものがある）に入りきらない答えが省かれる
     fn step(&mut self, now: u64) {
         if self.tries == TRIES || now < self.started + AGAIN * self.tries as u64 {
             return;
         }
         self.tries += 1;
-        let mut buf = [0; HEADER_SIZE + MAX_NAME + 1 + QUESTION];
-        super::put16(&mut buf[0..], self.id);
-        super::put16(&mut buf[4..], 1); // 質問は1つ
-        let mut i = HEADER_SIZE;
-        for label in self.name[..self.len].split(|&c| c == b'.') {
-            buf[i] = label.len() as u8;
-            buf[i + 1..i + 1 + label.len()].copy_from_slice(label);
-            i += 1 + label.len();
+        let mut rest = &self.questions[..self.len];
+        while let Some(size) = question(rest) {
+            let mut buf = [0; HEADER_SIZE + MAX_QUESTION];
+            super::put16(&mut buf[0..], self.id);
+            super::put16(&mut buf[4..], 1); // 質問は1つ
+            buf[HEADER_SIZE..HEADER_SIZE + size].copy_from_slice(&rest[..size]);
+            udp::send_to(GROUP_MAC, self.port, GROUP, GROUP_PORT, &buf[..HEADER_SIZE + size]);
+            rest = &rest[size..];
         }
-        super::put16(&mut buf[i + 1..], TYPE_PTR);
-        super::put16(&mut buf[i + 3..], CLASS_IN);
-        udp::send_to(GROUP_MAC, self.port, GROUP, GROUP_PORT, &buf[..i + QUESTION]);
     }
 }
 
-// name（_ipp._tcp.local など）のサービスを探して届いた返事を、buf に写す。探している途中なら None（待たない）
-pub fn find(name: &[u8], buf: &mut [u8]) -> Option<Result<usize, ()>> {
-    if name.len() > MAX_NAME || name.split(|&c| c == b'.').any(|label| label.is_empty() || label.len() > 63) {
+// 先頭の質問（名前、種類、クラス）の長さ。正しくなければ None
+fn question(data: &[u8]) -> Option<usize> {
+    let mut at = 0;
+    loop {
+        let len = *data.get(at)? as usize;
+        at += 1 + len;
+        if len == 0 {
+            return Some(at + 4).filter(|&size| size <= data.len().min(MAX_QUESTION));
+        }
+        if len > MAX_LABEL {
+            return None;
+        }
+    }
+}
+
+// questions（DNS の質問の並び）を聞いて届いた返事を、buf に写す。探している途中なら None（待たない）
+pub fn find(questions: &[u8], buf: &mut [u8]) -> Option<Result<usize, ()>> {
+    let mut at = 0;
+    while at < questions.len() {
+        let Some(size) = question(&questions[at..]) else { return Some(Err(())) };
+        at += size;
+    }
+    if at == 0 || at > MAX_QUESTIONS {
         return Some(Err(()));
     }
     super::critical(|| {
@@ -76,7 +94,12 @@ pub fn find(name: &[u8], buf: &mut [u8]) -> Option<Result<usize, ()>> {
             if now < s.started + LISTEN {
                 return None;
             }
-            if s.name[..s.len] == *name && now < s.started + LISTEN + KEEP {
+            let kept = now < s.started + LISTEN + KEEP;
+            if s.questions[..s.len] != *questions && kept && !s.taken {
+                return None;
+            }
+            if s.questions[..s.len] == *questions && kept {
+                s.taken = true;
                 let found = found();
                 return Some(buf.get_mut(..found.len()).ok_or(()).map(|buf| {
                     buf.copy_from_slice(found);
@@ -87,8 +110,8 @@ pub fn find(name: &[u8], buf: &mut [u8]) -> Option<Result<usize, ()>> {
         unsafe { FOUND_LEN = 0 };
         let random = super::random();
         let port = FIRST_PORT + ((random >> 16) % (0x10000 - FIRST_PORT as u32)) as u16;
-        let s = search().insert(Search { name: [0; MAX_NAME], len: name.len(), started: now, tries: 0, port, id: random as u16 });
-        s.name[..name.len()].copy_from_slice(name);
+        let s = search().insert(Search { questions: [0; MAX_QUESTIONS], len: at, started: now, tries: 0, taken: false, port, id: random as u16 });
+        s.questions[..at].copy_from_slice(questions);
         s.step(now);
         None
     })
@@ -111,6 +134,11 @@ pub fn receive(src: Ip, src_port: u16, port: u16, msg: &[u8]) {
     let Some(s) = search() else {
         return;
     };
+    // 同じネットワークからの返事だけを使う（RFC 6762 の 11）
+    let config = super::config();
+    if !ipv4::same_network(src, config.ip, config.mask) {
+        return;
+    }
     if src_port != GROUP_PORT || port != s.port || timer::ticks() >= s.started + LISTEN {
         return;
     }

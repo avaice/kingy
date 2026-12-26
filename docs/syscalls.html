@@ -395,12 +395,13 @@ int 0x80
     </tr>
     <tr>
       <td>129</td><td>FIND_SERVICES</td>
-      <td>name, name_len, buf, buf_len</td>
+      <td>questions, questions_len, buf, buf_len</td>
       <td>書いたバイト数、または失敗</td>
       <td>
-        LAN で name（<code>_ipp._tcp.local</code> など）のサービスを mDNS で 3 秒探し、届いた返事を buf に書く。
+        LAN のサービスを mDNS で 3 秒探し、同じネットワークから届いた返事を buf に書く。
+        questions は DNS の質問（名前、種類、クラス）の並びで、合わせて 1024 バイトまで。名前は圧縮しない。
         返事は、送り主の IPv4 アドレス（4 バイト）、長さ（u16）、DNS のメッセージの並びで、合わせて 16 KiB まで。
-        待たず、探している間は <code>u64::MAX - 1</code>。終わるまで同じ名前で呼び直す。失敗は <code>ERROR</code>
+        待たず、探している間は <code>u64::MAX - 1</code>。終わるまで同じ質問で呼び直す。失敗は <code>ERROR</code>
       </td>
     </tr>
   </tbody>

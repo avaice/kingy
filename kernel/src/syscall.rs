@@ -370,7 +370,7 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
             Some(Some(Ok(time))) => time,
             _ => ERROR,
         },
-        FIND_SERVICES => match user_text(args[0], args[1]).zip(user_slice_mut(args[2], args[3])).map(|(name, buf)| net::socket::find(&name, buf)) {
+        FIND_SERVICES => match user_text(args[0], args[1]).zip(user_slice_mut(args[2], args[3])).map(|(questions, buf)| net::socket::find(&questions, buf)) {
             Some(None) => NET_NOT_YET,
             Some(Some(Ok(size))) => size as u64,
             _ => ERROR,

@@ -1,9 +1,11 @@
 // kingy.findServices: LAN のサービス（プリンターなど）を探す。聞くのはカーネル（kernel/src/net/mdns.rs）で、届いた返事をここで読む
-use crate::api::require;
+use crate::api::{Static, require};
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::UnsafeCell;
+use core::net::Ipv4Addr;
 use i3engine_js::{R, Value, Vm};
 use web::binding::str_arg;
 
@@ -12,6 +14,7 @@ const TYPE_A: u16 = 1;
 const TYPE_PTR: u16 = 12;
 const TYPE_TXT: u16 = 16;
 const TYPE_SRV: u16 = 33;
+const CLASS_IN: u16 = 1;
 const MAX_NAME: usize = 255;
 const RECORD: usize = 6; // 返事の前に付いている、送り主の IP アドレスと長さ
 
@@ -19,7 +22,6 @@ const RECORD: usize = 6; // 返事の前に付いている、送り主の IP ア
 type Name = Vec<u8>;
 
 struct Service {
-    id: Name,
     name: String,
     address: [u8; 4],
     port: u16,
@@ -77,10 +79,18 @@ fn read_text(data: &[u8]) -> Vec<(String, String)> {
     out
 }
 
-// 1つの返事に入っているサービスを足す。途中で壊れていれば、そこまでを使う
-fn read_reply(kind: &[u8], src: [u8; 4], msg: &[u8], out: &mut Vec<Service>) {
-    let (mut found, mut servers, mut texts, mut addresses) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let mut read = || -> Option<()> {
+// 届いた返事に入っているもの。1つのサービスの答えが、いくつかの返事に分かれることがある
+#[derive(Default)]
+struct Answers {
+    found: Vec<Name>,
+    servers: Vec<(Name, u16, Name, [u8; 4])>, // サービス、ポート、ホスト、送り主のアドレス
+    texts: Vec<(Name, Vec<(String, String)>)>,
+    addresses: Vec<(Name, [u8; 4])>,
+}
+
+impl Answers {
+    // 途中で壊れていれば、そこまでを使う
+    fn read(&mut self, kind: &[u8], src: [u8; 4], msg: &[u8]) -> Option<()> {
         let mut at = HEADER_SIZE;
         for _ in 0..word(msg, 4)? {
             at = read_name(msg, at)?.1 + 4;
@@ -91,44 +101,87 @@ fn read_reply(kind: &[u8], src: [u8; 4], msg: &[u8], out: &mut Vec<Service>) {
             let start = next + 10;
             let data = msg.get(start..start + word(msg, next + 8)? as usize)?;
             match word(msg, next)? {
-                TYPE_PTR if same(&owner, kind) => found.push(read_name(msg, start)?.0),
-                TYPE_SRV => servers.push((owner, word(data, 4)?, read_name(msg, start + 6)?.0)),
-                TYPE_TXT => texts.push((owner, read_text(data))),
-                TYPE_A => addresses.push((owner, <[u8; 4]>::try_from(data).ok()?)),
+                TYPE_PTR if same(&owner, kind) => {
+                    let id = read_name(msg, start)?.0;
+                    if !id.is_empty() && !self.found.iter().any(|known| same(known, &id)) {
+                        self.found.push(id);
+                    }
+                }
+                TYPE_SRV => self.servers.push((owner, word(data, 4)?, read_name(msg, start + 6)?.0, src)),
+                TYPE_TXT => self.texts.push((owner, read_text(data))),
+                TYPE_A => self.addresses.push((owner, <[u8; 4]>::try_from(data).ok()?)),
                 _ => {}
             }
             at = start + data.len();
         }
         Some(())
-    };
-    read();
-    for id in found {
-        if out.iter().any(|known| same(&known.id, &id)) {
-            continue;
+    }
+
+    fn read_all(&mut self, kind: &[u8], mut replies: &[u8]) {
+        while let Some((head, rest)) = replies.split_at_checked(RECORD) {
+            let Some((msg, next)) = rest.split_at_checked(u16::from_le_bytes([head[4], head[5]]) as usize) else { break };
+            self.read(kind, [head[0], head[1], head[2], head[3]], msg);
+            replies = next;
         }
-        let Some((_, port, host)) = servers.iter().find(|(owner, ..)| same(owner, &id)) else { continue };
-        // 返事を送ってきたアドレスなら、つながることが分かっている
-        let known = |address: &[u8; 4]| addresses.iter().any(|(owner, a)| same(owner, host) && a == address);
-        let address = if known(&src) { src } else { addresses.iter().find(|(owner, _)| same(owner, host)).map_or(src, |(_, address)| *address) };
-        let label = id.first().map_or(&[][..], |&len| &id[1..1 + len as usize]);
-        let text = texts.iter().find(|(owner, _)| same(owner, &id)).map_or(Vec::new(), |(_, text)| text.clone());
-        out.push(Service { name: String::from_utf8_lossy(label).into_owned(), address, port: *port, text, id });
+    }
+
+    fn server(&self, id: &[u8]) -> Option<&(Name, u16, Name, [u8; 4])> {
+        self.servers.iter().find(|(owner, ..)| same(owner, id))
+    }
+
+    fn text(&self, id: &[u8]) -> Option<&Vec<(String, String)>> {
+        self.texts.iter().find(|(owner, _)| same(owner, id)).map(|(_, text)| text)
+    }
+
+    // 足りないものを聞く質問（RFC 6763 の 12）
+    fn missing(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for id in &self.found {
+            for (known, kind) in [(self.server(id).is_some(), TYPE_SRV), (self.text(id).is_some(), TYPE_TXT)] {
+                let more = question(id, kind);
+                if !known && out.len() + more.len() <= kingy::QUESTIONS_MAX {
+                    out.extend(more);
+                }
+            }
+        }
+        out
+    }
+
+    // つなぐアドレス。返事を送ってきたアドレスなら、つながることが分かっている
+    // ほかは、LAN の外に送らないように、プライベートなものだけを使う
+    fn address(&self, host: &[u8], src: [u8; 4]) -> Option<[u8; 4]> {
+        let mut all = self.addresses.iter().filter(|(owner, _)| same(owner, host)).map(|(_, address)| *address).peekable();
+        if all.peek().is_none() || all.clone().any(|address| address == src) {
+            return Some(src);
+        }
+        all.find(|&address| Ipv4Addr::from(address).is_private() || Ipv4Addr::from(address).is_link_local())
+    }
+
+    fn services(&self) -> Vec<Service> {
+        self.found.iter().filter_map(|id| {
+            let (_, port, host, src) = self.server(id)?;
+            let label = &id[1..1 + id[0] as usize];
+            Some(Service { name: String::from_utf8_lossy(label).into_owned(), address: self.address(host, *src)?, port: *port, text: self.text(id).cloned().unwrap_or_default() })
+        }).collect()
     }
 }
 
-fn read_all(kind: &str, mut found: &[u8]) -> Vec<Service> {
+fn question(name: &[u8], kind: u16) -> Vec<u8> {
+    let mut out = Vec::from(name);
+    out.push(0);
+    out.extend(kind.to_be_bytes());
+    out.extend(CLASS_IN.to_be_bytes());
+    out
+}
+
+// _ipp._tcp.local など。正しくなければ None
+fn name_of(text: &str) -> Option<Name> {
     let mut name = Name::new();
-    for label in kind.split('.') {
-        name.push(label.len() as u8);
+    for label in text.split('.') {
+        name.push(u8::try_from(label.len()).ok().filter(|len| (1..64).contains(len))?);
         name.extend_from_slice(label.as_bytes());
     }
-    let mut out = Vec::new();
-    while let Some((head, rest)) = found.split_at_checked(RECORD) {
-        let Some((msg, next)) = rest.split_at_checked(u16::from_le_bytes([head[4], head[5]]) as usize) else { break };
-        read_reply(&name, [head[0], head[1], head[2], head[3]], msg, &mut out);
-        found = next;
-    }
-    out
+    Some(name).filter(|name| name.len() < MAX_NAME)
 }
 
 fn json(services: &[Service]) -> String {
@@ -152,14 +205,39 @@ fn json(services: &[Service]) -> String {
     out
 }
 
+// 足りないものを聞き直している間、覚えておくもの
+struct Asking {
+    kind: Name,
+    questions: Vec<u8>,
+    answers: Answers,
+}
+
+static ASKING: Static<Option<Asking>> = Static(UnsafeCell::new(None));
+
 // 探している途中なら undefined、できなければ "null"、見つけたものは JSON
 pub fn find(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     require(vm, kingy::Permission::External)?;
-    let kind = str_arg(vm, args, 0)?;
+    let Some(kind) = name_of(&str_arg(vm, args, 0)?) else { return Ok(vm.new_str("null")) };
+    let again = ASKING.get().take().filter(|asking| asking.kind == kind);
+    let first = again.is_none();
+    let mut asking = again.unwrap_or_else(|| Asking { questions: question(&kind, TYPE_PTR), kind, answers: Answers::default() });
     let mut buf = Box::new([0; kingy::SERVICES_MAX]);
-    Ok(match kingy::find_services(&kind, &mut buf) {
-        None => Value::UNDEFINED,
-        Some(None) => vm.new_str("null"),
-        Some(Some(size)) => vm.new_str(&json(&read_all(&kind, &buf[..size]))),
-    })
+    match kingy::find_services(&asking.questions, &mut buf) {
+        None => {
+            if !first {
+                *ASKING.get() = Some(asking);
+            }
+            return Ok(Value::UNDEFINED);
+        }
+        Some(None) => return Ok(vm.new_str("null")),
+        Some(Some(size)) => asking.answers.read_all(&asking.kind, &buf[..size]),
+    }
+    if first {
+        asking.questions = asking.answers.missing();
+        if !asking.questions.is_empty() {
+            *ASKING.get() = Some(asking);
+            return Ok(Value::UNDEFINED);
+        }
+    }
+    Ok(vm.new_str(&json(&asking.answers.services())))
 }
