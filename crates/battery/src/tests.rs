@@ -81,19 +81,24 @@ fn works_without_a_rate_and_with_coarse_capacity() {
     assert!(outcome.error < 0.05, "{}", outcome.error);
 }
 
-// 1 時間は軽く使い、1 時間は重く使う
+// 軽く 1 時間使ったあと、重い作業を始める
 #[test]
-fn follows_a_lasting_change() {
+fn follows_a_rise_soon() {
     let mut estimator = Estimator::new();
-    let mut left = 100_000_000; // µWh
-    let mut minutes = 0;
-    for second in (0..2 * 3600).step_by(3) {
+    let mut left = 50_000_000; // µWh
+    for second in (0..3600 + 1800).step_by(3) {
         let power = if second < 3600 { 5_000 } else { 20_000 };
         left -= power * 3 * 1000 / 3600;
-        minutes = estimator.discharging(Reading { now: second * 1000, full: 100_000, remaining: left / 1000, rate: Some(power) }).unwrap_or(0);
+        let minutes = estimator.discharging(Reading { now: second * 1000, full: CAPACITY, remaining: left / 1000, rate: Some(power) }).unwrap_or(0);
+        let truth = left / 1000 * 60 / 20_000;
+        let limit = match second.saturating_sub(3600) {
+            300 => 170,
+            900 => 130,
+            1797 => 120,
+            _ => continue,
+        };
+        assert!((truth * 9 / 10..=truth * limit / 100).contains(&minutes.into()), "{second}: {minutes} {truth}");
     }
-    let truth = left / 1000 * 60 / 20_000;
-    assert!((truth..truth * 5 / 4).contains(&minutes.into()), "{minutes} {truth}");
 }
 
 fn at(second: u64, remaining: u64) -> Reading {
@@ -117,6 +122,12 @@ fn answers_after_a_minute_and_right_after_unplugging_again() {
 // スリープの間の減りと、機器が残りの容量を直したときの変化は、消費に数えない
 #[test]
 fn ignores_sleep_and_recalibration() {
+    for rate in [Some(10_000), None] {
+        ignores_jumps(rate);
+    }
+}
+
+fn ignores_jumps(rate: Option<u64>) {
     let mut estimator = Estimator::new();
     let mut remaining = 40_000_000;
     let mut answer = None;
@@ -128,9 +139,24 @@ fn ignores_sleep_and_recalibration() {
             _ => 10_000,
         };
         let slept = if second < 900 { 0 } else { 7200 };
-        answer = estimator.discharging(at(second + slept, remaining / 1000 - shift));
+        answer = estimator.discharging(Reading { rate, ..at(second + slept, remaining / 1000 - shift) });
     }
     assert_eq!(answer, Some(150));
+}
+
+// 2 個のうち 1 個を外しても、使っているときも充電中も、消費は変わらない
+#[test]
+fn keeps_the_drain_when_a_battery_is_removed() {
+    for charge in [false, true] {
+        let mut estimator = Estimator::new();
+        for second in (0..1800).step_by(3) {
+            estimator.discharging(Reading { now: second * 1000, full: 91_000, remaining: 90_000 - second * 10_000 / 3600, rate: Some(10_000) });
+        }
+        if charge {
+            estimator.charging();
+        }
+        assert_eq!(estimator.discharging(Reading { now: 1_800_000, full: 23_000, remaining: 20_000, rate: Some(10_000) }), Some(120));
+    }
 }
 
 #[test]
