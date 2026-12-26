@@ -20,6 +20,7 @@ use i3engine_js::Vm;
 use kingy::thread::{self, Mutex};
 use kingy::ui::Key;
 use web::Abort;
+use web::agent::{Opener, Window};
 use web::frames::Packet;
 use web::events::{self, KeyInit, MouseInit, Target};
 use web::geometry::LayoutBox;
@@ -784,8 +785,7 @@ pub struct Stats {
 }
 
 pub struct Live {
-    vm: Box<Vm>,           // page より先に捨てる
-    page: Box<web::Page>,  // Screen が Doc::Js で指している
+    vm: Window, // Screen が、中の Page を Doc::Js で指している
     shared: Rc<RefCell<Shared>>,
     screen: Rc<RefCell<Screen>>,
     pcm: Rc<RefCell<Vec<i16>>>, // まだ音の機器に渡せていない音
@@ -806,12 +806,12 @@ pub struct Live {
 impl Live {
     // doc を JS が動くページにする。JS がなければ doc を返す
     pub fn open(doc: Document, url: &Url, screen: Rc<RefCell<Screen>>) -> Result<Live, Document> {
-        if has_script(&doc) { Live::open_sized(doc, url, screen, HEAP_LIMIT, Context::default()) } else { Err(doc) }
+        if has_script(&doc) { Live::open_sized(doc, url, screen, HEAP_LIMIT, Context::default(), None) } else { Err(doc) }
     }
 
-    // JS のヒープの大きさ（byte）を決めて開く。スクリプトのない文書でも JS を用意する。ヒープの番地が足りなければ doc を返す
-    pub fn open_sized(doc: Document, url: &Url, screen: Rc<RefCell<Screen>>, heap: usize, context: Context) -> Result<Live, Document> {
-        let Some(mut vm) = Vm::try_new(heap) else { return Err(doc) };
+    // JS のヒープの大きさ（byte）を決めて開く。スクリプトのない文書でも JS を用意する。ヒープの番地が足りなければ doc を返す。
+    // outer は、この文書を出す iframe。出どころが同じなら、外の文書の Vm を使う
+    pub fn open_sized(doc: Document, url: &Url, screen: Rc<RefCell<Screen>>, heap: usize, context: Context, outer: Option<&Opener>) -> Result<Live, Document> {
         i3engine_js::builtins::date::set_now(wall_ms);
         // Date の地方時と Intl は、今のタイムゾーンで
         let mut zone = [0u8; 64];
@@ -854,18 +854,26 @@ impl Live {
             next_frame: None,
         }));
         let host = Host { shared: shared.clone(), screen: screen.clone(), fonts: font::Fonts::new(), absent: Vec::new() };
-        // 空いた JS ヒープのページを OS に返す
-        vm.set_discard(|p, n| {
-            kingy::discard(p as usize, n);
-        });
-        let page = web::Page::new(&mut vm, doc, Box::new(host));
-        web::Page::set_url(&mut vm, url.as_str());
-        web::Page::set_security(&mut vm, context);
+        let new_vm = || {
+            let mut vm = Vm::try_new(heap)?;
+            // 空いた JS ヒープのページを OS に返す
+            vm.set_discard(|p, n| {
+                kingy::discard(p as usize, n);
+            });
+            Some(vm)
+        };
+        let vm = match outer {
+            Some(outer) => Window::open_inside(outer, new_vm, doc, Box::new(host), url.as_str(), context)?,
+            None => match new_vm() {
+                Some(vm) => Window::open(vm, doc, Box::new(host), url.as_str(), context),
+                None => return Err(doc),
+            },
+        };
         web::Page::set_charset(&vm, crate::net::encoding());
         // Core2 Duo の 1 コアで間に合う大きさまで
         web::media::set_limits(&vm, web::media::Limits { max_long: 640, max_short: 360, max_fps: 30, max_level: 40 });
         let now = now_ms();
-        Ok(Live { vm, page, shared, screen, pcm: Rc::default(), workers: Default::default(), last_frame: 0.0, last_media: 0.0, last_flush: now, started: now, stirred: false, parsing: true, scrolled: (0.0, 0.0), mods: (false, false), alt: false, numpad: false, stats: Stats { heap, ..Stats::default() } })
+        Ok(Live { vm, shared, screen, pcm: Rc::default(), workers: Default::default(), last_frame: 0.0, last_media: 0.0, last_flush: now, started: now, stirred: false, parsing: true, scrolled: (0.0, 0.0), mods: (false, false), alt: false, numpad: false, stats: Stats { heap, ..Stats::default() } })
     }
 
     // 文書を出す前に始めた通信（先読み）を、このページの通信にする
@@ -925,8 +933,9 @@ impl Live {
         &mut self.vm
     }
 
-    pub(crate) fn vm_ptr(&self) -> *const Vm {
-        &raw const *self.vm
+    // 中の iframe に文書を開くときに渡す
+    pub fn opener(&self, node: NodeId) -> Opener {
+        self.vm.opener(node)
     }
 
     // フォーカスのある要素
@@ -957,7 +966,7 @@ impl Live {
 
     // Screen に渡す文書
     pub fn page_ptr(&mut self) -> *mut web::Page {
-        &mut *self.page
+        self.vm.page_ptr()
     }
 
     // 文書のスクリプトを動かし始める
@@ -1058,7 +1067,7 @@ impl Live {
         } else {
             if !media_active {
                 self.screen.borrow_mut().set_media_states(Vec::new());
-                crate::pulse::play(self.vm_ptr(), None);
+                crate::pulse::play(self.vm.page_ptr(), None);
             }
             feed_audio(&mut self.pcm.borrow_mut());
         }
@@ -1120,7 +1129,7 @@ impl Live {
 
     // 動画を進めて、フレームを Screen に、音を音の機器に渡す。イベントの処理の間からは、pulse が続きを進める
     fn media(&mut self, now: f64) {
-        crate::pulse::play(self.vm_ptr(), Some((self.screen.clone(), self.pcm.clone())));
+        crate::pulse::play(self.vm.page_ptr(), Some((self.screen.clone(), self.pcm.clone())));
         let queued = queued(&self.pcm.borrow());
         let Live { vm, screen, pcm, stats, .. } = self;
         web::media::tick(vm, now as u64, queued, |output| {
@@ -1154,7 +1163,7 @@ impl Live {
         if let Some(n) = web::Page::focused(&self.vm) {
             return n;
         }
-        let doc = &self.page.doc;
+        let doc = &self.vm.page().doc;
         doc.descendants(doc.root()).find(|&n| doc.is_html(n, names::BODY)).unwrap_or(doc.root())
     }
 
@@ -1253,7 +1262,7 @@ impl Live {
         };
         // 何もない所は、ルート要素
         target.unwrap_or_else(|| {
-            let doc = &self.page.doc;
+            let doc = &self.vm.page().doc;
             doc.children(doc.root()).find(|&n| doc.kind(n) == NodeKind::Element).unwrap_or(doc.root())
         })
     }
@@ -1519,10 +1528,10 @@ fn feed_audio(pcm: &mut Vec<i16>) {
 }
 
 // スクリプトの途中で、音とフレームだけを進める
-pub(crate) fn play_on(vm: &Vm, screen: &RefCell<Screen>, pcm: &RefCell<Vec<i16>>, now: f64) {
+pub(crate) fn play_on(page: &mut web::Page, screen: &RefCell<Screen>, pcm: &RefCell<Vec<i16>>, now: f64) {
     let Ok(mut pcm) = pcm.try_borrow_mut() else { return };
     let queued = queued(&pcm);
-    for output in web::media::advance(vm, now as u64, queued) {
+    for output in web::media::advance(page, now as u64, queued) {
         deliver(output, queued.is_some(), screen, &mut pcm);
     }
     feed_audio(&mut pcm);
@@ -1530,7 +1539,7 @@ pub(crate) fn play_on(vm: &Vm, screen: &RefCell<Screen>, pcm: &RefCell<Vec<i16>>
 
 impl Drop for Live {
     fn drop(&mut self) {
-        crate::pulse::forget(self.vm_ptr());
+        crate::pulse::forget(self.vm.page_ptr());
         if !self.pcm.borrow().is_empty() || web::media::active(&self.vm) {
             kingy::audio_stop();
         }

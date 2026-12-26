@@ -300,13 +300,11 @@ impl Frame {
         self.context.permissions = self.frames.outside.as_ref().map_or_else(Permissions::default, |outside| Permissions::inherit(&outside.container, &own));
         self.context.permissions.declare(headers, &own);
         self.screen.borrow_mut().context = self.context.clone();
-        let opened = if self.scripts { Live::open_sized(parsed, &url, self.screen.clone(), heap, self.context.clone()) } else { Err(parsed) };
+        let opened = if self.scripts { Live::open_sized(parsed, &url, self.screen.clone(), heap, self.context.clone(), self.frames.outside.as_ref().map(|outside| &outside.parent)) } else { Err(parsed) };
         let doc = match opened {
             Ok(mut live) => {
                 if let Some(outside) = &self.frames.outside {
                     web::frames::set_parent(live.vm(), &outside.referrer, &outside.name, &outside.origins);
-                    // SAFETY: Vm は Live の Box の中にあり、iframe の中の文書は、親の frames_tick の中でスクリプトの外でだけ捨てる
-                    unsafe { web::frames::connect(live.vm(), &outside.parent.0, outside.parent.1) };
                 }
                 live.set_used(used, self.frames.outside.as_ref().map_or(&[], |outside| &outside.used));
                 live.set_focused(!self.asleep);

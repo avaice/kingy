@@ -12,7 +12,8 @@ use core::cell::Cell;
 use engine::{NodeId, names};
 use fetch::encoding::{Encoding, TextDecoder};
 use ui::Point;
-use web::frames::{self, Link, PARENT, POPUP, Packet, Source, TOP};
+use web::agent::Opener;
+use web::frames::{self, PARENT, POPUP, Packet, Source, TOP};
 use web::host::Destination;
 use web::permissions::Container;
 use web::security::{Context, Sandbox, Space};
@@ -30,7 +31,7 @@ pub struct Outside {
     pub origins: Vec<String>, // 親から順に、外の文書の出どころ
     pub urls: Vec<String>,    // 同じく URL（# より後ろを除く）
     pub used: Vec<Rc<Cell<bool>>>, // 同じく、利用者の操作を受けたか（live.rs の used）
-    pub parent: (Link, NodeId), // 外の文書と、その中の iframe
+    pub parent: Opener, // 外の文書と、その中の iframe
     pub container: Container, // 使わせる機能
 }
 
@@ -480,8 +481,7 @@ impl Frame {
         let referrer = from.referrer(&url).unwrap_or_default();
         let Some(live) = self.live.as_mut() else { return };
         let used = live.all_used();
-        // SAFETY: Vm は Live の Box の中にあり、中の文書（self.frames）は、スクリプトの外でだけ捨てる
-        let parent = (unsafe { frames::link(live.vm()) }, node);
+        let parent = live.opener(node);
         let origins = self.frame_origins();
         let scale = self.scale;
         let Some(child) = self.frames.list.iter_mut().find(|child| child.node == node) else { return };
