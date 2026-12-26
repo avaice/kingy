@@ -1,5 +1,6 @@
 // カーネルの代わりにシステムコールを受ける（apps/kingy の host 機能から呼ばれる）
 use crate::script::Step;
+use crate::services::Finding;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{ErrorKind, Read as _, Seek as _, Write as _};
 use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
@@ -74,6 +75,7 @@ struct Host {
     timezone: String,
     clock_changes: u64,         // SET_TIME と SET_TIMEZONE の回数
     time_asked: Option<u64>,    // NETWORK_TIME で聞き始めた時刻
+    finding: Option<Finding>,   // FIND_SERVICES で探しているもの
     wifi_scan: Option<u64>, // 探し始めた時刻
     wifi_connect: u64,      // つなぎ始めた時刻
     wifi: (String, String), // SET_WIFI で渡された名前とパスワード
@@ -167,6 +169,7 @@ pub fn start(mut setup: Setup) {
             timezone: String::new(),
             clock_changes: 0,
             time_asked: None,
+            finding: None,
             wifi_scan: None,
             wifi_connect: 0,
             wifi: (String::new(), String::new()),
@@ -263,6 +266,7 @@ fn network_time(server: &str) -> Option<u64> {
     Some(word(40).checked_sub(UNIX_EPOCH)? * 1000 + (word(44) * 1000 >> 32))
 }
 
+// LAN のサービスを探している途中（kernel/src/net/mdns.rs）
 // dir の中のファイルの大きさの合計
 fn used(dir: &Path) -> u64 {
     std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| match e.metadata() {
@@ -745,6 +749,29 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 }
                 h.time_asked = None;
                 TEST_NETWORK_TIME
+            }
+            129 => {
+                // FIND_SERVICES
+                const LISTEN: u64 = 3_000_000_000;
+                const KEEP: u64 = 1_000_000_000;
+                let now = h.ticks();
+                let questions = bytes(a[0], a[1]);
+                let keep = |finding: &Finding| if finding.questions == questions { KEEP } else { 0 };
+                if h.finding.as_ref().is_none_or(|finding| now >= finding.started + LISTEN + keep(finding)) {
+                    h.finding = Finding::start(questions, h.setup.test, now);
+                }
+                let Some(finding) = &mut h.finding else { return ERROR };
+                if now < finding.started + LISTEN {
+                    finding.collect();
+                    return NOT_YET;
+                }
+                match bytes_mut(a[2], a[3]).get_mut(..finding.found.len()) {
+                    Some(buf) => {
+                        buf.copy_from_slice(&finding.found);
+                        finding.found.len() as u64
+                    }
+                    None => ERROR,
+                }
             }
             121 => std::str::from_utf8(bytes(a[0], a[1])).ok().and_then(network_time).unwrap_or(ERROR),
             15 => {

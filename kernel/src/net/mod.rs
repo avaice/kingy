@@ -3,13 +3,15 @@
 //             └─ IPv4 ─┬─ ICMP
 //                      ├─ UDP ─┬─ DHCP
 //                      │       ├─ DNS
-//                      │       └─ NTP
+//                      │       ├─ NTP
+//                      │       └─ mDNS
 //                      └─ TCP
 pub mod arp;
 pub mod dhcp;
 pub mod dns;
 pub mod icmp;
 pub mod ipv4;
+pub mod mdns;
 pub mod ntp;
 pub mod socket;
 pub mod tcp;
@@ -75,6 +77,7 @@ fn forget_addresses() {
     arp::forget();
     critical(|| {
         dns::forget();
+        mdns::forget();
         socket::forget();
     });
 }
@@ -186,6 +189,7 @@ fn drain() {
     }
     dns::flush();
     ntp::flush();
+    mdns::flush();
     tcp::flush();
 }
 

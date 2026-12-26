@@ -1,5 +1,6 @@
 pub mod host;
 pub mod script;
+mod services;
 mod window;
 
 use std::alloc::{GlobalAlloc, Layout, System};
