@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Print</title>
+<link rel="stylesheet" href="style.css">
+<div id="app">
+  <div id="body">
+    <div class="row"><label data-t="file"></label><span id="file" class="value"></span><k-button id="browse" data-t="browse"></k-button></div>
+    <div class="row"><label data-t="printer"></label><k-select id="printer"></k-select><k-button id="add" data-t="add"></k-button><k-button id="remove" data-t="remove"></k-button></div>
+    <div class="row"><label data-t="state"></label><span id="state" class="value"></span></div>
+    <div class="line"></div>
+    <div class="row"><label data-t="media"></label><k-select id="media"></k-select></div>
+    <div class="row"><label data-t="color"></label><k-select id="color"></k-select></div>
+    <div class="row"><label data-t="sides"></label><k-select id="sides"></k-select></div>
+    <div class="row"><label data-t="copies"></label><k-field id="copies" value="1"></k-field></div>
+    <div class="row"><label data-t="pages"></label><k-radio id="all" name="pages" data-t="all" checked></k-radio><k-radio id="some" name="pages" data-t="range"></k-radio><k-field id="range"></k-field><span id="count"></span></div>
+  </div>
+  <div id="foot"><span id="progress"></span><k-button id="primary"></k-button><k-button id="secondary"></k-button></div>
+</div>
+<div class="veil" id="file-veil"><div class="dialog" id="file-dlg"><div class="dlg-in">
+  <div class="dlg-title"><span id="file-cap" data-t="openTitle"></span><span class="dlg-x" id="file-x">×</span></div>
+  <div id="file-where"><span id="file-path"></span><div class="tool" id="file-up"><img src="icons/up-16.png" width="16" height="16" alt=""></div></div>
+  <k-list id="file-list"></k-list>
+  <div id="file-name"><span data-t="fileName"></span><k-field id="file-field"></k-field></div>
+  <div class="dlg-buttons"><k-button id="file-ok" data-t="openButton"></k-button><k-button id="file-cancel" data-t="cancel"></k-button></div>
+</div></div></div>
+<script type="module" src="main.ts"></script>

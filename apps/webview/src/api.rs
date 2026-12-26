@@ -33,6 +33,7 @@
 //! connector(name, fn) → コネクタ name を受ける関数を登録する（connectors.ts で使う。fn の戻り値が返事）
 //! edit(textarea, command, text) → 入力欄に編集を頼む（画面のあるときだけ）。command は undo・redo・cut・copy・paste・selectAll・insert（text を入れる）。
 //!   次に描くまでに、フォーカスを移してから行う。結果は input と selectionchange で届く
+//! pdf → PDF のページを画素にする（画面のあるときだけ。pdf_pages.rs）
 //! audio → 音を鳴らす（画面のあるときだけ。audio.rs）
 //! restartInstaller() → インストーラーで再起動する。戻るのは再起動できなかったときで、理由を返す: unavailable（更新の権限がない）・missing（インストーラーがない）・write（画面のあるときだけ。update.rs）
 //! dialog({ title, text, icon, buttons: [{ label, value }], default, cancel, field }) → Promise<{ button, text }>（画面のあるときだけ）
@@ -357,6 +358,14 @@ const PRELUDE: &str = r#"(() => {
             return wait(done => { id = n.socketOpen(String(host), Number(port), Boolean(tls), String(certificate), done); }).then(() => connection);
         }),
         restartInstaller: n.restartInstaller,
+        pdf: n.pdfOpen && Object.freeze({
+            open: (path, password = "") => n.pdfOpen(String(path), String(password)),
+            pages() {
+                const s = n.pdfPages();
+                return s === null ? null : JSON.parse(s).map(([width, height]) => ({ width, height }));
+            },
+            render: (page, scale, x, y, width, height) => n.pdfRender(page, scale, x, y, width, height),
+        }),
         touchpad: Object.freeze({
             settings() {
                 const s = n.touchpad();
@@ -1595,6 +1604,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
         crate::update::install(vm, natives);
         crate::unpack::install(vm, natives);
         crate::socket::install(vm, natives);
+        crate::pdf_pages::install(vm, natives);
     } else {
         crate::reader::install(vm, natives);
         crate::preview::install(vm, natives);

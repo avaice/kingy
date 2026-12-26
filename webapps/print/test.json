@@ -1,0 +1,14 @@
+{
+  "size": [440, 340],
+  "argument": "test/a.txt",
+  "steps": [
+    "wait 500", "shot start",
+    "click #add", "wait 200", "text 10.0.0.1/a b", "key Enter", "wait 200", "shot bad-address", "key Enter", "wait 200", "key Esc",
+    "click #browse", "wait 200", "shot browse", "key Esc"
+  ],
+  "expect": [
+    {"text": "#file", "is": "a.txt"},
+    {"text": "#printer option", "is": "No printers"},
+    {"text": "#state", "is": ""}
+  ]
+}

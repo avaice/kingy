@@ -102,7 +102,7 @@ impl Viewer {
     }
 }
 
-fn open(source: &Rc<Source>, password: &str) -> Result<Document, Error> {
+pub(crate) fn open(source: &Rc<Source>, password: &str) -> Result<Document, Error> {
     Document::open(source.clone(), password, |name| crate::styled::read_font(name))
 }
 
@@ -112,7 +112,7 @@ fn viewer(vm: &mut Vm, args: &[Value]) -> R<Option<Rc<Viewer>>> {
     Ok(shown.iter().find(|(shown, _)| *shown == id).and_then(|(_, viewer)| viewer.upgrade()))
 }
 
-fn number(vm: &mut Vm, args: &[Value], at: usize) -> R<f64> {
+pub(crate) fn number(vm: &mut Vm, args: &[Value], at: usize) -> R<f64> {
     vm.to_number(builtins::arg(args, at))
 }
 
@@ -137,7 +137,7 @@ fn unlock(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     Ok(Value::bool(opened))
 }
 
-// (画面, ページ, 1 pt の画素数, 左, 上, 幅, 高さ) → { data: RGBA, width, missing: 描けないものがあったか, rough: 粗い画像があるか }。ファイルを読めなければ null
+// (画面, ページ, 1 pt の画素数, 左, 上, 幅, 高さ) → picture_object。ファイルを読めなければ null
 // 描く範囲は、ページの左上からの画素で、省けば全体
 fn render(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let (page, scale) = (number(vm, args, 1)? as usize, number(vm, args, 2)? as f32);
@@ -153,6 +153,11 @@ fn render(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let Some(viewer) = viewer(vm, args)? else { return Ok(Value::NULL) };
     let picture = viewer.doc.borrow_mut().as_mut().ok().and_then(|doc| doc.render(page, scale, area));
     let Some(picture) = picture else { return Ok(Value::NULL) };
+    picture_object(vm, &picture)
+}
+
+// { data: RGBA, width, missing: 描けないものがあったか, rough: 粗い画像があるか }
+pub(crate) fn picture_object(vm: &mut Vm, picture: &pdf::Picture) -> R<Value> {
     let size = picture.rgba.len();
     let (array, data) = typed::new_uint8(vm, size)?;
     typed::mem_mut(data, size).copy_from_slice(&picture.rgba);

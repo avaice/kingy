@@ -17,6 +17,7 @@
 <li><a href="#section-4">Wi-Fi</a></li>
 <li><a href="#section-10">サーバーとの直接の接続</a></li>
 <li><a href="#section-5">画面・編集・クリップボード</a></li>
+<li><a href="#section-11">PDF</a></li>
 <li><a href="#section-6">音声</a></li>
 <li><a href="#section-7">コネクタと AI</a></li>
 <li><a href="#section-8">デスクトップ シェル</a></li>
@@ -160,6 +161,19 @@
   field: &quot;&quot;,
 });
 if (result.button === &quot;save&quot;) console.log(result.text);</code></pre>
+
+<h2 id="section-11">PDF</h2>
+
+<p><code>kingy.pdf</code> は画面のあるアプリ専用です。開いておけるのは 1 つです。</p>
+
+<table border="1">
+<thead><tr><th scope="col">API</th><th scope="col">結果と動作</th><th scope="col">条件</th></tr></thead>
+<tbody>
+<tr><td><code>pdf.open(path, password = &quot;&quot;)</code></td><td>PDF を開く。成功は <code>null</code>、失敗は <code>read</code>・<code>password</code>（要るか、違う）・<code>unsupported</code>（対応していない暗号）・<code>format</code>。</td><td>Read</td></tr>
+<tr><td><code>pdf.pages()</code></td><td>各ページの大きさ <code>[{width, height}]</code>（pt）。開いていなければ <code>null</code>。</td><td>—</td></tr>
+<tr><td><code>pdf.render(page, scale, x, y, width, height)</code></td><td>0 始まりの <code>page</code> を 1 pt = <code>scale</code> 画素で描き、その範囲（画素）を <code>{data, width, missing, rough}</code> で返す。<code>data</code> は RGBA の <code>Uint8Array</code>、<code>missing</code> は描けないものがあったか、<code>rough</code> は粗く描いた画像があるか。描けなければ <code>null</code>。</td><td>Read</td></tr>
+</tbody>
+</table>
 
 <h2 id="section-6">音声</h2>
 

@@ -1,0 +1,41 @@
+/* 見た目は webapps/format と同じ。ファイルを選ぶダイアログは webapps/memo と同じ */
+html, body { margin: 0; height: 100%; overflow: hidden; }
+body { font: 12px/16px sans-serif; color: #222222; background: #f2f2f2; cursor: default; user-select: none; }
+* { box-sizing: border-box; }
+
+#app { position: absolute; left: 0; top: 0; right: 0; bottom: 0; display: flex; flex-direction: column; }
+#body { flex: 1; display: flex; flex-direction: column; gap: 8px; margin: 8px 8px 0; padding: 12px; background: #ffffff; border: 1px solid #aaaaaa; border-radius: 3px; }
+.row { display: flex; gap: 8px; align-items: center; height: 22px; }
+.row label { flex: none; width: 72px; white-space: nowrap; }
+.row k-button { flex: none; }
+.value { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.value.error { color: #cf3a2b; }
+#printer { flex: 1; min-width: 0; width: auto; }
+#media, #color, #sides { width: 200px; }
+#copies { width: 48px; }
+#range { width: 96px; }
+#count { color: #666c78; white-space: nowrap; }
+.line { height: 0; border-top: 1px solid #d4d4d4; }
+#foot { display: flex; align-items: center; gap: 8px; flex: none; padding: 8px; }
+#progress { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.veil { display: none; position: absolute; left: 0; top: 0; right: 0; bottom: 0; z-index: 10; align-items: center; justify-content: center; }
+.veil.open { display: flex; }
+.dialog { padding: 1px; background: #8292a2; border: 1px solid #14161a; border-radius: 4px; }
+#file-dlg { width: 360px; }
+.dlg-in { background: #f2f2f2; border-radius: 3px; overflow: hidden; }
+.dlg-title { display: flex; align-items: center; height: 24px; padding: 0 3px 0 8px; font-weight: 600; color: #fff; background: #172639; }
+.dlg-title span:first-child { flex: 1; }
+.dlg-x { width: 20px; height: 18px; line-height: 18px; text-align: center; color: #fff; background: #cf3a2b; border: 1px solid #7d1a10; border-radius: 3px; }
+.dlg-x:hover { background: #e04a3a; }
+.dlg-x:active { background: #a82a1e; }
+.dlg-buttons { display: flex; justify-content: flex-end; gap: 8px; padding: 0 12px 12px; }
+#file-where { display: flex; align-items: center; gap: 8px; padding: 12px 12px 8px; }
+#file-path { flex: 1; min-width: 0; height: 22px; line-height: 20px; padding: 0 6px; white-space: nowrap; overflow: hidden; background: #fff; border: 1px solid #9c9c9c; border-radius: 3px; }
+#file-list { display: block; height: 180px; margin: 0 12px; }
+#file-name { display: flex; align-items: center; gap: 8px; padding: 8px 12px; }
+#file-field { flex: 1; }
+.tool { display: flex; align-items: center; justify-content: center; flex: none; width: 24px; height: 22px; border: 1px solid transparent; border-radius: 3px; outline: none; transition: background-color 150ms, border-color 150ms; }
+.tool:hover { background-color: #d6ecff; border-color: #9c9c9c; transition-duration: 100ms; }
+.tool:active { background-color: #b8dcf7; }
+.tool:focus-visible { border-color: #1375bf; }
