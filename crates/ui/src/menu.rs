@@ -70,6 +70,7 @@ pub(crate) struct Popup {
     pub hot: Option<usize>,
     pub rect: Rect, // measure が決める
     pub dirty: bool,
+    pub pressed: Option<Point>, // 開いた押下の場所。そこから動かすか、メニューの中を押すまで持つ
     at: Point,
     min_width: i32,
 }
@@ -83,7 +84,8 @@ impl Popup {
         min_width: i32,
         hot: Option<usize>,
     ) -> Popup {
-        Popup { owner, key, items, hot, rect: Rect { x: at.x, y: at.y, w: 0, h: 0 }, dirty: true, at, min_width }
+        let rect = Rect { x: at.x, y: at.y, w: 0, h: 0 };
+        Popup { owner, key, items, hot, rect, dirty: true, pressed: None, at, min_width }
     }
 
     fn pad(look: Look) -> i32 {
@@ -129,6 +131,13 @@ impl Popup {
         (1..=count)
             .map(|n| (start + step * n).rem_euclid(count) as usize)
             .find(|&index| !self.items[index].disabled && !self.items[index].separates())
+    }
+
+    /// at が、開いた押下の場所のままか。離れたら、そこへ戻っても false
+    pub fn still(&mut self, look: Look, at: Point) -> bool {
+        let slop = look.px(4);
+        self.pressed = self.pressed.filter(|from| (from.x - at.x).abs() <= slop && (from.y - at.y).abs() <= slop);
+        self.pressed.is_some()
     }
 
     pub fn set_hot(&mut self, hot: Option<usize>) {
