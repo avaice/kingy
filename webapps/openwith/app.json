@@ -1,6 +1,6 @@
 {
   "name": { "en": "Open With", "ja": "プログラムから開く" },
-  "permissions": ["Read", "Write", "External"],
+  "permissions": ["Read", "Write", "External", "Settings"],
   "visible": false,
   "resizable": false
 }

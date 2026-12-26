@@ -1634,15 +1634,16 @@ fn launch_app(addr: u64, len: u64, argument: u64, argument_len: u64) -> u64 {
     }
 }
 
-// app を起動して前に出す。呼んだタスクの持たない権限を持つアプリなら DENIED
+// app を起動して前に出す。呼んだタスクの持たない権限を持つアプリなら DENIED。SETTINGS だけは、断らずに外して起動する
 fn start_app(app: &[u8], argument: &[u8]) -> u64 {
     const DENIED: u64 = 2;
     if app.eq_ignore_ascii_case(launcher::DESKTOP) {
         return ERROR;
     }
-    let Some((binary, permissions)) = launcher::load(app) else {
+    let Some((binary, declared)) = launcher::load(app) else {
         return ERROR;
     };
+    let permissions = declared & !(user::SETTINGS & !process::permissions());
     if permissions & !user::UPDATE & !process::permissions() != 0 {
         return DENIED;
     }

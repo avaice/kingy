@@ -56,7 +56,7 @@
 <tr><td><code>openers(path)</code></td><td><code>path</code> の種類を開けるアプリの <code>[{name, title, chosen}]</code>。<code>title</code> の順。<code>chosen</code> は、ユーザーが選んだアプリなら <code>true</code>。</td><td>Read</td></tr>
 <tr><td><code>appTitle(path)</code></td><td>パッケージの表示名。現言語にないときは英語にフォールバック。取得できなければ <code>null</code>。</td><td>Read</td></tr>
 <tr><td><code>appIcon(path, size = 16)</code></td><td>パッケージの PNG data URL。サイズは 16 / 32 px。画像がなければ <code>null</code>。</td><td>Read</td></tr>
-<tr><td><code>launch(app, argument?)</code></td><td><code>apps/</code> のアプリを識別名で起動。任意の起動引数を渡せる。成功なら <code>true</code>。</td><td>画面</td></tr>
+<tr><td><code>launch(app, argument?)</code></td><td><code>apps/</code> のアプリを識別名で起動。任意の起動引数を渡せる。成功なら <code>true</code>。呼び出し元に Settings がなければ、アプリから Settings を外して起動する。</td><td>画面</td></tr>
 <tr><td><code>runFolder(dir)</code></td><td><code>app.json</code> とファイルを検証し、パッケージを作らずに <code>index.html</code> を起動。宣言された権限で動く。成功は <code>null</code>、失敗は理由の文字列。OS が確認することがある。</td><td>画面、Read</td></tr>
 <tr><td><code>argument</code></td><td>起動時の文字列（開くファイルなど）。なければ <code>null</code>。</td><td>—</td></tr>
 <tr><td><code>exit()</code></td><td>Web ストレージを書き出してアプリを終了。成功時は戻らない。</td><td>画面</td></tr>
@@ -64,6 +64,8 @@
 </table>
 
 <p><code>apps/&lt;識別名&gt;</code> を対象とする <code>copy</code>・<code>remove</code> は、通常の書き込み・削除ではなくインストール・アンインストールです。OS がユーザーに確認します。直接 <code>writeFile</code> でインストールすることはできません。</p>
+
+<p><code>system/config/</code> のファイルを変えるには、<a href="permissions.html#protect">一部を除いて</a> Write のほかに Settings が必要です。</p>
 
 <h2 id="section-2">パッケージと OS 更新</h2>
 

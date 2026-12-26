@@ -449,7 +449,7 @@ int 0x80
   <tbody>
     <tr><td>0</td><td>16</td><td>アプリ名</td></tr>
     <tr><td>16</td><td>16</td><td>コネクタ名</td></tr>
-    <tr><td>32</td><td>1</td><td>権限（READ = 1、WRITE = 2、EXTERNAL = 4 の合計）</td></tr>
+    <tr><td>32</td><td>1</td><td>権限（READ = 1、WRITE = 2、EXTERNAL = 4、SETTINGS = 0x20 の合計）</td></tr>
     <tr><td>40</td><td>128</td><td>英語の説明</td></tr>
     <tr><td>168</td><td>256</td><td>引数の JSON Schema</td></tr>
     <tr><td>424</td><td>160 × 2</td><td>チャットに出す文（英語、日本語の順）。「する|した|できなかった」を <code>|</code> で区切る</td></tr>
@@ -619,7 +619,7 @@ int 0x80
       <td>87</td><td>LAUNCH</td><td>INTERACTIVE</td>
       <td>name, name_len, arg, arg_len</td>
       <td>0 / 2</td>
-      <td><code>apps/</code> の name を、引数を渡して起動する。呼んだタスクの持たない権限を持つアプリなら 2</td>
+      <td><code>apps/</code> の name を、引数を渡して起動する。呼んだタスクの持たない権限を持つアプリなら 2。ただし SETTINGS は、断らずに外して起動する</td>
     </tr>
     <tr>
       <td>88</td><td>OVERLAY</td><td>-</td>
