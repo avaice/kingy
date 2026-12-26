@@ -1,4 +1,6 @@
 // PDF・画像・テキストを、用紙に置いたページの画素にする
+import { Cancelled, type Canceller } from "./http.ts";
+
 export interface Paper {
   width: number; // 画素
   height: number;
@@ -8,17 +10,16 @@ export interface Paper {
 
 // top から rows 行の画素（RGBA、用紙の幅）を返す。読めなければ null
 export type Draw = (page: number, top: number, rows: number) => Uint8Array | null;
-export interface Book { pages: number; draw: Draw }
+export interface Book { pages: number; draw: Draw; missing?: boolean; rough?: boolean } // 描けなかったもの、粗く描いた画像があったか（draw のたびに変わる）
 
 interface Size { width: number; height: number }
 
 declare const kingy: {
-  readFile(path: string): string | null;
   readBytes(path: string): Uint8Array | null;
   pdf: {
     open(path: string, password?: string): "read" | "password" | "unsupported" | "format" | null;
     pages(): Size[] | null;
-    render(page: number, scale: number, x: number, y: number, width: number, height: number): { data: Uint8Array; width: number } | null;
+    render(page: number, scale: number, x: number, y: number, width: number, height: number): { data: Uint8Array; width: number; missing: boolean; rough: boolean } | null;
   };
 };
 
@@ -27,7 +28,7 @@ const SAME = 3; // 用紙と同じ大きさとみなす差（pt）
 const FONT_POINTS = 10;
 const LINE_POINTS = 13;
 const TEXT_MARGIN_POINTS = 56;
-const MAX_LINES = 100_000;
+const BREATH = 500; // 折り返しの計算で、画面の操作を受け付ける間隔（行）
 
 const white = (paper: Paper, rows: number): Uint8Array => new Uint8Array(paper.width * rows * 4).fill(255);
 
@@ -65,6 +66,8 @@ export function pdfBook(paper: Paper): Book | null {
     // 横長のページは、右に 90 度回して置く
     const picture = turned ? kingy.pdf.render(page, scale, py, width - px - cw, ch, cw) : kingy.pdf.render(page, scale, px, py, cw, ch);
     if (picture === null) return null;
+    book.missing ||= picture.missing;
+    book.rough ||= picture.rough;
     const from = new Uint32Array(picture.data.buffer, picture.data.byteOffset, picture.data.length / 4);
     const to = new Uint32Array(out.buffer);
     const across = picture.width;
@@ -76,7 +79,8 @@ export function pdfBook(paper: Paper): Book | null {
     }
     return out;
   };
-  return { pages: sizes.length, draw };
+  const book: Book = { pages: sizes.length, draw, missing: false, rough: false };
+  return book;
 }
 
 function surface(paper: Paper): (rows: number, paint: (c: CanvasRenderingContext2D) => void) => Uint8Array {
@@ -124,40 +128,46 @@ export function imageBook(image: HTMLImageElement, paper: Paper): Book {
   return { pages: 1, draw };
 }
 
-// 幅に入るところで折り返す
-function wrap(text: string, width: number, measure: (part: string) => number): string[] {
+// 幅に入るところで折り返す。文字の幅は、1 文字ずつ測ったものを足す
+async function wrap(text: string, width: number, measure: (letter: string) => number, canceller: Canceller): Promise<string[]> {
   const lines: string[] = [];
+  const widths = new Map<string, number>();
+  const widthOf = (letter: string): number => {
+    let known = widths.get(letter);
+    if (known === undefined) widths.set(letter, known = measure(letter));
+    return known;
+  };
   for (const line of text.replace(/\r\n?/g, "\n").replace(/\n$/, "").split(/[\n\f]/)) {
     const letters = Array.from(line.replace(/\t/g, "    "));
     let at = 0;
     do {
-      let low = 1;
-      let high = letters.length - at;
-      while (low < high) {
-        const middle = Math.min(high, Math.max(low + 1, (low + high + 1) >> 1));
-        if (measure(letters.slice(at, at + middle).join("")) <= width) low = middle;
-        else high = middle - 1;
+      let end = at;
+      let space = -1;
+      for (let used = 0; end < letters.length; end++) {
+        used += widthOf(letters[end]);
+        if (letters[end] === " ") space = end;
+        if (used > width && end > at) break;
       }
-      let end = Math.min(letters.length, at + low);
-      if (end < letters.length) {
-        const space = letters.lastIndexOf(" ", end);
-        if (space > at && /[!-~]/.test(letters[end - 1]) && /[!-~]/.test(letters[end])) end = space + 1; // 単語の途中で切らない
-      }
+      // 単語の途中で切らない
+      if (end < letters.length && space > at && /[!-~]/.test(letters[end - 1]) && /[!-~]/.test(letters[end])) end = space + 1;
       lines.push(letters.slice(at, end).join(""));
       at = end;
-      if (lines.length >= MAX_LINES) return lines;
+      if (lines.length % BREATH === 0) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        if (canceller.cancelled) throw new Cancelled();
+      }
     } while (at < letters.length);
   }
   return lines;
 }
 
-export function textBook(text: string, paper: Paper): Book {
+export async function textBook(text: string, paper: Paper, canceller: Canceller): Promise<Book> {
   const unit = paper.dpi / POINT;
   const margin = Math.max(paper.margin, Math.round(TEXT_MARGIN_POINTS * unit));
   const font = `${FONT_POINTS * unit}px monospace`;
   const c = document.createElement("canvas").getContext("2d") as CanvasRenderingContext2D;
   c.font = font;
-  const lines = wrap(text, paper.width - margin * 2, (part: string): number => c.measureText(part).width);
+  const lines = await wrap(text, paper.width - margin * 2, (letter: string): number => c.measureText(letter).width, canceller);
   const step = LINE_POINTS * unit;
   const perPage = Math.max(1, Math.floor((paper.height - margin * 2) / step));
   const band = surface(paper);

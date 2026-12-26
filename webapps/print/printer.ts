@@ -57,6 +57,7 @@ const DPI = 300;
 const MARGIN = 423; // 印刷できない縁が分からないとき（1/100 mm）
 const BAND = 6_000_000; // 一度に描く画素数
 const PART = 1 << 18;
+const MAX_NAME = 255;
 const SIDES: Side[] = ["one-sided", "two-sided-long-edge", "two-sided-short-edge"];
 const BACKS: Record<string, Back> = { DM1: "normal", DM2: "flipped", DM3: "rotated", DM4: "manual-tumble" };
 const WANTED = [
@@ -68,13 +69,27 @@ const WANTED = [
 
 const address = (to: Address): string => `${to.tls ? "ipps" : "ipp"}://${to.host}:${to.port}${to.path}`;
 
+// 名前（IPP の name）は 255 バイトまで。文字の途中では切らない
+function clip(text: string): string {
+  let out = "";
+  let size = 0;
+  for (const letter of text) {
+    size += new TextEncoder().encode(letter).length;
+    if (size > MAX_NAME) break;
+    out += letter;
+  }
+  return out;
+}
+
 // 入力されたアドレス。ipp://・http:// などは付けなくてよい
-export function parseAddress(text: string): { host: string; port: number; path: string } | null {
+export interface Typed { host: string; port: number; path: string; secure: boolean }
+
+export function parseAddress(text: string): Typed | null {
   const found = /^(?:(?:ipps?|https?):\/\/)?([A-Za-z0-9.-]+)(?::(\d{1,5}))?(\/\S*)?$/.exec(text.trim());
   if (!found) return null;
   const port = found[2] === undefined ? PORT : Number(found[2]);
   if (port < 1 || port > 65535) return null;
-  return { host: found[1], port, path: found[3] === undefined || found[3] === "/" ? PATH : found[3] };
+  return { host: found[1], port, path: found[3] === undefined || found[3] === "/" ? PATH : found[3], secure: /^(?:ipps|https):/i.test(text.trim()) };
 }
 
 // 見つけたプリンターの、入力欄に入れるアドレス
@@ -168,7 +183,7 @@ function common(settings: Settings, able: Abilities, copies: number): ipp.Attrib
 }
 
 async function print(to: Address, format: string, settings: Settings, job: ipp.Attributes, body: AsyncIterable<Uint8Array>, canceller: Canceller): Promise<Job> {
-  const about: ipp.Attributes = [["requesting-user-name", ipp.name("Kingy")], ["job-name", ipp.name(settings.title)], ["document-format", ipp.mimeType(format)]];
+  const about: ipp.Attributes = [["requesting-user-name", ipp.name("Kingy")], ["job-name", ipp.name(clip(settings.title))], ["document-format", ipp.mimeType(format)]];
   return jobOf(await send(to, ipp.request(ipp.Operation.print, address(to), about, job), body, canceller));
 }
 
@@ -239,8 +254,11 @@ export function printPages(to: Address, able: Abilities, settings: Settings, boo
 export async function follow(to: Address, id: number): Promise<Job> {
   const wanted = ["job-id", "job-state", "job-state-reasons"].map(ipp.keyword);
   const job = await send(to, ipp.request(ipp.Operation.job, address(to), [["job-id", ipp.integer(id)], ["requesting-user-name", ipp.name("Kingy")], ["requested-attributes", wanted[0], ...wanted.slice(1)]]));
-  const printer = await send(to, ipp.request(ipp.Operation.printer, address(to), [["requested-attributes", ipp.keyword("printer-state-reasons")]]));
-  return { ...jobOf(job), printer: strings(printer, "printer-state-reasons") };
+  return { ...jobOf(job), printer: await printerReasons(to) };
+}
+
+export async function printerReasons(to: Address): Promise<string[]> {
+  return strings(await send(to, ipp.request(ipp.Operation.printer, address(to), [["requested-attributes", ipp.keyword("printer-state-reasons")]])), "printer-state-reasons");
 }
 
 export async function cancelJob(to: Address, id: number): Promise<void> {

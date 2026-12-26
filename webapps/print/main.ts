@@ -1,6 +1,6 @@
 import { Cancelled, Canceller, HttpError, type Address } from "./http.ts";
 import { imageBook, loadImage, pdfBook, textBook, type Book, type Paper } from "./pages.ts";
-import { IppError, abilities, cancelJob, follow, parseAddress, printPages, printPdf, showAddress, type Abilities, type Job, type Media, type Printer, type Settings } from "./printer.ts";
+import { IppError, abilities, cancelJob, follow, parseAddress, printPages, printPdf, printerReasons, showAddress, type Abilities, type Job, type Media, type Printer, type Settings, type Typed } from "./printer.ts";
 import type { Side } from "./raster.ts";
 
 type Vars = Record<string, string | number>;
@@ -15,6 +15,8 @@ declare const kingy: {
   language: string;
   argument: string | null;
   readFile(path: string): string | null;
+  readBytes(path: string): Uint8Array | null;
+  drives(): { path: string; label: string }[];
   writeFile(path: string, text: string): boolean;
   readDir(path: string): Entry[] | null;
   createDir(path: string): boolean;
@@ -40,6 +42,8 @@ const SAVED = `${HOME}/printers.json`;
 const IMAGES = ["png", "jpg", "jpeg", "gif", "webp", "svg"];
 const TROUBLES = ["media-empty", "media-needed", "media-jam", "marker-supply-empty", "toner-empty", "cover-open", "door-open", "input-tray-missing", "output-area-full", "paused", "shutdown", "offline"];
 const POLL_MS = 2000;
+const SENDING_POLL_MS = 5000;
+const RETRY_MS = 5000; // つながらないプリンターに、つなぎ直すまでの時間
 const MAX_COPIES = 99;
 const PENDING = 3;
 const HELD = 4;
@@ -54,6 +58,11 @@ const OCCUPIED = 0x507;
 const t = (key: string, vars?: Vars): string => kingy.t(key, vars);
 const $ = (id: string): Control => document.getElementById(id) as Control;
 const baseName = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
+// ダイアログの幅に収める
+const short = (name: string): string => {
+  const line = name.replace(/\s+/g, " ");
+  return line.length > 28 ? `${line.slice(0, 17)}…${line.slice(-10)}` : line;
+};
 const parent = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf("/")));
 const join = (dir: string, name: string): string => (dir === "" ? name : `${dir}/${name}`);
 
@@ -73,7 +82,7 @@ function reasonOf(error: unknown): string {
   if (error instanceof HttpError) return t(error.status === 401 || error.status === 403 ? "locked" : "http");
   if (error instanceof IppError) return t(error.status === NOT_ACCEPTING ? "notAccepting" : error.status === OCCUPIED ? "busy" : "refused");
   const key = error instanceof Error ? error.message : "";
-  return t(["address", "connection", "certificate", "tls", "read"].includes(key) ? key : "failed");
+  return t(["address", "connection", "certificate", "tls", "read", "unsupported", "noGray", "badPages"].includes(key) ? key : "failed");
 }
 
 // 印刷を止めている理由。知らないものと、注意だけのものは出さない
@@ -150,7 +159,8 @@ function save(): void {
 const certificateOf = (error: unknown): string | null => (error as { certificate?: string } | null)?.certificate ?? null;
 
 // 暗号化してつなげれば、そうする。証明書は、ふつう自分で署名したものなので、最初に見たものを覚える
-async function meet(host: string, port: number, path: string): Promise<{ to: Address; able: Abilities }> {
+// secure（ipps:// などを付けて入力した）か、証明書を受け取った後なら、暗号化しない接続には切り替えない
+async function meet({ host, port, path, secure }: Typed): Promise<{ to: Address; able: Abilities }> {
   let to: Address = { host, port, path, tls: true, certificate: "" };
   for (;;) {
     try {
@@ -158,7 +168,7 @@ async function meet(host: string, port: number, path: string): Promise<{ to: Add
     } catch (error) {
       const hash = certificateOf(error);
       if (to.tls && to.certificate === "" && hash !== null) to = { ...to, certificate: hash };
-      else if (to.tls && error instanceof Error && ["tls", "connection"].includes(error.message)) to = { ...to, tls: false, certificate: "" };
+      else if (to.tls && !secure && to.certificate === "" && error instanceof Error && ["tls", "connection"].includes(error.message)) to = { ...to, tls: false, certificate: "" };
       else throw error;
     }
   }
@@ -169,13 +179,25 @@ async function trust(printer: Printer, error: unknown): Promise<boolean> {
   const hash = certificateOf(error);
   if (hash === null || hash === printer.certificate) return false;
   const answer = await kingy.dialog({
-    text: t("certificateChanged", { name: printer.name }), icon: "warning",
+    text: t("certificateChanged", { name: short(printer.name) }), icon: "warning",
     buttons: [{ label: t("connect"), value: "yes" }, { label: t("cancel"), value: "" }],
   });
   if (answer.button !== "yes") return false;
   printer.certificate = hash;
   save();
   return true;
+}
+
+// 登録してあるプリンターに、覚えた証明書でつなぐ
+async function meetAgain(printer: Printer): Promise<{ to: Address; able: Abilities }> {
+  for (;;) {
+    try {
+      const able = await abilities(printer);
+      return { to: printer, able };
+    } catch (error) {
+      if (!(await trust(printer, error))) throw error;
+    }
+  }
 }
 
 function showAbilities(got: Abilities, keep = false): void {
@@ -206,8 +228,10 @@ async function connect(printer: Printer | null): Promise<void> {
     } catch (error) {
       if (turn !== asked) return;
       setState(reasonOf(error), true);
-      if (!(await trust(printer, error)) || turn !== asked) return;
-      setState(t("connecting"));
+      if (await trust(printer, error)) setState(t("connecting"));
+      else if (certificateOf(error) !== null) return;
+      else await pause(RETRY_MS); // 電源が入るまで待つ
+      if (turn !== asked) return;
     }
   }
 }
@@ -280,7 +304,8 @@ async function add(): Promise<void> {
     able = null;
     render();
     try {
-      const got = await meet(parsed.host, parsed.port, parsed.path);
+      const known = printers.find(p => p.tls && p.host === parsed.host && p.port === parsed.port && p.path === parsed.path);
+      const got = known ? await meetAgain(known) : await meet(parsed);
       if (turn !== asked) return;
       current = { ...got.to, name: got.able.name };
       printers = printers.filter(p => p.host !== parsed.host || p.port !== parsed.port || p.path !== parsed.path).concat(current);
@@ -290,6 +315,7 @@ async function add(): Promise<void> {
       return;
     } catch (error) {
       if (turn !== asked) return;
+      setState("");
       await message(reasonOf(error));
       void connect(before);
     }
@@ -299,7 +325,7 @@ async function add(): Promise<void> {
 async function remove(): Promise<void> {
   const target = current;
   if (target === null) return;
-  const answer = await kingy.dialog({ text: t("removeText", { name: target.name }), icon: "warning", buttons: [{ label: t("remove"), value: "yes" }, { label: t("cancel"), value: "" }] });
+  const answer = await kingy.dialog({ text: t("removeText", { name: short(target.name) }), icon: "warning", buttons: [{ label: t("remove"), value: "yes" }, { label: t("cancel"), value: "" }] });
   if (answer.button !== "yes") return;
   printers = printers.filter(p => p !== target);
   save();
@@ -322,6 +348,18 @@ async function openPdf(path: string): Promise<Source | string | null> {
   }
 }
 
+function decodeText(data: Uint8Array): string | null {
+  const utf16 = data[0] === 0xff && data[1] === 0xfe ? "utf-16le" : data[0] === 0xfe && data[1] === 0xff ? "utf-16be" : null;
+  for (const label of utf16 !== null ? [utf16] : ["utf-8", "shift_jis"]) {
+    try {
+      return new TextDecoder(label, { fatal: true }).decode(data);
+    } catch {
+      // 次の文字コードで読む
+    }
+  }
+  return null;
+}
+
 async function read(path: string): Promise<Source | string | null> {
   const type = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
   if (type === "pdf") return openPdf(path);
@@ -329,9 +367,10 @@ async function read(path: string): Promise<Source | string | null> {
     const image = await loadImage(path);
     return image === null ? t("format") : { kind: "image", path, image, count: 1 };
   }
-  const text = kingy.readFile(path);
-  if (text === null) return t("read");
-  return text.includes("\0") ? t("format") : { kind: "text", path, text, count: null };
+  const data = kingy.readBytes(path);
+  if (data === null) return t("read");
+  const text = decodeText(data);
+  return text === null || text.includes("\0") ? t("format") : { kind: "text", path, text, count: null };
 }
 
 async function openFile(path: string): Promise<void> {
@@ -344,9 +383,9 @@ async function openFile(path: string): Promise<void> {
   render();
 }
 
-function bookOf(from: Source, paper: Paper): Book | null {
+async function bookOf(from: Source, paper: Paper, canceller: Canceller): Promise<Book | null> {
   if (from.kind === "pdf") return pdfBook(paper);
-  return from.kind === "image" ? imageBook(from.image, paper) : textBook(from.text, paper);
+  return from.kind === "image" ? imageBook(from.image, paper) : textBook(from.text, paper, canceller);
 }
 
 // ---- 印刷 ----
@@ -382,14 +421,9 @@ async function start(): Promise<void> {
   const size = (value: number): number => Math.round((value * now.dpi) / 2540);
   const paper = { width: size(media.width), height: size(media.height), dpi: now.dpi, margin: size(now.margin) };
 
-  let book: Book | null = null;
-  let count = from.count;
-  if (count === null) {
-    book = bookOf(from, paper);
-    count = book?.pages ?? 0;
-  }
-  const ranges = $("some").checked ? parseRange($("range").value, count) : null;
-  if ($("some").checked && ranges === null) return message(t("badPages"));
+  const ranges = $("some").checked;
+  const range = $("range").value;
+  if (ranges && from.count !== null && parseRange(range, from.count) === null) return message(t("badPages"));
 
   const canceller = new Canceller();
   const mine = { canceller, job: 0, stopping: false, stopped: false };
@@ -397,33 +431,67 @@ async function start(): Promise<void> {
   $("progress").textContent = t("sendingFile");
   render();
   let result = "";
+  let stuck: string | null = null;
+  let sending = t("sendingFile");
+  const show = (): void => { $("progress").textContent = stuck ?? sending; };
+  const watcher = watchPrinter(printer, reason => {
+    stuck = reason;
+    show();
+  });
   try {
     // PDF を受け取れるプリンターには、そのまま送る。パスワードの要るものは、開けたページを画素にして送る
-    const whole = from.kind === "pdf" && !from.locked && now.pdf && (ranges === null || now.ranges) && (copies === 1 || copies <= now.copies);
+    const gray = !settings.gray || !now.color || now.modes.includes("monochrome"); // 白黒を頼める
+    const whole = from.kind === "pdf" && !from.locked && now.pdf && (!ranges || now.ranges) && (copies === 1 || copies <= now.copies);
     let job: Job;
-    if (whole) {
-      job = await printPdf(printer, now, settings, from.path, ranges, canceller);
+    let flaw: string | null = null;
+    if (whole && gray) {
+      job = await printPdf(printer, now, settings, from.path, ranges ? parseRange(range, from.count ?? 0) : null, canceller);
     } else if (now.raster !== null) {
-      book ??= bookOf(from, paper);
+      const book = await bookOf(from, paper, canceller);
       if (book === null) throw new Error("read");
-      const pages = (ranges ?? [[1, count]]).flatMap(([first, last]) => Array.from({ length: last - first + 1 }, (_, i) => first - 1 + i));
-      job = await printPages(printer, now, settings, book, pages, paper, canceller, (n, all) => { $("progress").textContent = t("sending", { n, all }); });
+      const chosen = ranges ? parseRange(range, book.pages) : [[1, book.pages]];
+      if (chosen === null) throw new Error("badPages");
+      const pages = chosen.flatMap(([first, last]) => Array.from({ length: last - first + 1 }, (_, i) => first - 1 + i));
+      job = await printPages(printer, now, settings, book, pages, paper, canceller, (n, all) => {
+        sending = t("sending", { n, all });
+        show();
+      });
+      flaw = book.missing ? "missing" : book.rough ? "rough" : null;
     } else {
-      throw new Error("unsupported");
+      throw new Error(whole ? "noGray" : "unsupported");
     }
+    watcher.stop();
     mine.job = job.id;
     result = await watch(printer, job, mine);
+    if (flaw !== null && result === t("done")) await message(t(flaw));
   } catch (error) {
     result = t("cancelled");
     if (!(error instanceof Cancelled)) {
       result = "";
-      await message(error instanceof Error && error.message === "unsupported" ? t("unsupported") : reasonOf(error));
+      await message(reasonOf(error));
     }
+  } finally {
+    watcher.stop();
   }
   working = null;
   $("progress").textContent = result;
   render();
   void refresh();
+}
+
+// 送っている間も、プリンターが止まった理由を調べる
+function watchPrinter(printer: Printer, change: (reason: string | null) => void): { stop: () => void } {
+  let stopped = false;
+  void (async () => {
+    for (;;) {
+      await pause(SENDING_POLL_MS);
+      if (stopped) return;
+      const got = await printerReasons(printer).catch(() => null);
+      if (stopped) return;
+      if (got !== null) change(trouble(got));
+    }
+  })();
+  return { stop: () => { stopped = true; } };
 }
 
 // 印刷が終わるまで、様子を見る
@@ -470,6 +538,16 @@ async function stop(): Promise<void> {
   }
 }
 
+let asking = false;
+
+async function askClose(): Promise<void> {
+  if (asking) return;
+  asking = true;
+  const answer = await kingy.dialog({ text: t("closeText"), icon: "warning", buttons: [{ label: t("stop"), value: "yes" }, { label: t("cancel"), value: "" }] });
+  asking = false;
+  if (answer.button === "yes") kingy.exit();
+}
+
 // 選んだ設定を残したまま、状態だけを新しくする
 async function refresh(): Promise<void> {
   const printer = current;
@@ -483,18 +561,23 @@ async function refresh(): Promise<void> {
 const fileList = document.getElementById("file-list") as List;
 let dialogDir = "";
 let entries: Entry[] = [];
+let drives: { path: string; label: string }[] = [];
 
 function enter(dir: string): boolean {
   const list = kingy.readDir(dir);
   if (list === null) return false;
+  drives = dir === "" ? kingy.drives() : [];
   const key = (e: Entry): string => (e.dir ? "0" : "1") + e.name.toLowerCase();
   dialogDir = dir;
   entries = list.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
-  $("file-path").textContent = [t("userSpace"), ...dir.split("/").filter(Boolean)].join("\\");
+  const onDrive = /^usb\d+:/.test(dir);
+  $("file-path").textContent = [...(onDrive ? [] : [t("userSpace")]), ...dir.split("/").filter(Boolean)].join("\\");
   $("file-up").className = dir === "" ? "tool off" : "tool";
-  fileList.replaceChildren(...entries.map(e => {
+  // 一番上には、外付けの USB ドライブも並べる
+  const rows = drives.map(d => `${d.label || t("usbDrive")} (${d.path})`).concat(entries.map(e => (e.dir ? `${e.name}/` : e.name)));
+  fileList.replaceChildren(...rows.map(row => {
     const item = document.createElement("k-item");
-    item.textContent = e.dir ? `${e.name}/` : e.name;
+    item.textContent = row;
     return item;
   }));
   fileList.selected = -1;
@@ -527,11 +610,13 @@ function confirmFile(): void {
 }
 
 fileList.addEventListener("change", () => {
-  const entry = entries[fileList.selected];
+  const entry = entries[fileList.selected - drives.length];
   if (entry && !entry.dir) $("file-field").value = entry.name;
 });
 fileList.addEventListener("open", () => {
-  const entry = entries[fileList.selected];
+  const drive = drives[fileList.selected];
+  if (drive) return void enter(drive.path);
+  const entry = entries[fileList.selected - drives.length];
   if (!entry) return;
   $("file-field").value = entry.name;
   confirmFile();
@@ -561,6 +646,12 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
   if (answerAddress) closeAdd(null);
   else if (choosing()) choose(false);
   else if (working === null) kingy.exit();
+});
+// 送っている途中で閉じると、残りのページが印刷されない
+window.addEventListener("beforeunload", (e: Event) => {
+  if (working === null || working.job !== 0) return;
+  e.preventDefault();
+  void askClose();
 });
 
 document.title = t("title");

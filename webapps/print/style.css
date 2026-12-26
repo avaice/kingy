@@ -40,4 +40,6 @@ body { font: 12px/16px sans-serif; color: #222222; background: #f2f2f2; cursor: 
 .tool { display: flex; align-items: center; justify-content: center; flex: none; width: 24px; height: 22px; border: 1px solid transparent; border-radius: 3px; outline: none; transition: background-color 150ms, border-color 150ms; }
 .tool:hover { background-color: #d6ecff; border-color: #9c9c9c; transition-duration: 100ms; }
 .tool:active { background-color: #b8dcf7; }
+.tool.off { opacity: 0.35; }
+.tool.off:hover { background: none; border-color: transparent; }
 .tool:focus-visible { border-color: #1375bf; }
