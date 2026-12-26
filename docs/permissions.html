@@ -56,16 +56,17 @@
   </thead>
   <tbody>
     <tr><td>READ</td><td>0x01</td><td>ファイルやログを読む</td><td>できる</td></tr>
-    <tr><td>WRITE</td><td>0x02</td><td>ファイルや設定を書く</td><td>できる</td></tr>
+    <tr><td>WRITE</td><td>0x02</td><td>ファイルを書く、音量を変える</td><td>できる</td></tr>
     <tr><td>EXTERNAL</td><td>0x04</td><td>ネットワークを使う</td><td>できる</td></tr>
     <tr><td>UPDATE</td><td>0x08</td><td>更新を適用する、インストーラーで再起動する</td><td>できない</td></tr>
     <tr><td>SYSTEM</td><td>0x10</td><td>電源を切る、再起動する、スリープする</td><td>できない</td></tr>
+    <tr><td>SETTINGS</td><td>0x20</td><td>画面、言語、時計、Wi-Fi、入力などの設定を変える、シェルを起動し直す</td><td>できる</td></tr>
     <tr><td>INTERACTIVE</td><td>0x80</td><td>アプリを開く、音を出す</td><td>できない</td></tr>
   </tbody>
 </table>
 
 <ul>
-  <li>0x20、0x40 は予約。使ってはならない。</li>
+  <li>0x40 は予約。使ってはならない。</li>
   <li>「宣言できる」権限だけを、アプリとコネクタが宣言できる（<a href="#declare">6 章</a>）。</li>
   <li>システムコールごとに、必要な権限が決まっている。<a href="syscalls.html">システムコール</a>の各表の「権限」の列に書いてある。</li>
 </ul>
@@ -129,7 +130,7 @@
 
 <ol>
   <li>アプリは、画面として動くときに使う権限を宣言しなければならない。コネクタは、使う権限をコネクタごとに宣言しなければならない。宣言のないものは、権限なしとして扱う。</li>
-  <li>宣言できるのは、READ、WRITE、EXTERNAL だけ。ほかのビットが書いてあっても、カーネルは無視しなければならない。</li>
+  <li>宣言できるのは、READ、WRITE、EXTERNAL、SETTINGS だけ。ほかのビットが書いてあっても、カーネルは無視しなければならない。</li>
   <li>アプリの宣言は、ヘッダの位置 16 の 1 バイトに、権限の値の合計で書かなければならない。</li>
   <li>コネクタの宣言は、ヘッダのコネクタの表の、各件の位置 24 の 1 バイトに、権限の値の合計で書かなければならない。</li>
   <li>表にない名前のコネクタは、呼べてはならない。</li>
@@ -166,7 +167,7 @@
 </table>
 
 <ul>
-  <li>使える名前は <code>Read</code>、<code>Write</code>、<code>External</code>。<code>app.json</code> では大文字小文字を区別しない。</li>
+  <li>使える名前は <code>Read</code>、<code>Write</code>、<code>External</code>、<code>Settings</code>。<code>app.json</code> では大文字小文字を区別しない。</li>
   <li>知らない名前は、ネイティブではコンパイルエラー、HTML アプリではパッケージの作成エラーにしなければならない。</li>
 </ul>
 
@@ -181,8 +182,9 @@
 <h2 id="open">7. アプリを開く</h2>
 
 <ol>
-  <li>アプリを開くタスクは、開かれるアプリが宣言した権限を、すべて持っていなければならない。</li>
+  <li>アプリを開くタスクは、開かれるアプリが宣言した権限のうち、SETTINGS 以外をすべて持っていなければならない。</li>
   <li>持っていないときは、開いてはならない。OPEN は 2 を返す。開こうとしたタスクは止めない。</li>
+  <li>開くタスクが SETTINGS を持っていないときは、開かれるアプリから SETTINGS を外さなければならない。</li>
   <li>ユーザーの操作（ランチャー、デスクトップ）で開くときは、この制限を受けない。</li>
 </ol>
 
@@ -215,6 +217,13 @@
   <li>パスの書き方（<code>.</code> や <code>..</code> を含むなど）が違っても、同じファイルを指すなら保護しなければならない（親ディレクトリを実際に解決して比べる）。</li>
   <li>これらを変えられるのは、<a href="#update">10 章</a>の更新だけ。</li>
   <li>これ以外のパスには、権限があれば書ける。</li>
+</ul>
+
+<h3>設定のフォルダー</h3>
+
+<ul>
+  <li><code>system/config/</code> の中は、WRITE を持つタスクも、SETTINGS を持っていなければ、システムコールで書き換え・削除・作成してはならない（<code>ERROR</code> を返す）。</li>
+  <li>次のファイルは、アプリが覚えておくものなので、WRITE だけで書ける。<code>associations.ini</code>、<code>audio.ini</code>、<code>bookmarks.txt</code>、<code>desktop.txt</code>、<code>favorites.txt</code>、<code>home.txt</code>、<code>sites.txt</code>、<code>start.ini</code></li>
 </ul>
 
 <h2 id="update">10. 更新の適用</h2>
@@ -276,7 +285,7 @@
   <tbody>
     <tr><td>ファイル</td><td><code>system/config/ai_tools.ini</code></td></tr>
     <tr><td>書式</td><td><code>キー=値</code> を 1 行に 1 つ。前後の空白は無視する。先頭の 128 バイトだけ読む</td></tr>
-    <tr><td>キー</td><td><code>read</code>、<code>write</code>、<code>external</code>（READ、WRITE、EXTERNAL に対応）</td></tr>
+    <tr><td>キー</td><td><code>read</code>、<code>write</code>、<code>external</code>、<code>settings</code>（READ、WRITE、EXTERNAL、SETTINGS に対応）</td></tr>
     <tr><td>値</td><td><code>always</code>、<code>ask</code>、<code>restrict</code></td></tr>
   </tbody>
 </table>
@@ -300,6 +309,7 @@
     <tr><td><code>read</code></td><td><code>always</code></td></tr>
     <tr><td><code>write</code></td><td><code>ask</code></td></tr>
     <tr><td><code>external</code></td><td><code>ask</code></td></tr>
+    <tr><td><code>settings</code></td><td><code>ask</code></td></tr>
   </tbody>
 </table>
 

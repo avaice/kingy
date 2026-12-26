@@ -1,0 +1,7 @@
+[package]
+name = "battery"
+version = "0.1.0"
+edition = "2024"
+
+# バッテリーの残り時間の推測。カーネルが使う。機器に依存しないので Mac でテストできる
+[dependencies]

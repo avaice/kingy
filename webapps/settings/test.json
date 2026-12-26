@@ -1,5 +1,5 @@
 {
-  "size": [480, 476],
+  "size": [480, 506],
   "touchpad": true,
   "steps": [
     "shot appearance",
@@ -9,6 +9,7 @@
     "click #date", "key Ctrl+a", "text 2027/3/5", "click #apply", "wait 1200",
     "click .tab[data-tab=\"input\"]", "click #layout", "key Down", "key Enter", "click #swap",
     {"step": "click #tap", "only": "apprun"}, "shot input",
+    "click .tab[data-tab=\"ai\"]", "shot ai",
     "click .tab[data-tab=\"language\"]"
   ],
   "expect": [

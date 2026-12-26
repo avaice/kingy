@@ -107,6 +107,9 @@ struct Shared {
 
 static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
 static DONE: AtomicBool = AtomicBool::new(false);
+// system/config/ のうち、Settings がなくても書けるもの（カーネルの syscall.rs と同じ）
+const APP_CONFIG: [&str; 8] = ["associations.ini", "audio.ini", "bookmarks.txt", "desktop.txt", "favorites.txt", "home.txt", "sites.txt", "start.ini"];
+
 static mut HOST: Option<Host> = None;
 
 fn host() -> &'static mut Host {
@@ -409,7 +412,21 @@ impl Host {
         output.status.success().then_some(output.stdout)
     }
 
-    // アプリが書いてよい場所か。カーネルと同じく、apps/ は INSTALL_APP と REMOVE_APP だけが書く
+    // 動いているタスクの権限
+    fn permissions(&self) -> u8 {
+        let all = if self.bare() {
+            kingy::Permission::External as u8
+        } else if self.setup.browser {
+            let settings = self.setup.package.get(16).copied().unwrap_or(0) & kingy::Permission::Settings as u8; // 設定アプリのコネクタ
+            0x87 | settings
+        } else {
+            let update = if self.setup.name == "sysinfo" { 8 } else { 0 }; // 更新アプリ
+            self.setup.package.get(16).copied().unwrap_or(0) & 0x27 | 0x80 | update
+        };
+        all & self.kept
+    }
+
+    // アプリが書いてよい場所か。カーネルと同じく、apps/ は INSTALL_APP と REMOVE_APP だけが、system/config/ は Settings を持つアプリだけが書く
     fn writable(&self, path: &str) -> Option<PathBuf> {
         if !path.starts_with("usb1:") {
             let mut parts = Vec::new();
@@ -421,6 +438,11 @@ impl Host {
                 }
             }
             if parts.first().is_some_and(|dir| dir.eq_ignore_ascii_case("apps")) {
+                return None;
+            }
+            let config = parts.len() >= 2 && parts[0].eq_ignore_ascii_case("system") && parts[1].eq_ignore_ascii_case("config");
+            let app_config = parts.len() == 3 && APP_CONFIG.iter().any(|name| parts[2].eq_ignore_ascii_case(name));
+            if config && !app_config && self.permissions() & kingy::Permission::Settings as u8 == 0 && self.on_disk("system/config").is_dir() {
                 return None;
             }
         }
@@ -654,7 +676,7 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             97 => 0,
             122 if h.setup.connections => copy_out(b"webtraveler\t49153\t93.184.215.14\t443\nwebtraveler\t49154\t151.101.1.140\t443\nchat\t49160\t160.79.104.10\t443\n", bytes_mut(a[0], a[1])), // CONNECTIONS
             122 => 0,
-            98 if h.setup.battery => 204 << 16 | 1 << 9 | 62, // BATTERY（62%、残り 204 分）
+            98 if h.setup.battery => 200 << 16 | 1 << 9 | 62, // BATTERY（62%、残り 200 分）
             98 => 0,
             59 => unsupported(format!("power {}", a[0])),
             105 => 0,                                   // APPEARANCE: default theme without a running desktop
@@ -981,12 +1003,7 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 h.usb_label = label.to_ascii_uppercase();
                 0
             }
-            60 if h.bare() => (kingy::Permission::External as u8 & h.kept) as u64,
-            60 if h.setup.browser => (0x87 & h.kept) as u64,
-            60 => {
-                let update = if h.setup.name == "sysinfo" { 8 } else { 0 }; // 更新アプリ
-                ((h.setup.package.get(16).copied().unwrap_or(0) & 7 | 0x80 | update) & h.kept) as u64
-            }
+            60 => h.permissions() as u64,
             // LOG: システムログの代わりに標準エラーに出す
             109 => {
                 eprintln!("{}: {}", h.setup.name, String::from_utf8_lossy(bytes(a[0], a[1])).lines().next().unwrap_or(""));

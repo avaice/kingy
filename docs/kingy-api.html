@@ -27,7 +27,7 @@
 <p>Kingy が提供する Web アプリ向けの JavaScript API です。通常の Web サイトに自動で公開されるものではありません。画面のあるアプリでは <code>globalThis.kingy</code> が使えます。画面を持たないコネクタにも一部を公開します。ブラウザー標準 API の一覧ではありません。内部ブリッジ <code>__kingy</code> はアプリから直接使わないでください。</p>
 
 <ul>
-<li><a href="app-json.html">マニフェスト（app.json）</a> に権限を宣言します。以下の「Read」「Write」「External」が不足すると、明示的な権限チェックを行う API は <code>Error: missing permission: …</code> を送出します。権限を持っていても、パスやユーザー確認などの実行時制約は別に適用されます。</li>
+<li><a href="app-json.html">マニフェスト（app.json）</a> に権限を宣言します。以下の「Read」「Write」「External」「Settings」が不足すると、明示的な権限チェックを行う API は <code>Error: missing permission: …</code> を送出します。権限を持っていても、パスやユーザー確認などの実行時制約は別に適用されます。</li>
 <li>表中の「画面」は、画面のあるアプリ専用です。コネクタではこれらの機能を使えません。「シェル」はさらに、カーネルがデスクトップとして起動したシェル専用です。</li>
 <li><a href="web-app-ui.html">カスタム UI 要素</a> には <code>k-field</code> や <code>k-webview</code> の属性、JS プロパティ、イベントをまとめています。</li>
 </ul>
@@ -56,7 +56,7 @@
 <tr><td><code>openers(path)</code></td><td><code>path</code> の種類を開けるアプリの <code>[{name, title, chosen}]</code>。<code>title</code> の順。<code>chosen</code> は、ユーザーが選んだアプリなら <code>true</code>。</td><td>Read</td></tr>
 <tr><td><code>appTitle(path)</code></td><td>パッケージの表示名。現言語にないときは英語にフォールバック。取得できなければ <code>null</code>。</td><td>Read</td></tr>
 <tr><td><code>appIcon(path, size = 16)</code></td><td>パッケージの PNG data URL。サイズは 16 / 32 px。画像がなければ <code>null</code>。</td><td>Read</td></tr>
-<tr><td><code>launch(app, argument?)</code></td><td><code>apps/</code> のアプリを識別名で起動。任意の起動引数を渡せる。成功なら <code>true</code>。</td><td>画面</td></tr>
+<tr><td><code>launch(app, argument?)</code></td><td><code>apps/</code> のアプリを識別名で起動。任意の起動引数を渡せる。成功なら <code>true</code>。呼び出し元に Settings がなければ、アプリから Settings を外して起動する。</td><td>画面</td></tr>
 <tr><td><code>runFolder(dir)</code></td><td><code>app.json</code> とファイルを検証し、パッケージを作らずに <code>index.html</code> を起動。宣言された権限で動く。成功は <code>null</code>、失敗は理由の文字列。OS が確認することがある。</td><td>画面、Read</td></tr>
 <tr><td><code>argument</code></td><td>起動時の文字列（開くファイルなど）。なければ <code>null</code>。</td><td>—</td></tr>
 <tr><td><code>exit()</code></td><td>Web ストレージを書き出してアプリを終了。成功時は戻らない。</td><td>画面</td></tr>
@@ -64,6 +64,8 @@
 </table>
 
 <p><code>apps/&lt;識別名&gt;</code> を対象とする <code>copy</code>・<code>remove</code> は、通常の書き込み・削除ではなくインストール・アンインストールです。OS がユーザーに確認します。直接 <code>writeFile</code> でインストールすることはできません。</p>
+
+<p><code>system/config/</code> のファイルを変えるには、<a href="permissions.html#protect">一部を除いて</a> Write のほかに Settings が必要です。</p>
 
 <h2 id="section-2">パッケージと OS 更新</h2>
 
@@ -90,19 +92,19 @@
 <tr><td><code>revision()</code></td><td>ファイルや背景、音量などが変更されたかを比較するための文字列。</td><td>—</td></tr>
 <tr><td><code>display()</code></td><td><code>{width, height, scale}</code>。幅と高さは画素、倍率は %。</td><td>—</td></tr>
 <tr><td><code>resolutions()</code></td><td>利用可能な解像度 <code>[{width, height}]</code>。</td><td>—</td></tr>
-<tr><td><code>applyDisplay()</code></td><td><code>system/config/display.ini</code> の設定を反映。成功なら <code>true</code>。</td><td>Write</td></tr>
+<tr><td><code>applyDisplay()</code></td><td><code>system/config/display.ini</code> の設定を反映。成功なら <code>true</code>。</td><td>Settings</td></tr>
 <tr><td><code>wallpaper()</code></td><td>現在のデスクトップ背景画像のパス、未指定なら <code>null</code>。</td><td>—</td></tr>
-<tr><td><code>applyWallpaper(path?)</code></td><td>PNG・JPEG・GIF・WebP の画像を背景に設定。省略または <code>null</code> で画像なし。成功なら <code>true</code>。</td><td>Write</td></tr>
+<tr><td><code>applyWallpaper(path?)</code></td><td>PNG・JPEG・GIF・WebP の画像を背景に設定。省略または <code>null</code> で画像なし。成功なら <code>true</code>。</td><td>Write + Settings</td></tr>
 <tr><td><code>language</code></td><td>現在のアプリの言語。<code>ja</code> または <code>en</code>。</td><td>—</td></tr>
-<tr><td><code>applyLanguage()</code></td><td><code>system/config/language.ini</code> を反映し、呼び出し元の翻訳も読み直す。成功なら <code>true</code>。</td><td>Write</td></tr>
+<tr><td><code>applyLanguage()</code></td><td><code>system/config/language.ini</code> を反映し、呼び出し元の翻訳も読み直す。成功なら <code>true</code>。</td><td>Settings</td></tr>
 <tr><td><code>t(key, vars?)</code></td><td>同梱された <code>strings/&lt;language&gt;.json</code> の値。現在の言語→英語→キー自体の順でフォールバック。対応するプロパティがあれば <code>{name}</code> を <code>vars.name</code> で置換。</td><td>—</td></tr>
 <tr><td><code>timeZone</code></td><td>現在の IANA タイムゾーン識別子。</td><td>—</td></tr>
 <tr><td><code>timeZones()</code></td><td><code>[{id, offset}]</code>。現在時刻での UTC からのオフセット（分）。</td><td>—</td></tr>
-<tr><td><code>setTimeZone(id)</code></td><td>IANA 識別子を設定に書いて反映。未知の識別子や失敗は <code>false</code>。</td><td>Write</td></tr>
-<tr><td><code>setTime(ms)</code></td><td>時計を 1970 年からのミリ秒に合わせる（秒に丸める）。2000〜2099 年（UTC）以外や失敗は <code>false</code>。</td><td>Write</td></tr>
+<tr><td><code>setTimeZone(id)</code></td><td>IANA 識別子を設定に書いて反映。未知の識別子や失敗は <code>false</code>。</td><td>Write + Settings</td></tr>
+<tr><td><code>setTime(ms)</code></td><td>時計を 1970 年からのミリ秒に合わせる（秒に丸める）。2000〜2099 年（UTC）以外や失敗は <code>false</code>。</td><td>Settings</td></tr>
 <tr><td><code>networkTime(server)</code></td><td>NTP サーバーに聞いた今の時刻（1970 年からのミリ秒）の <code>Promise</code>。失敗は <code>null</code>。時計は変えない。</td><td>画面、External</td></tr>
 <tr><td><code>findServices(type)</code></td><td>LAN で <code>type</code>（<code>&quot;_ipp._tcp&quot;</code> など）のサービスを mDNS で 3 秒（返事に足りない情報があれば 6 秒）探し、<code>[{name, address, port, text}]</code> の <code>Promise</code> を返す。<code>address</code> は IPv4 アドレス、<code>text</code> は TXT レコードの項目名（小文字）と値。失敗は <code>null</code>。</td><td>画面、External</td></tr>
-<tr><td><code>restartShell()</code></td><td>アプリを終了させ、デスクトップを起動し直す。戻る場合は失敗（<code>false</code>）。</td><td>Write</td></tr>
+<tr><td><code>restartShell()</code></td><td>アプリを終了させ、デスクトップを起動し直す。戻る場合は失敗（<code>false</code>）。</td><td>Settings</td></tr>
 </tbody>
 </table>
 
@@ -112,13 +114,13 @@
 <thead><tr><th scope="col">API</th><th scope="col">結果と動作</th><th scope="col">条件</th></tr></thead>
 <tbody>
 <tr><td><code>keyboard.settings()</code></td><td><code>{layout, swap}</code>。<code>layout</code> は <code>us</code>・<code>jis</code>。<code>swap</code> は Ctrl と Super（Cmd・Windows キー）の入れ替え。</td><td>—</td></tr>
-<tr><td><code>keyboard.set({layout, swap})</code></td><td>省いた項目はそのままにして設定し、<code>system/config/keyboard.ini</code> に保存。成功なら <code>true</code>。</td><td>Write</td></tr>
+<tr><td><code>keyboard.set({layout, swap})</code></td><td>省いた項目はそのままにして設定し、<code>system/config/keyboard.ini</code> に保存。成功なら <code>true</code>。</td><td>Write + Settings</td></tr>
 <tr><td><code>touchpad.settings()</code></td><td><code>{speed, max, tap}</code>。<code>speed</code> は 1〜<code>max</code>。トラックパッドがなければ <code>null</code>。</td><td>—</td></tr>
-<tr><td><code>touchpad.set({speed, tap})</code></td><td>省いた項目はそのままにして設定し、<code>system/config/touchpad.ini</code> に保存。成功なら <code>true</code>。</td><td>Write</td></tr>
+<tr><td><code>touchpad.set({speed, tap})</code></td><td>省いた項目はそのままにして設定し、<code>system/config/touchpad.ini</code> に保存。成功なら <code>true</code>。</td><td>Write + Settings</td></tr>
 <tr><td><code>wifi.status()</code></td><td><code>{state, error, ssid, scanning, scanError, networks: [{ssid, signal, security}]}</code>。</td><td>Read</td></tr>
 <tr><td><code>wifi.scan()</code></td><td>スキャン開始を要求。受理されれば <code>true</code>。</td><td>Read</td></tr>
-<tr><td><code>wifi.connect(ssid, password = &quot;&quot;)</code></td><td>設定を保存し接続開始を要求。改行を含む入力は不可。</td><td>Write</td></tr>
-<tr><td><code>wifi.disconnect()</code></td><td>設定を消し切断を要求。成功なら <code>true</code>。</td><td>Write</td></tr>
+<tr><td><code>wifi.connect(ssid, password = &quot;&quot;)</code></td><td>設定を保存し接続開始を要求。改行を含む入力は不可。</td><td>Write + Settings</td></tr>
+<tr><td><code>wifi.disconnect()</code></td><td>設定を消し切断を要求。成功なら <code>true</code>。</td><td>Write + Settings</td></tr>
 </tbody>
 </table>
 
@@ -206,7 +208,7 @@ if (result.button === &quot;save&quot;) console.log(result.text);</code></pre>
 <tr><td><code>connector(name, handler)</code></td><td><code>connectors.ts</code> / <code>connectors.js</code> で受信ハンドラーを登録する。要求は文字列。戻り値または解決した Promise は、文字列ならそのまま、その他は JSON 化して返す。例外は <code>error: …</code> 形式の返信。</td><td>対応する宣言</td></tr>
 <tr><td><code>call(&quot;app.connector&quot;, request = &quot;&quot;)</code></td><td>コネクタを呼び出し、返信の文字列を得る。文字列以外の要求は JSON 化。対象が見つからないなど、呼べない場合は <code>null</code>。呼び出し側にもコネクタの権限が必要。返信が 1 MiB を超えると <code>RangeError</code>。</td><td>OS が判定</td></tr>
 <tr><td><code>tools()</code></td><td>AI から使えるコネクタ定義 <code>[{app, name, description, parameters, label, permissions, appArgument, permissionArgument}]</code>。<code>parameters</code> は JSON が入った文字列、<code>permissions</code> は権限名の配列、<code>appArgument</code> は <code>app_argument</code> の値か <code>null</code>、<code>permissionArgument</code> は <code>permission_argument</code> の値か <code>null</code>。</td><td>—</td></tr>
-<tr><td><code>access(permission)</code></td><td>指定権限の AI 利用設定。<code>&quot;always&quot;</code>、<code>&quot;ask&quot;</code>、<code>&quot;restrict&quot;</code>。引数は <code>Read</code>・<code>Write</code>・<code>External</code> のいずれか（表記どおり）。</td><td>Read</td></tr>
+<tr><td><code>access(permission)</code></td><td>指定権限の AI 利用設定。<code>&quot;always&quot;</code>、<code>&quot;ask&quot;</code>、<code>&quot;restrict&quot;</code>。引数は <code>Read</code>・<code>Write</code>・<code>External</code>・<code>Settings</code> のいずれか（表記どおり）。</td><td>Read</td></tr>
 <tr><td><code>ai.send(options?)</code></td><td>AI の応答を async iterator として得る。接続先は Kingy の AI 設定。</td><td>Read + External</td></tr>
 <tr><td><code>readPage(url)</code></td><td>http・https のページを取得し、<code>{url, title, text}</code> を返す。<code>url</code> はリダイレクト後のもの。HTML は本文を読める文字にし、リンクは「文字 (URL)」、見出しは <code>#</code>、項目は <code>-</code> で表す。取得できなければ例外。コネクタ（画面なし）でだけ使える。</td><td>External</td></tr>
 <tr><td><code>preview(dir, steps?, {width, height}?)</code></td><td>フォルダー <code>dir</code> のアプリを画面に出さずに動かし、<code>{image, console, permissions}</code> を返す。<code>steps</code> は apprun と同じ手順の文字列の配列。<code>image</code> は PNG の data URL（最大 256 KiB）。アプリの権限は <code>app.json</code> の権限のうち、呼び出し元が持ち AI に禁止していないもので、呼び出し元の権限も同じに減る。1 回のコネクタ呼び出しで 1 度だけ。失敗は <code>{error}</code>。コネクタ（画面なし）でだけ使える。</td><td>Read</td></tr>

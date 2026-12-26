@@ -23,7 +23,7 @@ const MANIFEST: &str = r#"{
   "small_icon": "small.png",
   "connectors": {
     "add": {
-      "permissions": ["Write"],
+      "permissions": ["Write", "Settings"],
       "description": "Add a task.",
       "parameters": { "type": "object", "properties": { "text": { "type": "string" } } },
       "label": { "en": "Add {text}|Added {text}|Could not add {text}", "ja": "{text} を追加します|{text} を追加しました|{text} を追加できませんでした" }
@@ -61,7 +61,7 @@ fn round_trip() {
     assert!(p.file("nope").is_none());
     // コネクタの表: 権限、説明、空白を除いた引数
     let add = &bytes[HEADER_SIZE..];
-    assert_eq!(add[24], 2);
+    assert_eq!(add[24], 0x22);
     assert!(add[32..160].starts_with(b"Add a task.\0"));
     assert!(add[160..416].starts_with(br#"{"type":"object","properties":{"text":{"type":"string"}}}"#));
     assert_eq!(bytes[16], 5);

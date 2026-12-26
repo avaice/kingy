@@ -1675,12 +1675,13 @@ pub fn reply(data: &[u8]) -> ! {
 }
 
 // コネクタが使う権限。app! の permissions に書く。コネクタ経由で動いている間は、書いた権限の分しかシステムコールを呼べない
-//   Read: ファイルを読む   Write: ファイルや設定を書く   External: ネットワークを使う
+//   Read: ファイルを読む   Write: ファイルを書く   External: ネットワークを使う   Settings: 設定を変える
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub enum Permission {
     Read = 1,
     Write = 2,
     External = 4,
+    Settings = 0x20,
 }
 
 // 権限を AI にどう使わせるか（設定アプリで決める）
@@ -1707,7 +1708,7 @@ impl Access {
 }
 
 impl Permission {
-    pub const ALL: [Permission; 3] = [Permission::Read, Permission::Write, Permission::External];
+    pub const ALL: [Permission; 4] = [Permission::Read, Permission::Write, Permission::External, Permission::Settings];
 
     // ai_tools.ini に書く名前
     pub const fn name(self) -> &'static str {
@@ -1715,6 +1716,7 @@ impl Permission {
             Permission::Read => "read",
             Permission::Write => "write",
             Permission::External => "external",
+            Permission::Settings => "settings",
         }
     }
 
@@ -1722,7 +1724,7 @@ impl Permission {
     const fn default_access(self) -> Access {
         match self {
             Permission::Read => Access::Always,
-            Permission::Write | Permission::External => Access::Ask,
+            Permission::Write | Permission::External | Permission::Settings => Access::Ask,
         }
     }
 }
@@ -1995,7 +1997,7 @@ pub fn serve<R: AsRef<[u8]>>(connector: impl FnOnce(&[u8]) -> R, request: *const
 //   small_icon: タスクバー用の、16×16 の PNG のパス
 //   connectors: ほかのアプリから呼べる関数（fn(&[u8]) -> Vec<u8> など）。
 //               呼ばれたときは画面を持たないサービスとして起動し、main は動かない。
-//               名前だけなら権限なし。使う権限は permissions に書く（Read, Write, External）。
+//               名前だけなら権限なし。使う権限は permissions に書く（Read, Write, External, Settings）。
 //               書いていない権限のシステムコールを呼ぶと、そのサービスは止められる。
 //               description（英語）と parameters（JSON Schema）を書くと、チャットの AI がツールとして呼べる
 //                 connectors: [read: { permissions: [Read], description: "Read a file.", parameters: SCHEMA }]

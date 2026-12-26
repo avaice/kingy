@@ -661,6 +661,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "permissions"
+version = "0.1.0"
+dependencies = [
+ "kingy",
+]
+
+[[package]]
 name = "pkcs1"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

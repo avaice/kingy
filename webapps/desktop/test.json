@@ -14,7 +14,7 @@
   "expect": [
     {"text": "#desk .item:last-child span", "is": "Settings"},
     {"text": "#battery-percent", "is": "62%", "only": "apprun"},
-    {"text": "#battery-time", "is": "3 hr 24 min left", "only": "apprun"},
+    {"text": "#battery-time", "is": "About 3 hr 20 min left", "only": "apprun"},
     {"text": "#net-info .net-row:nth-child(3)", "is": "WebTraveler49154151.101.1.140:443", "only": "apprun"},
     {"text": "#net-info .net-row:last-child .net-app", "is": "Chat", "only": "apprun"},
     {"text": "#start.open #start-search", "is": ""},

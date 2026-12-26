@@ -73,15 +73,16 @@ const PARAMETERS: core::ops::Range<usize> = 160..416;
 const LABELS: core::ops::Range<usize> = 416..736;
 pub const CONNECTOR_SIZE: usize = 736;
 
-// タスクの権限。アプリはヘッダに書いた権限（下の3つ）と INTERACTIVE、コネクタ経由で動くサービスはコネクタに書いた権限だけ持つ
+// タスクの権限。アプリはヘッダに書いた権限（DECLARED）と INTERACTIVE、コネクタ経由で動くサービスはコネクタに書いた権限だけ持つ
 pub const READ: u8 = 1;        // ファイルを読む
-pub const WRITE: u8 = 2;       // ファイルや設定を書く
+pub const WRITE: u8 = 2;       // ファイルを書く
 pub const EXTERNAL: u8 = 4;    // ネットワークを使う
+pub const SETTINGS: u8 = 0x20; // 設定を変える
 pub const INTERACTIVE: u8 = 0x80; // アプリを開く・音を出す・ほかのタスクを終わらせる（画面を持つアプリだけ）
 pub const UPDATE: u8 = crate::remote_update::UPDATE_PERMISSION; // 検証済みの更新アプリに付ける
 pub const SYSTEM: u8 = 0x10;   // 電源を切る・再起動する（シェルだけに付ける）
-pub const ALL: u8 = READ | WRITE | EXTERNAL | INTERACTIVE | SYSTEM;
-pub const DECLARED: u8 = READ | WRITE | EXTERNAL;
+pub const ALL: u8 = DECLARED | INTERACTIVE | SYSTEM;
+pub const DECLARED: u8 = READ | WRITE | EXTERNAL | SETTINGS;
 
 // ツール1つの記録。アプリ名 16byte, コネクタ名 16byte, 権限 8byte（1byte 目が権限、2byte 目がコネクタの表の 25）, 説明 128byte, 引数 256byte, 文 320byte
 pub const TOOL_SIZE: usize = 744;

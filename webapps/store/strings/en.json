@@ -6,7 +6,7 @@
   "count": "Apps: {count}", "updateCount": "Updates: {count}", "none": "No apps",
   "install": "Install", "update": "Update", "open": "Open", "cancel": "Cancel", "ok": "OK",
   "version": "Version:", "category": "Category:", "size": "Size:", "permissions": "Permissions:", "noPermissions": "None",
-  "Read": "Read files", "Write": "Write files", "External": "Network", "separator": ", ",
+  "Read": "Read files", "Write": "Write files", "External": "Network", "Settings": "Change settings", "separator": ", ",
   "downloading": "Downloading…", "installing": "Installing…",
   "unsupported": "Not supported by this version of Kingy", "updateUnsupported": "The update needs a newer version of Kingy",
   "offline": "Could not get the list of apps", "signature": "Could not verify the signature of the list of apps", "broken": "The list of apps is damaged", "format": "Update Kingy to read the list of apps",
