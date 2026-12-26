@@ -701,16 +701,16 @@ fn start() -> bool {
         }
     }
     log::line(&[log::Part::Text(b"ACPI: batteries "), log::Part::Number(devices.battery_count as u64), log::Part::Text(b", adapters "), log::Part::Number(devices.adapter_count as u64), log::Part::Text(b", lid "), log::Part::Number((devices.lid != aml::NONE) as u64)]);
-    let registered = unsafe { (*(&raw const REGISTERED)).iter().any(|slot| slot.is_some()) };
-    let watched = devices.battery_count != 0 || devices.lid != aml::NONE;
-    if !watched && !registered {
-        return false;
-    }
     // 電源ボタンを ACPI の機器として扱う機種では、ボタンの通知を受け取れないので、BIOS に任せたままにする
     if let Some(fadt) = fadt().filter(|fadt| u32_at(fadt, 112) & PWR_BUTTON == 0) {
         enable(fadt);
         watch_power_button(fadt);
         unsafe { EVENTS = event_ports(fadt) };
+    }
+    let registered = unsafe { (*(&raw const REGISTERED)).iter().any(|slot| slot.is_some()) };
+    let watched = devices.battery_count != 0 || devices.lid != aml::NONE;
+    if !watched && !registered {
+        return false;
     }
 
     if let Some(ec) = ec {
