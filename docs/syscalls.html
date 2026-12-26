@@ -805,8 +805,8 @@ int 0x80
     <tr>
       <td>59</td><td>POWER</td><td>SYSTEM</td>
       <td>kind</td>
-      <td>戻らない。知らない kind は <code>ERROR</code></td>
-      <td>ディスクに書き出してから、kind が 0 なら電源を切り、1 なら再起動する</td>
+      <td>kind が 0・1 なら戻らない。2 なら 0。知らない kind は <code>ERROR</code></td>
+      <td>ディスクに書き出してから、kind が 0 なら電源を切り、1 なら再起動し、2 ならスリープする</td>
     </tr>
     <tr>
       <td>60</td><td>PERMISSIONS</td><td>-</td>

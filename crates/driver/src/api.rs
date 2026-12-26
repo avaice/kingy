@@ -204,6 +204,21 @@ pub fn register_light(light: Light, change: fn(isize)) {
     (api().register_light)(light, change_light);
 }
 
+static mut SLEEP: Option<fn(bool)> = None;
+
+extern "C" fn change_sleep(asleep: bool) {
+    if let Some(f) = unsafe { SLEEP } {
+        f(asleep);
+    }
+}
+
+// 「スリープに入るとき（true）と復帰するとき（false）に、することがある」と届け出る。
+// change は割り込みを止めた状態で呼ばれる
+pub fn register_sleep(change: fn(bool)) {
+    unsafe { SLEEP = Some(change) };
+    (api().register_sleep)(change_sleep);
+}
+
 // 「この USB のキーボードは、決まった形式のほかに、独自の形式でも読める」と届け出る
 pub fn register_usb_keyboard(device: &'static mut dyn UsbKeyboard) {
     unsafe { device::KEYBOARD = Some(device) };

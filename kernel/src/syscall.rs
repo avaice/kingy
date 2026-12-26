@@ -892,10 +892,14 @@ fn read_entropy(addr: u64, len: u64) -> u64 {
     0
 }
 
-// 0: 電源を切る、1: 再起動
+// 0: 電源を切る、1: 再起動、2: スリープ
 fn power(kind: u64) -> u64 {
-    if kind > 1 {
+    if kind > 2 {
         return ERROR;
+    }
+    if kind == 2 {
+        crate::power::request_sleep();
+        return 0;
     }
     process::move_to_first_core(); // ディスクを片付けた後に、ほかのタスクに替わらないように
     if kind == 0 {

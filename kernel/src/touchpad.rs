@@ -1,6 +1,6 @@
 // トラックパッド。届いた指の位置を、crates/touchpad で操作に直して、マウスやキーと同じ道に渡す。
 // 指の位置の届き方は機器によって違うので、ここでは扱わない（USB のものは usb_touchpad）
-use crate::{graphics, lock, keyboard, mouse, process, system_ui, timer};
+use crate::{graphics, lock, keyboard, mouse, power, process, system_ui, timer};
 use ::touchpad::{Action, Direction, Frame, Gestures, MAX_SPEED, Settings, Size};
 
 struct Pad {
@@ -53,7 +53,7 @@ fn act(source: usize, buttons: &mut u8, action: Action) {
 
 // 今ある操作に割り当てる
 fn swipe(fingers: usize, direction: Direction) {
-    if cfg!(feature = "installer") || system_ui::booting() || process::confirming() || mouse::is_locked() {
+    if cfg!(feature = "installer") || system_ui::booting() || power::sleeping() || process::confirming() || mouse::is_locked() {
         return;
     }
     match (fingers, direction) {

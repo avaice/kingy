@@ -15,6 +15,7 @@ pub struct Power {
 }
 
 const INTERVAL: u64 = 3000; // 状態を読み直す間隔（ms）
+const LID_INTERVAL: u64 = 500; // ふたの開け閉めを見に行く間隔（ms）
 const DRAIN_SAMPLES: i64 = 40; // 放電の速さを、およそ何回分でならすか（INTERVAL ごとに 1 回）
 const NODES: usize = 8192;
 const BYTES: usize = 64 * 1024;
@@ -47,7 +48,8 @@ struct Devices {
     battery_count: usize,
     adapters: [u16; MAX_ADAPTERS],
     adapter_count: usize,
-    ec: u16, // EC の機器。なければ NONE
+    ec: u16,  // EC の機器。なければ NONE
+    lid: u16, // ふた。なければ NONE
 }
 
 static mut STATE: State = State::Starting;
@@ -62,9 +64,12 @@ static mut DEVICES: Devices = Devices {
     adapters: [0; MAX_ADAPTERS],
     adapter_count: 0,
     ec: aml::NONE,
+    lid: aml::NONE,
 };
 static mut STACK_TOP: usize = 0;
 static mut READ_AT: u64 = 0;     // 次に状態を読み直す時刻
+static mut LID_AT: u64 = 0;      // 次にふたを見に行く時刻
+static mut LID_OPEN: Option<bool> = None; // 最後に見たふたの様子。一度も開いていなければ None
 static mut EC_COMMAND: u16 = 0;  // EC の命令ポート（知らせがあるかを見張る）。0 ならない
 static mut EC_BUSY: bool = false; // EC とやりとりしている途中
 static mut POWER_BUTTON: [u16; 2] = [0; 2]; // 電源ボタンが押されたことが分かる PM1 の状態レジスタ。0 ならない
@@ -100,9 +105,26 @@ pub fn poll() {
 
 static mut NEXT_EVENT: u64 = 0;
 
-// ACPI モードでは、電源ボタンを短く押しても BIOS は電源を切らないので、ここで切る
+// ふたが閉じている
+pub fn lid_closed() -> bool {
+    unsafe { LID_OPEN == Some(false) }
+}
+
+// スリープから復帰したら、すぐに読み直す
+pub fn refresh() {
+    unsafe { (READ_AT, NEXT) = (0, 0) };
+}
+
+// ACPI モードでは、電源ボタンを短く押しても BIOS は電源を切らないので、ここで切る。スリープ中なら復帰する。
+// ふたやキーで復帰した直後にも押されやすいので、そのときは切らない
 fn poll_power_button() {
     let pressed = unsafe { POWER_BUTTON }.into_iter().any(|port| port != 0 && unsafe { io::inw(port) } & PWRBTN_STS != 0);
+    if pressed && (crate::power::sleeping() || crate::power::just_woken()) {
+        for port in unsafe { POWER_BUTTON }.into_iter().filter(|&port| port != 0) {
+            unsafe { io::outw(port, PWRBTN_STS) };
+        }
+        return crate::power::wake();
+    }
     if pressed && !crate::disk::busy() {
         log::text(b"ACPI: power button");
         crate::disk::locked(crate::disk::shutdown);
@@ -129,7 +151,11 @@ extern "C" fn work() {
             }
         }
         WORKING = false;
-        NEXT = READ_AT.max(timer::ticks() + EC_GAP);
+        // スリープ中は、ふただけを見に行く
+        let lid = if devices().lid == aml::NONE { u64::MAX } else { LID_AT };
+        let battery = if devices().battery_count == 0 || crate::power::sleeping() { u64::MAX } else { READ_AT };
+        let next = lid.min(battery);
+        NEXT = next.max(timer::ticks() + EC_GAP);
         NEXT_EVENT = timer::ticks() + EC_GAP;
     }
 }
@@ -149,8 +175,13 @@ fn step() {
         // 知らせがあれば（AC の抜き差しなど）、すぐに読み直す
         if STATE == State::Ready && events() > 0 {
             READ_AT = 0;
+            LID_AT = 0;
         }
-        if STATE != State::Ready || timer::ticks() < READ_AT {
+        if STATE == State::Ready && devices().lid != aml::NONE && timer::ticks() >= LID_AT {
+            LID_AT = timer::ticks() + LID_INTERVAL;
+            watch_lid();
+        }
+        if STATE != State::Ready || crate::power::sleeping() || devices().battery_count == 0 || timer::ticks() < READ_AT {
             return;
         }
         READ_AT = timer::ticks() + INTERVAL;
@@ -173,6 +204,22 @@ fn step() {
             }
         });
     }
+}
+
+// ふたが閉じたらスリープし、開いたら復帰する
+fn watch_lid() {
+    let Some(open) = eval_int(devices().lid, b"_LID", &[]).map(|value| value != 0) else { return };
+    lock::with(|| {
+        // ふたがないのに、いつも閉じていると答える機械がある
+        if !open && unsafe { LID_OPEN }.is_none() {
+            return;
+        }
+        match unsafe { (*(&raw mut LID_OPEN)).replace(open) } {
+            Some(true) if !open => crate::power::request_sleep(),
+            Some(false) if open => crate::power::wake(),
+            _ => {}
+        }
+    });
 }
 
 // --- 表 ---
@@ -474,6 +521,7 @@ impl Host for Machine {
 const BATTERY: &[u8] = b"PNP0C0A";
 const ADAPTER: &[u8] = b"ACPI0003";
 const EC: &[u8] = b"PNP0C09";
+const LID: &[u8] = b"PNP0C0D";
 
 fn aml() -> &'static mut Aml<Machine> {
     unsafe { (*(&raw mut AML)).as_mut().unwrap() }
@@ -591,7 +639,7 @@ fn alloc<T: Copy>(count: usize, fill: T) -> Option<&'static mut [T]> {
     Some(slice)
 }
 
-// 表を読み込み、バッテリーと AC アダプターと、ドライバが扱う機器を探す。読み続けるもの（バッテリー）がなければ false
+// 表を読み込み、バッテリーと AC アダプターと、ドライバが扱う機器を探す。読み続けるもの（バッテリーかふた）がなければ false
 fn start() -> bool {
     let (Some(nodes), Some(bytes), Some(vals)) = (alloc(NODES, Node::EMPTY), alloc(BYTES, 0u8), alloc(VALUES, Value::None)) else {
         return false;
@@ -648,18 +696,21 @@ fn start() -> bool {
             devices.adapter_count += 1;
         } else if ec.is_none() && is(n, EC) {
             ec = Some(n);
+        } else if devices.lid == aml::NONE && is(n, LID) {
+            devices.lid = n;
         }
     }
-    log::line(&[log::Part::Text(b"ACPI: batteries "), log::Part::Number(devices.battery_count as u64), log::Part::Text(b", adapters "), log::Part::Number(devices.adapter_count as u64)]);
-    let registered = unsafe { (*(&raw const REGISTERED)).iter().any(|slot| slot.is_some()) };
-    if devices.battery_count == 0 && !registered {
-        return false;
-    }
+    log::line(&[log::Part::Text(b"ACPI: batteries "), log::Part::Number(devices.battery_count as u64), log::Part::Text(b", adapters "), log::Part::Number(devices.adapter_count as u64), log::Part::Text(b", lid "), log::Part::Number((devices.lid != aml::NONE) as u64)]);
     // 電源ボタンを ACPI の機器として扱う機種では、ボタンの通知を受け取れないので、BIOS に任せたままにする
     if let Some(fadt) = fadt().filter(|fadt| u32_at(fadt, 112) & PWR_BUTTON == 0) {
         enable(fadt);
         watch_power_button(fadt);
         unsafe { EVENTS = event_ports(fadt) };
+    }
+    let registered = unsafe { (*(&raw const REGISTERED)).iter().any(|slot| slot.is_some()) };
+    let watched = devices.battery_count != 0 || devices.lid != aml::NONE;
+    if !watched && !registered {
+        return false;
     }
 
     if let Some(ec) = ec {
@@ -681,12 +732,12 @@ fn start() -> bool {
         }
     }
 
-    // _INI は、\_SB と、EC・バッテリー・AC アダプターを含む機器だけで動かす
+    // _INI は、\_SB と、EC・ふた・バッテリー・AC アダプターを含む機器だけで動かす
     if let Some(sb) = aml.child(aml::ROOT, *b"_SB_") {
         call(sb, b"_INI", &[]);
     }
     let mut done = [u16::MAX; 32];
-    let targets = ec.into_iter().chain(devices.batteries[..devices.battery_count].iter().map(|b| b.node)).chain(devices.adapters[..devices.adapter_count].iter().copied());
+    let targets = ec.into_iter().chain((devices.lid != aml::NONE).then_some(devices.lid)).chain(devices.batteries[..devices.battery_count].iter().map(|b| b.node)).chain(devices.adapters[..devices.adapter_count].iter().copied());
     for target in targets {
         let mut path = [u16::MAX; 16];
         let mut depth = 0;
@@ -708,8 +759,12 @@ fn start() -> bool {
             }
         }
     }
+    // 使われていないふたの定義が、一緒に入っていることがある
+    if devices.lid != aml::NONE && !present(devices.lid) {
+        devices.lid = (0..aml.count() as u16).find(|&n| aml.is_device(n) && is(n, LID) && present(n)).unwrap_or(aml::NONE);
+    }
     find_registered();
-    devices.battery_count != 0
+    devices.battery_count != 0 || devices.lid != aml::NONE
 }
 
 // EC の _CRS の、1 つめの I/O ポートがデータ、2 つめが命令

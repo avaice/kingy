@@ -4,7 +4,7 @@
   "steps": [
     {"step": "click #battery", "only": "apprun"}, {"step": "click #battery-time", "only": "apprun"}, {"step": "shot battery", "only": "apprun"}, {"step": "key Escape", "only": "apprun"},
     "click #net", "wait 500", "shot net", "key Escape",
-    "key Ctrl+Shift+n", "wait 200", "text folder", "key Enter", "wait 200", "key Enter", "wait 500", "key Delete", "wait 200", "key Shift+Tab", "key Enter", "wait 200", "click #start-button", "wait 200", "shot start", "rclick #start .row", "wait 200", "shot menu", "click #app-menu .entry", "click #start-search", "text findme", "wait 3000", "shot search",
+    "key Ctrl+Shift+n", "wait 200", "text folder", "key Enter", "wait 200", "key Enter", "wait 500", "key Delete", "wait 200", "key Shift+Tab", "key Enter", "wait 200", "click #start-button", "wait 200", "shot start", "click #more", "wait 200", "shot power", "rclick #start .row", "wait 200", "shot menu", "click #app-menu .entry", "click #start-search", "text findme", "wait 3000", "shot search",
     "click #start-button", "click 42 112", "key F2", "wait 300", "key Ctrl+a", "text note", "key Enter", "wait 500",
     "key Ctrl+Shift+N", "wait 300", "text box", "key Enter", "wait 500",
     "down 42 112", "move 42 200", "move 42 256", "up 42 256", "wait 500",

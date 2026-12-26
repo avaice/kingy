@@ -1,4 +1,4 @@
-// Intel 915GM〜GM45 のノートの液晶を、パネル本来の解像度にする
+// Intel 915GM〜GM45 のノートの液晶を、パネル本来の解像度にする。スリープ中は電源を切る
 // この世代の BIOS は、パネル本来の解像度のモードを持っていないことがある。
 // 液晶はいつもパネル本来の画素数で動いていて、BIOS のモードの画面は GPU が引き伸ばして映している。
 // 引き伸ばしをやめて、画面をパネルと同じ大きさにすれば、本来の解像度になる
@@ -30,6 +30,7 @@ const HTOTAL: usize = 0x60000;       // 下位12bit = 液晶に送っている�
 const VTOTAL: usize = 0x6000C;       // 下位12bit = 液晶に送っている高さ - 1
 const PIPESRC: usize = 0x6001C;      // 画面の大きさ（(幅 - 1) << 16 | (高さ - 1)）
 const LVDS: usize = 0x61180;         // 液晶への出力
+const PP_CONTROL: usize = 0x61204;   // 液晶の電源
 const PFIT_CONTROL: usize = 0x61230; // 引き伸ばし
 const DSPCNTR: usize = 0x70180;      // プレーンの設定
 const DSPADDR: usize = 0x70184;      // 画面のメモリの位置（965GM 以降は、DSPSURF からのずれ）
@@ -40,6 +41,7 @@ const DSPSURF: usize = 0x7019C;      // 画面のメモリの位置（965GM 以�
 const REGS_SIZE: usize = 0x80000;
 
 const ENABLE: u32 = 1 << 31;      // LVDS・PFIT_CONTROL・DSPCNTR に共通
+const POWER_ON: u32 = 1 << 0;     // PP_CONTROL
 const LVDS_PIPE_B: u32 = 1 << 30; // 液晶につながっているのがパイプ B
 const SIZE_MASK: u32 = 0xFFF;
 const PITCH_ALIGN: usize = 64;    // 1行のバイト数は 64 の倍数にする決まり
@@ -106,6 +108,18 @@ fn enable() -> bool {
     true
 }
 
+// 液晶とバックライトの電源を切る。順番と間隔は GPU が守る
+fn change_sleep(asleep: bool) {
+    static mut WAS_ON: bool = false;
+    let control = read(PP_CONTROL);
+    if asleep {
+        unsafe { WAS_ON = control & POWER_ON != 0 };
+        write(PP_CONTROL, control & !POWER_ON);
+    } else if unsafe { WAS_ON } {
+        write(PP_CONTROL, control | POWER_ON);
+    }
+}
+
 fn probe(pci: Pci) -> bool {
     let base = pci.bar0();
     if pci.read(0x10) & 1 != 0 || base == 0 {
@@ -118,9 +132,12 @@ fn probe(pci: Pci) -> bool {
         REGS = regs;
         IS_GEN4 = GEN4.contains(&pci.device_id());
     }
-    let Some(panel) = panel() else {
+    if read(LVDS) & ENABLE == 0 {
         return false;
-    };
-    api::register_panel(panel.width as u16, panel.height as u16, panel.pitch as u16, enable);
+    }
+    if let Some(panel) = panel() {
+        api::register_panel(panel.width as u16, panel.height as u16, panel.pitch as u16, enable);
+    }
+    api::register_sleep(change_sleep);
     true
 }

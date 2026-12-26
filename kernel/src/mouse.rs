@@ -359,6 +359,17 @@ fn delta(value: u8, negative: bool, overflow: bool) -> i32 {
     value as i32 - if negative { 256 } else { 0 }
 }
 
+// スリープ中に届いた動きを捨てる。その中で新しくボタンが押されていたら true
+pub fn pressed() -> bool {
+    let mut pressed = false;
+    while let Some(packet) = pop() {
+        let buttons = packet.buttons & (desktop::LEFT | desktop::RIGHT);
+        pressed |= buttons & !unsafe { BUTTONS } != 0;
+        unsafe { BUTTONS = buttons };
+    }
+    pressed
+}
+
 // ホームのタスクから処理する。ランチャーをクリックしたらディスクへアクセスすることがある。
 pub fn poll() {
     let mut scrolled = ((0, 0), Phase::Inertia); // まだ伝えていないスクロール
