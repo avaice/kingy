@@ -1,24 +1,26 @@
 // 専用 Worker。スクリプトは別の Vm（文書のない Page）を別のスレッドで動かし、知らせは文字にして渡す
 use crate::api::Static;
 use crate::live::{now_ms, start_fetch};
-use crate::net::{Delivery, Streams};
-use crate::websocket::{Event, Wires};
+use crate::net::{Delivery, REST_MS, Streams};
+use crate::websocket::{Event, Held, Wires};
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use i3engine_js::Vm;
 use kingy::thread::{self, JoinHandle, Mutex, Signal};
 use web::frames::{PARENT, Packet};
 use web::net::NetRequest;
 use web::security::{Client, Context};
 
-const MAX_WORKERS: usize = 16;
+const MAX_WORKERS: usize = 16; // 止めている途中のものも合わせる
+const MAX_ENDING: usize = 2; // 止めている途中のものがこれだけあれば、次を始めずに待つ（番地を使い切らないように）
 const HEAP: usize = 128 << 20; // 番地だけなので、使うまでメモリは要らない
 const MAX_LOGS: usize = 256; // 親が読むまでに、ためておく console の数
-const MAX_UNSENT: usize = 48 << 20; // 親が読むまでに、WebSocket に送るものをためておける量
+const MAX_WAITING: usize = 4 << 20; // Worker が読むまでに、届いたものをためておく量。超えたら受け取らず、相手を待たせる
 
 // 親から Worker への頼み
 pub enum Op {
@@ -37,6 +39,16 @@ enum Down {
     Socket(u32, Event),
 }
 
+impl Down {
+    // 届いたものの大きさ
+    fn size(&self) -> usize {
+        match self {
+            Down::Net(_, Delivery::Data(data)) | Down::Socket(_, Event::Data(data)) => data.len(),
+            _ => 0,
+        }
+    }
+}
+
 // Worker から親に渡すもの。通信は親がする（最初のスレッドしか使えない）
 enum Up {
     Post(String),
@@ -45,8 +57,8 @@ enum Up {
     Log(u8, String),
     Fetch(u32, NetRequest),
     Abort(u32),
-    Open(u32, web::url::Url, Client),
-    Send(u32, Vec<u8>),
+    Open(u32, web::url::Url, Client, Arc<Held>),
+    Send(u32, Vec<u8>, Arc<Held>),
     Full(u32),
     Close(u32),
     Cookies(u32, Vec<String>),
@@ -56,13 +68,13 @@ enum Up {
 #[derive(Default)]
 struct Outbox {
     list: Vec<Up>,
-    logs: usize,   // list の中の Log の数
-    unsent: usize, // list の中の Send の大きさの合計
+    logs: usize, // list の中の Log の数
 }
 
 // 親と Worker で分け合うもの
 struct Link {
     down: Mutex<Vec<Down>>,
+    waiting: AtomicUsize, // Worker がまだ読んでいない Down の大きさ
     up: Mutex<Outbox>,
     signal: Signal, // down に入れたか、stop を立てた
     stop: Arc<AtomicBool>,
@@ -71,10 +83,11 @@ struct Link {
 
 impl Link {
     fn new() -> Arc<Link> {
-        Arc::new(Link { down: Mutex::new(Vec::new()), up: Mutex::new(Outbox::default()), signal: Signal::new(), stop: Arc::default(), closing: AtomicBool::new(false) })
+        Arc::new(Link { down: Mutex::new(Vec::new()), waiting: AtomicUsize::new(0), up: Mutex::new(Outbox::default()), signal: Signal::new(), stop: Arc::default(), closing: AtomicBool::new(false) })
     }
 
     fn down(&self, down: Down) {
+        self.waiting.fetch_add(down.size(), Relaxed);
         self.down.lock().push(down);
         self.signal.notify();
     }
@@ -84,20 +97,39 @@ impl Link {
         match &up {
             Up::Log(..) if outbox.logs >= MAX_LOGS => return,
             Up::Log(..) => outbox.logs += 1,
-            Up::Send(_, data) => outbox.unsent += data.len(),
             _ => {}
         }
         let first = outbox.list.is_empty();
         outbox.list.push(up);
         drop(outbox);
-        if first && !thread::is_first() {
-            thread::wake();
+        if first {
+            wake_parent();
         }
+    }
+
+    // 届いたものが多すぎて、これ以上受け取らない
+    fn full(&self) -> bool {
+        self.waiting.load(Relaxed) >= MAX_WAITING
+    }
+
+    // size のものを読み終えた
+    fn read(&self, size: usize) {
+        let before = self.waiting.fetch_sub(size, Relaxed);
+        if before >= MAX_WAITING && before - size < MAX_WAITING {
+            wake_parent();
+        }
+    }
+}
+
+fn wake_parent() {
+    if !thread::is_first() {
+        thread::wake();
     }
 }
 
 struct Host {
     link: Arc<Link>,
+    sockets: BTreeMap<u32, Arc<Held>>,
 }
 
 impl web::Embedder for Host {
@@ -128,13 +160,16 @@ impl web::Embedder for Host {
     fn socket_open(&mut self, id: u32, url: &web::url::Url, client: &Client) -> bool {
         let valid = crate::websocket::address(url).is_some();
         if valid {
-            self.link.up(Up::Open(id, url.clone(), client.clone()));
+            let held = Held::new(client);
+            self.sockets.retain(|_, held| Arc::strong_count(held) > 1); // 相手が閉じたもの
+            self.sockets.insert(id, held.clone());
+            self.link.up(Up::Open(id, url.clone(), client.clone(), held));
         }
         valid
     }
 
     fn socket_room(&mut self, id: u32, len: usize) -> bool {
-        let room = self.link.up.lock().unsent + len <= MAX_UNSENT;
+        let room = self.sockets.get(&id).is_none_or(|held| held.room(len));
         if !room {
             self.link.up(Up::Full(id));
         }
@@ -142,10 +177,14 @@ impl web::Embedder for Host {
     }
 
     fn socket_send(&mut self, id: u32, data: Vec<u8>) {
-        self.link.up(Up::Send(id, data));
+        if let Some(held) = self.sockets.get(&id) {
+            held.add(data.len());
+            self.link.up(Up::Send(id, data, held.clone()));
+        }
     }
 
     fn socket_close(&mut self, id: u32) {
+        self.sockets.remove(&id);
         self.link.up(Up::Close(id));
     }
 
@@ -195,23 +234,30 @@ struct Body {
 }
 
 impl Body {
-    fn new(link: Arc<Link>) -> Body {
-        let mut vm = Vm::new(HEAP);
+    // ヒープの番地が足りなければ None。Worker の error にする
+    fn new(link: Arc<Link>) -> Option<Body> {
+        let Some(mut vm) = Vm::try_new(HEAP) else {
+            link.up(Up::Error(String::from("Failed to start worker: out of memory"), String::new(), 0, 0));
+            link.up(Up::End);
+            return None;
+        };
         vm.set_discard(|p, n| {
             kingy::discard(p as usize, n);
         });
         vm.stop = Some(link.stop.clone());
-        let page = web::Page::new(&mut vm, engine::parse(b""), Box::new(Host { link: link.clone() }));
-        Body { vm, _page: page, link }
+        let page = web::Page::new(&mut vm, engine::parse(b""), Box::new(Host { link: link.clone(), sockets: BTreeMap::new() }));
+        Some(Body { vm, _page: page, link })
     }
 
     // 届いたものを渡し、時間を進める
     fn step(&mut self) {
         let vm = &mut self.vm;
-        for down in core::mem::take(&mut *self.link.down.lock()) {
+        let list = core::mem::take(&mut *self.link.down.lock()); // for に直接書くと、終わるまでロックを放さず、親が止まる
+        for down in list {
             if self.link.stop.load(Relaxed) || self.link.closing.load(Relaxed) {
                 break;
             }
+            let size = down.size();
             match down {
                 Down::Start { url, module, name, source, context } => {
                     web::Page::set_url(vm, &url);
@@ -225,6 +271,7 @@ impl Body {
                 Down::Net(id, Delivery::Done(error)) => web::net::net_done(vm, id, error.as_deref()),
                 Down::Socket(id, event) => crate::websocket::deliver(vm, id, event),
             }
+            self.link.read(size);
         }
         if !self.link.closing.load(Relaxed) {
             web::Page::run_timers(vm);
@@ -242,7 +289,7 @@ impl Body {
 }
 
 fn run(link: Arc<Link>) {
-    let mut body = Body::new(link.clone());
+    let Some(mut body) = Body::new(link.clone()) else { return };
     while !link.stop.load(Relaxed) && !link.closing.load(Relaxed) {
         body.step();
         let rest = body.rest();
@@ -255,10 +302,28 @@ fn run(link: Arc<Link>) {
 struct Worker {
     id: u32,
     link: Arc<Link>,
+    started: bool,
     body: Option<Body>, // スレッドを作れないときは、親と同じスレッドで動かす
     thread: Option<JoinHandle<()>>,
     streams: Option<Streams>,
     wires: Wires,
+}
+
+impl Worker {
+    fn start(&mut self) {
+        self.started = true;
+        let link = self.link.clone();
+        self.thread = thread::spawn(move || run(link));
+        if self.thread.is_none() {
+            self.body = Body::new(self.link.clone());
+        }
+    }
+
+    fn poll_wires(&mut self) {
+        for (id, event) in self.wires.poll() {
+            self.link.down(Down::Socket(id, event));
+        }
+    }
 }
 
 static ENDING: Static<Vec<JoinHandle<()>>> = Static(UnsafeCell::new(Vec::new())); // 止めている途中のスレッド
@@ -267,9 +332,7 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.link.stop.store(true, Relaxed);
         self.link.signal.notify();
-        let ending = ENDING.get();
-        ending.retain(|thread| !thread.is_finished());
-        ending.extend(self.thread.take()); // 組み込みの関数の途中だと、すぐには止まらない
+        ENDING.get().extend(self.thread.take()); // 組み込みの関数の途中だと、すぐには止まらない
     }
 }
 
@@ -295,13 +358,9 @@ impl Workers {
                 if self.list.len() >= MAX_WORKERS {
                     return;
                 }
-                ENDING.get().retain(|thread| !thread.is_finished());
                 let link = Link::new();
                 link.down(Down::Start { url, module, name, source, context });
-                let own = link.clone();
-                let thread = thread::spawn(move || run(own));
-                let body = thread.is_none().then(|| Body::new(link.clone()));
-                self.list.push(Worker { id, link, body, thread, streams: None, wires: Wires::default() });
+                self.list.push(Worker { id, link, started: false, body: None, thread: None, streams: None, wires: Wires::default() });
             }
             Op::Post(id, data) => self.send(id, Down::Post(data)),
             Op::Packet(id, packet) => self.send(id, Down::Packet(packet)),
@@ -309,14 +368,31 @@ impl Workers {
         }
     }
 
+    // まだ始めていない Worker を、上限まで始める
+    fn start(&mut self) {
+        let ending = ENDING.get();
+        ending.retain(|thread| !thread.is_finished());
+        let mut alive = ending.len() + self.list.iter().filter(|w| w.started).count();
+        for w in self.list.iter_mut().filter(|w| !w.started) {
+            if alive >= MAX_WORKERS || ending.len() >= MAX_ENDING {
+                break;
+            }
+            w.start();
+            alive += 1;
+        }
+    }
+
     // 次に tick が要るまでの時間（ms）。別のスレッドの Worker は、渡すものができると thread::wake で起こす
     pub fn rest(&self) -> f64 {
         self.list.iter().fold(f64::INFINITY, |rest, w| {
-            if !w.link.up.lock().list.is_empty() {
+            if !w.link.up.lock().list.is_empty() || w.body.is_some() && !w.link.down.lock().is_empty() {
                 return 0.0;
             }
+            if !w.started {
+                return rest.min(REST_MS); // 止めている途中のスレッドが終わるのを待つ
+            }
             let own = w.body.as_ref().map_or(f64::INFINITY, Body::rest);
-            let net = w.streams.as_ref().map_or(f64::INFINITY, Streams::rest);
+            let net = w.streams.as_ref().filter(|_| !w.link.full()).map_or(f64::INFINITY, Streams::rest);
             rest.min(own).min(net)
         })
     }
@@ -325,18 +401,19 @@ impl Workers {
     pub fn tick(&mut self, parent: &mut Vm) -> Vec<(u8, String)> {
         let mut console = Vec::new();
         crate::live::wall_ms(); // 時計が変わったかは、最初のスレッドだけが調べる
+        self.start();
         self.list.retain_mut(|w| {
-            for (id, delivery) in w.streams.as_mut().map(Streams::poll).unwrap_or_default() {
-                w.link.down(Down::Net(id, delivery));
-            }
-            for (id, event) in w.wires.poll() {
-                w.link.down(Down::Socket(id, event));
+            if !w.link.full() {
+                for (id, delivery) in w.streams.as_mut().map(Streams::poll).unwrap_or_default() {
+                    w.link.down(Down::Net(id, delivery));
+                }
+                w.poll_wires();
             }
             if let Some(body) = &mut w.body {
                 body.step();
             }
             let ups = core::mem::take(&mut *w.link.up.lock());
-            let mut open = true;
+            let (mut open, mut sent) = (true, false);
             for up in ups.list {
                 match up {
                     Up::Post(data) => web::workers::message(parent, w.id, &data),
@@ -349,19 +426,19 @@ impl Workers {
                             streams.abort(id);
                         }
                     }
-                    Up::Open(id, url, client) => {
-                        w.wires.open(id, &url, &client);
-                    }
-                    Up::Send(id, data) => {
-                        if w.wires.room(id, data.len()) {
-                            w.wires.send(id, data);
-                        }
+                    Up::Open(id, url, client, held) => sent |= w.wires.open(id, &url, &client, held),
+                    Up::Send(id, data, held) => {
+                        w.wires.send_held(id, data, &held);
+                        sent = true;
                     }
                     Up::Full(id) => w.wires.overflow(id),
                     Up::Close(id) => w.wires.close(id),
                     Up::Cookies(id, cookies) => w.wires.store_cookies(id, &cookies),
                     Up::End => open = false,
                 }
+            }
+            if sent && !w.link.full() {
+                w.poll_wires(); // 次の tick を待たずに送る
             }
             open
         });

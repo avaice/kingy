@@ -381,7 +381,7 @@ impl web::Embedder for Host {
     }
 
     fn socket_open(&mut self, id: u32, url: &web::url::Url, client: &web::security::Client) -> bool {
-        self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.wires.open(id, url, client))
+        self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.wires.open(id, url, client, crate::websocket::Held::new(client)))
     }
 
     fn socket_room(&mut self, id: u32, len: usize) -> bool {

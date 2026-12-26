@@ -36,10 +36,33 @@ const tests = {
     workers.forEach((worker) => worker.terminate());
   },
 
+  // 計算中の Worker に送っても、ページは待たされない
+  async busy() {
+    const worker = start(`onmessage = (e) => { postMessage(e.data); for (const end = performance.now() + e.data; performance.now() < end;); };`);
+    worker.postMessage(1000);
+    same(await next(worker), 1000);
+    const at = performance.now();
+    worker.postMessage(0);
+    await sleep(50);
+    const waited = performance.now() - at;
+    if (waited > 500) throw new Error("the page stopped: " + waited);
+    same(await next(worker), 0);
+    worker.terminate();
+  },
+
   // 終わらないスクリプトを止める。止めたスレッドは、次の Worker のために空く
   async terminate() {
     for (let i = 0; i < 40; i++) {
       const worker = start(`postMessage(1); for (;;);`);
+      same(await next(worker), 1);
+      worker.terminate();
+    }
+  },
+
+  // 組み込みの関数の途中のものは、すぐには止まらない。作り直しても、番地を使い切らない
+  async slow() {
+    for (let i = 0; i < 12; i++) {
+      const worker = start(`postMessage(1); ("a".repeat(LENGTH)).indexOf("a".repeat(LENGTH / 2) + "b");`.replaceAll("LENGTH", 60000));
       same(await next(worker), 1);
       worker.terminate();
     }

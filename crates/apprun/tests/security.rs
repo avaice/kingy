@@ -22,7 +22,8 @@ use webview::wire::Fields;
 use webview::files::{self, Desk, Opened};
 use webview::page::Page;
 use webview::session::{FRAME_SIZE, FRAMES_MAX, LEFT_TOP_SIZE, ORIGINS_MAX, Sessions, TOP_SIZE, TOPS_MAX};
-use webview::websocket::{Event, Wires};
+use webview::websocket::{Event, Held, Wires};
+use webview::workers::{Op, Workers};
 
 struct Hit {
     line: String, // "GET /path"
@@ -1677,6 +1678,7 @@ fn websocket(b: &mut Browser) {
     // 別のサイトの文書だけでは、枠を使い切れない
     let url = web::url::Url::parse(&format!("{}/ws-many", b.own.replace("http", "ws")), None).unwrap();
     let client = |third_party| Context { space: Space::Loopback, third_party, ..Default::default() }.client(&b.own);
+    let open = |wires: &mut Wires, id, third| wires.open(id, &url, &client(third), Held::new(&client(third)));
     let opened = |wires: &mut Wires| {
         let mut count = 0;
         for _ in 0..50 {
@@ -1686,7 +1688,7 @@ fn websocket(b: &mut Browser) {
         count
     };
     let (mut third, mut first) = (Wires::default(), Wires::default());
-    (0..6).for_each(|id| assert!(third.open(id, &url, &client(true)) && first.open(id, &url, &client(false))));
+    (0..6).for_each(|id| assert!(open(&mut third, id, true) && open(&mut first, id, false)));
     assert_eq!(opened(&mut third), 4);
     assert_eq!(opened(&mut first), 2);
     drop(third);
@@ -1694,7 +1696,7 @@ fn websocket(b: &mut Browser) {
 
     // ためられる量は、合計で決まる。ほかがためていても少しはためられる。別のサイトの接続は 1 本ごとに決まり、互いに影響しない
     let mut third = Wires::default();
-    (0..4).for_each(|id| assert!(third.open(id, &url, &client(true))));
+    (0..4).for_each(|id| assert!(open(&mut third, id, true)));
     let mb = |n: usize| vec![0; n << 20];
     for id in 0..3 {
         assert!(third.room(id, 8 << 20));
@@ -1708,11 +1710,31 @@ fn websocket(b: &mut Browser) {
     assert!(!first.room(1, 1));
     assert!(!first.room(2, 5 << 20));
     drop((third, first));
+    // Worker が親に渡す前の分も、合計に入る
+    let (far, own, more) = (Held::new(&client(true)), Held::new(&client(false)), Held::new(&client(false)));
+    far.add(8 << 20);
+    own.add(48 << 20);
+    assert!(more.room(4 << 20) && !more.room(5 << 20));
+    drop(own);
+    assert!(more.room(48 << 20));
+
+    // Worker が開いた接続は、次の tick を待たずにつなぐ
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let source = format!("new WebSocket('ws://{}')", listener.local_addr().unwrap());
+    let mut parent = i3engine_js::Vm::new(16 << 20);
+    let mut workers = Workers::default();
+    let context = Context { space: Space::Loopback, ..Default::default() };
+    workers.apply(Op::Start { id: 1, url: b.own.clone(), module: false, name: String::new(), source: Some(source), context });
+    workers.tick(&mut parent);
+    std::thread::sleep(Duration::from_millis(100));
+    listener.set_nonblocking(true).unwrap();
+    assert!(listener.accept().is_ok());
 
     // 公開サイトの文書から、手元のサーバーへ
     let mut wires = Wires::default();
     let url = web::url::Url::parse(&format!("{}/ws-lna", b.own.replace("http", "ws")), None).unwrap();
-    assert!(wires.open(1, &url, &Context { space: Space::Public, ..Default::default() }.client("http://public.example/")));
+    let client = Context { space: Space::Public, ..Default::default() }.client("http://public.example/");
+    assert!(wires.open(1, &url, &client, Held::new(&client)));
     let events = wires.poll();
     assert!(matches!(&events[..], [(1, Event::Closed(why))] if why.contains("LOCAL_NETWORK")));
 }
