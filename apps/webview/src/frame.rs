@@ -608,7 +608,8 @@ impl Frame {
             .map(|(node, z, rects)| (node, z, rects.into_iter().map(|rect| [rect.x + dx, rect.y + dy, rect.w, rect.h]).collect()))
             .collect();
         let clip = if self.app.is_some() { self.rect } else { [self.rect[0], self.rect[1], (self.rect[2] - BAR * self.scale as i32 / 100).max(0), self.rect[3]] };
-        kit.sync(doc, |node| screen.seen(node).map(|rect| [rect.x + dx, rect.y + dy, rect.w, rect.h]), &layers, clip, places);
+        let place = |rect: layout::Rect| [rect.x + dx, rect.y + dy, rect.w, rect.h];
+        kit.sync(doc, |node| screen.seen(node).map(place), |node| screen.clip(node).map(place), &layers, clip, places);
     }
 
     // JS が動かした入力欄の選択を、部品に合わせる

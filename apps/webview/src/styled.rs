@@ -10,7 +10,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use engine::{Document, NodeId, NodeKind, names};
-use engine::css::{Cascade, Env, MotionEvent, States, StyleSheets, Styles};
+use engine::css::{Cascade, Env, MotionEvent, Overflow, Position, States, StyleSheets, Styles};
 use layout::{DisplayList, Item, Layouter, Measure, Rect, Scroller, Viewport};
 use paint::Painter;
 use web::security::Context;
@@ -780,7 +780,11 @@ impl Screen {
 
     // 変換した後の、見えている所を囲む長方形（ページの左上からの画素）
     pub fn seen(&self, node: NodeId) -> Option<Rect> {
-        let rect = self.rect(node)?;
+        self.shown(node, self.rect(node)?)
+    }
+
+    // node の中で rect に置いたものの、変換した後の場所を囲む長方形
+    fn shown(&self, node: NodeId, rect: Rect) -> Option<Rect> {
         let Some(place) = self.placement(node) else { return Some(rect) };
         let ratio = self.scale64() as f64 / 64.0;
         let (x0, y0, x1, y1) = (rect.x, rect.y, rect.x + rect.w, rect.y + rect.h);
@@ -792,6 +796,46 @@ impl Screen {
         }
         let [a, b, c, d] = out?.map(|v| (v * ratio + if v < 0.0 { -0.5 } else { 0.5 }) as i32);
         Some(Rect { x: a, y: b, w: c - a, h: d - b })
+    }
+
+    // node を切り抜く、祖先の overflow の箱の内側。なければ None
+    pub fn clip(&self, node: NodeId) -> Option<Rect> {
+        const FAR: i32 = 1 << 20;
+        let page = self.page.as_ref()?;
+        let doc = page.doc.get();
+        let mut position = page.styles.used(node)?.boxs.position;
+        let mut top = doc.top_layer(node).is_some();
+        let mut out: Option<Rect> = None;
+        for n in core::iter::successors(doc.flat_parent(node), |&n| doc.flat_parent(n)) {
+            // トップレイヤーの箱は、祖先に切り抜かれない
+            if top && position != Position::Static {
+                break;
+            }
+            let Some(style) = page.styles.used(n) else { break };
+            // 包含ブロックより内側の祖先は、切り抜かない
+            let holds = layout::holds_fixed(style);
+            if position == Position::Fixed && !holds || position == Position::Absolute && !holds && style.boxs.position == Position::Static {
+                continue;
+            }
+            position = style.boxs.position;
+            top = doc.top_layer(n).is_some();
+            let shows = [style.boxs.overflow_x, style.boxs.overflow_y].map(|overflow| overflow == Overflow::Visible);
+            if shows == [true; 2] || page.layouter.is_viewport(n) {
+                continue;
+            }
+            let Some(r) = page.layouter.rect(n) else { continue };
+            // 枠線の内側。はみ出してよい向きは切り抜かない
+            let [t, right, b, l] = style.border.width.map(|w| (w as f64 * page.viewport.scale as f64 / 4096.0 + 0.5) as i32);
+            let (x, w) = if shows[0] { (r.x - FAR, r.w + 2 * FAR) } else { (r.x + l, r.w - l - right) };
+            let (y, h) = if shows[1] { (r.y - FAR, r.h + 2 * FAR) } else { (r.y + t, r.h - t - b) };
+            let inner = Rect { x, y, w, h };
+            let Some(inner) = self.shown(n, inner) else { continue };
+            out = Some(out.map_or(inner, |o| {
+                let (x, y) = (o.x.max(inner.x), o.y.max(inner.y));
+                Rect { x, y, w: ((o.x + o.w).min(inner.x + inner.w) - x).max(0), h: ((o.y + o.h).min(inner.y + inner.h) - y).max(0) }
+            }));
+        }
+        out
     }
 
     // 行内の要素の箱。行ごとに 1 つ
