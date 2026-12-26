@@ -231,7 +231,9 @@ fn ignored(extended: bool, code: u8) -> bool {
     let pressed = code & 0x80 == 0;
     unsafe {
         if power::sleeping() {
-            if pressed && power::wake_by_input() {
+            // PS/2 キーボードが PrintScreen や矢印などの前に付ける Shift。本来のキーは次に届く
+            let prefix = extended && matches!(code, 0x2A | 0x36);
+            if pressed && !prefix && power::wake_by_input() {
                 WAKER = key;
             }
             return true;
