@@ -101,6 +101,22 @@ fn follows_a_rise_soon() {
     }
 }
 
+// 軽く 1 時間使ったあと、2 分だけ重い作業をして、また軽く使う
+#[test]
+fn ignores_a_short_burst() {
+    let mut estimator = Estimator::new();
+    let mut left = 50_000_000; // µWh
+    for second in (0..3600 + 1800).step_by(3) {
+        let power = if (3600..3720).contains(&second) { 20_000 } else { 5_000 };
+        left -= power * 3 * 1000 / 3600;
+        let minutes = estimator.discharging(Reading { now: second * 1000, full: CAPACITY, remaining: left / 1000, rate: Some(power) }).unwrap_or(0);
+        let truth = left / 1000 * 60 / 5_000;
+        if second > 3600 {
+            assert!((truth * 85 / 100..=truth * 110 / 100).contains(&minutes.into()), "{second}: {minutes} {truth}");
+        }
+    }
+}
+
 fn at(second: u64, remaining: u64) -> Reading {
     Reading { now: second * 1000, full: CAPACITY, remaining, rate: Some(10_000) }
 }

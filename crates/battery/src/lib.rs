@@ -12,6 +12,7 @@ const FULL: u64 = 1_000_000_000; // 満充電。容量は単位（mWh・mAh）�
 const WINDOW: u64 = 45 * MINUTE; // 平均をとる長さ
 const LEARNED: u64 = 5 * MINUTE; // 充電の前の平均を、次に使い始めるときに何分ぶんとして残すか
 const RECENT: u64 = 5 * MINUTE;  // 直近の消費をとる長さ
+const RISING: u64 = 3 * MINUTE;  // 消費の増加がこれより続いたら、一時的なものでないとみなす
 const WARM_UP: u64 = MINUTE;     // 前の平均がなければ、これだけ測るまで答えない
 const GAP: u64 = 30_000;         // 読む間隔がこれより空いたら（スリープなど）、その間は数えない
 const TRUST: u64 = FULL / 200;   // これだけ減ったら、減りと速さを半分ずつ見る
@@ -68,6 +69,7 @@ pub struct Estimator {
     by_rate: Average,
     by_drop: Average,
     recent: Average, // 直近の速さ
+    rising: u64,     // 直近の消費が平均を大きく超えている時間
     full: u64,       // 平均をとったときの満充電の容量
     last: Option<Reading>,
     since_drop: u64, // 残りの容量が最後に変わってからの時間
@@ -78,7 +80,7 @@ pub struct Estimator {
 
 impl Estimator {
     pub const fn new() -> Self {
-        Self { by_rate: Average::EMPTY, by_drop: Average::EMPTY, recent: Average::EMPTY, full: 0, last: None, since_drop: 0, aligned: false, elapsed: 0, shown: None }
+        Self { by_rate: Average::EMPTY, by_drop: Average::EMPTY, recent: Average::EMPTY, rising: 0, full: 0, last: None, since_drop: 0, aligned: false, elapsed: 0, shown: None }
     }
 
     /// AC につながっている。平均は、次に使い始めるときの手がかりに残す
@@ -125,7 +127,7 @@ impl Estimator {
             let used = share(rate, reading.full).min(FASTEST) * time;
             self.by_rate.add(used, time, WINDOW);
             self.recent.add(used, time, RECENT);
-            self.follow_rise();
+            self.follow_rise(time);
         }
         if reading.remaining > last.remaining {
             self.realign();
@@ -143,13 +145,19 @@ impl Estimator {
         }
     }
 
-    // 直近の消費が平均の 1.5 倍を超えたら、直近に合わせる
-    fn follow_rise(&mut self) {
+    // 直近の消費が平均の 1.5 倍を超えたまま続いたら、直近に合わせる
+    fn follow_rise(&mut self, time: u64) {
         let (Some(recent), Some(average)) = (self.recent.per_hour(), self.by_rate.per_hour()) else { return };
-        if self.recent.time >= RECENT && recent > average * 3 / 2 {
+        if self.recent.time < RECENT || recent <= average * 3 / 2 {
+            self.rising = 0;
+            return;
+        }
+        self.rising += time;
+        if self.rising > RISING {
             self.by_drop.scale(recent, average);
             self.by_drop.limit(RECENT);
             self.by_rate = self.recent;
+            self.rising = 0;
         }
     }
 
