@@ -458,7 +458,7 @@ check_app() {
 # ./dev.sh check [アプリ名...]。--all なら、HTML アプリと、単体で開くネイティブアプリのすべて
 if [ "$mode" = "check" ]; then
     if [ -n "$check_all" ]; then
-        check_apps=(taskmgr ttt threads)
+        check_apps=(taskmgr ttt threads workers)
         for manifest in webapps/*/app.json; do
             check_apps+=("$(basename "$(dirname "$manifest")")")
         done

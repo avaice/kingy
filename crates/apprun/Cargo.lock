@@ -55,6 +55,7 @@ version = "0.1.0"
 dependencies = [
  "canvas",
  "fetch",
+ "i3engine-js",
  "kingy",
  "minifb",
  "package",

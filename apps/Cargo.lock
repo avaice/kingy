@@ -1283,6 +1283,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "workers"
+version = "0.1.0"
+dependencies = [
+ "kingy",
+ "webview",
+]
+
+[[package]]
 name = "x25519-dalek"
 version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

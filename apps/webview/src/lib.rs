@@ -33,6 +33,7 @@ mod clip;
 mod editor;
 mod find;
 mod glide;
+mod jobs;
 pub mod net;
 pub mod preview;
 pub mod pulse;

@@ -261,6 +261,9 @@ fn travel(ground: &Ground, fine: &[(i32, i32)], from: (i32, i32), clamp: impl Fn
 }
 
 fn beat() {
+    if !kingy::thread::is_first() {
+        return;
+    }
     let stage = STAGE.get();
     if stage.busy || stage.ground.is_none() && stage.playing.is_empty() || stage.base.saturating_sub(stack()) > STACK {
         return;

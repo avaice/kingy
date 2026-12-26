@@ -11,11 +11,13 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use engine::{Document, NodeId, NodeKind, names};
 use fetch::http::Request;
 use i3engine_js::Vm;
+use kingy::thread::{self, Mutex};
 use kingy::ui::Key;
 use web::Abort;
 use web::frames::Packet;
@@ -55,29 +57,29 @@ struct Base {
     checked: f64,  // 時計が変わっていないかを最後に調べた時刻
 }
 
-static mut BASE: Option<Base> = None;
+static BASE: Mutex<Option<Base>> = Mutex::new(None);
 const CLOCK_CHECK_MS: f64 = 100.0; // 時計が変わったかを調べる間隔
 
 // 次の wall_ms で、時計が変わったかを調べる
 pub fn check_clock() {
-    if let Some(base) = unsafe { (*(&raw mut BASE)).as_mut() } {
+    if let Some(base) = BASE.lock().as_mut() {
         base.checked = f64::NEG_INFINITY;
     }
 }
 
-// Date.now()（1970 年からのミリ秒）
+// Date.now()（1970 年からのミリ秒）。時計が変わったかは、最初のスレッドだけが調べる
 pub fn wall_ms() -> f64 {
-    let base = unsafe { &mut *(&raw mut BASE) };
+    let mut base = BASE.lock();
     let now = now_ms();
-    if base.as_ref().is_none_or(|base| now - base.checked >= CLOCK_CHECK_MS) {
+    if thread::is_first() && base.as_ref().is_none_or(|base| now - base.checked >= CLOCK_CHECK_MS) {
         let revision = kingy::clock_revision();
-        match base {
+        match &mut *base {
             Some(base) if base.revision == revision => base.checked = now,
-            _ => {
-                if base.is_some() {
+            old => {
+                if old.is_some() {
                     crate::api::sync_time_zone();
                 }
-                *base = Some(Base { wall: kingy::time() as f64 * 1000.0, at: now, revision, checked: now });
+                *old = Some(Base { wall: kingy::time() as f64 * 1000.0, at: now, revision, checked: now });
             }
         }
     }
@@ -85,7 +87,7 @@ pub fn wall_ms() -> f64 {
 }
 
 // 文書に JS があるか（srcset のある画像を選ぶのも JS の側）
-fn has_script(doc: &Document) -> bool {
+pub(crate) fn has_script(doc: &Document) -> bool {
     let (mut any, mut handlers) = (false, false);
     for n in doc.descendants(doc.root()) {
         if doc.kind(n) != NodeKind::Element {
@@ -282,13 +284,13 @@ pub(crate) fn start_fetch_as(streams: &mut Streams, id: u32, req: &NetRequest, c
 }
 
 /// 組み込みの JS のコンパイル結果（このプロセスのページと Worker で使い回す）
-pub(crate) fn code_cache() -> Rc<web::CodeCache> {
-    static CACHE: crate::api::Static<Option<Rc<web::CodeCache>>> = crate::api::Static(core::cell::UnsafeCell::new(None));
-    CACHE.get().get_or_insert_with(|| Rc::new(web::CodeCache::default())).clone()
+pub(crate) fn code_cache() -> Arc<web::CodeCache> {
+    static CACHE: Mutex<Option<Arc<web::CodeCache>>> = Mutex::new(None);
+    CACHE.lock().get_or_insert_with(Arc::default).clone()
 }
 
 impl web::Embedder for Host {
-    fn code_cache(&mut self) -> Option<Rc<web::CodeCache>> {
+    fn code_cache(&mut self) -> Option<Arc<web::CodeCache>> {
         Some(code_cache())
     }
 
@@ -300,6 +302,10 @@ impl web::Embedder for Host {
 
     fn has_clipboard_write(&mut self) -> Option<bool> {
         Some(self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.site.get().clipboard))
+    }
+
+    fn background(&mut self) -> Option<web::media::Background> {
+        crate::jobs::background()
     }
 
     fn autoplay(&mut self) -> Autoplay {
@@ -375,7 +381,7 @@ impl web::Embedder for Host {
     }
 
     fn socket_open(&mut self, id: u32, url: &web::url::Url, client: &web::security::Client) -> bool {
-        self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.wires.open(id, url, client))
+        self.shared.try_borrow_mut().is_ok_and(|mut shared| shared.wires.open(id, url, client, crate::websocket::Held::new(client)))
     }
 
     fn socket_room(&mut self, id: u32, len: usize) -> bool {
@@ -803,9 +809,10 @@ impl Live {
         if has_script(&doc) { Live::open_sized(doc, url, screen, HEAP_LIMIT, Context::default()) } else { Err(doc) }
     }
 
-    // JS のヒープの大きさ（byte）を決めて開く。スクリプトのない文書でも JS を用意する
+    // JS のヒープの大きさ（byte）を決めて開く。スクリプトのない文書でも JS を用意する。ヒープの番地が足りなければ doc を返す
     pub fn open_sized(doc: Document, url: &Url, screen: Rc<RefCell<Screen>>, heap: usize, context: Context) -> Result<Live, Document> {
-        unsafe { i3engine_js::builtins::date::NOW = wall_ms };
+        let Some(mut vm) = Vm::try_new(heap) else { return Err(doc) };
+        i3engine_js::builtins::date::set_now(wall_ms);
         // Date の地方時と Intl は、今のタイムゾーンで
         let mut zone = [0u8; 64];
         i3engine_js::builtins::tz::set_default(kingy::timezone(&mut zone).filter(|name| !name.is_empty()).unwrap_or("UTC"));
@@ -847,7 +854,6 @@ impl Live {
             next_frame: None,
         }));
         let host = Host { shared: shared.clone(), screen: screen.clone(), fonts: font::Fonts::new(), absent: Vec::new() };
-        let mut vm = Vm::new(heap);
         // 空いた JS ヒープのページを OS に返す
         vm.set_discard(|p, n| {
             kingy::discard(p as usize, n);
@@ -998,7 +1004,9 @@ impl Live {
             }
         }
         let events = self.shared.borrow_mut().wires.poll();
-        crate::websocket::deliver(vm, events);
+        for (id, event) in events {
+            crate::websocket::deliver(vm, id, event);
+        }
         crate::ai::pump(vm);
         crate::update::pump(vm);
         crate::unpack::pump(vm);

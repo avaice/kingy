@@ -116,13 +116,16 @@ jobs:
 
       - run: python3 tools/source_times.py restore build/sources.json
 
-      # HTML アプリは両方で同じものなので、x86 は代表の memo だけ。threads はスレッドのテスト
-      - run: ./dev.sh check ${{ matrix.arch == 'x86_64' && '--all' || 'memo threads' }} --arch ${{ matrix.arch }}
+      # HTML アプリは両方で同じものなので、x86 は代表の memo だけ。threads と workers はスレッドのテスト
+      - run: ./dev.sh check ${{ matrix.arch == 'x86_64' && '--all' || 'memo threads workers' }} --arch ${{ matrix.arch }}
 
       - run: './dev.sh check memo --cores 4 --expect "cores: 4"'
         if: matrix.arch == 'x86_64'
 
       - run: './dev.sh check threads --cores 4 --expect "cores: 4"'
+        if: matrix.arch == 'x86_64'
+
+      - run: './dev.sh check workers --cores 4 --expect "cores: 4"'
         if: matrix.arch == 'x86_64'
 
       - run: python3 tools/format_check.py --arch ${{ matrix.arch }}

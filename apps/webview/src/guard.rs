@@ -1,7 +1,7 @@
 // 通信の見張り。どの文書が頼んだかを持ち、送る前とリダイレクトのたびに行き先を確かめて、応答を見せてよいかを決める
 use alloc::format;
-use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 use engine::Document;
@@ -290,7 +290,7 @@ impl Visiting {
             for _ in 0..from.number()? {
                 csp.add(&from.text()?, &from.text()?, false);
             }
-            Some(Initiator { client: Client { url: referrer, csp: Rc::new(csp), ..client }, policy })
+            Some(Initiator { client: Client { url: referrer, csp: Arc::new(csp), ..client }, policy })
         } else {
             None
         };
