@@ -57,7 +57,7 @@ pub fn init() {
 }
 
 // core 番のコアで、GDT と自分の TSS を読み込む
-fn load(core: usize) {
+pub fn load(core: usize) {
     // TODO: ここのコードはマジでわからなかったので、AIが教えてくれたままです。要確認
     unsafe {
         // 32bit TSS の +4 は ESP0、+8 は SS0。末尾の I/O マップは共通。

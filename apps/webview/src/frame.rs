@@ -12,6 +12,7 @@ use crate::net::{self, Url};
 use web::permissions::Permissions;
 use web::security::{Context, Policies};
 use crate::pdf_view::{self, Viewer};
+use crate::pulse;
 use crate::styled::{Doc, Screen};
 use crate::video_controls::Part;
 use crate::view::intersect;
@@ -427,6 +428,9 @@ impl Frame {
         let mut requests = self.live.as_mut().map(Live::tick);
         self.reclaim();
         if let Some((x, y)) = requests.as_ref().and_then(|r| r.scroll_to) {
+            if self.frames.outside.is_none() {
+                pulse::take_seen();
+            }
             (self.scroll_x, self.scroll) = ((x * ratio) as i32, (y * ratio) as u32);
             self.dirty = true;
         }
@@ -1437,6 +1441,11 @@ impl Frame {
             }
         }
         let before = self.at();
+        // なめらかなスクロールは、画面に出ている所でやめて、そこから動かす（先に描くのは、いちばん外の文書だけ）
+        if self.frames.outside.is_none() {
+            let rest = self.catch_up();
+            pulse::keep_lead(rest);
+        }
         let locked = self.screen.borrow().locked();
         if !locked.0 {
             self.scroll_across(self.scroll_x.saturating_add(px));
