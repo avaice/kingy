@@ -7,6 +7,7 @@ use crate::embed;
 use graphics::TOP_ROWS;
 mod effects;
 use effects::Action;
+use ::touchpad::Phase;
 
 pub const BACKGROUND: u32 = 0x3A6EA5;
 
@@ -1174,10 +1175,15 @@ fn shell_pointer(px: usize, py: usize, buttons: u8, before: u8, wheel: i8) -> bo
     true
 }
 
-// スクロールの知らせ。上の 12bit が縦、その下（種類の 4bit をはさむ）の 12bit が横の量（論理画素）
-fn scroll_event((dx, dy): (i32, i32), x: isize, y: isize) -> u64 {
+// スクロールの知らせ。上の 12bit が縦、その下（種類の 4bit をはさむ）の 12bit が横の量（論理画素）、その下の 4bit が phase
+fn scroll_event((dx, dy): (i32, i32), phase: Phase, x: isize, y: isize) -> u64 {
     let part = |v: i32| (v.clamp(-2047, 2047) & 0xFFF) as u64;
-    part(dy) << 52 | SCROLL << 48 | part(dx) << 36 | (x as u16 as u64) << 16 | y as u16 as u64
+    part(dy) << 52 | SCROLL << 48 | part(dx) << 36 | (phase as u64) << 32 | (x as u16 as u64) << 16 | y as u16 as u64
+}
+
+// before に続けて届いた next を、1つにまとめてよいか
+pub fn same_scroll(before: Phase, next: Phase) -> bool {
+    next != Phase::Start && (before == Phase::Inertia) == (next == Phase::Inertia)
 }
 
 // 同じ所で続けてスクロールしたら、1つにまとめる
@@ -1186,11 +1192,19 @@ pub fn merge_scroll(last: u64, event: u64) -> Option<u64> {
     if !scroll(last) || !scroll(event) || last as u32 != event as u32 {
         return None;
     }
+    let phase = |event: u64| match event >> 32 & 0xF {
+        1 => Phase::Start,
+        2 => Phase::Move,
+        _ => Phase::Inertia,
+    };
+    if !same_scroll(phase(last), phase(event)) {
+        return None;
+    }
     let sum = |shift: u32| {
         let part = |event: u64| (event << (52 - shift)) as i64 >> 52;
         Some((part(last) + part(event)) as i32).filter(|sum| sum.abs() <= 2047)
     };
-    Some(scroll_event((sum(36)?, sum(52)?), (event >> 16) as u16 as isize, event as u16 as isize))
+    Some(scroll_event((sum(36)?, sum(52)?), phase(last), (event >> 16) as u16 as isize, event as u16 as isize))
 }
 
 fn push_shell_event(kind: u64, detail: u8, x: isize, y: isize) {
@@ -1398,10 +1412,10 @@ pub fn pointer(px: usize, py: usize, buttons: u8, before: u8, _wheel: i8) {
 
 // トラックパッドでスクロールした。ポインターの下の、ホイールと同じ相手に渡す
 #[cfg(feature = "installer")]
-pub fn scroll(_px: usize, _py: usize, _dx: i32, _dy: i32) {}
+pub fn scroll(_px: usize, _py: usize, _by: (i32, i32), _phase: Phase) {}
 
 #[cfg(not(feature = "installer"))]
-pub fn scroll(px: usize, py: usize, dx: i32, dy: i32) {
+pub fn scroll(px: usize, py: usize, by: (i32, i32), phase: Phase) {
     if system_ui::booting() || process::confirming() {
         return;
     }
@@ -1412,7 +1426,7 @@ pub fn scroll(px: usize, py: usize, dx: i32, dy: i32) {
     }
     if desktop.shell_capture != 0 || desktop.capture == 0 && in_overlay(px, py) {
         let (x, y) = app_point(desktop.windows[desktop.overlay_task], px, py);
-        add_shell_event(scroll_event((dx, dy), x, y));
+        add_shell_event(scroll_event(by, Phase::Inertia, x, y));
         return;
     }
     let parent = process::foreground();
@@ -1422,11 +1436,11 @@ pub fn scroll(px: usize, py: usize, dx: i32, dy: i32) {
         return;
     }
     if let Some((child, x, y)) = embed::route(parent, px as isize - dest.x as isize, py as isize - dest.y as isize, false, false) {
-        embed::push_event(child, scroll_event((dx, dy), signed_logical(x), signed_logical(y)));
+        embed::push_event(child, scroll_event(by, phase, signed_logical(x), signed_logical(y)));
         return;
     }
     let (x, y) = app_point(window, px, py);
-    push_app_event(scroll_event((dx, dy), x, y));
+    push_app_event(scroll_event(by, phase, x, y));
 }
 
 // 右下の角をつかめば、大きさを変えられる

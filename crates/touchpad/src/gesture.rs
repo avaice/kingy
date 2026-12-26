@@ -52,11 +52,20 @@ pub enum Direction {
     Down,
 }
 
+// スクロールが、指の動きのどこで起きたか
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Phase {
+    #[default]
+    Inertia, // 指が離れた後の慣性
+    Start,   // 2本指で動かし始めた
+    Move,    // 続けて動かしている
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     Move { dx: i32, dy: i32 },   // ポインターを動かす（画素）
     Buttons(u8),                 // 押されているボタン（1 = 左、2 = 右）
-    Scroll { dx: i32, dy: i32 }, // 論理画素。右・下の中身を見る向きが正（wheel イベントと同じ）
+    Scroll { dx: i32, dy: i32, phase: Phase }, // 論理画素。右・下の中身を見る向きが正（wheel イベントと同じ）
     Swipe { fingers: usize, direction: Direction },
 }
 
@@ -136,6 +145,7 @@ pub struct Gestures {
     speed: i64,             // ポインターの指の速さ（mm/s）をならしたもの
     pointer_rest: (i64, i64), // 1 画素に満たない動き
     scroll_rest: (i64, i64),  // 同じく 1/256 画素
+    scroll_phase: Phase,      // 次に指で動かしたときの Phase
     samples: [Sample; SAMPLES],
     sample: usize,
     fling: (i64, i64), // 慣性の速さ。(0, 0) なら止まっている
@@ -185,6 +195,7 @@ impl Gestures {
             speed: 0,
             pointer_rest: (0, 0),
             scroll_rest: (0, 0),
+            scroll_phase: Phase::Start,
             samples: [Sample { at: 0, span: 0, scroll: (0, 0) }; SAMPLES],
             sample: 0,
             fling: (0, 0),
@@ -214,7 +225,7 @@ impl Gestures {
         let span = (now - self.fling_at).min(100) as i64;
         self.fling_at = now;
         let (x, y) = self.fling;
-        self.scroll((x * span / 1000, y * span / 1000), out);
+        self.scroll((x * span / 1000, y * span / 1000), Phase::Inertia, out);
         let slow = |v: i64| {
             let v = v - v * span / FRICTION;
             if v.abs() < FLING_END { 0 } else { v }
@@ -223,12 +234,15 @@ impl Gestures {
     }
 
     // 1/256 画素の動きを溜めて、1 画素を超えた分を出す
-    fn scroll(&mut self, by: (i64, i64), out: &mut impl FnMut(Action)) {
+    fn scroll(&mut self, by: (i64, i64), phase: Phase, out: &mut impl FnMut(Action)) {
         self.scroll_rest.0 += by.0;
         self.scroll_rest.1 += by.1;
         let (dx, dy) = (take(&mut self.scroll_rest.0, 256), take(&mut self.scroll_rest.1, 256));
         if (dx, dy) != (0, 0) {
-            out(Action::Scroll { dx, dy });
+            if phase == Phase::Start {
+                self.scroll_phase = Phase::Move;
+            }
+            out(Action::Scroll { dx, dy, phase });
         }
     }
 
@@ -489,6 +503,7 @@ impl Gestures {
         };
         (self.mode, self.tap) = (Mode::Scroll(axis), false);
         self.scroll_rest = (0, 0);
+        self.scroll_phase = Phase::Start;
         self.samples = [Sample::default(); SAMPLES];
     }
 
@@ -509,7 +524,7 @@ impl Gestures {
         let scroll = (by(delta.0), by(delta.1));
         self.samples[self.sample] = Sample { at: now, span, scroll };
         self.sample = (self.sample + 1) % SAMPLES;
-        self.scroll(scroll, out);
+        self.scroll(scroll, self.scroll_phase, out);
     }
 
     // 離す直前の速さで動かし続ける

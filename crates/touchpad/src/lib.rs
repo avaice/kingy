@@ -7,7 +7,7 @@ mod gesture;
 #[cfg(test)]
 mod tests;
 
-pub use gesture::{Action, Direction, Gestures, Settings, DEFAULT_SPEED, MAX_SPEED};
+pub use gesture::{Action, Direction, Gestures, Phase, Settings, DEFAULT_SPEED, MAX_SPEED};
 
 pub const MAX_FINGERS: usize = 16;
 

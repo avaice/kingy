@@ -291,7 +291,7 @@ for (const tab of tabs) {
   tab.textContent = t(tab.dataset.tab as string);
   tab.addEventListener("mousedown", () => select(tab));
   tab.addEventListener("keydown", (e: KeyboardEvent) => {
-    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    if (!e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
       step(e.key === "ArrowLeft" ? -1 : 1);
       e.preventDefault();
     }
