@@ -86,8 +86,8 @@ pub fn init() {
 
 // PAT（行の PWT・PCD からキャッシュの使い方を決める表）の1番を、Write-Combining にする。
 // キャッシュなしだと画素を1つ書くたびに画面へ送るが、こうすると 64byte ずつまとめて送るので速い。
-// PAT のない CPU なら false
-fn enable_write_combining() -> bool {
+// コアごとに設定する。PAT のない CPU なら false
+pub fn enable_write_combining() -> bool {
     const PAT: u32 = 0x277;
     const WRITE_COMBINING: u32 = 1;
     #[allow(unused_unsafe)]

@@ -1,4 +1,4 @@
-use crate::{font, graphics, io, lock};
+use crate::{cores, font, graphics, io, lock};
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Fault {
@@ -25,6 +25,12 @@ pub extern "C" fn divide_error() {
 #[unsafe(naked)]
 pub extern "C" fn invalid_opcode() {
     core::arch::naked_asm!("push 0", "mov esi, 6", "jmp {entry}", entry = sym fault_entry)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+pub extern "C" fn nmi() {
+    core::arch::naked_asm!("push 0", "mov esi, 2", "jmp {entry}", entry = sym fault_entry)
 }
 
 // エラーコードがあるエラー
@@ -118,6 +124,7 @@ pub fn draw_details(x: usize, y: usize, fault: Fault) {
 }
 
 fn show_error(message: &[u8], fault: Option<Fault>) -> ! {
+    cores::stop_others();
     #[cfg(feature = "lab")]
     {
         use crate::log::Part;

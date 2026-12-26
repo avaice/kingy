@@ -119,6 +119,9 @@ jobs:
       # HTML アプリは両方で同じものなので、x86 は代表の memo だけ
       - run: ./dev.sh check ${{ matrix.arch == 'x86_64' && '--all' || 'memo' }} --arch ${{ matrix.arch }}
 
+      - run: ./dev.sh check memo --cores 4
+        if: matrix.arch == 'x86_64'
+
       - run: python3 tools/format_check.py --arch ${{ matrix.arch }}
 
       - name: Cargo.lock is up to date
