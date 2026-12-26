@@ -4,7 +4,7 @@
 //   argument: 開くファイル（kingy.argument）。test.json の隣からの道すじ。どちらで流しても tests/<名前>/ に置かれる
 //   usb: true なら、64 MB の USB メモリ（usb1:）をつないでおく
 //   touchpad: true なら、apprun ではトラックパッドがあることにする（QEMU にはない）
-//   battery: true なら、apprun ではバッテリーで動いていることにする（残り 62%、204 分。QEMU にはない）
+//   battery: true なら、apprun ではバッテリーで動いていることにする（残り 62%、200 分。QEMU にはない）
 //   connections: true なら、apprun では TCP の接続があることにする（QEMU では、アプリが実際につないだものだけ）
 //   steps: apprun と同じ手順（script.rs）。押す所は座標のほか、要素でも書ける（click #save、click text=保存）。
 //     要素は 3 秒まで出てくるのを待ち、見つからない・画面の外にあるときは、そこで失敗にする。

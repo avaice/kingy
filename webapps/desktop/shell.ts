@@ -296,14 +296,16 @@ function updateBattery(): void {
     batteryBox.classList.toggle("low", !battery.ac && percent <= 15);
     batteryBox.classList.toggle("ac", battery.ac);
     batteryPercent.textContent = `${percent}%`;
-    batteryTime.textContent = battery.ac ? t("batteryAc") : battery.minutes === null ? "" : timeLeft(battery.minutes);
+    batteryTime.textContent = battery.ac ? t("batteryAc") : battery.minutes === null ? t("batteryCalculating") : timeLeft(battery.minutes);
     if (info?.box === batteryInfo) syncOverlay(); // 文字の幅が変わる
   }
 }
 
 function timeLeft(minutes: number): string {
   const h = Math.floor(minutes / 60);
-  return h > 0 ? t("batteryHours", { h, m: minutes % 60 }) : t("batteryMinutes", { m: minutes });
+  const m = minutes % 60;
+  if (h === 0) return t("batteryMinutes", { m });
+  return m === 0 ? t("batteryWholeHours", { h }) : t("batteryHours", { h, m });
 }
 
 addInfo(batteryBox, batteryInfo, updateBattery);
