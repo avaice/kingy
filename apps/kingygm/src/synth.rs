@@ -780,7 +780,7 @@ impl Resonator {
         }
     }
 
-        fn process(&self, state: &mut [f32; 2], sound: &mut [f32]) {
+    fn process(&self, state: &mut [f32; 2], sound: &mut [f32]) {
         let Self { input, a, b, .. } = *self;
         let [mut first, mut second] = *state;
         for value in sound {
