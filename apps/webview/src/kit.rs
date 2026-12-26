@@ -529,7 +529,9 @@ impl Kit {
                 && (changed || rect != slot.rect || cut != slot.clip)
             {
                 // 動く前の場所は、ページを描き直してもらう
-                self.moved.push(slot.rect.inset(-margin));
+                if slot.rect.w > 0 {
+                    self.moved.push(slot.rect.inset(-margin));
+                }
                 slot.rect = rect;
                 slot.clip = cut;
                 self.panel.set_rect(slot.id, rect);
