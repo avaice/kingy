@@ -67,17 +67,17 @@ pub fn rest() {
 
 // 割り込みを受け付けながら、時間のかかる計算をする（無線LANの仕事から、割り込みを止めた状態で呼ぶ）
 pub fn unmasked<T>(f: impl FnOnce() -> T) -> T {
-    unsafe { core::arch::asm!("sti") };
+    (api().unlock)();
     let result = f();
-    unsafe { core::arch::asm!("cli") };
+    (api().lock)();
     result
 }
 
 // 割り込みを止めて f を動かす（割り込みを受け付けながら動くタスクから呼ぶ）。途中でほかのタスクに替わると困るときに使う
 pub fn masked<T>(f: impl FnOnce() -> T) -> T {
-    unsafe { core::arch::asm!("cli") };
+    (api().lock)();
     let result = f();
-    unsafe { core::arch::asm!("sti") };
+    (api().unlock)();
     result
 }
 

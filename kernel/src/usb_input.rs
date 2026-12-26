@@ -2,7 +2,7 @@
 //
 // 起動した USB メモリと同じコントローラのものは disk が、それ以外は HOSTS が持つ（SATA から起動したら、すべて disk が持つ）
 // 探すのは時間がかかるので専用のタスクでし、レポートはタイマー割り込みで受け取る
-use crate::{disk, ehci, hid, memory, pci, process, timer, uhci::{self, Uhci}, usb::Host, usb_keyboard, xhci::{self, Xhci}};
+use crate::{disk, ehci, hid, lock, memory, pci, process, timer, uhci::{self, Uhci}, usb::Host, usb_keyboard, xhci::{self, Xhci}};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 const CHECK_INTERVAL: u64 = 100;
@@ -96,29 +96,34 @@ pub fn poll() {
     }
 }
 
+// タイマー割り込みが HOSTS を触っている途中に始めないよう、ロックを取って印を付ける
+fn start_scanning() {
+    lock::with(|| SCANNING.store(true, Ordering::SeqCst));
+}
+
 // 割り込みを止めた状態で始まり、止めた状態で終わる
 extern "C" fn work() {
-    unsafe { core::arch::asm!("sti") };
+    lock::leave();
     if !unsafe { READY } {
-        SCANNING.store(true, Ordering::SeqCst);
+        start_scanning();
         open_controllers();
         SCANNING.store(false, Ordering::SeqCst);
     }
-    unsafe { core::arch::asm!("cli") };
+    lock::enter();
     disk::locked(|| {
         if disk::ports_changed() {
             disk::scan();
         }
     });
-    unsafe { core::arch::asm!("sti") };
-    SCANNING.store(true, Ordering::SeqCst);
+    lock::leave();
+    start_scanning();
     for host in hosts() {
         match host {
             Controller::Xhci(ports) => ports.scan(),
             Controller::Uhci(ports) => ports.scan(),
         }
     }
-    unsafe { core::arch::asm!("cli") };
+    lock::enter();
     SCANNING.store(false, Ordering::SeqCst);
     unsafe { (READY, WORKING) = (true, false) };
 }

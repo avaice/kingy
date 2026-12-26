@@ -1,5 +1,5 @@
 use crate::table::Table;
-use crate::{exception::Fault, desktop, embed, reserve, gdt, graphics, keyboard, launcher, memory, net, paging, profile, syscall, system_ui, user};
+use crate::{cores, exception::Fault, desktop, embed, reserve, gdt, graphics, keyboard, launcher, lock, memory, net, paging, profile, syscall, system_ui, user};
 
 // アプリの数は決めない。空きメモリが LOW_MEMORY を切っていたら起動しない
 const LOW_MEMORY: usize = 16 * 1024 * 1024;
@@ -112,7 +112,7 @@ impl Task {
 // タスクの番号で引く。足りなくなったら伸ばす（slot）
 static mut TASKS: Table<Task> = Table::new(&Task::EMPTY);
 
-static mut CURRENT: usize = HOME;    // 動いているタスク
+static mut CURRENT: [usize; cores::MAX] = [HOME; cores::MAX]; // コアごとの、動いているタスク
 static mut FOREGROUND: usize = HOME; // キーボードを受け取るタスク
 static mut CONFIRMATION: Confirmation = Confirmation::Closed;
 static mut DESKTOP: usize = 0;       // デスクトップのアプリのタスク（0 = なし）
@@ -366,7 +366,7 @@ fn create(app: usize, binary: &[u8], entry: usize, permissions: u8, argument: &[
     start(task, app, space, entry, [user::REQUEST_BASE, argument.len()]);
     tasks()[task].permissions = permissions;
     tasks()[task].shared = shared;
-    tasks()[task].opener = unsafe { CURRENT };
+    tasks()[task].opener = current();
     Some(task)
 }
 
@@ -389,7 +389,7 @@ pub fn call(app: usize, binary: &[u8], entry: usize, permissions: u8, parts: &[&
     tasks()[task].permissions = permissions;
     tasks()[task].shared = shared;
 
-    let caller = unsafe { CURRENT };
+    let caller = current();
     tasks()[task].call = Some(Call { caller, buf, len });
     tasks()[caller].result = None;
     tasks()[caller].waiting = true;
@@ -453,7 +453,8 @@ pub fn rest() {
     let now = crate::timer::ticks();
     schedule();
     if crate::timer::ticks() == now {
-        unsafe { core::arch::asm!("sti", "hlt", "cli") };
+        lock::leave_and_halt();
+        lock::enter();
     }
 }
 
@@ -476,7 +477,7 @@ fn release(space: usize, shared: usize) {
 
 // サービスが返事をして終わる。コネクタ経由で起動されていなければ、何もせずに戻る
 pub fn reply(data: &[u8]) {
-    let Some(call) = tasks()[unsafe { CURRENT }].call else {
+    let Some(call) = tasks()[current()].call else {
         return;
     };
     let caller = &mut tasks()[call.caller];
@@ -488,7 +489,7 @@ pub fn reply(data: &[u8]) {
 
 // 動いているアプリを終わらせて、次のタスクに切り替える（exit システムコールや、アプリのエラーから呼ばれる）
 pub fn exit(code: u64, fault: Option<Fault>) -> ! {
-    let current = unsafe { CURRENT };
+    let current = current();
     net::socket::release(current); // 閉じ忘れた接続を切る
     profile::release(current);
     paging::switch(paging::kernel_space()); // 解放するアドレス空間を使ったままにしない
@@ -562,7 +563,7 @@ pub fn exit(code: u64, fault: Option<Fault>) -> ! {
 
 // 次のタスクに切り替える
 pub fn schedule() {
-    let current = unsafe { CURRENT };
+    let current = current();
     let mut next = current;
     loop {
         next = (next + 1) % tasks().len();
@@ -611,13 +612,13 @@ pub fn run_home() {
 }
 
 fn switch_to(next: usize) {
-    let current = unsafe { CURRENT };
+    let current = current();
     if next == current {
         return;
     }
 
     check_stack(current);
-    unsafe { CURRENT = next };
+    unsafe { CURRENT[cores::index()] = next };
     if next == HOME {
         paging::switch(paging::kernel_space());
     } else {
@@ -645,13 +646,13 @@ pub fn tick(ticks: u64) {
     }
 }
 
-// ホームにやることがないとき：動けるタスクがあれば順番を譲り、なければ割り込みが来るまで止まる
+// ホームにやることがないとき：動けるタスクがあれば順番を譲り、なければ割り込みが来るまで止まる（割り込みを止めた状態で呼ぶ）
 pub fn idle() {
     if tasks()[1..].iter().any(Task::ready) {
         schedule();
-        unsafe { core::arch::asm!("sti") };
     } else {
-        unsafe { core::arch::asm!("sti", "hlt") };
+        lock::leave_and_halt();
+        lock::enter();
     }
 }
 
@@ -800,12 +801,12 @@ pub fn redraw() {
 
 // 動いているタスクの番号
 pub fn current() -> usize {
-    unsafe { CURRENT }
+    lock::with(|| unsafe { CURRENT[cores::index()] })
 }
 
 // 動いているタスクのアプリ（launcher の何番目か）
 pub fn current_app() -> usize {
-    tasks()[unsafe { CURRENT }].app
+    tasks()[current()].app
 }
 
 pub fn app(task: usize) -> usize {
@@ -883,12 +884,12 @@ fn finish_confirmation(allowed: bool) {
 
 // 動いているタスクが使える権限
 pub fn permissions() -> u8 {
-    tasks()[unsafe { CURRENT }].permissions
+    tasks()[current()].permissions
 }
 
 // 動いているタスクの権限を keep にあるものだけにする。減らすだけで、戻せない
 pub fn drop_permissions(keep: u8) {
-    tasks()[unsafe { CURRENT }].permissions &= keep;
+    tasks()[current()].permissions &= keep;
 }
 
 // 持っていない権限を使おうとしたタスクを止める。呼んだタスクには、呼び出しの失敗として返る
@@ -899,17 +900,17 @@ pub fn deny() -> ! {
 // 前にいるタスクだけがキーを受け取れる。スタートメニューか右クリックのメニューを開いている間は、ホーム（カーネル）が受け取る
 pub fn pop_key() -> Option<u8> {
     let reader = embed::key_reader(unsafe { FOREGROUND });
-    if unsafe { CURRENT } == reader { keyboard::pop() } else { None }
+    if current() == reader { keyboard::pop() } else { None }
 }
 
 // サービスは画面を持たない
 pub fn has_screen() -> bool {
-    matches!(tasks()[unsafe { CURRENT }].kind, Kind::Home | Kind::App)
+    matches!(tasks()[current()].kind, Kind::Home | Kind::App)
 }
 
 // 完成前のフレームは、切り替え時に保存する画面とは別のバッファに描く。
 pub fn canvas() -> Option<usize> {
-    let current = unsafe { CURRENT };
+    let current = current();
     let task = &tasks()[current];
     if task.drawing_frame {
         Some(task.frame_buffer)
@@ -926,7 +927,7 @@ pub fn canvas_changed() {
 }
 
 pub fn begin_frame() -> bool {
-    let task = &mut tasks()[unsafe { CURRENT }];
+    let task = &mut tasks()[current()];
     if (task.drawing_frame && !task.direct()) || !is_app(current()) {
         return false;
     }
@@ -943,7 +944,7 @@ pub fn begin_frame() -> bool {
 }
 
 pub fn present_frame() -> bool {
-    let current = unsafe { CURRENT };
+    let current = current();
     let task = &mut tasks()[current];
     if !task.drawing_frame {
         return false;
@@ -961,7 +962,7 @@ pub fn surface() -> bool {
     if !is_app(current()) && parent_of(current()).is_none() {
         return false;
     }
-    let task = &mut tasks()[unsafe { CURRENT }];
+    let task = &mut tasks()[current()];
     if task.direct() {
         return true;
     }
@@ -986,7 +987,7 @@ pub fn surface() -> bool {
 // アプリが描ける範囲の (x, y) から w × h 画素を画面に出す。数は画素数（倍率を掛けない）。
 // surface で借りていないか、借りた後に画面の大きさが変わっていたら false
 pub fn present(x: usize, y: usize, w: usize, h: usize) -> bool {
-    let current = unsafe { CURRENT };
+    let current = current();
     let task = &tasks()[current];
     if !task.direct() {
         return false;
@@ -1009,16 +1010,16 @@ pub fn direct_buffer(task: usize) -> Option<usize> {
 }
 
 pub fn space() -> usize {
-    tasks()[unsafe { CURRENT }].space
+    tasks()[current()].space
 }
 
 // 動いているアプリの先頭から、ほかのタスクと共有している読み取り専用の大きさ
 pub fn shared() -> usize {
-    tasks()[unsafe { CURRENT }].shared
+    tasks()[current()].shared
 }
 
 pub fn heap_end() -> &'static mut usize {
-    &mut tasks()[unsafe { CURRENT }].heap_end
+    &mut tasks()[current()].heap_end
 }
 
 pub fn space_of(task: usize) -> usize {
@@ -1027,7 +1028,7 @@ pub fn space_of(task: usize) -> usize {
 
 // 動いているタスクが持っているページ（ヒープ + 予約のうちさわったもの）の数
 pub fn resident_pages() -> usize {
-    let current = unsafe { CURRENT };
+    let current = current();
     (tasks()[current].heap_end - user::HEAP_BASE) / memory::PAGE_SIZE + reserve::resident(current)
 }
 
@@ -1067,7 +1068,7 @@ pub fn in_reservation(space: usize, virt: usize) -> bool {
 // 予約のメモリへのページフォルトを受ける。予約の外なら None、ページを渡せたら Some(true)、渡せなければ Some(false)（アプリは終わらせる）
 // kernel: システムコールの中（Ring 0）で起きた。システムコールが持っているものを置き去りにしないよう、終わらせずに続けさせる
 pub fn demand_page(addr: usize, kernel: bool) -> Option<bool> {
-    let current = unsafe { CURRENT };
+    let current = current();
     let task = &tasks()[current];
     let cr3: usize;
     unsafe { core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags)) };
@@ -1094,7 +1095,7 @@ fn log_out_of_memory(app: usize) {
 
 // システムコールから戻る前に呼ぶ。メモリが足りなくなったタスクは、ここで終わらせる
 pub fn exit_if_doomed() {
-    let current = unsafe { CURRENT };
+    let current = current();
     if tasks()[current].doomed {
         log_out_of_memory(tasks()[current].app);
         exit(user::KILLED, None);
@@ -1102,7 +1103,7 @@ pub fn exit_if_doomed() {
 }
 
 pub fn text_y() -> &'static mut usize {
-    &mut tasks()[unsafe { CURRENT }].text_y
+    &mut tasks()[current()].text_y
 }
 
 // タスクマネージャーに見せる、動いているタスクの様子

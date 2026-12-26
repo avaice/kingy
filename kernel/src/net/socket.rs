@@ -4,7 +4,7 @@
 //   DHCP は UDP の窓口（1つしかない）を使うので、BUSY で順番待ちする。
 //   DNS の問い合わせは同時に進む。TCP の接続は番号ごとに持ち主（OWNERS）のタスクだけが使う
 use super::{Ip, dhcp, dns, ntp, tcp};
-use crate::{process, timer};
+use crate::{lock, process, timer};
 pub use tcp::Recv;
 
 pub const TIMEOUT: u64 = 10_000; // 受信や、送信バッファの空きを待つ時間（ms）
@@ -77,23 +77,12 @@ fn owners() -> &'static mut [Option<usize>; tcp::MAX] {
 fn locked<T>(f: impl FnOnce() -> T) -> T {
     unsafe {
         while BUSY {
-            core::arch::asm!("sti", "hlt", "cli"); // 使っているタスクに順番を譲る
+            lock::leave_and_halt(); // 使っているタスクに順番を譲る
+            lock::enter();
         }
         BUSY = true;
-        core::arch::asm!("sti");
-        let result = f();
-        core::arch::asm!("cli");
+        let result = lock::without(f);
         BUSY = false;
-        result
-    }
-}
-
-// 割り込みを受け付けながら f を動かす（割り込みを止めた状態で呼ぶ）
-fn unmasked<T>(f: impl FnOnce() -> T) -> T {
-    unsafe {
-        core::arch::asm!("sti");
-        let result = f();
-        core::arch::asm!("cli");
         result
     }
 }
@@ -179,7 +168,7 @@ pub fn resolve(name: &[u8], wait: bool) -> Option<Result<Ip, ResolveError>> {
     }
     let mut answer = dns::ask(name);
     if wait && answer == dns::Answer::Waiting {
-        unmasked(|| super::wait(RESOLVE_TIMEOUT, || {
+        lock::without(|| super::wait(RESOLVE_TIMEOUT, || {
             answer = dns::ask(name);
             answer != dns::Answer::Waiting
         }));
@@ -205,7 +194,7 @@ pub fn connect(task: usize, ip: Ip, port: u16, wait: bool) -> Option<usize> {
     let id = tcp::start(ip, port)?;
     owners()[id] = Some(task);
     if wait {
-        unmasked(|| super::wait(TIMEOUT, || tcp::connected(id).is_some()));
+        lock::without(|| super::wait(TIMEOUT, || tcp::connected(id).is_some()));
         if tcp::connected(id) != Some(true) {
             tcp::abort(id);
             owners()[id] = None;
@@ -225,7 +214,7 @@ pub fn send(task: usize, id: usize, data: &[u8], wait: bool) -> Option<usize> {
     if !owns(task, id) {
         return None;
     }
-    unmasked(|| tcp::send(id, data, wait))
+    lock::without(|| tcp::send(id, data, wait))
 }
 
 // 届いた分を buf に移す。wait なら届くまで待つ（時間切れは Empty）
@@ -233,12 +222,12 @@ pub fn recv(task: usize, id: usize, buf: &mut [u8], wait: bool) -> Recv {
     if !owns(task, id) {
         return Recv::Closed;
     }
-    unmasked(|| tcp::recv(id, buf, if wait { TIMEOUT } else { 0 }))
+    lock::without(|| tcp::recv(id, buf, if wait { TIMEOUT } else { 0 }))
 }
 
 pub fn close(task: usize, id: usize) {
     if owns(task, id) {
-        unmasked(|| tcp::close(id));
+        lock::without(|| tcp::close(id));
         owners()[id] = None;
     }
 }
