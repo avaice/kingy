@@ -943,9 +943,16 @@ impl Live {
             shared.view = view;
             shared.screen_size = screen;
             shared.ratio = ratio;
-            if shared.scroll_to.is_none() {
-                shared.scroll = scroll;
-            }
+        }
+        self.set_scroll(scroll);
+    }
+
+    // スクロール位置（CSS px）を伝える
+    pub fn set_scroll(&mut self, scroll: (f64, f64)) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut()
+            && shared.scroll_to.is_none()
+        {
+            shared.scroll = scroll;
         }
     }
 

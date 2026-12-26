@@ -377,6 +377,22 @@ impl Frame {
         }
     }
 
+    // 変えたスクロール位置を、次の tick を待たずに、当たり判定と部品に伝える
+    pub(crate) fn settle_scroll(&mut self) {
+        let ratio = self.ratio();
+        let scroll = (self.scroll_x as f64 / ratio, self.scroll as f64 / ratio);
+        if let Some(live) = self.live.as_mut() {
+            live.set_scroll(scroll);
+        }
+        {
+            let mut screen = self.screen.borrow_mut();
+            screen.refresh();
+            screen.set_scroll((self.scroll_x, self.scroll as i32));
+        }
+        self.sync_kit();
+        self.sync_bar();
+    }
+
     // 場所と大きさを変える。大きさが変われば並べ直す
     pub fn place(&mut self, rect: [i32; 4], scale: u32, view: &Viewport) {
         if rect == self.rect && scale == self.scale {

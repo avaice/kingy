@@ -62,14 +62,15 @@ impl Frame {
         }
     }
 
-    // イベントを渡し終えたら、画面に出ている位置からなめらかなスクロールを続ける
+    // 画面に出ている位置へ、ページの位置を合わせる。なめらかなスクロールは、そこから続ける。
+    // 待っているスクロールを渡し終えたときと、見えている所に届けるボタンを渡す前に呼ぶ
     pub(crate) fn catch_up(&mut self) {
         let Some(lead) = pulse::take_lead() else { return };
-        let (now, at) = (live::now_ms(), self.at());
+        let at = self.at();
         let Some(i) = self.glides.iter().position(|glide| glide.node.is_none() && glide.at == at) else { return };
         let Glide { from, to, start, ms, .. } = self.glides[i];
-        let glide = pulse::Gliding { from, to, start, ms }.lead(lead, now);
-        let (x, y) = glide.at(now);
+        let glide = pulse::Gliding { from, to, start, ms }.lead(lead, live::now_ms());
+        let (x, y) = pulse::further(lead, at, to);
         self.scroll_across(x);
         self.scroll_to(y.max(0) as u32);
         let at = self.at();

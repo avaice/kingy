@@ -127,8 +127,9 @@ fn scroll(x: u64, y: u64, dy: i64) -> u64 {
     6 << 48 | (dy as u64 & 0xFFF) << 52 | x << 16 | y
 }
 
-// 1 目盛り（60px）下へ回す
-const WHEEL: u64 = 4 << 48 | 1 << 40 | 200 << 16 | 150;
+const PRESS: u64 = 2 << 48 | 1 << 40 | 1 << 32 | 200 << 16 | 150;
+const RELEASE: u64 = 3 << 48 | 1 << 40 | 200 << 16 | 150;
+const WHEEL: u64 = 4 << 48 | 1 << 40 | 200 << 16 | 150; // 1 目盛り（60px）下へ回す
 
 fn moves_ahead(b: &mut Browser) {
     let (ahead, shown) = b.during("", &[scroll(200, 150, 100), scroll(200, 150, 150)]);
@@ -177,7 +178,7 @@ fn waits(b: &mut Browser) {
     assert!(!b.during("", &[scroll(50, 150, -40)]).0);
     b.eval("inner.scrollTop = 0");
     // ボタンを押した後のスクロール
-    assert!(!b.during("", &[2 << 48 | 1 << 40 | 1 << 32 | 200 << 16 | 150, 3 << 48 | 1 << 40 | 200 << 16 | 150, scroll(200, 150, 40)]).0);
+    assert!(!b.during("", &[PRESS, RELEASE, scroll(200, 150, 40)]).0);
     b.settle();
     assert_eq!(b.eval("scrollY"), "40");
     // 止めるリスナー
@@ -292,6 +293,36 @@ fn passes_child(b: &mut Browser) {
     b.eval("child.style.cssText = ''");
 }
 
+// スクリプトの間に動かしてから押すと、画面に見えている所に届く
+fn presses_what_is_shown(b: &mut Browser) {
+    b.eval("mark = document.createElement('input'); mark.style.cssText = 'position:absolute;left:180px;top:380px;width:100px;height:40px;box-sizing:border-box'; document.body.append(mark); child.style.cssText = 'left:180px;top:130px;width:100px'; onmousedown = (e) => log.push('down ' + e.target.id + e.target.localName + ' ' + e.pageY); child.contentWindow.eval('onmousedown = () => parent.log.push(1)')");
+    for (input, by) in [(scroll(350, 150, 250), 250), (WHEEL + (150 << 16), 60)] {
+        b.eval("scrollTo(0, 0)");
+        b.settle();
+        b.eval("log = []; work()");
+        host::point([input, PRESS, RELEASE]);
+        let end = Instant::now() + Duration::from_secs(20);
+        while !b.eval("String(log)").contains("end") {
+            assert!(Instant::now() < end, "動かない");
+            b.tick();
+        }
+        assert!(b.page.frame.ahead);
+        b.page.take_pointers(100, || ());
+        let log = b.eval("log.filter((e) => String(e).startsWith('down') || e == 1).join()");
+        if by == 250 {
+            assert_eq!(log, "down input 400");
+            assert_eq!(b.eval("document.activeElement == mark"), "true");
+        } else {
+            // なめらかに動いている途中。押した所は、動いた後の位置
+            let at = b.page.frame.scroll;
+            assert!(at > 30, "{at}");
+            assert_eq!(log, format!("down pagediv {}", 150 + at));
+        }
+        b.eval("mark.blur()");
+    }
+    b.eval("mark.remove(); child.style.cssText = ''; onmousedown = null");
+}
+
 // スタックをほとんど使ったところで長く動いても、続けられる
 fn deep_stack(b: &mut Browser) {
     let deep = "() => { const dive = () => { try { [1].forEach(dive) } catch { if (!deep) { deep = true; const end = performance.now() + 60; while (performance.now() < end) Math.abs(1) } } }; window.deep = false; dive(); log.push('end') }";
@@ -317,6 +348,7 @@ fn scrolls_while_scripts_run() {
     wheel(&mut b);
     child_scripts(&mut b);
     passes_child(&mut b);
+    presses_what_is_shown(&mut b);
     deep_stack(&mut b);
     long_listeners(&mut b);
     waits(&mut b);

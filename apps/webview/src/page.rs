@@ -640,6 +640,10 @@ impl Page {
             if matches!(pointer.kind, PointerKind::Down(_)) {
                 pressed();
             }
+            if matches!(pointer.kind, PointerKind::Down(_) | PointerKind::Up(_)) {
+                self.frame.catch_up();
+                self.frame.settle_scroll();
+            }
             // 押した後のスクロールがどこに届くかは、渡し終えるまで分からない
             if !matches!(pointer.kind, PointerKind::Down(_)) {
                 self.frame.lend();
