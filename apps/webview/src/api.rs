@@ -46,7 +46,8 @@
 //!   frameStyle({ title, edge, button: [w, h], gap, right, top, close?, effects?, radius? }, imageData) → 枠の寸法（論理）と、タイトルバーのボタンの絵
 //!     （行は閉じる・最大化・最小化、列は前面・背面・乗った（前面）・乗った（背面）・押した・使えない（前面）・使えない（背面））。これを渡すと、枠の絵が届くまで窓を出さない
 //!   apps() → [{ name, title }]（一覧に出すアプリ） / reserve(height) → 画面の下に height だけ取る（ほかの窓はその上に置く）
-//!   netLights() → [0〜2] × 8（TCP の接続。0 使っていない・1 つながっている・2 送受信中） / battery() → { ac, percent, minutes } か null（minutes は使える残り時間。分からなければ null）
+//!   netLights() → [0〜2] × 8（TCP の接続。0 使っていない・1 つながっている・2 送受信中） / connections() → [{ app, localPort, address, port }]（使っている TCP の接続。address と port は相手）
+//!   battery() → { ac, percent, minutes } か null（minutes は使える残り時間。分からなければ null）
 //!   power(restart) → 電源を切るか、再起動する / sleep() → スリープする
 //!   screenshot() → PrintScreen か Super+Shift+S で撮った { select, image: ImageData, windows: [{ x, y, width, height }] }（窓は手前から。画素）か null。一度だけ返す
 //! tools() → AI が呼べるコネクタ [{ app, name, description, parameters, label, permissions: ["Read", …], appArgument, permissionArgument }]
@@ -217,6 +218,9 @@ const PRELUDE: &str = r#"(() => {
             reserve: n.shellReserve,
             netLights() {
                 return JSON.parse(n.shellNetLights());
+            },
+            connections() {
+                return JSON.parse(n.shellConnections());
             },
             battery() {
                 const s = n.shellBattery();
@@ -1368,6 +1372,14 @@ fn shell_net_lights(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     Ok(vm.new_str(&alloc::format!("[{}]", lights.join(","))))
 }
 
+fn shell_connections(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    let mut buf = [0u8; 2048];
+    let list: Vec<String> = kingy::connections(&mut buf)
+        .map(|c| alloc::format!(r#"{{"app":{},"localPort":{},"address":{},"port":{}}}"#, json_str(c.app), c.local_port, json_str(c.address), c.port))
+        .collect();
+    Ok(vm.new_str(&alloc::format!("[{}]", list.join(","))))
+}
+
 fn shell_battery(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     Ok(match kingy::battery() {
         Some(b) => {
@@ -1571,6 +1583,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
         builtins::method(vm, natives, "shellApps", 0, shell_apps);
         builtins::method(vm, natives, "shellReserve", 1, shell_reserve);
         builtins::method(vm, natives, "shellNetLights", 0, shell_net_lights);
+        builtins::method(vm, natives, "shellConnections", 0, shell_connections);
         builtins::method(vm, natives, "shellBattery", 0, shell_battery);
         builtins::method(vm, natives, "shellFrame", 6, shell_frame);
         builtins::method(vm, natives, "shellFrameStyle", 12, shell_frame_style);

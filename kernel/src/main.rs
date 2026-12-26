@@ -31,6 +31,8 @@ mod shared_file;
 mod glyph;
 mod graphics;
 mod io;
+mod lock;
+mod cores;
 mod keyboard;
 mod mouse;
 mod desktop;
@@ -169,7 +171,7 @@ struct BootStack([u8; BOOT_STACK_SIZE]);
 static mut BOOT_STACK: BootStack = BootStack([0; BOOT_STACK_SIZE]);
 
 extern "C" fn run() -> ! {
-    unsafe { core::arch::asm!("sti") }; // 割り込みを受け付ける
+    lock::leave(); // 割り込みを受け付ける
     timer::sleep(200); // 残りの演出はデスクトップの準備ができてから
 
     #[cfg(feature = "installer")]
@@ -201,23 +203,24 @@ fn desktop() -> ! {
     }
     // デスクトップが最初の画面を描くまで、起動画面を残す
     system_ui::boot_status(b"Loading desktop");
-    unsafe { core::arch::asm!("cli") };
+    lock::enter();
     if !launcher::open_desktop() {
         system_ui::draw_home();
     }
-    unsafe { core::arch::asm!("sti") };
+    lock::leave();
     const STALLED: u64 = 20_000; // デスクトップを開いてから、これだけたっても出なければログを出す（ms）
     let mut stalled_at = timer::ticks() + STALLED;
 
     // ここから下はホーム画面（タスク0）。画面を触っている間は、他のタスクに切り替わらないように割り込みを止める
     let mut keyboard = Keyboard::new();
     loop {
-        unsafe { core::arch::asm!("cli") };
+        lock::enter();
         #[cfg(feature = "lab")]
         lab::poll();
         acpi::poll();
         if power::poll() {
-            unsafe { core::arch::asm!("sti", "nop") }; // sti の次の命令までは割り込まれない
+            lock::leave();
+            unsafe { core::arch::asm!("nop") }; // sti の次の命令までは割り込まれない
             continue;
         }
         net::wifi::poll();
@@ -239,10 +242,10 @@ fn desktop() -> ! {
             // かな漢字変換の辞書を、使われる前に少しずつ読んでおく。読み終わるまでは CPU を止めない
             if !system_ui::booting() && shared_file::step() {
                 process::schedule();
-                unsafe { core::arch::asm!("sti") };
             } else {
                 process::idle();
             }
+            lock::leave();
             continue;
         };
         match keyboard.process(code.into()) {
@@ -256,7 +259,7 @@ fn desktop() -> ! {
             }
             None => {}
         }
-        unsafe { core::arch::asm!("sti") };
+        lock::leave();
     }
 }
 

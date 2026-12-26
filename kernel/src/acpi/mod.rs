@@ -2,8 +2,8 @@
 // ドライバが届け出た機器も、ここで探して渡す
 pub mod aml;
 
-use crate::io::{self, without_interrupts};
-use crate::{log, memory, paging, process, timer};
+use crate::io;
+use crate::{lock, log, memory, paging, process, timer};
 use aml::{Aml, Host, Node, Obj, Value};
 use driver::abi::{AcpiNode, AcpiOps};
 
@@ -69,7 +69,7 @@ static mut DEVICES: Devices = Devices {
 static mut STACK_TOP: usize = 0;
 static mut READ_AT: u64 = 0;     // 次に状態を読み直す時刻
 static mut LID_AT: u64 = 0;      // 次にふたを見に行く時刻
-static mut LID_OPEN: Option<bool> = None; // 最後に見たふたの様子
+static mut LID_OPEN: Option<bool> = None; // 最後に見たふたの様子。一度も開いていなければ None
 static mut EC_COMMAND: u16 = 0;  // EC の命令ポート（知らせがあるかを見張る）。0 ならない
 static mut EC_BUSY: bool = false; // EC とやりとりしている途中
 static mut POWER_BUTTON: [u16; 2] = [0; 2]; // 電源ボタンが押されたことが分かる PM1 の状態レジスタ。0 ならない
@@ -115,10 +115,11 @@ pub fn refresh() {
     unsafe { (READ_AT, NEXT) = (0, 0) };
 }
 
-// ACPI モードでは、電源ボタンを短く押しても BIOS は電源を切らないので、ここで切る。スリープ中なら復帰する
+// ACPI モードでは、電源ボタンを短く押しても BIOS は電源を切らないので、ここで切る。スリープ中なら復帰する。
+// ふたやキーで復帰した直後にも押されやすいので、そのときは切らない
 fn poll_power_button() {
     let pressed = unsafe { POWER_BUTTON }.into_iter().any(|port| port != 0 && unsafe { io::inw(port) } & PWRBTN_STS != 0);
-    if pressed && crate::power::sleeping() {
+    if pressed && (crate::power::sleeping() || crate::power::just_woken()) {
         for port in unsafe { POWER_BUTTON }.into_iter().filter(|&port| port != 0) {
             unsafe { io::outw(port, PWRBTN_STS) };
         }
@@ -161,9 +162,9 @@ extern "C" fn work() {
 
 // 割り込みを受け付けながら AML を動かし、割り込みを止めて返る
 extern "C" fn run() {
-    unsafe { core::arch::asm!("sti") };
+    lock::leave();
     step();
-    unsafe { core::arch::asm!("cli") };
+    lock::enter();
 }
 
 fn step() {
@@ -195,7 +196,7 @@ fn step() {
                 _ => {}
             }
         }
-        without_interrupts(|| {
+        lock::with(|| {
             POWER = now;
             // 残り時間は読むたびに変わるので、知らせない
             if now.map(|p| (p.ac, p.percent)) != before.map(|p| (p.ac, p.percent)) {
@@ -208,7 +209,11 @@ fn step() {
 // ふたが閉じたらスリープし、開いたら復帰する
 fn watch_lid() {
     let Some(open) = eval_int(devices().lid, b"_LID", &[]).map(|value| value != 0) else { return };
-    without_interrupts(|| {
+    lock::with(|| {
+        // ふたがないのに、いつも閉じていると答える機械がある
+        if !open && unsafe { LID_OPEN }.is_none() {
+            return;
+        }
         match unsafe { (*(&raw mut LID_OPEN)).replace(open) } {
             Some(true) if !open => crate::power::request_sleep(),
             Some(false) if open => crate::power::wake(),
@@ -228,7 +233,7 @@ fn map(addr: u64, len: usize) -> Option<*mut u8> {
     if end <= WINDOW {
         return Some(addr as usize as *mut u8); // 最初の 2MB は、はじめから同じ番地で見える
     }
-    without_interrupts(|| unsafe {
+    lock::with(|| unsafe {
         let windows = &mut *(&raw mut WINDOWS);
         if let Some(&(start, _, virt)) = windows.iter().find(|&&(start, stop, _)| start <= addr && end <= stop) {
             return Some((virt + (addr - start) as usize) as *mut u8);
@@ -410,7 +415,7 @@ impl Host for Machine {
                     }
                 })
             }
-            aml::SYSTEM_IO => Some(without_interrupts(|| unsafe {
+            aml::SYSTEM_IO => Some(lock::with(|| unsafe {
                 let port = addr as u16;
                 match width {
                     1 => io::inb(port) as u64,
@@ -419,7 +424,7 @@ impl Host for Machine {
                 }
             })),
             aml::PCI_CONFIG if addr & 0xF00 == 0 => {
-                let dword = without_interrupts(|| unsafe {
+                let dword = lock::with(|| unsafe {
                     io::outl(0xCF8, Self::pci(addr));
                     io::inl(0xCFC)
                 });
@@ -450,7 +455,7 @@ impl Host for Machine {
                     }
                 }
             }
-            aml::SYSTEM_IO => without_interrupts(|| unsafe {
+            aml::SYSTEM_IO => lock::with(|| unsafe {
                 let port = addr as u16;
                 match width {
                     1 => io::outb(port, value as u8),
@@ -458,7 +463,7 @@ impl Host for Machine {
                     _ => io::outl(port, value as u32),
                 }
             }),
-            aml::PCI_CONFIG if addr & 0xF00 == 0 => without_interrupts(|| unsafe {
+            aml::PCI_CONFIG if addr & 0xF00 == 0 => lock::with(|| unsafe {
                 let shift = 8 * (addr & 3);
                 let mask = ((u64::MAX >> (64 - 8 * width)) << shift) as u32;
                 io::outl(0xCF8, Self::pci(addr));
@@ -478,14 +483,14 @@ impl Host for Machine {
     fn sleep(&mut self, ms: u64) {
         let end = timer::ticks() + ms;
         while timer::ticks() < end {
-            unsafe { core::arch::asm!("cli") };
+            lock::enter();
             process::rest();
-            unsafe { core::arch::asm!("sti") };
+            lock::leave();
         }
     }
 
     fn stall(&mut self, us: u64) {
-        without_interrupts(|| timer::delay_us(us));
+        lock::with(|| timer::delay_us(us));
     }
 
     fn timer(&mut self) -> u64 {
@@ -607,7 +612,7 @@ fn present(node: u16) -> bool {
 
 fn alloc<T: Copy>(count: usize, fill: T) -> Option<&'static mut [T]> {
     let pages = (count * size_of::<T>()).div_ceil(memory::PAGE_SIZE);
-    let addr = without_interrupts(|| memory::alloc_contiguous(pages))?;
+    let addr = lock::with(|| memory::alloc_contiguous(pages))?;
     if let Some(slot) = unsafe { (*(&raw mut PAGES)).iter_mut().find(|p| p.1 == 0) } {
         *slot = (addr, pages);
     }
@@ -736,8 +741,12 @@ fn start() -> bool {
             }
         }
     }
+    // 使われていないふたの定義が、一緒に入っていることがある
+    if devices.lid != aml::NONE && !present(devices.lid) {
+        devices.lid = (0..aml.count() as u16).find(|&n| aml.is_device(n) && is(n, LID) && present(n)).unwrap_or(aml::NONE);
+    }
     find_registered();
-    watched
+    devices.battery_count != 0 || devices.lid != aml::NONE
 }
 
 // EC の _CRS の、1 つめの I/O ポートがデータ、2 つめが命令
@@ -901,7 +910,7 @@ fn find_registered() {
         let Some(node) = (0..aml.count() as u16).find(|&n| aml.is_device(n) && is(n, &device.id)) else { continue };
         let parent = eval_int(aml.node(node).parent, b"_ADR", &[]).unwrap_or(0) as u32;
         let working = device.ops.found(AcpiNode(node), parent);
-        without_interrupts(|| device.working = working);
+        lock::with(|| device.working = working);
     }
 }
 
@@ -1013,7 +1022,7 @@ fn enable(fadt: &[u8]) {
     let Some(pm1a) = port(fadt, 64, 172).filter(|_| u32_at(fadt, 112) & HW_REDUCED == 0) else { return };
     let (smi, value) = (u32_at(fadt, 48) as u16, fadt[52]);
     if unsafe { io::inw(pm1a) } & SCI_EN == 0 && smi != 0 && value != 0 {
-        without_interrupts(|| unsafe { io::outb(smi, value) });
+        lock::with(|| unsafe { io::outb(smi, value) });
         wait(|| unsafe { io::inw(pm1a) } & SCI_EN != 0, 3000);
     }
 }

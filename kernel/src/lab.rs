@@ -128,7 +128,10 @@ pub fn tick(ticks: u64) {
     if ticks % 250 == 0 {
         show_counts(ticks);
     }
-    if ticks % 1000 == 0 {
+    // スリープ中は、ticks が 1 ずつ進まない
+    static mut RELOADED: u64 = 0;
+    if ticks >= unsafe { RELOADED } + 1000 {
+        unsafe { RELOADED = ticks };
         if let Some(watchdog) = unsafe { (*(&raw const WATCHDOG)).as_ref() } {
             watchdog.reload();
         }
@@ -164,11 +167,7 @@ pub fn save_line() {
         return;
     }
     unsafe { SAVE_LINES = false }; // 書いている途中のログや割り込みから、重ねて呼ばない
-    let flags = crate::io::save_and_disable_interrupts();
-    flush();
-    if flags & (1 << 9) != 0 {
-        unsafe { core::arch::asm!("sti") };
-    }
+    crate::lock::with(flush);
     unsafe { SAVE_LINES = true };
 }
 

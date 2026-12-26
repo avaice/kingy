@@ -1,10 +1,10 @@
 // 電源を切る・再起動する・スリープする
-use crate::{acpi, audio, cpu, disk, graphics, io, keyboard, log, mouse, process, system_ui, timer};
+use crate::{acpi, audio, cpu, disk, graphics, io, keyboard, lock, log, mouse, process, system_ui, timer};
 
 // 効く方法は機械ごとに違うので、ACPI の表に書かれた方法から順に試す
 pub fn restart() -> ! {
     unsafe {
-        core::arch::asm!("cli");
+        lock::enter();
         acpi::reset();
         // キーボードコントローラ
         for _ in 0..10_000 {
@@ -27,7 +27,7 @@ pub fn restart() -> ! {
 }
 
 pub fn shutdown() -> ! {
-    unsafe { core::arch::asm!("cli") };
+    lock::enter();
     acpi::shutdown();
     unsafe {
         // ACPI で切れなければ、QEMU（q35 / piix4）と Bochs の決まった番地に書く
@@ -44,10 +44,12 @@ pub fn shutdown() -> ! {
 // アプリを止めて画面を消し、起こされるまで CPU を休ませる
 
 const QUIET: u64 = 700; // スリープさせたキーの押しっぱなしで起きないよう、キーがこれだけ止まるまでは無視する（ms）
+const JUST_WOKEN: u64 = 3000; // 復帰してから、電源ボタンで電源を切らない間（ms）
 
 static mut SLEEPING: bool = false;
 static mut REQUESTED: bool = false;
 static mut QUIET_UNTIL: u64 = 0;
+static mut JUST_WOKEN_UNTIL: u64 = 0;
 
 type Change = extern "C" fn(asleep: bool);
 static mut DRIVERS: [Option<Change>; 8] = [None; 8];
@@ -70,6 +72,11 @@ pub fn sleeping() -> bool {
     unsafe { SLEEPING }
 }
 
+// 復帰したばかりで、起こすつもりの操作がまだ届くかもしれない
+pub fn just_woken() -> bool {
+    timer::ticks() < unsafe { JUST_WOKEN_UNTIL }
+}
+
 // ホームのタスクが、次に poll したときにスリープする
 pub fn request_sleep() {
     unsafe { REQUESTED = true };
@@ -80,11 +87,7 @@ pub fn request_sleep() {
 // ホームのループから呼ばれる。スリープ中なら、次の割り込みまで休んで true を返す
 pub fn poll() -> bool {
     if !sleeping() {
-        if !unsafe { REQUESTED } || disk::busy() {
-            return false;
-        }
-        if system_ui::booting() || process::holding() {
-            unsafe { REQUESTED = false };
+        if !unsafe { REQUESTED } || disk::busy() || system_ui::booting() || process::holding() {
             return false;
         }
         disk::locked(disk::sync);
@@ -125,7 +128,10 @@ pub fn wake() {
     if !sleeping() {
         return;
     }
-    unsafe { SLEEPING = false };
+    unsafe {
+        SLEEPING = false;
+        JUST_WOKEN_UNTIL = timer::ticks() + JUST_WOKEN;
+    }
     timer::set_slow(false);
     if !graphics::show() {
         process::redraw();
@@ -157,11 +163,13 @@ fn rest() {
     match deepest() {
         // ecx = 1: 割り込みを止めていても、届いたら起きる
         Some(hint) => unsafe {
+            lock::release();
             core::arch::asm!("monitor", in("eax") &raw const MONITORED as usize, in("ecx") 0, in("edx") 0, options(nostack));
             core::arch::asm!("mwait", in("eax") hint, in("ecx") 1, options(nostack));
         },
-        None => unsafe { core::arch::asm!("sti", "hlt", "cli") },
+        None => lock::leave_and_halt(),
     }
+    lock::enter();
 }
 
 // 一番深い省電力状態を選ぶ、mwait の値。タイマーが止まり得る CPU では使わない

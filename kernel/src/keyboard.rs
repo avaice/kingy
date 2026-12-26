@@ -1,4 +1,4 @@
-use crate::{io, pic, power, process, screenshot};
+use crate::{io, lock, pic, power, process, screenshot};
 use driver::Light;
 
 #[path = "../../shared/keyboard.rs"]
@@ -110,7 +110,7 @@ pub fn settings() -> Settings {
 }
 
 pub fn set(settings: Settings) {
-    io::without_interrupts(|| unsafe {
+    lock::with(|| unsafe {
         if settings.swap != SETTINGS.swap {
             // 押したままのキーは、離したときに別のキーになるので、ここで離す
             CTRL = false;
@@ -241,6 +241,7 @@ fn ignored(extended: bool, code: u8) -> bool {
         }
         if !pressed {
             WAKER = None;
+            resync(); // 復帰したときに、Shift などを押していると伝えてある
         }
         true
     }
@@ -264,13 +265,14 @@ pub extern "C" fn keyboard_entry() {
 }
 
 extern "C" fn keyboard_handler() {
-    if unsafe { io::inb(0x64) } & 0x21 != 1 {
-        pic::end_of_interrupt();
-        return;
-    }
-    let code = unsafe { io::inb(0x60) }; // キーボードから1バイト読む
+    lock::enter();
+    // キーボードから1バイト読む
+    let code = unsafe { (io::inb(0x64) & 0x21 == 1).then(|| io::inb(0x60)) };
     pic::end_of_interrupt();
-    receive(code);
+    if let Some(code) = code {
+        receive(code);
+    }
+    lock::release();
 }
 
 // キーボードから届いた1バイト（セット1）を処理する。割り込みの中から呼ぶ（USB キーボードはタイマー割り込みから）

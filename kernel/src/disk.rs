@@ -1,6 +1,6 @@
 // 起動したディスク（USB メモリか内蔵のディスク）を探して、セクタ単位で読み書きできるようにする。あとからつないだ USB メモリ（外部）も扱う
 use crate::remote_update::{BOOT_ID_ADDR, BOOT_ID_LBA, BOOT_MAGIC};
-use crate::{ehci::{self, Ehci}, gpt, hid, internal::{self, Internal}, memory, pci::{self, Pci}, uhci::{self, Uhci}, usb::{self, Host}, usb_storage::{Storage, SECTOR}, xhci::{self, Xhci}};
+use crate::{ehci::{self, Ehci}, gpt, hid, internal::{self, Internal}, lock, memory, pci::{self, Pci}, uhci::{self, Uhci}, usb::{self, Host}, usb_storage::{Storage, SECTOR}, xhci::{self, Xhci}};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 const DISK_ID: [u8; 4] = *b"KNGY"; // boot.asm が MBR に書いたディスクID
@@ -296,10 +296,15 @@ fn disks() -> impl Iterator<Item = &'static mut Disk> {
     unsafe { (*(&raw mut DISK)).as_mut() }.into_iter().chain(usb)
 }
 
+// タイマー割り込みがコントローラを触っている途中に始めないよう、ロックを取って印を付ける
+fn start_using() {
+    lock::with(|| USING.store(true, Ordering::SeqCst));
+}
+
 // dev 番のディスクがつながっているコントローラで f をする
 fn using<T>(dev: usize, f: impl FnOnce(&mut Disk) -> T) -> Option<T> {
     let disk = if dev == 0 { unsafe { (*(&raw mut DISK)).as_mut()? } } else { disks().find(|disk| disk.present(dev))? };
-    USING.store(true, Ordering::SeqCst);
+    start_using();
     let result = f(disk);
     USING.store(false, Ordering::SeqCst);
     Some(result)
@@ -507,7 +512,7 @@ fn on_internal(dev: usize, f: impl FnOnce() -> Result<(), &'static [u8]>) -> Opt
 
 // 外部の USB メモリとマウスを探し直す（抜かれたものを外し、新しくつながったものを入れる）
 pub fn scan() {
-    USING.store(true, Ordering::SeqCst);
+    start_using();
     for disk in disks() {
         let own = |i: usize| disk.present(i + 1);
         let taken = core::array::from_fn(|i| !own(i) && disks().any(|disk| disk.present(i + 1)));
@@ -593,12 +598,11 @@ pub fn busy() -> bool {
 pub fn locked<T>(f: impl FnOnce() -> T) -> T {
     unsafe {
         while BUSY {
-            core::arch::asm!("sti", "hlt", "cli"); // 使っているタスクに順番を譲る
+            lock::leave_and_halt(); // 使っているタスクに順番を譲る
+            lock::enter();
         }
         BUSY = true;
-        core::arch::asm!("sti");
-        let result = f();
-        core::arch::asm!("cli");
+        let result = lock::without(f);
         BUSY = false;
         result
     }

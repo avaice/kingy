@@ -1,5 +1,5 @@
 // ドライバに渡す関数表。ドライバはここ以外からカーネルを触らない（それぞれの意味は crates/driver の api.rs を参照）
-use crate::{acpi, audio, disk, display, entropy, hid, launcher, light, log, memory, mouse, net, paging, power, process, timer, touchpad, usb_keyboard::{self, Keys}, usb_touchpad};
+use crate::{acpi, audio, disk, display, entropy, hid, launcher, light, lock, log, memory, mouse, net, paging, power, process, timer, touchpad, usb_keyboard::{self, Keys}, usb_touchpad};
 use ::touchpad::{Frame, Size};
 use driver::abi::{AcpiNode, AcpiOps, Api, AudioOps, Bytes, NetOps, UsbKeyboardOps, UsbTouchpadOps, WifiOps};
 use driver::{Light, Network, Volume};
@@ -13,6 +13,8 @@ pub static API: Api = Api {
     random,
     now,
     rest,
+    lock,
+    unlock,
     delay_us,
     log,
     panic,
@@ -75,6 +77,14 @@ extern "C" fn now() -> u64 {
 
 extern "C" fn rest() {
     process::rest();
+}
+
+extern "C" fn lock() {
+    lock::enter();
+}
+
+extern "C" fn unlock() {
+    lock::leave();
 }
 
 extern "C" fn delay_us(us: u64) {

@@ -9,7 +9,7 @@
 //   署名（ここまでに付けたもの）
 use crate::fat32::{Entry, Fat32};
 use crate::pci::{self, Pci};
-use crate::{driver_api, io, log, memory, update};
+use crate::{driver_api, lock, log, memory, update};
 use driver::abi;
 
 const DIR: &[u8] = b"system/drivers";
@@ -117,7 +117,7 @@ fn start(fs: &Fat32, file: &Entry, wanted: fn(class: u32) -> bool) -> Option<()>
     log::line(&[log::Part::Text(b"lab: probing at "), log::Part::Hex(base as u64)]);
     let entry: abi::Entry = unsafe { core::mem::transmute(entry) };
     // 機器を使えるようにしている途中で、タイマー割り込みがその機器を触らないようにする
-    let started = io::without_interrupts(|| {
+    let started = lock::with(|| {
         pci::find(head.class, |device| (head.supports(device) && unsafe { entry(&driver_api::API, device) }).then_some(()))
     });
     if started.is_none() {
