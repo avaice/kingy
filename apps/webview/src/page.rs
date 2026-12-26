@@ -609,33 +609,47 @@ impl Page {
         let mut scrolled: Option<(Point, (i32, i32))> = None;
         self.frame.ahead = false;
         loop {
-            let event = modal::pointer_event();
-            let scroll = event.and_then(kingy::scroll_event);
-            let pointer = event.and_then(kingy::pointer_event);
-            let moving = pointer.as_ref().is_some_and(|pointer| pointer.kind == PointerKind::Move);
-            if !moving && let Some((at, buttons)) = moved.take() {
+            // 渡し終えるまでは、待っているものに残しておく
+            let next = modal::next_pointer();
+            let moving = |event| kingy::pointer_event(event).is_some_and(|pointer| pointer.kind == PointerKind::Move);
+            if !next.is_some_and(moving) && let Some((at, buttons)) = moved.take() {
                 self.frame.lend();
                 self.frame.pointer_move(Some(at), buttons);
+                self.frame.reclaim();
             }
-            if scroll.is_none() && let Some((at, by)) = scrolled.take() {
+            if next.and_then(kingy::scroll_event).is_none() && let Some((at, by)) = scrolled.take() {
+                self.frame.lend();
+                pulse::giving(Some(pulse::Turn { at, by, notches: 0 }));
                 self.frame.scroll_fine(at, by, mods());
+                self.frame.reclaim();
+                pulse::giving(None);
             }
-            if let Some(scroll) = scroll {
+            // 渡している間に続きの動きが届くと、新しいほうに替わっている
+            let Some(event) = next.and_then(|_| modal::pointer_event()) else { break };
+            if let Some(scroll) = kingy::scroll_event(event) {
                 let (_, (dx, dy)) = scrolled.unwrap_or_default();
                 scrolled = Some((Point { x: px(scroll.x), y: px(scroll.y) }, (dx.saturating_add(scroll.dx), dy.saturating_add(scroll.dy))));
                 continue;
             }
-            let Some(pointer) = pointer else { break };
+            let Some(pointer) = kingy::pointer_event(event) else { break };
             let at = Point { x: px(pointer.x), y: px(pointer.y) };
-            if moving {
+            if pointer.kind == PointerKind::Move {
                 moved = Some((at, i32::from(pointer.left) | i32::from(pointer.right) << 1));
                 continue;
             }
             if matches!(pointer.kind, PointerKind::Down(_)) {
                 pressed();
             }
-            self.frame.lend();
+            // 押した後のスクロールがどこに届くかは、渡し終えるまで分からない
+            if !matches!(pointer.kind, PointerKind::Down(_)) {
+                self.frame.lend();
+            }
+            if let PointerKind::Wheel(notches) = pointer.kind {
+                pulse::giving(Some(pulse::Turn { at, by: (0, 0), notches: notches.into() }));
+            }
             self.frame.pointer(pointer.kind, at, mods());
+            self.frame.reclaim();
+            pulse::giving(None);
         }
     }
 
@@ -1581,7 +1595,7 @@ pub fn run() -> ! {
     let mut synced = None; // まだ返していない SYNC の番号
     let mut asked = false; // 引き継いだ移動のダイアログを、親に頼んである
     files::start_child();
-    pulse::start();
+    pulse::start(&raw mut surface);
     let pressed = || wire::tell(message::PRESSED, &[]);
     let mut leaving = false; // 利用者に頼まれて、ほかのページを読み込んでいる
     loop {

@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use apprun::host;
+use kingy::Surface;
 use webview::frame::Viewport;
 use webview::guard::Visiting;
-use webview::modal::{self, Place};
 use webview::net::Url;
 use webview::page::Page;
 use webview::pulse;
@@ -19,7 +19,8 @@ body { margin: 0 }
 #page { height: 3000px; background: linear-gradient(#f00 400px, #0f0 400px) }
 #inner { position: absolute; left: 0; top: 100px; width: 100px; height: 100px; overflow: auto }
 #inner div { height: 500px }
-</style><div id=head></div><div id=page></div><div id=inner><div></div></div>
+iframe { position: absolute; left: 100px; top: 50px; width: 50px; height: 50px; border: 0 }
+</style><div id=head></div><div id=page></div><div id=inner><div></div></div><iframe id=child srcdoc='<body style=\"margin:0;height:900px\">'></iframe>
 <script>
 let log = [];
 onscroll = () => log.push('scroll ' + scrollY);
@@ -39,6 +40,7 @@ struct Browser {
     page: Page,
     view: Viewport,
     pixels: Vec<u32>,
+    surface: Box<Surface>, // pixels を指す
 }
 
 impl Browser {
@@ -60,9 +62,10 @@ impl Browser {
         let mut page = Page::new(100);
         page.frame.place([0, 0, SIZE.0 as i32, SIZE.1 as i32], 100, &view);
         page.navigate(Visiting::user(Url::parse(&site, None).unwrap()), false);
-        let mut b = Browser { page, view, pixels: vec![0; SIZE.0 * SIZE.1] };
-        modal::set_place(Place::Memory(b.pixels.as_mut_ptr(), SIZE.0, SIZE.1));
-        pulse::start();
+        let mut pixels = vec![0; SIZE.0 * SIZE.1];
+        let surface = Box::new(Surface::memory(&mut pixels, SIZE.0, SIZE.1, 100));
+        let mut b = Browser { page, view, pixels, surface };
+        pulse::start(&raw mut *b.surface);
         let end = Instant::now() + Duration::from_secs(20);
         while b.page.loading_document() || b.eval("document.readyState") != "complete" {
             assert!(Instant::now() < end, "開けない");
@@ -124,6 +127,9 @@ fn scroll(x: u64, y: u64, dy: i64) -> u64 {
     6 << 48 | (dy as u64 & 0xFFF) << 52 | x << 16 | y
 }
 
+// 1 目盛り（60px）下へ回す
+const WHEEL: u64 = 4 << 48 | 1 << 40 | 200 << 16 | 150;
+
 fn moves_ahead(b: &mut Browser) {
     let (ahead, shown) = b.during("", &[scroll(200, 150, 100), scroll(200, 150, 150)]);
     assert!(ahead);
@@ -147,13 +153,13 @@ fn old_picture(b: &mut Browser) {
 
 // ホイールは、目盛りごとになめらかに動く
 fn wheel(b: &mut Browser) {
-    let (ahead, _) = b.during("", &[4 << 48 | 1 << 40 | 200 << 16 | 150]);
+    let (ahead, _) = b.during("", &[WHEEL]);
     assert!(ahead);
     b.settle();
     let ahead = b.eval("scrollY");
     b.eval("scrollTo(0, 0)");
     b.settle();
-    host::point([4 << 48 | 1 << 40 | 200 << 16 | 150]);
+    host::point([WHEEL]);
     b.settle();
     assert_eq!(ahead, b.eval("scrollY"));
     assert_ne!(ahead, "0");
@@ -165,6 +171,11 @@ fn waits(b: &mut Browser) {
     assert!(!b.during("", &[scroll(50, 150, 40)]).0);
     b.settle();
     assert_eq!(b.eval("scrollY + ',' + inner.scrollTop"), "0,40");
+    // 端では外のページが動き、すぐに向きを変えると欄が動く
+    b.eval("inner.scrollTop = 400");
+    assert!(b.during("", &[scroll(50, 150, 40)]).0);
+    assert!(!b.during("", &[scroll(50, 150, -40)]).0);
+    b.eval("inner.scrollTop = 0");
     // ボタンを押した後のスクロール
     assert!(!b.during("", &[2 << 48 | 1 << 40 | 1 << 32 | 200 << 16 | 150, 3 << 48 | 1 << 40 | 200 << 16 | 150, scroll(200, 150, 40)]).0);
     b.settle();
@@ -181,6 +192,100 @@ fn waits(b: &mut Browser) {
     assert_eq!(b.eval("scrollY"), "0");
 }
 
+// wheel のリスナーが長く動く間
+fn long_listeners(b: &mut Browser) {
+    let busy = "const end = performance.now() + 60; while (performance.now() < end) Math.abs(1);";
+    let listen = |passive: bool| format!("window.held = new AbortController(); page.addEventListener('wheel', (e) => {{ log.push('at ' + scrollY); {busy} }}, {{ passive: {passive}, signal: held.signal }})");
+    let start = |b: &mut Browser| {
+        b.eval("document.documentElement.style.overflow = ''; scrollTo(0, 0)");
+        b.settle();
+        b.eval("log = []");
+    };
+    // 渡している途中のスクロールも、続くスクロールも先に動く
+    b.eval(&listen(true));
+    start(b);
+    host::point([scroll(200, 150, 250)]);
+    b.page.take_pointers(100, || ());
+    assert_eq!([165, 175].map(|y| b.color(y)), [0xFF0000, 0x00FF00]);
+    b.settle();
+    assert_eq!(b.eval("log.join() + scrollY"), "at 0,wheel 250,scroll 250250");
+    // ホイールの目盛りは、なくならず、戻って見えない
+    start(b);
+    let mut last = 0;
+    for _ in 0..4 {
+        host::point([WHEEL, WHEEL]);
+        b.page.take_pointers(100, || ());
+        let now = b.eval("scrollY").parse::<i32>().unwrap();
+        assert!(now >= last, "{last} から {now} へ戻った");
+        last = now;
+        b.tick();
+    }
+    b.settle();
+    assert_eq!(b.eval("scrollY"), "480");
+    b.eval("held.abort()");
+    // 止めるかもしれないリスナーの上では、動かさない（外したリスナーも数えるので、別の要素で試す）
+    b.eval(&listen(false).replace("page.add", "head.add"));
+    start(b);
+    let before = b.pixels.clone();
+    host::point([scroll(200, 10, 250)]);
+    b.page.take_pointers(100, || ());
+    assert!(b.pixels == before);
+    b.settle();
+    assert_eq!(b.eval("scrollY"), "250");
+    b.eval("held.abort()");
+    // 中でスクロールする欄の上でも、動かさない
+    b.eval(&listen(true).replace("page.add", "inner.add"));
+    start(b);
+    b.eval("inner.scrollTop = 0");
+    let before = b.pixels.clone();
+    host::point([scroll(50, 150, 40)]);
+    b.page.take_pointers(100, || ());
+    assert!(b.pixels == before);
+    b.settle();
+    assert_eq!(b.eval("scrollY + ',' + inner.scrollTop"), "0,40");
+    b.eval("held.abort(); inner.scrollTop = 0");
+}
+
+// iframe のスクリプトの間に動かした分は、外のページが受け取る。スクリプトの scrollTo も消えない
+fn child_scripts(b: &mut Browser) {
+    let work = "child.contentWindow.setTimeout(child.contentWindow.Function('const end = performance.now() + 80; while (performance.now() < end) Math.abs(1); parent.done = true'))";
+    b.eval("scrollTo(0, 0)");
+    b.settle();
+    b.eval(&format!("done = false; {work}"));
+    host::point([WHEEL]);
+    let end = Instant::now() + Duration::from_secs(20);
+    while b.eval("done") != "true" {
+        assert!(Instant::now() < end, "動かない");
+        b.tick();
+    }
+    assert!(b.page.frame.ahead);
+    b.settle();
+    assert_eq!(b.eval("scrollY + ',' + child.contentWindow.scrollY"), "60,0");
+    // なめらかに動いている途中の scrollTo
+    host::point([WHEEL]);
+    b.page.take_pointers(100, || ());
+    b.tick();
+    b.eval(&format!("setTimeout(() => {{ scrollTo(0, 1000); {work} }})"));
+    b.settle();
+    assert_eq!(b.eval("scrollY"), "1000");
+}
+
+// スタックをほとんど使ったところで長く動いても、続けられる
+fn deep_stack(b: &mut Browser) {
+    let deep = "() => { const dive = () => { try { [1].forEach(dive) } catch { if (!deep) { deep = true; const end = performance.now() + 60; while (performance.now() < end) Math.abs(1) } } }; window.deep = false; dive(); log.push('end') }";
+    b.eval("scrollTo(0, 0)");
+    b.settle();
+    b.eval(&format!("log = []; setTimeout({deep})"));
+    host::point([scroll(200, 150, 100)]);
+    let end = Instant::now() + Duration::from_secs(20);
+    while !b.eval("String(log)").contains("end") {
+        assert!(Instant::now() < end, "動かない");
+        b.tick();
+    }
+    b.settle();
+    assert_eq!(b.eval("scrollY"), "100");
+}
+
 // webview は状態をプロセスに 1 つしか持たないので、まとめて試す
 #[test]
 fn scrolls_while_scripts_run() {
@@ -188,5 +293,8 @@ fn scrolls_while_scripts_run() {
     moves_ahead(&mut b);
     old_picture(&mut b);
     wheel(&mut b);
+    child_scripts(&mut b);
+    deep_stack(&mut b);
+    long_listeners(&mut b);
     waits(&mut b);
 }

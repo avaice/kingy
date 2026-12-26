@@ -12,11 +12,11 @@ use alloc::vec::Vec;
 use core::cell::{RefCell, UnsafeCell};
 use engine::NodeId;
 use i3engine_js::Vm;
-use kingy::PointerKind;
+use kingy::{PointerKind, Surface};
 use ui::Point;
 
 const FRAME_MS: f64 = 12.0;  // 描いてから、次に描くまで
-const LATCH_MS: f64 = 500.0; // 続けて動かしている間は、始めに決めた相手を動かす
+const STACK: usize = 256 << 10; // スクリプトがスタックをこれより使っていたら、描かない（アプリのスタックは 1MB）
 
 // ページのなめらかなスクロールの途中（glide.rs）
 #[derive(Clone, Copy)]
@@ -52,76 +52,84 @@ pub struct Ground {
     pub bar: Option<[i32; 4]>,
 }
 
+// ページに渡すポインタのイベント
+#[derive(Clone, Copy)]
+pub struct Turn {
+    pub at: Point,       // 画素
+    pub by: (i32, i32),  // トラックパッドのスクロール（論理座標）
+    pub notches: i32,    // ホイールの目盛り
+}
+
 struct Stage {
-    running: bool,
+    surface: *mut Surface, // ページのループが持つ面。null なら動かさない
+    base: usize,           // start を呼んだときのスタックの位置
     ground: Option<Ground>,
+    giving: Option<Turn>, // ページに渡している途中のイベント
     busy: bool,
-    drawn: f64,          // 最後に描いた時刻
-    shown: (i32, i32),   // 画面に出ている位置
-    by: (i32, i32),      // ページに渡している途中のスクロール（論理座標）
-    notches: i32,        // glide に足した、残っているホイールの目盛り
-    moved: bool,         // ここで描いた
-    latch: Option<(Point, f64, bool)>, // 場所、最後に動かした時刻、ページが動くか
+    drawn: f64,        // 最後に描いた時刻
+    shown: (i32, i32), // 画面に出ている位置
+    rest: (i32, i32),  // 渡していない目盛りを除いた、glide の行き先
+    notches: i32,      // glide の行き先に足してある、渡していないホイールの目盛り
+    moved: bool,       // ここで描いた
     bar: Option<(u32, Kit)>,
 }
 
 static STAGE: Static<Stage> = Static(UnsafeCell::new(Stage {
-    running: false,
+    surface: core::ptr::null_mut(),
+    base: 0,
     ground: None,
+    giving: None,
     busy: false,
     drawn: 0.0,
     shown: (0, 0),
-    by: (0, 0),
+    rest: (0, 0),
     notches: 0,
     moved: false,
-    latch: None,
     bar: None,
 }));
 
-// 子のタスクで、ページを動かし始める
-pub fn start() {
-    STAGE.get().running = true;
+fn stack() -> usize {
+    let marker = 0u8;
+    &raw const marker as usize
+}
+
+// 子のタスクで、ページを動かし始める。surface は、ページのループが描く面
+pub fn start(surface: *mut Surface) {
+    let stage = STAGE.get();
+    (stage.surface, stage.base) = (surface, stack());
     i3engine_js::pulse::set(Some(beat));
 }
 
 pub fn running() -> bool {
-    STAGE.get().running
+    !STAGE.get().surface.is_null()
 }
 
 // vm を捨てる
 pub fn forget(vm: *const Vm) {
-    if STAGE.get().ground.as_ref().is_some_and(|ground| ground.vm == vm) {
-        lend(None);
-    }
-}
-
-// ground のページを、スクリプトの間も動かす。None なら動かさない
-pub fn lend(ground: Option<Ground>) {
     let stage = STAGE.get();
-    if let Some(ground) = &ground {
-        stage.shown = ground.at;
+    if stage.ground.as_ref().is_some_and(|ground| ground.vm == vm) {
+        stage.ground = None;
     }
-    (stage.ground, stage.by, stage.notches) = (ground, (0, 0), 0);
 }
 
-// by（論理座標）だけ、ページに渡すところ
-pub fn giving(by: (i32, i32)) {
-    STAGE.get().by = by;
-}
-
-// ここで描いていたら、進めた glide の今の位置と行き先を返す。行き先には、残っているホイールの分を含まない
-pub fn take_moved() -> Option<Option<Gliding>> {
+// reclaim まで、ground のページを、スクリプトの間も動かす
+pub fn lend(ground: Ground) {
     let stage = STAGE.get();
-    if !core::mem::take(&mut stage.moved) {
-        return None;
-    }
-    let notches = core::mem::take(&mut stage.notches);
-    let glide = stage.ground.as_mut().and_then(|ground| {
-        let glide = ground.glide.as_mut()?;
-        glide.to.1 -= notch(ground.scale) * notches;
-        Some(*glide)
-    });
-    Some(glide)
+    stage.shown = ground.at;
+    stage.rest = ground.glide.map_or(ground.at, |glide| glide.to);
+    (stage.ground, stage.notches) = (Some(ground), 0);
+}
+
+// ページに渡すところのイベント。渡し終えたら None
+pub fn giving(turn: Option<Turn>) {
+    STAGE.get().giving = turn;
+}
+
+// lend で貸したものを返す。ここで描いていたら、進めた glide と、まだ渡していない目盛りを除いた行き先を返す
+pub fn reclaim() -> Option<Option<(Gliding, (i32, i32))>> {
+    let stage = STAGE.get();
+    let ground = stage.ground.take();
+    core::mem::take(&mut stage.moved).then(|| ground.and_then(|ground| ground.glide).map(|glide| (glide, stage.rest)))
 }
 
 // ページのループが描いた
@@ -149,8 +157,11 @@ fn moves_page(ground: &Ground, node: NodeId, screen: &Screen, (dx, dy): (i32, i3
 
 fn beat() {
     let stage = STAGE.get();
+    if stage.busy || stage.ground.is_none() || stage.base.saturating_sub(stack()) > STACK {
+        return;
+    }
     let now = now_ms();
-    if stage.busy || stage.ground.is_none() || now - stage.drawn < FRAME_MS {
+    if now - stage.drawn < FRAME_MS {
         return;
     }
     stage.busy = true;
@@ -161,46 +172,51 @@ fn beat() {
     stage.busy = false;
 }
 
+// 待っているイベントを、ページに渡るのと同じ形にする。スクロールでなければ None
+fn turn(event: u64, scale: u32) -> Option<Turn> {
+    let px = |v: i64| (v * i64::from(scale) / 100) as i32;
+    if let Some(scroll) = kingy::scroll_event(event) {
+        return Some(Turn { at: Point { x: px(scroll.x), y: px(scroll.y) }, by: (scroll.dx, scroll.dy), notches: 0 });
+    }
+    let pointer = kingy::pointer_event(event)?;
+    let PointerKind::Wheel(notches) = pointer.kind else { return None };
+    Some(Turn { at: Point { x: px(pointer.x), y: px(pointer.y) }, by: (0, 0), notches: notches.into() })
+}
+
 fn scroll(stage: &mut Stage, now: f64) -> bool {
     let Some(ground) = stage.ground.as_mut() else { return false };
     // 並べている途中なら、次に回す
     let Ok(mut screen) = ground.screen.try_borrow_mut() else { return false };
+    // SAFETY: ページのループの面。スクリプトの間、ループは使わない
+    let Some(surface) = (unsafe { stage.surface.as_mut() }) else { return false };
     modal::gather_pointers();
-    let (mut by, mut notches) = (stage.by, 0);
-    for event in modal::waiting_pointers() {
-        let (at, (dx, dy), wheel) = match (kingy::scroll_event(event), kingy::pointer_event(event)) {
-            (Some(scroll), _) => ((scroll.x, scroll.y), (scroll.dx, scroll.dy), 0),
-            (_, Some(pointer)) => match pointer.kind {
-                PointerKind::Wheel(notches) => ((pointer.x, pointer.y), (0, i32::from(notches)), i32::from(notches)),
-                PointerKind::Move | PointerKind::Leave => continue,
-                PointerKind::Down(_) | PointerKind::Up(_) => break,
-            },
-            _ => continue,
-        };
-        let px = |v: i64| (v * i64::from(ground.scale) / 100) as i32;
-        let at = Point { x: px(at.0), y: px(at.1) };
-        let known = stage.latch.filter(|(place, last, _)| *place == at && now - last < LATCH_MS).map(|latch| latch.2);
-        let page = known.unwrap_or_else(|| {
-            let (x, y) = (at.x - ground.area[0] + stage.shown.0, at.y - ground.area[1] + stage.shown.1);
-            crate::frame::inside(ground.area, at) && screen.element_at(x, y).is_some_and(|node| moves_page(ground, node, &screen, (dx, dy)))
-        });
-        stage.latch = Some((at, now, page));
-        if !page || modal::keyboard().shift_pressed() || modal::keyboard().ctrl_pressed() {
+    let base = ground.glide.map_or(ground.at, |glide| glide.at(now));
+    let (mut by, mut notches) = ((0i32, 0i32), 0);
+    let waiting = modal::waiting_pointers().filter(|&event| !matches!(kingy::pointer_event(event).map(|pointer| pointer.kind), Some(PointerKind::Move | PointerKind::Leave)));
+    let mut last: Option<(Point, (i32, i32))> = None; // ページが動くと分かった場所と向き
+    for next in stage.giving.map(Some).into_iter().chain(waiting.map(|event| turn(event, ground.scale))) {
+        let Some(next) = next else { break };
+        let way = (next.by.0.signum(), (next.by.1 + next.notches).signum());
+        if last != Some((next.at, way)) {
+            let (x, y) = (next.at.x - ground.area[0] + base.0, next.at.y - ground.area[1] + base.1);
+            if !crate::frame::inside(ground.area, next.at) || !screen.element_at(x, y).is_some_and(|node| moves_page(ground, node, &screen, way)) {
+                break;
+            }
+            last = Some((next.at, way));
+        }
+        if modal::keyboard().shift_pressed() || modal::keyboard().ctrl_pressed() {
             break;
         }
-        if wheel == 0 {
-            by = (by.0.saturating_add(dx), by.1.saturating_add(dy));
-        }
-        notches += wheel;
+        by = (by.0.saturating_add(next.by.0), by.1.saturating_add(next.by.1));
+        notches += next.notches;
     }
     let clamp = |(x, y): (i32, i32)| {
         let x = if ground.locked.0 { ground.at.0 } else { x.clamp(ground.min.0, ground.max.0) };
         (x, if ground.locked.1 { ground.at.1 } else { y.clamp(ground.min.1, ground.max.1) })
     };
     if notches != stage.notches {
-        let add = notch(ground.scale) * (notches - stage.notches);
-        let (from, to) = ground.glide.map_or((ground.at, ground.at), |glide| (glide.at(now), glide.to));
-        ground.glide = Some(Gliding { from, to: clamp((to.0, to.1.saturating_add(add))), start: now, ms: crate::glide::USER_MS });
+        let to = clamp((stage.rest.0, stage.rest.1.saturating_add(notch(ground.scale) * notches)));
+        ground.glide = Some(Gliding { from: base, to, start: now, ms: crate::glide::USER_MS });
         stage.notches = notches;
     }
     let base = ground.glide.map_or(ground.at, |glide| glide.at(now));
@@ -209,7 +225,6 @@ fn scroll(stage: &mut Stage, now: f64) -> bool {
     if to == stage.shown {
         return false;
     }
-    let Some(mut surface) = modal::surface() else { return false };
     let (width, height, stride) = (surface.width, surface.height, surface.stride);
     let [x, y, w, h] = ground.area;
     if surface.scale as u32 != ground.scale || x < 0 || y < 0 || (x + w) as usize > width || (y + h) as usize > height {
@@ -224,6 +239,7 @@ fn scroll(stage: &mut Stage, now: f64) -> bool {
         }
         if let Some((_, kit)) = stage.bar.as_mut() {
             Frame::set_bar(kit, bar, ground.scale, (ground.max.1 + h) as u32, to.1 as u32);
+            kit.touch(bar); // ページのループも同じ所に描く
             changed = union(changed, kit.paint(surface.pixels(), width, height, stride, false, |_, _| {}));
         }
     }
