@@ -215,7 +215,7 @@ fn long_listeners(b: &mut Browser) {
     for _ in 0..4 {
         host::point([WHEEL, WHEEL]);
         b.page.take_pointers(100, || ());
-        let now = b.eval("scrollY").parse::<i32>().unwrap();
+        let now = b.page.frame.scroll;
         assert!(now >= last, "{last} から {now} へ戻った");
         last = now;
         b.tick();
@@ -270,6 +270,28 @@ fn child_scripts(b: &mut Browser) {
     assert_eq!(b.eval("scrollY"), "1000");
 }
 
+// 動かす途中でポインタの下に来た iframe は、始めたスクロールを受け取らない。画面も戻らない
+fn passes_child(b: &mut Browser) {
+    b.eval("child.style.top = '180px'; child.style.left = '180px'; child.style.width = '100px'; scrollTo(0, 0)");
+    b.settle();
+    let before = b.pixels.clone();
+    b.eval("log = []; work()");
+    host::point([WHEEL]);
+    let end = Instant::now() + Duration::from_secs(20);
+    while !b.eval("String(log)").contains("end") {
+        assert!(Instant::now() < end, "動かない");
+        b.tick();
+    }
+    assert!(b.page.frame.ahead && b.pixels != before);
+    assert_eq!(b.eval("scrollY"), "0");
+    // 先に描いた位置から続ける
+    b.page.take_pointers(100, || ());
+    assert!(b.page.frame.scroll > 30);
+    b.settle();
+    assert_eq!(b.eval("scrollY + ',' + child.contentWindow.scrollY"), "60,0");
+    b.eval("child.style.cssText = ''");
+}
+
 // スタックをほとんど使ったところで長く動いても、続けられる
 fn deep_stack(b: &mut Browser) {
     let deep = "() => { const dive = () => { try { [1].forEach(dive) } catch { if (!deep) { deep = true; const end = performance.now() + 60; while (performance.now() < end) Math.abs(1) } } }; window.deep = false; dive(); log.push('end') }";
@@ -294,6 +316,7 @@ fn scrolls_while_scripts_run() {
     old_picture(&mut b);
     wheel(&mut b);
     child_scripts(&mut b);
+    passes_child(&mut b);
     deep_stack(&mut b);
     long_listeners(&mut b);
     waits(&mut b);

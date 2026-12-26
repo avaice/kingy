@@ -1400,7 +1400,6 @@ impl Frame {
                 return true;
             }
         }
-        self.reclaim();
         // Shift を押している間は横へ
         let (dx, dy) = if mods.0 && by.0 == 0 { (dy, 0.0) } else { (dx, dy) };
         let (dx, dy) = (self.fine.0 + dx, self.fine.1 + dy);
