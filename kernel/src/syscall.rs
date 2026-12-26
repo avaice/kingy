@@ -185,6 +185,7 @@ const WAIT_ADDRESS: u64 = 125;
 const WAKE_ADDRESS: u64 = 126;
 const CORES: u64 = 127;
 const WAKE: u64 = 128;
+const FIND_SERVICES: u64 = 129;
 const EXIT: u64 = u64::MAX - 1;
 const ERROR: u64 = u64::MAX;
 
@@ -201,7 +202,7 @@ fn needs(number: u64) -> u8 {
     match number {
         READ_FILE | READ_FILE_AT | READ_DIR | DISK_USAGE | READ_SYSTEM_LOG | READ_SYSCALL_LOG | DRIVES | WIFI_STATUS | WIFI_SCAN => user::READ,
         WRITE_FILE | APPEND_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE | SET_DISPLAY | SET_LANGUAGE | SET_IME | SET_VOLUME | SET_TOUCHPAD | SET_KEYBOARD | APPLY_WALLPAPER | SET_TIME | SET_TIMEZONE | SET_WIFI | RESTART_SHELL => user::WRITE,
-        DNS_RESOLVE | TCP_CONNECT | TCP_SEND | TCP_RECV | TCP_CLOSE | NETWORK_TIME => user::EXTERNAL,
+        DNS_RESOLVE | TCP_CONNECT | TCP_SEND | TCP_RECV | TCP_CLOSE | NETWORK_TIME | FIND_SERVICES => user::EXTERNAL,
         APPLY_UPDATE | RESTART_INSTALLER => user::UPDATE,
         PROFILE_STOP => user::WRITE,
         LAUNCH | RUN_FOLDER | AUDIO_WRITE | AUDIO_STOP | KILL | CLIPBOARD_WRITE | CLIPBOARD_READ => user::INTERACTIVE,
@@ -231,7 +232,7 @@ pub fn name(number: u64) -> &'static [u8] {
         AUDIO_QUEUED => b"AUDIO_QUEUED", AUDIO_STOP => b"AUDIO_STOP", VOLUME => b"VOLUME",
         SET_VOLUME => b"SET_VOLUME", DISK_USAGE => b"DISK_USAGE", DICTIONARY => b"DICTIONARY", SET_IME => b"SET_IME",
         TOUCHPAD => b"TOUCHPAD", SET_TOUCHPAD => b"SET_TOUCHPAD", KEYBOARD => b"KEYBOARD", SET_KEYBOARD => b"SET_KEYBOARD", WAIT => b"WAIT",
-        SET_TIME => b"SET_TIME", NETWORK_TIME => b"NETWORK_TIME",
+        SET_TIME => b"SET_TIME", NETWORK_TIME => b"NETWORK_TIME", FIND_SERVICES => b"FIND_SERVICES",
         PANIC => b"PANIC", CONNECTORS => b"CONNECTORS", READ_SYSTEM_LOG => b"READ_SYSTEM_LOG",
         READ_SYSCALL_LOG => b"READ_SYSCALL_LOG", APPLY_UPDATE => b"APPLY_UPDATE",
         POLL_CLOSE_REQUEST => b"POLL_CLOSE_REQUEST", POLL_CLICK => b"POLL_CLICK",
@@ -259,7 +260,7 @@ pub fn logged_name(number: u8) -> &'static [u8] {
 
 // 描画・入力・時刻取得のように繰り返し呼ばれるものは、ログでは続けて届いた分をまとめる
 fn noisy(number: u64) -> bool {
-    matches!(number, WRITE | PRINT | RECT | CLEAR | DRAW_KBMP | PRINT_SMALL | FIT_TEXT | BEGIN_FRAME | PRESENT_FRAME | SURFACE | PRESENT | SCREEN_SIZE | DISPLAY | LANGUAGE | REVISION | FOCUSED | GET_KEY_CODE | TIME | POLL_CLOSE_REQUEST | POLL_CLICK | POLL_POINTER | POLL_MOTION | SEND | RECEIVE | PLACE_CHILD | WIFI_STATUS | WINDOWS | NET_LIGHTS | CONNECTIONS | SCREENSHOT | WAIT | WAIT_ADDRESS | WAKE_ADDRESS | WAKE | NETWORK_TIME)
+    matches!(number, WRITE | PRINT | RECT | CLEAR | DRAW_KBMP | PRINT_SMALL | FIT_TEXT | BEGIN_FRAME | PRESENT_FRAME | SURFACE | PRESENT | SCREEN_SIZE | DISPLAY | LANGUAGE | REVISION | FOCUSED | GET_KEY_CODE | TIME | POLL_CLOSE_REQUEST | POLL_CLICK | POLL_POINTER | POLL_MOTION | SEND | RECEIVE | PLACE_CHILD | WIFI_STATUS | WINDOWS | NET_LIGHTS | CONNECTIONS | SCREENSHOT | WAIT | WAIT_ADDRESS | WAKE_ADDRESS | WAKE | NETWORK_TIME | FIND_SERVICES)
 }
 
 // ログに残す。戻り値が ERROR なら（GET_KEY_CODE は、キーがないときの普通の返事）、イベントのログにも書く
@@ -367,6 +368,11 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         NETWORK_TIME => match user_text(args[0], args[1]).map(|server| net::socket::network_time(&server)) {
             Some(None) => NET_NOT_YET,
             Some(Some(Ok(time))) => time,
+            _ => ERROR,
+        },
+        FIND_SERVICES => match user_text(args[0], args[1]).zip(user_slice_mut(args[2], args[3])).map(|(name, buf)| net::socket::find(&name, buf)) {
+            Some(None) => NET_NOT_YET,
+            Some(Some(Ok(size))) => size as u64,
             _ => ERROR,
         },
         ENTROPY => read_entropy(args[0], args[1]),

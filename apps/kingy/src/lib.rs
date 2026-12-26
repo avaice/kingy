@@ -166,6 +166,7 @@ const TIMEZONE: u64 = 81;
 const SET_TIMEZONE: u64 = 82;
 const SET_TIME: u64 = 118;
 const NETWORK_TIME: u64 = 121;
+const FIND_SERVICES: u64 = 129;
 const CONNECTIONS: u64 = 122;
 const WIFI_STATUS: u64 = 83;
 const WIFI_SCAN: u64 = 84;
@@ -597,6 +598,17 @@ pub fn network_time(server: &str) -> Option<Option<u64>> {
     match syscall(NETWORK_TIME, [server.as_ptr() as u64, server.len() as u64, 0, 0, 0, 0]) {
         NOT_YET => None,
         time => Some(ok(time)),
+    }
+}
+
+pub const SERVICES_MAX: usize = 16 << 10;
+
+// LAN のサービス（_ipp._tcp.local など）を探す。待たずに戻り、探している間は None（同じ名前で呼び直す）
+// 届いた返事は、[送り主の IP アドレス（4 バイト）, 長さ（u16）, DNS のメッセージ] の並びで buf に入り、そのバイト数を返す
+pub fn find_services(name: &str, buf: &mut [u8; SERVICES_MAX]) -> Option<Option<usize>> {
+    match syscall(FIND_SERVICES, [name.as_ptr() as u64, name.len() as u64, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0]) {
+        NOT_YET => None,
+        size => Some(ok(size).map(|size| size as usize)),
     }
 }
 

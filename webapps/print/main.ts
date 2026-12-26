@@ -1,12 +1,13 @@
 import { Cancelled, Canceller, HttpError, type Address } from "./http.ts";
 import { imageBook, loadImage, pdfBook, textBook, type Book, type Paper } from "./pages.ts";
-import { IppError, abilities, cancelJob, follow, parseAddress, printPages, printPdf, type Abilities, type Job, type Media, type Printer, type Settings } from "./printer.ts";
+import { IppError, abilities, cancelJob, follow, parseAddress, printPages, printPdf, showAddress, type Abilities, type Job, type Media, type Printer, type Settings } from "./printer.ts";
 import type { Side } from "./raster.ts";
 
 type Vars = Record<string, string | number>;
 interface Control extends HTMLElement { value: string; disabled: boolean; checked: boolean }
 interface List extends HTMLElement { selected: number }
 interface Entry { name: string; dir: boolean }
+interface Service { name: string; address: string; port: number; text: Record<string, string> }
 interface Choice { label: string; value: string }
 
 declare const kingy: {
@@ -22,6 +23,7 @@ declare const kingy: {
     open(path: string, password?: string): "read" | "password" | "unsupported" | "format" | null;
     pages(): { width: number; height: number }[] | null;
   };
+  findServices(type: string): Promise<Service[] | null>;
   exit(): void;
 };
 
@@ -210,12 +212,63 @@ async function connect(printer: Printer | null): Promise<void> {
   }
 }
 
+// ---- プリンターを探して選ぶダイアログ ----
+const foundList = document.getElementById("found") as List;
+let found: string[] = []; // 一覧の行のアドレス
+let answerAddress: ((text: string | null) => void) | null = null;
+
+async function search(): Promise<void> {
+  const mine = answerAddress;
+  found = [];
+  foundList.replaceChildren();
+  $("searching").textContent = t("searching");
+  const services = await kingy.findServices("_ipp._tcp") ?? [];
+  if (mine !== answerAddress) return;
+  services.sort((a, b) => a.name.localeCompare(b.name));
+  found = services.map(s => showAddress(s.address, s.port, s.text.rp));
+  foundList.replaceChildren(...services.map((s, i) => {
+    const item = document.createElement("k-item");
+    item.textContent = `${s.name} (${found[i]})`;
+    return item;
+  }));
+  $("searching").textContent = services.length === 0 ? t("notFound") : "";
+}
+
+// 選んだか入力したアドレス。やめたら null
+function askAddress(typed: string): Promise<string | null> {
+  return new Promise(resolve => {
+    answerAddress = resolve;
+    $("address").value = typed;
+    $("add-veil").classList.add("open");
+    $("address").focus();
+    void search();
+  });
+}
+
+function closeAdd(text: string | null): void {
+  $("add-veil").classList.remove("open");
+  $("add").focus();
+  answerAddress?.(text);
+  answerAddress = null;
+}
+
+const pick = (): void => { $("address").value = found[foundList.selected] ?? $("address").value; };
+const confirmAddress = (): void => {
+  if ($("address").value.trim() !== "") closeAdd($("address").value.trim());
+};
+foundList.addEventListener("change", pick);
+foundList.addEventListener("open", () => { pick(); confirmAddress(); });
+$("address").addEventListener("submit", confirmAddress);
+$("add-ok").addEventListener("click", confirmAddress);
+$("add-cancel").addEventListener("click", () => closeAdd(null));
+$("add-x").addEventListener("click", () => closeAdd(null));
+
 async function add(): Promise<void> {
   let typed = "";
   for (;;) {
-    const answer = await kingy.dialog({ text: t("addText"), field: typed, buttons: [{ label: t("ok"), value: "ok" }, { label: t("cancel"), value: "" }] });
-    if (answer.button !== "ok") return;
-    typed = answer.text.trim();
+    const answer = await askAddress(typed);
+    if (answer === null) return;
+    typed = answer;
     const parsed = parseAddress(typed);
     if (parsed === null) {
       await message(t("badAddress"));
@@ -505,7 +558,8 @@ $("primary").addEventListener("click", () => void start());
 $("secondary").addEventListener("click", () => (working === null ? kingy.exit() : void stop()));
 document.addEventListener("keydown", (e: KeyboardEvent) => {
   if (e.key !== "Escape") return;
-  if (choosing()) choose(false);
+  if (answerAddress) closeAdd(null);
+  else if (choosing()) choose(false);
   else if (working === null) kingy.exit();
 });
 

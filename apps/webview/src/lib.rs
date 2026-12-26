@@ -40,6 +40,7 @@ pub mod preview;
 pub mod pulse;
 pub mod reader;
 pub mod script;
+mod services;
 mod socket;
 pub mod style;
 pub mod test;

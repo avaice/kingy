@@ -3,12 +3,15 @@
   "argument": "test/a.txt",
   "steps": [
     "wait 500", "shot start",
+    "click #add", "wait 200", "shot searching", "wait 3500", "shot found", "click #add-cancel",
     "click #add", "wait 200", "text 10.0.0.1/a b", "key Enter", "wait 200", "shot bad-address", "key Enter", "wait 200", "key Esc",
-    "click #browse", "wait 200", "shot browse", "key Esc"
+    "click #browse", "wait 200", "shot browse", "key Esc",
+    "click #add", "wait 3500", "click 100 97", "wait 200", "shot picked"
   ],
   "expect": [
     {"text": "#file", "is": "a.txt"},
     {"text": "#printer option", "is": "No printers"},
+    {"text": "#found k-item", "is": "Test Printer (192.0.2.10)", "only": "apprun"},
     {"text": "#state", "is": ""}
   ]
 }

@@ -77,6 +77,12 @@ export function parseAddress(text: string): { host: string; port: number; path: 
   return { host: found[1], port, path: found[3] === undefined || found[3] === "/" ? PATH : found[3] };
 }
 
+// 見つけたプリンターの、入力欄に入れるアドレス
+export function showAddress(address: string, port: number, path: string | undefined): string {
+  const rest = path === undefined || `/${path}` === PATH ? "" : `/${path}`;
+  return `${address}${port === PORT && rest === "" ? "" : `:${port}`}${rest}`;
+}
+
 async function send(to: Address, head: Uint8Array, body: AsyncIterable<Uint8Array> | null = null, canceller = new Canceller()): Promise<ipp.Reply> {
   const got = ipp.read(await post(to, head, body, canceller));
   if (got === null) throw new IppError(0);

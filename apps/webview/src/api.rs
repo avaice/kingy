@@ -15,6 +15,7 @@
 //! timeZone（今のタイムゾーンの識別子） / timeZones() → [{ id, offset }]（IANA の識別子と、今の UTC からのオフセット（分）） / setTimeZone(id) → system/config/timezone.ini に書いてそのタイムゾーンにする。真偽（Write がなければ例外）
 //! setTime(ms) → 時計を合わせる（1970 年からのミリ秒。秒に丸める。2000〜2099 年）。真偽（Write がなければ例外）
 //! networkTime(server) → Promise<ミリ秒か null>。NTP サーバーに今の時刻を聞く。時計は変えない（画面のあるときだけ。External がなければ例外）
+//! findServices("_ipp._tcp") → Promise<[{ name, address, port, text }] か null>。LAN のサービスを探す（画面のあるときだけ。services.rs）
 //! revision() → ファイルや背景、音量が変わるたびに変わる文字列
 //! launch(app, argument) → apps/ の app を起動する。真偽（画面のあるときだけ）
 //! runFolder(dir) → フォルダ（app.json のあるところ）のアプリを、パッケージにせず app.json の権限で動かす。初めてなら確認が出る。うまくいけば null、だめならその理由（画面のあるときだけ）
@@ -199,6 +200,13 @@ const PRELUDE: &str = r#"(() => {
             for (;;) {
                 const time = n.networkTime(String(server));
                 if (time !== undefined) return time;
+                await new Promise(resolve => setTimeout(resolve, 20));
+            }
+        }),
+        findServices: n.findServices && (async type => {
+            for (;;) {
+                const found = n.findServices(`${type}.local`);
+                if (found !== undefined) return JSON.parse(found);
                 await new Promise(resolve => setTimeout(resolve, 20));
             }
         }),
@@ -1578,6 +1586,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
     builtins::method(vm, natives, "argument", 0, argument);
     if page {
         builtins::method(vm, natives, "networkTime", 1, network_time);
+        builtins::method(vm, natives, "findServices", 1, crate::services::find);
         builtins::method(vm, natives, "exit", 0, exit);
         builtins::method(vm, natives, "launch", 2, launch);
         builtins::method(vm, natives, "runFolder", 1, run_folder);
