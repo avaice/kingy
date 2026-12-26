@@ -1,12 +1,13 @@
-// スクリプトが長く動いている間のスクロール。エンジンが一定の仕事の量ごとに beat を呼ぶ（jsparse::pulse）。
+// スクリプトが長く動いている間のスクロールと、動画の再生。エンジンが一定の仕事の量ごとに beat を呼ぶ（jsparse::pulse）。
 // スクリプトから見えるもの（スクロール位置や文書）は変えず、最後に描いた並びをずらして出すだけにする。
 // 入力は捨てずに modal に残し、スクリプトが終わってから、いつもの道でページに渡す
 use crate::api::Static;
 use crate::frame::{Frame, union};
 use crate::kit::Kit;
-use crate::live::now_ms;
+use crate::live::{self, MEDIA_MS, now_ms};
 use crate::modal;
 use crate::styled::Screen;
+use crate::view::intersect;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::{RefCell, UnsafeCell};
@@ -52,8 +53,17 @@ pub struct Ground {
     pub bar: Option<[i32; 4]>,
 }
 
+// 動画のあるページ。画面に出せないとき（ground がないとき）も、音は進める
+struct Playing {
+    vm: *const Vm,
+    screen: Rc<RefCell<Screen>>,
+    pcm: Rc<RefCell<Vec<i16>>>, // まだ音の機器に渡せていない音
+}
+
 struct Stage {
     running: bool,
+    playing: Vec<Playing>,
+    played: f64,         // 最後に動画を進めた時刻
     ground: Option<Ground>,
     busy: bool,
     drawn: f64,          // 最後に描いた時刻
@@ -67,6 +77,8 @@ struct Stage {
 
 static STAGE: Static<Stage> = Static(UnsafeCell::new(Stage {
     running: false,
+    playing: Vec::new(),
+    played: 0.0,
     ground: None,
     busy: false,
     drawn: 0.0,
@@ -90,8 +102,26 @@ pub fn running() -> bool {
 
 // vm を捨てる
 pub fn forget(vm: *const Vm) {
+    play(vm, None);
     if STAGE.get().ground.as_ref().is_some_and(|ground| ground.vm == vm) {
         lend(None);
+    }
+}
+
+// vm の動画を、スクリプトの間も進める。None なら進めない
+pub fn play(vm: *const Vm, page: Option<(Rc<RefCell<Screen>>, Rc<RefCell<Vec<i16>>>)>) {
+    let stage = STAGE.get();
+    if !stage.running {
+        return;
+    }
+    match page {
+        Some((screen, pcm)) => {
+            stage.played = now_ms();
+            if !stage.playing.iter().any(|playing| playing.vm == vm) {
+                stage.playing.push(Playing { vm, screen, pcm });
+            }
+        }
+        None => stage.playing.retain(|playing| playing.vm != vm),
     }
 }
 
@@ -149,18 +179,27 @@ fn moves_page(ground: &Ground, node: NodeId, screen: &Screen, (dx, dy): (i32, i3
 
 fn beat() {
     let stage = STAGE.get();
-    let now = now_ms();
-    if stage.busy || stage.ground.is_none() || now - stage.drawn < FRAME_MS {
+    if stage.busy || stage.ground.is_none() && stage.playing.is_empty() {
         return;
     }
+    let now = now_ms();
     stage.busy = true;
-    if scroll(stage, now) {
-        stage.moved = true;
+    if !stage.playing.is_empty() && now - stage.played >= MEDIA_MS {
+        stage.played = now;
+        for playing in &stage.playing {
+            // SAFETY: Vm は Live の Box の中にあり、Live を捨てるときに forget を呼ぶ
+            if let Some(vm) = unsafe { playing.vm.as_ref() } {
+                live::play_on(vm, &playing.screen, &playing.pcm, now);
+            }
+        }
+    }
+    if now - stage.drawn >= FRAME_MS && scroll(stage, now) {
         stage.drawn = now_ms();
     }
     stage.busy = false;
 }
 
+// スクロールした位置と、動画の新しいフレームを画面に出す
 fn scroll(stage: &mut Stage, now: f64) -> bool {
     let Some(ground) = stage.ground.as_mut() else { return false };
     // 並べている途中なら、次に回す
@@ -206,7 +245,8 @@ fn scroll(stage: &mut Stage, now: f64) -> bool {
     let base = ground.glide.map_or(ground.at, |glide| glide.at(now));
     let device = |v: i32, fine: f64| (f64::from(v) * f64::from(ground.scale) / 100.0 + fine) as i32;
     let to = clamp((base.0.saturating_add(device(by.0, ground.fine.0)), base.1.saturating_add(device(by.1, ground.fine.1))));
-    if to == stage.shown {
+    let still = to == stage.shown;
+    if still && !screen.has_fresh_video() {
         return false;
     }
     let Some(mut surface) = modal::surface() else { return false };
@@ -215,10 +255,13 @@ fn scroll(stage: &mut Stage, now: f64) -> bool {
     if surface.scale as u32 != ground.scale || x < 0 || y < 0 || (x + w) as usize > width || (y + h) as usize > height {
         return false; // 大きさが変わった。並べ直してから出す
     }
-    let mut changed = screen.draw_moved(surface.pixels(), stride, ground.area, to, &core::mem::take(&mut ground.over));
+    let over = if still { Vec::new() } else { core::mem::take(&mut ground.over) };
+    let mut changed = screen.draw_moved(surface.pixels(), stride, ground.area, to, &over);
     drop(screen);
     stage.shown = to;
-    if let Some(bar) = ground.bar {
+    // 上に重ねた部品を消したら、ページのループに描き直してもらう
+    stage.moved |= !still || changed.is_some_and(|rect| ground.over.iter().any(|&over| intersect(over, rect).is_some()));
+    if let Some(bar) = ground.bar.filter(|_| !still) {
         if stage.bar.as_ref().is_none_or(|(scale, _)| *scale != ground.scale) {
             stage.bar = Kit::new(ground.scale as i32).map(|kit| (ground.scale, kit));
         }

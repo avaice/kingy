@@ -919,6 +919,7 @@ impl Screen {
             self.overlaid(rect);
         }
         self.follow(scroll);
+        self.feed_live();
         let area = Rect { x: area[0], y: area[1], w: area[2], h: area[3] };
         self.painter.draw(pixels, width, area, scroll, None).map(|rect| [rect.x, rect.y, rect.w, rect.h])
     }
@@ -1085,6 +1086,11 @@ impl Screen {
     // ページの下の色を変える。次は全部描き直す
     pub fn set_ground(&mut self, color: u32) {
         self.painter.set_ground(color);
+    }
+
+    // まだ描いていない動画のフレームがある
+    pub fn has_fresh_video(&self) -> bool {
+        self.videos.iter().any(|video| video.fresh)
     }
 
     // 新しいフレームが届いた動画か、絵が変わった canvas がある
