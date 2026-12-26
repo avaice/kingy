@@ -223,6 +223,7 @@ if (raw !== null &amp;&amp; !raw.startsWith(&quot;error: &quot;)) console.log(JS
 <tr><td><code>shell.battery()</code></td><td><code>{ac, percent, minutes}</code>、機器情報がなければ <code>null</code>。<code>minutes</code> は使える残り時間（分）。AC につながっているか、分からなければ <code>null</code>。</td></tr>
 <tr><td><code>shell.screenshot()</code></td><td>PrintScreen か Super+Shift+S が押されたときの画面 <code>{select, image, windows}</code>。なければ <code>null</code>。一度だけ返す。<code>select</code> は Super+Shift+S なら <code>true</code>、<code>image</code> は <code>ImageData</code>、<code>windows</code> は手前からの窓の範囲 <code>[{x, y, width, height}]</code>（画素）。</td></tr>
 <tr><td><code>shell.power(restart)</code></td><td><code>true</code> で再起動、<code>false</code> で電源を切る。</td></tr>
+<tr><td><code>shell.sleep()</code></td><td>スリープする。</td></tr>
 </tbody>
 </table>
 

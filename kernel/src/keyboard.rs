@@ -1,4 +1,4 @@
-use crate::{io, pic, process, screenshot};
+use crate::{io, pic, power, process, screenshot};
 use driver::Light;
 
 #[path = "../../shared/keyboard.rs"]
@@ -224,6 +224,28 @@ fn hotkey(extended: bool, code: u8) -> Option<Hotkey> {
     }
 }
 
+// スリープ中のキーと、復帰させたキーの押しっぱなしは、どこにも渡さない
+fn ignored(extended: bool, code: u8) -> bool {
+    static mut WAKER: Option<(bool, u8)> = None; // 復帰させてから、まだ離していないキー
+    let key = Some((extended, code & 0x7F));
+    let pressed = code & 0x80 == 0;
+    unsafe {
+        if power::sleeping() {
+            if pressed && power::wake_by_input() {
+                WAKER = key;
+            }
+            return true;
+        }
+        if WAKER != key {
+            return false;
+        }
+        if !pressed {
+            WAKER = None;
+        }
+        true
+    }
+}
+
 #[unsafe(naked)]
 pub extern "C" fn keyboard_entry() {
     #[cfg(target_arch = "x86")]
@@ -269,6 +291,9 @@ pub fn receive(code: u8) {
         return push(code);
     }
     let hotkey = hotkey(extended, code);
+    if ignored(extended, code) {
+        return;
+    }
     let fresh_y = if !extended && matches!(code, 0x15 | 0x95) {
         let pressed = code == 0x15;
         let was_down = unsafe { Y_DOWN };

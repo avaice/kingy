@@ -28,6 +28,7 @@ const MAX_PERIOD: u32 = 100_000_000; // 規格の上限（10MHz より遅いも�
 pub struct Hpet {
     regs: usize,
     period: u64,
+    interval: u32, // start で決めた間隔
 }
 
 impl Hpet {
@@ -40,16 +41,26 @@ impl Hpet {
         if !capable || !(1..=MAX_PERIOD).contains(&period) {
             return None;
         }
-        let hpet = Hpet { regs, period: period as u64 };
-        let interval = (1_000_000_000_000_000 / hz as u64 / hpet.period) as u32;
-        hpet.write(CONFIG, read(CONFIG) & !(ENABLE | LEGACY));
-        hpet.write(COUNTER, 0);
-        hpet.write(COUNTER + 4, 0);
-        hpet.write(TIMER0, read(TIMER0) & !LEVEL | INTERRUPT | PERIODIC | SET_VALUE | NARROW);
-        hpet.write(COMPARATOR0, interval);
-        hpet.write(COMPARATOR0, interval);
-        hpet.write(CONFIG, read(CONFIG) | ENABLE | LEGACY);
+        let interval = (1_000_000_000_000_000 / hz as u64 / period as u64) as u32;
+        let hpet = Hpet { regs, period: period as u64, interval };
+        hpet.set_period(1);
         (0..100_000).any(|_| hpet.count() != 0).then_some(hpet)
+    }
+
+    // start で決めた間隔の times 倍ごとに鳴らす
+    pub fn set_period(&self, times: u32) {
+        let interval = self.interval.saturating_mul(times);
+        self.write(CONFIG, self.read(CONFIG) & !(ENABLE | LEGACY));
+        self.write(COUNTER, 0);
+        self.write(COUNTER + 4, 0);
+        self.write(TIMER0, self.read(TIMER0) & !LEVEL | INTERRUPT | PERIODIC | SET_VALUE | NARROW);
+        self.write(COMPARATOR0, interval);
+        self.write(COMPARATOR0, interval);
+        self.write(CONFIG, self.read(CONFIG) | ENABLE | LEGACY);
+    }
+
+    fn read(&self, reg: usize) -> u32 {
+        unsafe { read_volatile((self.regs + reg) as *const u32) }
     }
 
     fn write(&self, reg: usize, value: u32) {
@@ -57,7 +68,7 @@ impl Hpet {
     }
 
     fn count(&self) -> u32 {
-        unsafe { read_volatile((self.regs + COUNTER) as *const u32) }
+        self.read(COUNTER)
     }
 
     // us マイクロ秒待つ（1 秒まで）

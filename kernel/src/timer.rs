@@ -5,16 +5,16 @@ use crate::{entropy, hpet::Hpet, io::{inb, outb}, log, pic, process, profile};
 const PIT_FREQ: u32 = 1_193_182; // PITは1秒に 1,193,182 回振動する
 const HZ: u32 = 1000; // 1秒に1000回タイマー発生
 static mut TICKS: u64 = 0;
+const SLOW: u64 = 50; // スリープ中の割り込みの間隔（ms。PIT で数えられるのは約55msまで）
+static mut STEP: u64 = 1; // 今の割り込みの間隔（ms）
 static mut TSC_HZ: u64 = 0; // CPU のクロック（TSC）が1秒に進む数
 static mut LOCAL: Option<local::Local> = None;
 static mut HPET: Option<Hpet> = None; // PIT が動かないときに使う
 
 pub fn init() {
-    let divisor = PIT_FREQ / HZ;
     unsafe {
-        outb(0x43, 0x36); // 一定間隔で鳴らし続ける
-        outb(0x40, divisor as u8);        // 下位8bit
-        outb(0x40, (divisor >> 8) as u8); // 上位8bit
+        STEP = 1;
+        start_pit(1);
         // ACPI 初期化後に PIT の割り込みが止まる機器もあるため、ARAT を優先する。
         if let Some((timer, freq)) = local::Local::start(HZ) {
             TSC_HZ = freq;
@@ -32,6 +32,39 @@ pub fn init() {
     let start = entropy::rdtsc();
     wait(20_000, 20_000);
     unsafe { TSC_HZ = (entropy::rdtsc() - start) * 50 };
+}
+
+// PIT を ms ミリ秒ごとに鳴らす
+fn start_pit(ms: u64) {
+    let divisor = (PIT_FREQ as u64 * ms / HZ as u64) as u16;
+    unsafe {
+        outb(0x43, 0x36); // 一定間隔で鳴らし続ける
+        outb(0x40, divisor as u8);        // 下位8bit
+        outb(0x40, (divisor >> 8) as u8); // 上位8bit
+    }
+}
+
+// 割り込みの間隔を、スリープ中の長いものにするか、1ms に戻す。割り込みを止めた状態で呼ぶ
+pub fn set_slow(slow: bool) {
+    let step = if slow { SLOW } else { 1 };
+    unsafe {
+        if STEP == step {
+            return;
+        }
+        STEP = step;
+        if let Some(timer) = (*(&raw const LOCAL)).as_ref() {
+            timer.set_period(step as u32);
+        } else if let Some(hpet) = (*(&raw const HPET)).as_ref() {
+            hpet.set_period(step as u32);
+        } else {
+            start_pit(step);
+        }
+    }
+}
+
+// 省電力状態でも動くタイマーを使っている（CPU を深く休ませても、割り込みが届く）
+pub fn always_running() -> bool {
+    unsafe { (*(&raw const LOCAL)).is_some() }
 }
 
 // BIOS を呼ぶ前に、割り込みを止めた状態で呼ぶ。戻ったら init で動かし直す
@@ -86,11 +119,11 @@ pub extern "C" fn timer_entry() {
 
 extern "C" fn timer_handler(frame: &Frame) {
     let ticks = unsafe {
-        TICKS += 1;
+        TICKS += STEP;
         TICKS
     };
 
-    if !crate::system_ui::booting() {
+    if !crate::system_ui::booting() && !crate::power::sleeping() {
         if ticks % 16 == 0 {
             crate::desktop::flush();
         }

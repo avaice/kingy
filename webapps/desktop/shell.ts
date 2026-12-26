@@ -31,6 +31,7 @@ declare const kingy: {
     netLights(): number[];
     battery(): { ac: boolean; percent: number; minutes: number | null } | null; // minutes は使える残り時間
     power(restart: boolean): void;
+    sleep(): void;
     screenshot(): Shot | null; // キーが押されていれば、そのときの画面
   };
 };
@@ -69,6 +70,7 @@ const placesBox = $("start-places");
 const shutdown = $("shutdown");
 const more = $("more");
 const restart = $("restart");
+const sleep = $("sleep");
 const appMenu = $("app-menu");
 const volumeBox = $("volume");
 
@@ -337,7 +339,7 @@ interface Row { run: () => void; app?: string }
 let rows: (Row | null)[] = []; // 左の列のアプリとファイル（null は区切りと見出し）
 let section = ""; // 検索の結果の、最後の見出し
 let hot = -1; // キーで選んでいる行
-let powerHot = 0; // キーで選んでいる電源のボタン（1 がシャットダウン、2 が再起動）
+let powerHot = 0; // キーで選んでいる電源のボタン（1 がシャットダウン、2 が再起動、3 がスリープ）
 
 export function isStartOpen(): boolean {
   return startMenu.classList.contains("open");
@@ -357,8 +359,7 @@ function openStart(): void {
   loadStart();
   showAll = false;
   search.value = "";
-  restart.classList.remove("open");
-  more.classList.remove("on");
+  openMore(false);
   fillRows();
   fillPlaces();
   startMenu.classList.add("open");
@@ -471,14 +472,23 @@ function setHot(i: number): void {
   listBox.children[i]?.scrollIntoView({ block: "nearest" });
 }
 
+// シャットダウンの上に、再起動とスリープを出す
+function openMore(open: boolean): void {
+  for (const node of [restart, sleep]) node.classList.toggle("open", open);
+  more.classList.toggle("on", open);
+}
+
+function runSleep(): void {
+  closeStart();
+  kingy.shell.sleep();
+}
+
 function setPowerHot(n: number): void {
   powerHot = n;
-  if (n === 2) {
-    restart.classList.add("open");
-    more.classList.add("on");
-  }
+  if (n >= 2) openMore(true);
   shutdown.classList.toggle("hot", n === 1);
   restart.classList.toggle("hot", n === 2);
+  sleep.classList.toggle("hot", n === 3);
 }
 
 function showPicture(name: string | null): void {
@@ -538,10 +548,8 @@ allRow.addEventListener("click", () => {
 search.addEventListener("input", fillRows);
 shutdown.addEventListener("click", () => kingy.shell.power(false));
 restart.addEventListener("click", () => kingy.shell.power(true));
-more.addEventListener("click", () => {
-  restart.classList.toggle("open");
-  more.classList.toggle("on", restart.classList.contains("open"));
-});
+sleep.addEventListener("click", runSleep);
+more.addEventListener("click", () => openMore(!restart.classList.contains("open")));
 
 // ---- キーとポインター ----
 // メニューを開いている間のキーは、デスクトップのキー操作より先に受け取る
@@ -583,14 +591,15 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
         Array.from(listBox.children).forEach(node => node.classList.remove("hot"));
         showPicture(null);
       }
-      return setPowerHot(Math.min(2, powerHot + 1));
+      return setPowerHot(Math.min(3, powerHot + 1));
     case "ArrowLeft":
       if (powerHot === 0) return;
       e.preventDefault();
       return setPowerHot(powerHot - 1);
     case "Enter":
       e.preventDefault();
-      if (powerHot) kingy.shell.power(powerHot === 2);
+      if (powerHot === 3) runSleep();
+      else if (powerHot) kingy.shell.power(powerHot === 2);
       else rows[hot]?.run();
       return;
   }

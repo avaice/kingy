@@ -4,7 +4,7 @@ use crate::{FrameCounts, Light, Network, Pci, Volume, WifiError};
 use touchpad::{Frame, Size};
 
 // ここにあるものの並びや意味を変えたら増やす。合わないドライバは読み込まれない
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 pub const MAGIC: [u8; 4] = *b"KDRV";
 
@@ -74,6 +74,7 @@ pub struct Api {
     pub register_audio: extern "C" fn(ops: &'static AudioOps, name: Bytes),
     pub register_volume: extern "C" fn(read: extern "C" fn(out: &mut Volume) -> bool),
     pub register_light: extern "C" fn(light: Light, change: extern "C" fn(light: Light, change: isize)),
+    pub register_sleep: extern "C" fn(change: extern "C" fn(asleep: bool)),
     pub register_usb_keyboard: extern "C" fn(ops: &'static UsbKeyboardOps),
     pub register_usb_touchpad: extern "C" fn(ops: &'static UsbTouchpadOps),
     pub register_acpi: extern "C" fn(id: &[u8; 7], ops: &'static AcpiOps),

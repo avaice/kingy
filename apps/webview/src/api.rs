@@ -47,7 +47,7 @@
 //!     （行は閉じる・最大化・最小化、列は前面・背面・乗った（前面）・乗った（背面）・押した・使えない（前面）・使えない（背面））。これを渡すと、枠の絵が届くまで窓を出さない
 //!   apps() → [{ name, title }]（一覧に出すアプリ） / reserve(height) → 画面の下に height だけ取る（ほかの窓はその上に置く）
 //!   netLights() → [0〜2] × 8（TCP の接続。0 使っていない・1 つながっている・2 送受信中） / battery() → { ac, percent, minutes } か null（minutes は使える残り時間。分からなければ null）
-//!   power(restart) → 電源を切るか、再起動する
+//!   power(restart) → 電源を切るか、再起動する / sleep() → スリープする
 //!   screenshot() → PrintScreen か Super+Shift+S で撮った { select, image: ImageData, windows: [{ x, y, width, height }] }（窓は手前から。画素）か null。一度だけ返す
 //! tools() → AI が呼べるコネクタ [{ app, name, description, parameters, label, permissions: ["Read", …], appArgument, permissionArgument }]
 //!   appArgument が "path" なら、引数 path のフォルダーのアプリを動かすコネクタ。使う権限は、そのアプリの権限のうち permissions にあるもの
@@ -223,6 +223,7 @@ const PRELUDE: &str = r#"(() => {
                 return s === null ? null : JSON.parse(s);
             },
             power: n.shellPower,
+            sleep: n.shellSleep,
             screenshot() {
                 const data = n.shellScreenshot();
                 if (data === null) return null;
@@ -1385,6 +1386,13 @@ fn shell_power(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     kingy::power(if restart { kingy::Power::Restart } else { kingy::Power::Shutdown })
 }
 
+fn shell_sleep(_vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    if !previewing() {
+        kingy::sleep_computer();
+    }
+    Ok(Value::UNDEFINED)
+}
+
 // readClipboard(format) → クリップボードの中身（Uint8Array）か null
 fn read_clipboard(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let format = clip_format(vm, args)?;
@@ -1567,6 +1575,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
         builtins::method(vm, natives, "shellFrame", 6, shell_frame);
         builtins::method(vm, natives, "shellFrameStyle", 12, shell_frame_style);
         builtins::method(vm, natives, "shellPower", 1, shell_power);
+        builtins::method(vm, natives, "shellSleep", 0, shell_sleep);
         builtins::method(vm, natives, "shellScreenshot", 0, shell_screenshot);
         builtins::method(vm, natives, "writeClipboard", 3, write_clipboard);
         crate::audio::install(vm, natives);

@@ -1,4 +1,5 @@
-use crate::{acpi, io, timer};
+// 電源を切る・再起動する・スリープする
+use crate::{acpi, audio, cpu, disk, graphics, io, keyboard, log, mouse, process, system_ui, timer};
 
 // 効く方法は機械ごとに違うので、ACPI の表に書かれた方法から順に試す
 pub fn restart() -> ! {
@@ -36,4 +37,144 @@ pub fn shutdown() -> ! {
             core::arch::asm!("cli", "hlt");
         }
     }
+}
+
+// --- スリープ ---
+// 画面を復帰させるには GPU ごとの初期化が要るので、ACPI の S3 は使わない。
+// アプリを止めて画面を消し、起こされるまで CPU を休ませる
+
+const QUIET: u64 = 700; // スリープさせたキーの押しっぱなしで起きないよう、キーがこれだけ止まるまでは無視する（ms）
+
+static mut SLEEPING: bool = false;
+static mut REQUESTED: bool = false;
+static mut QUIET_UNTIL: u64 = 0;
+
+type Change = extern "C" fn(asleep: bool);
+static mut DRIVERS: [Option<Change>; 8] = [None; 8];
+
+// スリープに入るときと復帰するときに呼ぶ関数を、ドライバが届け出る
+pub fn register(change: Change) {
+    match unsafe { (*(&raw mut DRIVERS)).iter_mut().find(|slot| slot.is_none()) } {
+        Some(slot) => *slot = Some(change),
+        None => log::text(b"power: too many drivers"),
+    }
+}
+
+fn tell_drivers(asleep: bool) {
+    for change in unsafe { *(&raw const DRIVERS) }.into_iter().flatten() {
+        change(asleep);
+    }
+}
+
+pub fn sleeping() -> bool {
+    unsafe { SLEEPING }
+}
+
+// ホームのタスクが、次に poll したときにスリープする
+pub fn request_sleep() {
+    unsafe { REQUESTED = true };
+}
+
+// ここから下は、割り込みを止めた状態で呼ぶ
+
+// ホームのループから呼ばれる。スリープ中なら、次の割り込みまで休んで true を返す
+pub fn poll() -> bool {
+    if !sleeping() {
+        if !unsafe { REQUESTED } || disk::busy() {
+            return false;
+        }
+        if system_ui::booting() || process::holding() {
+            unsafe { REQUESTED = false };
+            return false;
+        }
+        disk::locked(disk::sync);
+        // 書き出している間に、取り消されたかもしれない
+        if !core::mem::take(unsafe { &mut *(&raw mut REQUESTED) }) {
+            return false;
+        }
+        sleep();
+    }
+    if mouse::pressed() {
+        wake_by_input();
+        return true;
+    }
+    if process::others_ready() {
+        // カーネルの仕事（ACPI の読み取りなど）が動いている
+        timer::set_slow(false);
+        process::schedule();
+    } else {
+        timer::set_slow(true);
+        rest();
+    }
+    true
+}
+
+fn sleep() {
+    log::text(b"power: sleep");
+    audio::stop();
+    unsafe {
+        SLEEPING = true;
+        QUIET_UNTIL = timer::ticks() + QUIET;
+    }
+    graphics::hide();
+    tell_drivers(true);
+}
+
+pub fn wake() {
+    unsafe { REQUESTED = false };
+    if !sleeping() {
+        return;
+    }
+    unsafe { SLEEPING = false };
+    timer::set_slow(false);
+    if !graphics::show() {
+        process::redraw();
+    }
+    tell_drivers(false);
+    keyboard::clear();
+    acpi::refresh();
+    process::wake_all();
+    log::text(b"power: wake");
+}
+
+// キーかボタンが押された。ふたを閉じている間は、画面に当たって押されたものとみなす。起きたら true
+pub fn wake_by_input() -> bool {
+    let now = timer::ticks();
+    if now < unsafe { QUIET_UNTIL } {
+        unsafe { QUIET_UNTIL = now + QUIET };
+        return false;
+    }
+    if acpi::lid_closed() {
+        return false;
+    }
+    wake();
+    true
+}
+
+// 次の割り込みまで CPU を休ませる
+fn rest() {
+    static MONITORED: u64 = 0;
+    match deepest() {
+        // ecx = 1: 割り込みを止めていても、届いたら起きる
+        Some(hint) => unsafe {
+            core::arch::asm!("monitor", in("eax") &raw const MONITORED as usize, in("ecx") 0, in("edx") 0, options(nostack));
+            core::arch::asm!("mwait", in("eax") hint, in("ecx") 1, options(nostack));
+        },
+        None => unsafe { core::arch::asm!("sti", "hlt", "cli") },
+    }
+}
+
+// 一番深い省電力状態を選ぶ、mwait の値。タイマーが止まり得る CPU では使わない
+fn deepest() -> Option<u32> {
+    const MONITOR: u32 = 1 << 3;
+    const EXTENSIONS: u32 = 0b11; // 状態の一覧があり、割り込みを止めたまま待てる
+    if !timer::always_running() || cpu::__cpuid(1).ecx & MONITOR == 0 {
+        return None;
+    }
+    let leaf = cpu::__cpuid(5);
+    if leaf.ecx & EXTENSIONS != EXTENSIONS {
+        return None;
+    }
+    // edx は 4bit ずつ、C0 から C7 までの段階の数
+    (1..8).rev().find(|state| leaf.edx >> (4 * state) & 0xF != 0).map(|state| (state - 1) << 4)
 }

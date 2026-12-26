@@ -26,6 +26,7 @@
   "downloads": "Downloads",
   "shutdown": "Shut down",
   "restart": "Restart",
+  "sleep": "Sleep",
   "pin": "Pin",
   "unpin": "Unpin",
   "batteryHours": "{h} hr {m} min left",

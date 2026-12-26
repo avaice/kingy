@@ -616,6 +616,11 @@ pub fn power(kind: Power) -> ! {
     loop {}
 }
 
+/// スリープする。すぐに戻り、そのあと復帰するまで止まる
+pub fn sleep_computer() {
+    syscall(POWER, [2, 0, 0, 0, 0, 0]);
+}
+
 // ヒープを bytes だけ伸ばす。新しく使えるようになった場所の先頭を返す
 pub fn grow(bytes: usize) -> Option<usize> {
     ok(syscall(GROW, [bytes as u64, 0, 0, 0, 0, 0])).map(|addr| addr as usize)

@@ -75,7 +75,8 @@ impl Task {
 
     // 順番を渡してよい
     fn ready(&self) -> bool {
-        self.used && !self.waiting && (self.woken || self.sleep_until <= crate::timer::ticks())
+        let frozen = crate::power::sleeping() && !matches!(self.kind, Kind::Home | Kind::Worker);
+        self.used && !frozen && !self.waiting && (self.woken || self.sleep_until <= crate::timer::ticks())
     }
 
     const EMPTY: Task = Task {
@@ -645,9 +646,14 @@ pub fn tick(ticks: u64) {
     }
 }
 
+// ホームのほかに、動けるタスクがある
+pub fn others_ready() -> bool {
+    tasks()[1..].iter().any(Task::ready)
+}
+
 // ホームにやることがないとき：動けるタスクがあれば順番を譲り、なければ割り込みが来るまで止まる
 pub fn idle() {
-    if tasks()[1..].iter().any(Task::ready) {
+    if others_ready() {
         schedule();
         unsafe { core::arch::asm!("sti") };
     } else {
@@ -855,7 +861,8 @@ pub fn confirming() -> bool {
     unsafe { CONFIRMATION != Confirmation::Closed }
 }
 
-fn holding() -> bool {
+// 許された更新を書き込んでいる
+pub fn holding() -> bool {
     unsafe { CONFIRMATION == Confirmation::Holding }
 }
 
