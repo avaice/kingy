@@ -14,11 +14,12 @@ use web::security::Storage;
 use crate::api::{self, Static, allowed};
 use crate::cookie::{self, Scope};
 use crate::download;
+use crate::guard;
 use crate::hsts;
 use crate::net::{self, Url};
 use crate::page::message;
 use crate::session::{self, Items, Sessions};
-use crate::sites::{self, Rules, Site};
+use crate::sites::{self, Site};
 use crate::wire::{self, Fields, Reader};
 
 const STORAGE_DIR: &str = "system/storage";
@@ -168,9 +169,15 @@ pub fn load_storage(origin: &str, top: Option<&str>) -> Vec<u8> {
     if !own() {
         return ask(order(LOAD).text(origin));
     }
-    let name = storage_name(&storage_key(origin, top));
+    let key = storage_key(origin, top);
+    let name = storage_name(&key);
     let data = read(&storage_path(&name));
-    if top.is_none() && !data.is_empty() && allowed(Permission::Write) {
+    // 名前が同じになった、ほかの出どころのものは渡さない
+    let Some(rest) = data.strip_prefix(key.as_bytes()).filter(|rest| rest.starts_with(b"\n")) else { return Vec::new() };
+    if top.is_some() {
+        return [origin.as_bytes(), rest].concat();
+    }
+    if allowed(Permission::Write) {
         touch(&name);
     }
     data
@@ -192,16 +199,21 @@ pub fn save_storage(origin: &str, data: &[u8], top: Option<&str>) -> bool {
     if !allowed(Permission::Read) || !allowed(Permission::Write) {
         return true;
     }
-    let name = storage_name(&storage_key(origin, top));
+    let key = storage_key(origin, top);
+    let name = storage_name(&key);
+    let path = storage_path(&name);
+    let rest = data.strip_prefix(origin.as_bytes()).filter(|rest| rest.starts_with(b"\n"));
+    if rest.is_none() && !data.is_empty() || written_key(&path).is_some_and(|written| written != key) {
+        return false;
+    }
     let site = session::site(origin).unwrap_or_default();
     if !make_room(storage_key(&site, top), &name, data.len(), top.is_some()) {
         return false;
     }
-    let path = storage_path(&name);
-    if data.is_empty() {
-        kingy::delete(&path);
-    } else {
-        kingy::write_file(&path, data);
+    match rest {
+        None => _ = kingy::delete(&path),
+        Some(rest) if top.is_some() => _ = kingy::write_file(&path, &[key.as_bytes(), rest].concat()),
+        Some(_) => _ = kingy::write_file(&path, data),
     }
     true
 }
@@ -329,17 +341,20 @@ fn stored() -> Vec<Stored> {
     list.retain(|stored| missing.remove(stored.name.as_str()));
     list.extend(missing.into_iter().map(|name| {
         let path = storage_path(name);
-        Stored { name: name.into(), size: kingy::read_file(&path, &mut []).unwrap_or(0), frame: false, site: written_site(&path) }
+        let key = written_key(&path).unwrap_or_default();
+        let (origin, top) = key.split_once(' ').map_or((&*key, None), |(origin, top)| (origin, Some(top)));
+        let site = storage_key(&session::site(origin).unwrap_or_default(), top);
+        Stored { name: name.into(), size: kingy::read_file(&path, &mut []).unwrap_or(0), frame: top.is_some(), site }
     }));
     list
 }
 
-// localStorage のファイルの 1 行目（出どころ）のサイト
-fn written_site(path: &str) -> String {
-    let mut head = [0u8; 512];
-    let len = kingy::read_file_at(path, 0, &mut head).unwrap_or(0).min(head.len());
-    let line = head[..len].split(|&b| b == b'\n').next().unwrap_or(&[]);
-    core::str::from_utf8(line).ok().and_then(session::site).unwrap_or_default()
+// localStorage のファイルの 1 行目（storage_key）。ファイルがなければ None
+fn written_key(path: &str) -> Option<String> {
+    let mut head = [0u8; 1024];
+    let len = kingy::read_file_at(path, 0, &mut head)?.min(head.len());
+    let line = head[..len].split(|&b| b == b'\n').next()?;
+    Some(String::from_utf8_lossy(line).into_owned())
 }
 
 fn keep_list(list: &[Stored]) {
@@ -557,6 +572,14 @@ fn address(order: &mut Reader) -> Option<Url> {
     Url::parse(&order.text()?, None).ok()
 }
 
+// 出どころとして正しい形か
+fn proper(origin: &str) -> bool {
+    match Url::parse(origin, None) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") => guard::origin_of(&url) == origin,
+        _ => !origin.contains([' ', '\n']),
+    }
+}
+
 // 親の側。子のタスク 1 つの頼みを受ける
 pub struct Desk {
     outputs: Vec<(u64, Output)>,
@@ -564,19 +587,28 @@ pub struct Desk {
     forgetting: VecDeque<Url>, // 子が前の文書を止めたら、データを消すサイト
     sessions: Rc<RefCell<Sessions>>, // ウィンドウで 1 つ
     owner: Option<String>, // この子で開くページ（owner）。ほかのサイトのデータは渡さない
-    rules: Rules, // そのサイトの設定
+    stage: Stage,
+    entered: Option<String>, // 出す前に sessions で開いたサイト
+}
+
+#[derive(PartialEq)]
+enum Stage {
+    Arriving, // 引き継いだ移動を読み込んでいる
+    Shown,
+    Left,
 }
 
 // 子が消すように頼まずに終わっても、消す
 impl Drop for Desk {
     fn drop(&mut self) {
+        self.leave();
         self.forgetting.iter().for_each(|url| forget(url, &self.sessions));
     }
 }
 
 impl Desk {
     pub fn new(sessions: Rc<RefCell<Sessions>>) -> Desk {
-        Desk { outputs: Vec::new(), saved: VecDeque::new(), forgetting: VecDeque::new(), sessions, owner: None, rules: Rules::default() }
+        Desk { outputs: Vec::new(), saved: VecDeque::new(), forgetting: VecDeque::new(), sessions, owner: None, stage: Stage::Shown, entered: None }
     }
 
     pub fn forget(&mut self, url: Url) {
@@ -586,8 +618,37 @@ impl Desk {
     // 子が開くページを決める。変えられない
     pub fn settle(&mut self, url: &Url) {
         if self.owner.is_none() {
-            (self.owner, self.rules) = (owner(url), Rules::new(url.as_str()));
+            self.owner = owner(url);
         }
+    }
+
+    // 引き継いだ移動を、url から始める
+    pub fn arrive(&mut self, url: &Url) {
+        self.settle(url);
+        self.stage = Stage::Arriving;
+    }
+
+    // 画面に出した。前のページのサイトから離れる。手元のファイルなら、前のサイトへ戻ることがあるので、離れたことにしない
+    pub fn show(&mut self) {
+        (self.stage, self.entered) = (Stage::Shown, None);
+        if let Some(owner) = self.owner.as_deref().filter(|&owner| owner != LOCAL) {
+            let mut sessions = self.sessions.borrow_mut();
+            sessions.enter(owner);
+            sessions.stay(Some(owner));
+        }
+    }
+
+    // 画面に出さなくなったか、出さずに終わった
+    pub fn leave(&mut self) {
+        self.stage = Stage::Left;
+        if let Some(entered) = self.entered.take() {
+            self.sessions.borrow_mut().leave(&entered);
+        }
+    }
+
+    // ファイルを受け取っている途中か
+    pub fn saving(&self) -> bool {
+        !self.outputs.is_empty()
     }
 
     pub fn owner(&self) -> Option<&str> {
@@ -609,13 +670,8 @@ impl Desk {
     }
 
     // url の cookie を渡してよい範囲
-    fn scope(&mut self, url: &Url, asked: Scope) -> Option<Scope> {
-        match self.rules.get().storage {
-            Storage::Blocked => None,
-            _ if self.owns(url.as_str()) => Some(asked),
-            Storage::FirstParty => None,
-            Storage::Allowed => Some(Scope::CROSS),
-        }
+    fn scope(&self, url: &Url, asked: Scope) -> Scope {
+        if self.owns(url.as_str()) { asked } else { Scope::CROSS }
     }
 
     // 返事があれば返す
@@ -624,10 +680,10 @@ impl Desk {
         let kind = order.number()?;
         match kind {
             SETTLE => self.settle(&address(&mut order)?),
-            LOAD => return Some(order.text().map_or(Vec::new(), |origin| load_storage(&origin, self.top(&origin)))),
+            LOAD => return Some(order.text().filter(|origin| proper(origin)).map_or(Vec::new(), |origin| load_storage(&origin, self.top(&origin)))),
             SAVE => {
-                let origin = order.text()?;
-                let saved = save_storage(&origin, order.bytes()?, self.top(&origin));
+                let (origin, data) = (order.text()?, order.bytes()?);
+                let saved = proper(&origin) && save_storage(&origin, data, self.top(&origin));
                 return (order.number()? != 0).then(|| if saved { vec![1] } else { Vec::new() });
             }
             LOG => save_console(&order.text()?),
@@ -674,21 +730,25 @@ impl Desk {
             COOKIE => {
                 let cookies = address(&mut order).and_then(|url| {
                     let (http, asked) = (order.number()? != 0, Scope::from_bits(order.number()?));
-                    Some(cookie::get(&url, http, self.scope(&url, asked)?))
+                    Some(cookie::get(&url, http, self.scope(&url, asked)))
                 });
                 return Some(cookies.unwrap_or_default().into_bytes());
             }
             SET_COOKIE => {
                 let (url, value, http, asked) = (address(&mut order)?, order.text()?, order.number()? != 0, Scope::from_bits(order.number()?));
-                cookie::set(&url, &value, http, self.scope(&url, asked)?);
+                cookie::set(&url, &value, http, self.scope(&url, asked));
             }
             SECURE => return Some(if order.text().is_some_and(|host| hsts::known(&host)) { vec![1] } else { Vec::new() }),
             SET_SECURE => hsts::keep(&address(&mut order)?, &order.text()?),
-            // 前のサイトへ戻ることがあるので、手元のファイルを開いても、離れたことにしない
-            SESSION_VISIT if self.local() => {}
+            SESSION_VISIT if self.local() || self.stage == Stage::Left => {}
             SESSION_VISIT => {
                 let top = order.text().filter(|top| self.owns(top) || session::site(top).is_none())?;
-                self.sessions.borrow_mut().visit(&top);
+                let mut sessions = self.sessions.borrow_mut();
+                if self.stage == Stage::Shown {
+                    sessions.visit(&top);
+                } else if sessions.enter(&top) {
+                    self.entered = session::site(&top);
+                }
             }
             SESSION_EMBED => {
                 let top = order.text().filter(|top| self.owns(top))?;

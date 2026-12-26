@@ -146,7 +146,7 @@ pub struct Handover {
 
 impl Handover {
     // 大きすぎて送れなければ、history.state、離れた履歴の順に捨てる。それでも送れなければ None
-    fn encode(mut self) -> Option<Vec<u8>> {
+    pub fn encode(mut self) -> Option<Vec<u8>> {
         let limits = |entry: &Entry| encode_limit(entry.limit.as_ref()).len();
         let size = |entry: &Entry| entry.url.as_str().len() + entry.title.len() + entry.state.len() + limits(entry) + 64;
         let mut sizes: Vec<usize> = self.entries.iter().map(size).collect();
@@ -223,6 +223,10 @@ impl Handover {
 
     pub fn to(&self) -> &Url {
         &self.go.to.url
+    }
+
+    pub fn visiting(&mut self) -> &mut Visiting {
+        &mut self.go.to
     }
 
     pub fn history(&self) -> Vec<&Url> {
@@ -836,6 +840,15 @@ impl Page {
         }
     }
 
+    // 別の子に頼んだ turn 番目の移動が、このタスクのサイトへ転送された。続きをする
+    fn come_back(&mut self, turn: Option<u64>, to: Visiting) {
+        if self.elsewhere(turn).is_some()
+            && let Some(Load::Elsewhere(_, go)) = self.load.take()
+        {
+            self.load = Some(Load::Waiting(Go { to, ..go }));
+        }
+    }
+
     // 引き継いだ移動の間に、前の文書の履歴が変わった
     fn amend(&mut self, Handover { entries, index, documents, go: Go { place, .. }, .. }: Handover) {
         if !self.vacant {
@@ -1397,6 +1410,7 @@ pub mod message {
     pub const LEAVE: u8 = b'l';     // 画面に出さなくなった。文書を片付けて、ダウンロードだけを続ける
     pub const SYNC: u8 = b'y';      // ここまでの操作を終えたら、同じ番号で SYNCED を返す
     pub const ABANDONED: u8 = b'u'; // HAND_OVER の移動は、文書を出さずに終わった（HAND_OVER の番号、Page::declined、開けなかったか）
+    pub const COME_BACK: u8 = b'k'; // HAND_OVER の移動が、この子のサイトへ転送された（HAND_OVER の番号、Handover::encode）
     pub const ASKING: u8 = b'q';    // HAND_OVER の移動で、利用者に聞いているか（番号、1 か 0）。履歴を伝え直す
     pub const ANSWER: u8 = b'a';    // ASK の答え（ボタンの番号）
     pub const CLOSE: u8 = b'c';     // ウィンドウを閉じる。書き終えたら CLOSED を返す
@@ -1550,6 +1564,13 @@ pub fn run() -> ! {
                     let mut from = Reader(&body);
                     if let Some(elsewhere) = page.elsewhere(from.number()) {
                         (elsewhere.asking, elsewhere.stale) = (from.number() == Some(1), true);
+                    }
+                }
+                message::COME_BACK => {
+                    let mut from = Reader(&body);
+                    let turn = from.number();
+                    if let Some(handover) = Handover::decode(from.0) {
+                        page.come_back(turn, handover.go.to);
                     }
                 }
                 message::ABANDONED => {

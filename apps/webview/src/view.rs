@@ -24,7 +24,9 @@ use ui::Point;
 
 const POPUP_APP: &str = "webtraveler"; // ページに頼まれたものを開くアプリ
 const MEMORY_MIN: u64 = 64 << 20; // 新しいウィンドウを開くのに要る空き（byte）
-const WINDOWS: usize = 6; // ページが開けるのは、このウィンドウの数まで（1 つに子のタスクを 2 つまで使い、カーネルが動かせる子は 16 まで）
+const WINDOWS: usize = 5; // ページが開けるのは、このウィンドウの数まで（1 つに子のタスクを 3 つまで使い、カーネルが動かせる子は 16 まで。ダウンロードの分は数えない）
+const LEAVING_MAX: usize = 1; // 文書を片付けている子の数
+const PARKED_MAX: usize = 4; // ダウンロードを続けている子も合わせた数
 
 // 子のタスク 1 つ
 struct Task {
@@ -53,6 +55,9 @@ const CLOSING: u64 = 3; // 閉じるときに、子が書き終えるのを待�
 struct Coming {
     task: Task,
     from: u64,  // HAND_OVER の番号
+    first: Visiting, // 初めに引き継いだ移動。転送された続きが、頼んだ文書を偽れないように
+    asker: Option<String>, // それを頼んだ子のサイト（files::owner）
+    held: Option<Handover>, // まだ渡していない。同じサイトの前の子が、保存データを書き終えるのを待っている
     arrived: bool, // 文書ができた。前の子が操作を終えたら出す
     asked: Option<(Asked, Question)>, // 利用者に聞いていること
 }
@@ -290,10 +295,19 @@ impl Remote {
     fn hand_over(&mut self, body: &[u8], app: &mut Frame) {
         let mut body = Reader(body);
         let (Some(from), Reader(body)) = (body.number(), body) else { return self.expel() };
-        let owner = self.task.as_ref().and_then(|task| task.desk.owner()).map(String::from);
-        let Some(to) = self.check(owner.as_deref(), body) else { return self.expel() };
+        let owner = self.owner();
+        let Some(mut handover) = self.check(owner.as_deref(), body) else { return self.expel() };
+        if !handover.visiting().vet(owner.as_deref(), owner.as_deref(), None) {
+            return self.expel();
+        }
         self.drop_coming(app);
-        self.start_coming(from, &to, body);
+        let first = handover.visiting().clone();
+        self.start_coming(from, first, owner, handover);
+    }
+
+    // 出している子のサイト
+    fn owner(&self) -> Option<String> {
+        self.task.as_ref()?.desk.owner().map(String::from)
     }
 
     // 引き継いだ子が、さらに別のサイトへ転送された
@@ -301,36 +315,64 @@ impl Remote {
         let mut body = Reader(body);
         body.number();
         let Reader(body) = body;
-        let Some(from) = self.coming.as_ref().map(|coming| coming.from) else { return };
-        let owner = self.coming.as_ref().and_then(|coming| coming.task.desk.owner()).map(String::from);
-        let Some(to) = self.check(owner.as_deref(), body) else { return self.abandon(app, false, true) };
+        let Some(Coming { task, from, first, asker, .. }) = &self.coming else { return };
+        let (from, first, asker) = (*from, first.clone(), asker.clone());
+        let owner = task.desk.owner().map(String::from);
+        let mut handover = self.check(owner.as_deref(), body);
+        handover.take_if(|handover| !handover.visiting().vet(owner.as_deref(), asker.as_deref(), Some(&first)));
+        let Some(handover) = handover else { return self.abandon(app, false, true) };
         self.drop_coming(app);
-        self.start_coming(from, &to, body);
+        if self.task.is_some() && files::owner(handover.to()) == self.owner() {
+            // 出している子に続けさせる。同じサイトの子を 2 つ動かすと、保存データを古いもので上書きする
+            match handover.encode() {
+                Some(body) => self.send(message::COME_BACK, &wire::numbered(from, &body)),
+                None => self.tell_abandoned(from, false, true),
+            }
+            return;
+        }
+        self.start_coming(from, first, asker, handover);
         self.tell_asking(from, false); // 前の子へ伝えた履歴の変化が、届いていないかもしれない
     }
 
-    fn start_coming(&mut self, from: u64, to: &Url, body: &[u8]) {
+    fn start_coming(&mut self, from: u64, first: Visiting, asker: Option<String>, handover: Handover) {
         let Some(mut task) = Task::spawn(&self.sessions) else { return self.tell_abandoned(from, false, true) };
-        task.desk.settle(to);
+        task.desk.arrive(handover.to());
         let (width, height, scale) = self.size;
         task.send(message::SIZE, format!("{width} {height} {scale}").as_bytes());
-        task.send(message::TAKE_OVER, body);
-        self.coming = Some(Coming { task, from, arrived: false, asked: None });
+        self.coming = Some(Coming { task, from, first, asker, held: Some(handover), arrived: false, asked: None });
+        self.release();
     }
 
-    // owner の子が引き継いでよい移動なら、その行き先
-    fn check(&mut self, owner: Option<&str>, body: &[u8]) -> Option<Url> {
-        let handover = Handover::decode(body)?;
-        self.opened.hands_over(owner, handover.to(), &handover.history()).then(|| handover.to().clone())
+    // 待たせていた移動を渡す
+    fn release(&mut self) {
+        let Some(coming) = self.coming.as_mut().filter(|coming| coming.held.is_some()) else { return };
+        if self.parked.iter().any(|task| task.leaving.is_some() && task.desk.owner() == coming.task.desk.owner()) {
+            return;
+        }
+        match coming.held.take().and_then(Handover::encode) {
+            Some(body) => coming.task.send(message::TAKE_OVER, &body),
+            None => {
+                let from = coming.from;
+                self.coming.take().into_iter().for_each(|coming| coming.task.end());
+                self.tell_abandoned(from, false, true);
+            }
+        }
+    }
+
+    // owner の子が引き継いでよい移動か
+    fn check(&mut self, owner: Option<&str>, body: &[u8]) -> Option<Handover> {
+        Handover::decode(body).filter(|handover| self.opened.hands_over(owner, handover.to(), &handover.history()))
     }
 
     // 引き継いだ移動の間に、前の文書の履歴が変わった
     fn amend(&mut self, body: &[u8]) {
-        let owner = self.task.as_ref().and_then(|task| task.desk.owner()).map(String::from);
-        if self.check(owner.as_deref(), body).is_none() {
-            return self.expel();
-        }
-        if let Some(coming) = &mut self.coming {
+        let owner = self.owner();
+        let Some(mut handover) = self.check(owner.as_deref(), body) else { return self.expel() };
+        let Some(coming) = &mut self.coming else { return };
+        if let Some(held) = &mut coming.held {
+            *handover.visiting() = held.visiting().clone();
+            *held = handover;
+        } else {
             coming.task.amend = Some(body.into());
             coming.task.flush();
         }
@@ -352,6 +394,15 @@ impl Remote {
         self.tell_abandoned(from, declined, broken);
     }
 
+    // 引き継いだ子が落ちた
+    fn lose_coming(&mut self, app: &mut Frame) {
+        self.drop_question(app);
+        if let Some(Coming { task, from, .. }) = self.coming.take() {
+            modal::remove_child(task.id);
+            self.tell_abandoned(from, false, true);
+        }
+    }
+
     fn tell_abandoned(&mut self, from: u64, declined: bool, broken: bool) {
         self.send(message::ABANDONED, &Fields::default().number(from).number(declined.into()).number(broken.into()).0);
     }
@@ -365,7 +416,17 @@ impl Remote {
         task.amend = None;
         task.leaving = Some(kingy::ticks());
         task.send(message::LEAVE, &[]);
+        task.desk.leave();
         self.parked.push(task);
+        while self.parked.iter().filter(|task| !task.desk.saving()).count() > LEAVING_MAX
+            && let Some(at) = self.parked.iter().position(|task| !task.desk.saving())
+        {
+            self.parked.remove(at).end();
+        }
+        if self.parked.len() > PARKED_MAX {
+            self.parked.remove(0).end();
+            self.send(message::SAVE_FAILED, kingy::tr("Too many files are being downloaded.", "ダウンロードしているファイルが多すぎます").as_bytes());
+        }
     }
 
     // 引き継いだ子の知らせ。出す子を入れ替えたら true
@@ -444,6 +505,7 @@ impl Remote {
                 self.parked.push(task);
             }
         }
+        self.release();
     }
 
     // 次に確かめるまでの時間（ms）
@@ -478,7 +540,8 @@ impl Remote {
     }
 
     // 出す子を入れ替える。間に何も出ない時を作らないように、先に新しい方を置く
-    fn swap(&mut self, task: Task) {
+    fn swap(&mut self, mut task: Task) {
+        task.desk.show();
         modal::place_child(task.id, self.placed.clone());
         if let Some(before) = self.task.replace(task) {
             modal::remove_child(before.id);
@@ -828,7 +891,7 @@ impl View {
             && let Some(told) = coming.task.receive(&mut self.buf, until)
         {
             match told {
-                Told::Gone => remote.abandon(&mut self.app, false, true),
+                Told::Gone => remote.lose_coming(&mut self.app),
                 Told::Busy => {
                     remote.busy = true;
                     break;

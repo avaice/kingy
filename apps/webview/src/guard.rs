@@ -1,5 +1,6 @@
 // 通信の見張り。どの文書が頼んだかを持ち、送る前とリダイレクトのたびに行き先を確かめて、応答を見せてよいかを決める
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
@@ -11,7 +12,7 @@ use web::security::{self, Client, Context, Kind, Policies, ScriptMeta, Space, St
 
 use crate::cookie::Scope;
 use crate::wire::{Fields, Reader};
-use crate::{hsts, sites};
+use crate::{hsts, session, sites};
 
 pub const FAILED: &str = "net::ERR_FAILED";
 
@@ -95,7 +96,7 @@ impl Initiator {
 }
 
 // "https://example.com:8443" の形
-fn origin_of(url: &Url) -> String {
+pub fn origin_of(url: &Url) -> String {
     let port = url.port().map_or(String::new(), |port| format!(":{port}"));
     format!("{}://{}{port}", url.scheme(), url.host().unwrap_or(""))
 }
@@ -265,6 +266,11 @@ impl Visiting {
         out.number(self.from.is_some().into());
         if let Some(from) = &self.from {
             out.text(&from.client.url).text(&encode_limit(Some(&from.client))).text(&from.policy);
+            let forms = if self.form { from.client.csp.form_actions() } else { Vec::new() };
+            out.number(forms.len() as u64);
+            for (policy, own) in &forms {
+                out.text(policy).text(own);
+            }
         }
         out.text(&encode_limit(self.limit.as_ref())).number(self.onward.is_some().into());
         if let Some(Onward { last, count, relation, forgotten }) = &self.onward {
@@ -279,7 +285,12 @@ impl Visiting {
         let asked = from.number()? != 0;
         let initiator = if asked {
             let referrer = from.text()?;
-            Some(Initiator { client: Client { url: referrer, ..decode_limit(&from.text()?)? }, policy: from.text()? })
+            let (client, policy) = (decode_limit(&from.text()?)?, from.text()?);
+            let mut csp = Policies::default();
+            for _ in 0..from.number()? {
+                csp.add(&from.text()?, &from.text()?, false);
+            }
+            Some(Initiator { client: Client { url: referrer, csp: Rc::new(csp), ..client }, policy })
         } else {
             None
         };
@@ -296,6 +307,29 @@ impl Visiting {
             None
         };
         Some(Visiting { url, form, body: body.0.then_some(body.1), from: initiator, limit, onward })
+    }
+
+    // 子のタスクが引き継ぐ移動を、親が確かめて直す。owner はその子のサイト、asker は初めに頼んだ子のサイト。
+    // first は、転送された続きのとき、初めに引き継いだ移動。続けてよければ true
+    pub fn vet(&mut self, owner: Option<&str>, asker: Option<&str>, first: Option<&Visiting>) -> bool {
+        let site = |url: &str| session::site(url);
+        if self.onward.as_ref().is_some_and(|onward| site(onward.last.as_str()).as_deref() != owner) {
+            return false;
+        }
+        if let Some(first) = first {
+            let count = |visiting: &Visiting| visiting.onward.as_ref().map_or(0, |onward| onward.count);
+            if count(self) <= count(first) || self.body.is_some() && first.body.is_none() {
+                return false;
+            }
+            (self.from, self.form) = (first.from.clone(), first.form);
+        }
+        let Some(from) = &mut self.from else { return self.body.is_none() };
+        // ほかのサイトの iframe も頼めるが、行き先と同じサイトからだとは、その子に言わせない
+        let named = site(&from.client.origin);
+        if named.is_some() && named.as_deref() != asker && named == site(self.url.as_str()) {
+            (from.client.origin, from.client.url) = ("null".into(), String::new());
+        }
+        true
     }
 
     pub fn decode(text: &str) -> Option<Visiting> {
@@ -399,7 +433,14 @@ impl Guard {
 
     // 転送された続きから始める
     pub fn resume(&mut self, onward: &Onward, limit: Option<Client>) {
-        (self.at, self.relation, self.forgotten, self.limit) = (Some(onward.last.clone()), onward.relation, onward.forgotten, limit);
+        let relation = relation(&self.from.client, &onward.last);
+        self.relation = if relation > onward.relation { relation } else { onward.relation };
+        (self.at, self.forgotten, self.limit) = (Some(onward.last.clone()), onward.forgotten, limit);
+    }
+
+    // フォームの送信を、転送された url へ続けてよいか
+    pub fn forwards(&self, url: &Url) -> bool {
+        !self.form || web_url(url).is_some_and(|url| self.from.client.csp.allows_form(&url, true))
     }
 
     // ここまでに転送された移動を、別の子のタスクへ渡す形にする

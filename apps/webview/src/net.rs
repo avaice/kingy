@@ -621,7 +621,7 @@ impl Job {
     fn redirected(&mut self) -> Result<(), String> {
         let space = self.space();
         self.hops += 1;
-        if self.top && self.hand_over(space) {
+        if self.top && self.hand_over(space)? {
             return Ok(());
         }
         let request = self.loader.request_mut();
@@ -654,12 +654,16 @@ impl Job {
     }
 
     // 別のサイトへ転送されたら、続きを elsewhere に入れる
-    fn hand_over(&mut self, space: Option<Space>) -> bool {
+    fn hand_over(&mut self, space: Option<Space>) -> Result<bool, String> {
         let request = self.loader.request_mut();
         let mut url = request.url.clone();
+        let allowed = self.guard.as_ref().is_none_or(|guard| guard.borrow().forwards(&url));
         hsts::upgrade(&mut url);
         if files::stays(&url) {
-            return false;
+            return Ok(false);
+        }
+        if !allowed {
+            return Err("net::ERR_BLOCKED_BY_CSP".into());
         }
         let body = (request.method == "POST").then(|| String::from_utf8_lossy(&request.body).into_owned());
         let limit = match space {
@@ -672,7 +676,7 @@ impl Job {
             Some(guard) => guard.borrow().onward(last, self.hops, to),
             None => Visiting { onward: Some(Onward::new(last, self.hops, None)), ..to },
         }));
-        true
+        Ok(true)
     }
 
     // 進められるだけ進める。wait なら届くのを待って最後まで。読み終えたら結果を返す
