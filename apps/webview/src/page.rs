@@ -1518,6 +1518,16 @@ pub fn arrive() {
     }
 }
 
+fn tell_moves(page: &mut Page, synced: &mut Option<u64>) {
+    if let Some((kind, body)) = page.tell_elsewhere() {
+        wire::tell(kind, &body);
+    }
+    // 移動を頼んだか、やめたかを伝えた後で返す
+    if let Some(number) = synced.take() {
+        wire::tell(message::SYNCED, &wire::numbered(number, &[]));
+    }
+}
+
 // 子のタスクとして、親の <k-webview> の中のページを動かす（親が終われば、カーネルが終わらせる）
 pub fn run() -> ! {
     let Some(mut surface) = kingy::surface() else { kingy::exit(1) };
@@ -1726,12 +1736,10 @@ pub fn run() -> ! {
         if modal::take_shown() {
             page.frame.invalidate();
         }
-        if let Some((kind, body)) = page.tell_elsewhere() {
-            wire::tell(kind, &body);
-        }
-        // 移動を頼んだか、やめたかを伝えた後で返す
-        if let Some(number) = synced.take() {
-            wire::tell(message::SYNCED, &wire::numbered(number, &[]));
+        // 引き継いだ移動の文書がすぐに別のサイトへ移るときは、ARRIVED を先に伝える。この文書が頼んだ移動として扱わせる
+        let showing = *ARRIVING.get() && !page.vacant;
+        if !showing {
+            tell_moves(&mut page, &mut synced);
         }
         if *ARRIVING.get() && page.vacant {
             if let Some(request) = page.frame.relayed.as_ref().and_then(|relayed| relayed.front()) {
@@ -1759,6 +1767,9 @@ pub fn run() -> ! {
             }
         }
         arrive();
+        if showing {
+            tell_moves(&mut page, &mut synced);
+        }
         for popup in page.popups.drain(..) {
             wire::tell(message::POPUP, popup.as_bytes());
         }
