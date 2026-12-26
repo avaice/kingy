@@ -164,11 +164,7 @@ pub fn save_line() {
         return;
     }
     unsafe { SAVE_LINES = false }; // 書いている途中のログや割り込みから、重ねて呼ばない
-    let flags = crate::io::save_and_disable_interrupts();
-    flush();
-    if flags & (1 << 9) != 0 {
-        unsafe { core::arch::asm!("sti") };
-    }
+    crate::lock::with(flush);
     unsafe { SAVE_LINES = true };
 }
 

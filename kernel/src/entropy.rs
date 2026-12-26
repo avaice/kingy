@@ -12,15 +12,11 @@ pub fn rdtsc() -> u64 {
 
 // 割り込みの中からも、外からも呼べる（混ぜている途中で割り込まれないように、一瞬だけ割り込みを止める）
 pub fn add(value: u64) {
-    unsafe {
-        let flags = crate::io::save_and_disable_interrupts();
+    crate::lock::with(|| unsafe {
         let i = NEXT;
         POOL[i] = (POOL[i].rotate_left(17) ^ value).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         NEXT = (i + 1) % SIZE;
-        if flags & (1 << 9) != 0 {
-            core::arch::asm!("sti"); // 元々割り込みを受け付けていたなら戻す
-        }
-    }
+    });
 }
 
 pub fn random() -> [u8; 32] {

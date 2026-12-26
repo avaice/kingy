@@ -1,4 +1,4 @@
-use crate::{audio, disk, display, drives, entropy, fat32::Fat32, font, graphics, kbmp, keyboard, language, launcher, log, memory, net, paging, process, profile, rtc, system_ui, timer, timezone, user};
+use crate::{audio, disk, display, drives, entropy, fat32::Fat32, font, graphics, kbmp, keyboard, language, launcher, lock, log, memory, net, paging, process, profile, rtc, system_ui, timer, timezone, user};
 
 // アプリからの「int 0x80」の入口
 #[cfg(target_arch = "x86")]
@@ -15,11 +15,13 @@ pub extern "C" fn syscall_entry() {
 
 #[cfg(target_arch = "x86")]
 extern "C" fn syscall32(number: u32, ptr: u32) -> u64 {
+    lock::enter();
     // 先に検証してカーネルスタックへコピーする。処理中にユーザー側のページが消えることもある。
-    let Some(bytes) = user_slice(ptr as u64, 48) else { return ERROR };
-    let args = unsafe { bytes.as_ptr().cast::<[u64; 6]>().read_unaligned() };
+    let args = user_slice(ptr as u64, 48).map(|bytes| unsafe { bytes.as_ptr().cast::<[u64; 6]>().read_unaligned() });
     // EAX の番号は符号拡張する。EXIT は -2。
-    handle(number as i32 as u64, args)
+    let result = args.map_or(ERROR, |args| handle(number as i32 as u64, args));
+    lock::release();
+    result
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -275,7 +277,10 @@ fn record(number: u64, args: &[u64; 6], ret: u64, denied: bool) {
 #[cfg(target_arch = "x86_64")]
 extern "C" fn syscall_handler(frame: &Frame) -> u64 {
     let args = [frame.rdi, frame.rsi, frame.rdx, frame.r10, frame.r8, frame.r9];
-    handle(frame.rax, args)
+    lock::enter();
+    let result = handle(frame.rax, args);
+    lock::release();
+    result
 }
 
 // ファイルや背景、音量が変わるたびに増える。デスクトップが読み直すかを調べる

@@ -1,9 +1,9 @@
-use crate::{acpi, io, timer};
+use crate::{acpi, io, lock, timer};
 
 // 効く方法は機械ごとに違うので、ACPI の表に書かれた方法から順に試す
 pub fn restart() -> ! {
     unsafe {
-        core::arch::asm!("cli");
+        lock::enter();
         acpi::reset();
         // キーボードコントローラ
         for _ in 0..10_000 {
@@ -26,7 +26,7 @@ pub fn restart() -> ! {
 }
 
 pub fn shutdown() -> ! {
-    unsafe { core::arch::asm!("cli") };
+    lock::enter();
     acpi::shutdown();
     unsafe {
         // ACPI で切れなければ、QEMU（q35 / piix4）と Bochs の決まった番地に書く
