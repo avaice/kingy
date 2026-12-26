@@ -120,7 +120,7 @@ fn done(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
 
 // permission_argument のコネクタに残す権限: 引数 permissions のうち、コネクタが持ち、AI に禁止していないもの（preview.rs と同じ）
 fn requested(request: &[u8]) -> Result<u8, String> {
-    const WRONG: &str = "permissions must be an array of \"Read\", \"Write\" and \"External\"";
+    const WRONG: &str = "permissions must be an array of \"Read\", \"Write\", \"External\" and \"Settings\"";
     let json = package::json::parse(&String::from_utf8_lossy(request)).map_err(|_| "bad request")?;
     let names: Vec<&str> = match json.get("permissions") {
         None => Vec::new(),

@@ -59,7 +59,7 @@ int 0x80
   <li>失敗は <code>ERROR</code>（<code>u64::MAX</code>）。知らない番号も <code>ERROR</code>。</li>
   <li>権限が足りないときは <code>ERROR</code> を返さず、タスクが止まる（<a href="permissions.html#deny">権限がないとき</a>）。</li>
   <li>権限があっても、ユーザーの確認が要るものがある（READ_SYSTEM_LOG、READ_SYSCALL_LOG、APPLY_UPDATE、INSTALL_APP、REMOVE_APP、FORMAT_DRIVE）。拒否されたときの戻り値は各表の説明に書いた（<a href="permissions.html#confirm">ユーザーの確認</a>）。</li>
-  <li>呼べる権限は、アプリが ALL、コネクタ経由のサービスが宣言した分だけ。UPDATE は検証済みの更新アプリだけ（<a href="permissions.html#tasks">タスクが持つ権限</a>）。</li>
+  <li>持てる権限は、アプリが宣言した分と INTERACTIVE、コネクタ経由のサービスが宣言した分だけ。UPDATE は検証済みの更新アプリ、SYSTEM はシェルだけ（<a href="permissions.html#grant">付与</a>）。</li>
   <li>ポインタは、ユーザー領域（アプリの先頭より後ろ、<code>0x0000_8000_0000_0000</code> より前）の、ページがある（RESERVE で予約した所を含む）場所を指していなければならない。外れていれば <code>ERROR</code>。</li>
   <li>「addr, len」の組は、バッファの先頭の番地と長さ（バイト）。</li>
   <li>パス（path）は USB メモリのルートからの道すじ（<code>memo/a.txt</code>）。1024 バイトまで。1 つの名前は UTF-16 で 255 文字まで。</li>
@@ -514,7 +514,7 @@ int 0x80
       <td>1970 年 1 月 1 日 0 時からの秒数。changes が 0 以外なら、時計やタイムゾーンが変わるたびに変わる番号</td>
     </tr>
     <tr>
-      <td>118</td><td>SET_TIME</td><td>WRITE</td>
+      <td>118</td><td>SET_TIME</td><td>SETTINGS</td>
       <td>秒</td>
       <td>0、<code>ERROR</code></td>
       <td>時計（RTC）を合わせる。1970 年 1 月 1 日 0 時からの秒数で、2000 年から 2099 年（UTC）まで</td>
@@ -562,7 +562,7 @@ int 0x80
       <td>選べる解像度を、幅（2 バイト）と高さ（2 バイト）のリトルエンディアンで並べる</td>
     </tr>
     <tr>
-      <td>30</td><td>SET_DISPLAY</td><td>WRITE</td>
+      <td>30</td><td>SET_DISPLAY</td><td>SETTINGS</td>
       <td>width, height, scale, boot</td>
       <td>0、<code>ERROR</code></td>
       <td>その解像度と倍率（%）の画面にする。選べない解像度なら <code>ERROR</code>。boot が 1 なら、QEMU のネイティブモードがあればそちらにする</td>
@@ -574,7 +574,7 @@ int 0x80
       <td>0 = 英語、1 = 日本語</td>
     </tr>
     <tr>
-      <td>34</td><td>SET_LANGUAGE</td><td>WRITE</td>
+      <td>34</td><td>SET_LANGUAGE</td><td>SETTINGS</td>
       <td>language</td>
       <td>0、<code>ERROR</code></td>
       <td>0 英語、1 日本語</td>
@@ -592,7 +592,7 @@ int 0x80
       <td>まわりのネットワークを探し始める。終わるのは待たない</td>
     </tr>
     <tr>
-      <td>85</td><td>SET_WIFI</td><td>WRITE</td>
+      <td>85</td><td>SET_WIFI</td><td>SETTINGS</td>
       <td>ssid, ssid_len, password, password_len</td>
       <td>0、<code>ERROR</code></td>
       <td>そのネットワークにつなぎ始める。ssid が空なら切る。終わるのは待たない</td>
@@ -646,7 +646,7 @@ int 0x80
       <td>トラックパッドの設定。トラックパッドがなければ 0</td>
     </tr>
     <tr>
-      <td>116</td><td>SET_TOUCHPAD</td><td>WRITE</td>
+      <td>116</td><td>SET_TOUCHPAD</td><td>SETTINGS</td>
       <td>speed, tap</td>
       <td>0</td>
       <td>トラックパッドの設定を変える。保存はしない（シェルが <code>system/config/touchpad.ini</code> を読んで渡す）</td>
@@ -658,7 +658,7 @@ int 0x80
       <td>キーボードの設定</td>
     </tr>
     <tr>
-      <td>120</td><td>SET_KEYBOARD</td><td>WRITE</td>
+      <td>120</td><td>SET_KEYBOARD</td><td>SETTINGS</td>
       <td>jis, swap</td>
       <td>0</td>
       <td>キーボードの設定を変える。保存はしない（シェルが <code>system/config/keyboard.ini</code> を読んで渡す）</td>
@@ -721,7 +721,7 @@ int 0x80
       <td>ユーザー辞書（system/config/userdict.txt。1行が「よみ 語」）を buf に写す</td>
     </tr>
     <tr>
-      <td>48</td><td>SET_IME</td><td>WRITE</td>
+      <td>48</td><td>SET_IME</td><td>SETTINGS</td>
       <td>toggle</td>
       <td>0</td>
       <td>日本語入力を切り替えるキーにする（0 Alt+`、1 `、2 Ctrl+Space、3 Shift+Space、4 CapsLock）。REVISION が変わり、アプリはユーザー辞書を読み直す</td>

@@ -119,6 +119,7 @@ fn permissions(process: &Process) -> String {
         (Permission::Read, tr("Read", "読み")),
         (Permission::Write, tr("Write", "書き")),
         (Permission::External, tr("Network", "通信")),
+        (Permission::Settings, tr("Settings", "設定")),
     ];
     let separator = tr(", ", "・");
     let mut text = String::new();

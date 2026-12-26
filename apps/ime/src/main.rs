@@ -12,7 +12,7 @@ use kingy::{apply_ime, config_value, create_dir, exit, read_file, tr, write_file
 
 kingy::app! {
     type: app,
-    permissions: [Read, Write],
+    permissions: [Read, Write, Settings],
     name: { en: "Japanese Input", ja: "日本語入力" },
     icon: "assets/icon.png",
     small_icon: "assets/small_icon.png",

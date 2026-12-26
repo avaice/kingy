@@ -6,7 +6,7 @@
   "count": "{count} 個のアプリ", "updateCount": "更新 {count} 個", "none": "アプリはありません",
   "install": "インストール", "update": "更新", "open": "開く", "cancel": "キャンセル", "ok": "OK",
   "version": "バージョン:", "category": "種類:", "size": "サイズ:", "permissions": "権限:", "noPermissions": "なし",
-  "Read": "ファイルの読み取り", "Write": "ファイルの書き込み", "External": "ネットワーク", "separator": "、",
+  "Read": "ファイルの読み取り", "Write": "ファイルの書き込み", "External": "ネットワーク", "Settings": "設定の変更", "separator": "、",
   "downloading": "ダウンロード中…", "installing": "インストール中…",
   "unsupported": "この Kingy では使えません", "updateUnsupported": "更新するには、新しい Kingy が必要です",
   "offline": "アプリの一覧を取得できませんでした", "signature": "アプリの一覧の署名を確認できませんでした", "broken": "アプリの一覧が壊れています", "format": "アプリの一覧を読むには Kingy の更新が必要です",

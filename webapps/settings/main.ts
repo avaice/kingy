@@ -53,7 +53,7 @@ const ACCESS = ["always", "ask", "restrict"];
 const NTP_SERVER = "time.cloudflare.com";
 const WALLPAPERS = "system/wallpapers";
 const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
-const DEFAULT_ACCESS: Record<string, string> = { read: "always", write: "ask", external: "ask" }; // apps/kingy の default_access と同じ
+const DEFAULT_ACCESS: Record<string, string> = { read: "always", write: "ask", external: "ask", settings: "ask" }; // apps/kingy の default_access と同じ
 
 function $(id: string): HTMLElement {
   return document.getElementById(id) as HTMLElement;
@@ -726,7 +726,7 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
 });
 
 // ウィンドウの中身を width × height にする。幅はタブがすべて入るだけ
-window.resizeTo(480 + window.outerWidth - window.innerWidth, 476 + window.outerHeight - window.innerHeight);
+window.resizeTo(480 + window.outerWidth - window.innerWidth, 506 + window.outerHeight - window.innerHeight);
 saved = load();
 show();
 showVolume();

@@ -201,7 +201,8 @@ const IMAGE_MAX: u64 = 8 << 20; // シェルが渡す枠の絵の大きさの上
 fn needs(number: u64) -> u8 {
     match number {
         READ_FILE | READ_FILE_AT | READ_DIR | DISK_USAGE | READ_SYSTEM_LOG | READ_SYSCALL_LOG | DRIVES | WIFI_STATUS | WIFI_SCAN => user::READ,
-        WRITE_FILE | APPEND_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE | SET_DISPLAY | SET_LANGUAGE | SET_IME | SET_VOLUME | SET_TOUCHPAD | SET_KEYBOARD | APPLY_WALLPAPER | SET_TIME | SET_TIMEZONE | SET_WIFI | RESTART_SHELL => user::WRITE,
+        WRITE_FILE | APPEND_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE | SET_VOLUME => user::WRITE,
+        SET_DISPLAY | SET_LANGUAGE | SET_IME | SET_TOUCHPAD | SET_KEYBOARD | APPLY_WALLPAPER | SET_TIME | SET_TIMEZONE | SET_WIFI | RESTART_SHELL => user::SETTINGS,
         DNS_RESOLVE | TCP_CONNECT | TCP_SEND | TCP_RECV | TCP_CLOSE | NETWORK_TIME | FIND_SERVICES => user::EXTERNAL,
         APPLY_UPDATE | RESTART_INSTALLER => user::UPDATE,
         PROFILE_STOP => user::WRITE,
@@ -1209,10 +1210,20 @@ fn rename_file(from: u64, from_len: u64, to: u64, to_len: u64) -> u64 {
     })
 }
 
-// アプリが書いてよい場所か。apps/ は INSTALL_APP と REMOVE_APP だけが書く
+// system/config/ のうち、SETTINGS がなくても書けるもの（OS の設定ではなく、アプリが覚えておくもの）
+const APP_CONFIG: [&[u8]; 8] = [b"associations.ini", b"audio.ini", b"bookmarks.txt", b"desktop.txt", b"favorites.txt", b"home.txt", b"sites.txt", b"start.ini"];
+
+// アプリが書いてよい場所か。apps/ は INSTALL_APP と REMOVE_APP だけが、system/config/ は SETTINGS を持つアプリだけが書く
 fn writable(fs: &Fat32, path: &[u8]) -> Option<()> {
     fs.allow_user_write(path)?;
-    (!launcher::in_apps(fs, path)).then_some(())
+    if launcher::in_apps(fs, path) {
+        return None;
+    }
+    if fs.dev() != 0 || process::permissions() & user::SETTINGS != 0 {
+        return Some(());
+    }
+    let Some(config) = fs.open(b"system/config") else { return Some(()) };
+    (!fs.is_within(path, &config) || APP_CONFIG.iter().any(|name| fs.points_to(path, &config, name))).then_some(())
 }
 
 const APP_NAME_MAX: usize = 32;
@@ -1690,10 +1701,11 @@ fn run_folder(addr: u64, len: u64, permissions: u64) -> u64 {
         }
         put(after);
         put(language::text(b"\nPermissions: ", "\n権限: ".as_bytes()));
-        let names: [(u8, &[u8]); 3] = [
+        let names: [(u8, &[u8]); 4] = [
             (user::READ, language::text(b"read", "読み取り".as_bytes())),
             (user::WRITE, language::text(b"write", "書き込み".as_bytes())),
             (user::EXTERNAL, language::text(b"network", "通信".as_bytes())),
+            (user::SETTINGS, language::text(b"settings", "設定".as_bytes())),
         ];
         for (i, (_, name)) in names.iter().filter(|(bit, _)| permissions & bit != 0).enumerate() {
             if i > 0 {

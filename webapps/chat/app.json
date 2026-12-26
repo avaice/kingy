@@ -2,7 +2,7 @@
   "name": { "en": "Chat", "ja": "チャット" },
   "icon": "icon.png",
   "small_icon": "small_icon.png",
-  "permissions": ["Read", "Write", "External"],
+  "permissions": ["Read", "Write", "External", "Settings"],
   "connectors": {
     "ask": { "permissions": ["Read", "External"] },
     "get_datetime": {
