@@ -1,4 +1,4 @@
-// HSTS（RFC 6797）。https でつなぐように求めたサイト。cookie と同じく、アプリが動いている間だけ覚えておく
+// HSTS（RFC 6797）。https でつなぐように求めたサイト。cookie と同じく、ウィンドウが開いている間だけ覚えておく
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -6,7 +6,7 @@ use core::cell::UnsafeCell;
 use fetch::Url;
 use fetch::http::Headers;
 
-use crate::guard;
+use crate::{files, guard};
 
 const MAX: usize = 1000; // 覚えておく数の上限（超えたら古いものから捨てる）
 
@@ -55,8 +55,17 @@ fn parse(value: &str) -> Option<(u64, bool)> {
 
 // 応答の Strict-Transport-Security を覚える（https のものだけ。2 つ目からのヘッダーは見ない）
 pub fn store(url: &Url, headers: &Headers) {
+    if let Some(value) = headers.get_all("Strict-Transport-Security").next().and_then(|value| core::str::from_utf8(value).ok()) {
+        keep(url, value);
+    }
+}
+
+pub fn keep(url: &Url, value: &str) {
     let Some(host) = domain(url).filter(|_| url.scheme() == "https") else { return };
-    let Some((age, below)) = headers.get_all("Strict-Transport-Security").next().and_then(|value| core::str::from_utf8(value).ok()).and_then(parse) else { return };
+    let Some((age, below)) = parse(value) else { return };
+    if !files::own() {
+        return files::set_secure(url, value);
+    }
     let (list, now) = (list(), kingy::time());
     list.retain(|known| known.host != host && known.expires > now);
     if age == 0 {
@@ -68,7 +77,10 @@ pub fn store(url: &Url, headers: &Headers) {
     list.push(Known { host: host.into(), below, expires: now.saturating_add(age) });
 }
 
-fn known(host: &str) -> bool {
+pub fn known(host: &str) -> bool {
+    if !files::own() {
+        return files::secure(host);
+    }
     let now = kingy::time();
     list().iter().any(|known| {
         let under = known.below && host.strip_suffix(known.host.as_str()).is_some_and(|rest| rest.ends_with('.'));

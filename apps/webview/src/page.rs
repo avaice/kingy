@@ -1,6 +1,6 @@
 // <k-webview> の中のページ。アプリと同じプロセスで動かすか（view.rs）、子のタスクとして動かす（run）
 use crate::api::{DialogCallback, DialogRequest, Find, Static, WebviewOp};
-use crate::{cookie, download, files};
+use crate::{download, files};
 use crate::form;
 use crate::frame::{Frame, Viewport};
 use crate::guard::{Visiting, decode_limit, encode_limit, outer};
@@ -804,21 +804,17 @@ impl Page {
         self.dropped = false;
     }
 
-    // 文書を片付ける。ダウンロードと、戻ってきたときに使う sessionStorage は残す
+    // 文書を片付ける。ダウンロードは残す
     fn clear(&mut self, view: &Viewport) {
         let (rect, scale) = (self.frame.rect, self.frame.scale);
-        let sessions = self.frame.sessions.clone();
         *self = Page { saving: self.saving.clone(), handovers: self.handovers, ..Page::new(scale) };
-        self.frame.sessions = sessions;
         self.frame.place(rect, scale, view);
     }
 
     // url のサイトのデータを消す。文書を先に止めて、消したものを書き戻させない
     fn erase(&mut self, url: &Url) {
         self.frame.clear();
-        cookie::forget(url);
-        files::forget_storage(url);
-        self.frame.sessions.borrow_mut().forget(url.as_str());
+        files::forget(url, &self.frame.sessions);
     }
 
     // 引き継いだ移動をする
@@ -1397,7 +1393,7 @@ pub mod message {
     // 両方
     pub const AMEND: u8 = b'm';    // HAND_OVER の後で、履歴が変わった（Handover::encode。子へは、番号も）
     pub const SAVE_FAILED: u8 = b'!'; // 出していない方の子のダウンロードの失敗。出している方の子がダイアログにする
-    pub const FILE: u8 = b'D';     // ファイルの頼みと返事（files.rs）
+    pub const FILE: u8 = b'D';     // ファイルや cookie の頼みと返事（files.rs）
     // 子から親へ
     pub const STATE: u8 = b'S';    // State::encode
     pub const HISTORY: u8 = b'H';  // 履歴の JSON
@@ -1514,6 +1510,7 @@ pub fn run() -> ! {
     let mut moved: Option<(Point, i32)> = None;
     let mut leaving = false; // 利用者に頼まれて、ほかのページを読み込んでいる
     loop {
+        files::refresh();
         // 親からの知らせ
         while let Some((kind, body)) = wire::next() {
             let text = core::str::from_utf8(&body).unwrap_or("");

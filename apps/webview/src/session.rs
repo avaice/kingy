@@ -6,14 +6,14 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use fetch::Url;
 
-use crate::guard;
+use crate::{files, guard};
 
 pub const TOPS_MAX: usize = 50; // 一番上の文書のサイトの数
 pub const FRAMES_MAX: usize = 24; // 一番上の文書のサイトが開く、iframe のサイトの数
 pub const INNER_MAX: usize = 2; // その iframe のサイト 1 つが、中で開くサイトの数
 pub const ORIGINS_MAX: usize = 100; // 1 つのサイトの、出どころの数
 
-const HOST_MAX: usize = 254; // DNS の上限（末尾の . を含む）
+pub const HOST_MAX: usize = 254; // DNS の上限（末尾の . を含む）
 
 // 1 つのサイトの大きさ（使うメモリ。byte）。離れると小さくする
 pub const TOP_SIZE: usize = 16 << 20;
@@ -21,7 +21,7 @@ pub const FRAME_SIZE: usize = 256 << 10;
 pub const LEFT_TOP_SIZE: usize = 256 << 10;
 pub const LEFT_FRAME_SIZE: usize = 4 << 10;
 
-type Items = Vec<(String, String)>;
+pub type Items = Vec<(String, String)>;
 
 struct Area {
     origin: String,
@@ -62,7 +62,7 @@ pub fn host(site: &str) -> &str {
 }
 
 // 使うメモリ。String の分と、確保のたびに要る分も数える
-fn size(items: &[(String, String)]) -> usize {
+pub fn size(items: &[(String, String)]) -> usize {
     items.iter().map(|(key, value)| key.len() + value.len() + size_of::<(String, String)>() + 32).sum()
 }
 
@@ -82,6 +82,9 @@ impl Site {
 impl Sessions {
     // 一番上の文書を開いた
     pub fn visit(&mut self, top: &str) {
+        if !files::own() {
+            return files::session_visit(top);
+        }
         let name = site(top);
         if self.staying && self.tops.last().map(|top| &top.name) == name.as_ref() {
             return;
@@ -107,6 +110,9 @@ impl Sessions {
     // 開いたサイトごとに数え、多すぎれば覚えない。リダイレクトなどで着いただけのサイトも、着いたかどうかを知られないように、覚えない
     pub fn embed(&mut self, top: &str, by: &str, url: &str) {
         let (Some(top), Some(by), Some(name)) = (site(top), site(by), site(url)) else { return };
+        if !files::own() {
+            return files::session_embed(&top, &by, &name);
+        }
         let Some(top) = self.tops.iter_mut().find(|found| found.name == top) else { return };
         let Some(at) = top.sites.iter().position(|site| site.name == by) else { return };
         let max = match at {
@@ -132,6 +138,9 @@ impl Sessions {
 
     // top は一番上の文書、origin は使う文書の出どころ
     pub fn load(&self, top: &str, origin: &str) -> Items {
+        if !files::own() {
+            return files::session_load(top, origin);
+        }
         let find = || {
             let (top, name) = (site(top)?, site(origin)?);
             let found = self.tops.iter().find(|found| found.name == top)?.sites.iter().find(|site| site.name == name)?;
@@ -142,6 +151,10 @@ impl Sessions {
 
     // 上限を超えたら、同じサイトの古いものから消す
     pub fn save(&mut self, top: &str, origin: &str, items: &[(String, String)]) {
+        if !files::own() {
+            let kept = size(items) <= TOP_SIZE;
+            return files::session_save(top, origin, if kept { items } else { &[] });
+        }
         let (Some(top), Some(name)) = (site(top), site(origin)) else { return };
         let Some(at) = self.tops.iter().position(|found| found.name == top) else { return };
         let now = self.staying && at + 1 == self.tops.len();
