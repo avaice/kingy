@@ -89,7 +89,12 @@ pub fn set(width: usize, height: usize, scale: usize, boot: bool) -> Option<()> 
     crate::disk::locked(|| fontdata::load(fs, scale)); // 切り替えたらすぐ字を描けるように、先に読んでおく
 
     // 切り替えの途中の画面を、他のタスクや割り込みに触らせない
-    lock::with(|| switch(mode, scale))
+    lock::with(|| {
+        process::move_to_first_core(); // BIOS は、起動したコアで呼ぶ
+        let done = switch(mode, scale);
+        process::leave_first_core();
+        done
+    })
 }
 
 // 割り込みを止めた状態で呼ぶ

@@ -201,6 +201,10 @@ fn desktop() -> ! {
         system_ui::boot_status(b"Loading fonts");
         display::load_fonts(fs);
     }
+    #[cfg(target_arch = "x86_64")]
+    if !cfg!(feature = "lab") {
+        cores::start(); // lab は、2 つ目のコアを見張りに使う
+    }
     // デスクトップが最初の画面を描くまで、起動画面を残す
     system_ui::boot_status(b"Loading desktop");
     lock::enter();
@@ -267,6 +271,7 @@ fn desktop() -> ! {
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     unsafe { core::arch::asm!("cli") };
+    cores::stop_others();
     // QEMU でログを COM1 に出しているときは、理由も出す（./dev.sh check が見る）。
     // core::fmt を使うとカーネルが 30KB 余り増えるので、決まった文の理由と場所だけを出す
     if qemu::serial_enabled() {

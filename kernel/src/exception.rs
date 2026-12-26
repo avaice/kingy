@@ -1,4 +1,4 @@
-use crate::{font, graphics, io, lock};
+use crate::{cores, font, graphics, io, lock};
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Fault {
@@ -25,6 +25,12 @@ pub extern "C" fn divide_error() {
 #[unsafe(naked)]
 pub extern "C" fn invalid_opcode() {
     core::arch::naked_asm!("push 0", "mov esi, 6", "jmp {entry}", entry = sym fault_entry)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+pub extern "C" fn nmi() {
+    core::arch::naked_asm!("push 0", "mov esi, 2", "jmp {entry}", entry = sym fault_entry)
 }
 
 // エラーコードがあるエラー
@@ -92,8 +98,11 @@ extern "C" fn fault_entry() -> ! {
 }
 
 extern "C" fn fault(frame: &Frame, vector: u64) -> ! {
-    lock::enter();
     let details = Fault { vector, rip: frame.rip as u64, code: frame.code as u64 };
+    if vector == 2 {
+        show_error(b"NMI", Some(details)); // 機器の故障。ロックを待っている途中にも届くので、ロックは取らない
+    }
+    lock::enter();
     // CS の下2bitが 3 なら、Ring3 のアプリが起こしたエラー
     if frame.cs & 3 == 3 {
         crate::process::exit(crate::user::KILLED, Some(details));
@@ -118,6 +127,7 @@ pub fn draw_details(x: usize, y: usize, fault: Fault) {
 }
 
 fn show_error(message: &[u8], fault: Option<Fault>) -> ! {
+    cores::stop_others();
     #[cfg(feature = "lab")]
     {
         use crate::log::Part;
