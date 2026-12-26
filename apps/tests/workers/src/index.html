@@ -68,6 +68,15 @@ const tests = {
     }
   },
 
+  // 終わらない正規表現も止まる
+  async regexp() {
+    for (let i = 0; i < 4; i++) {
+      const worker = start(`postMessage(1); /^(a+)+$/.test("a".repeat(60) + "b");`);
+      same(await next(worker), 1);
+      worker.terminate();
+    }
+  },
+
   async close() {
     const worker = start(`postMessage("last"); close(); setTimeout(() => postMessage("never"), 0);`);
     same(await next(worker), "last");

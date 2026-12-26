@@ -17,7 +17,8 @@ use web::net::NetRequest;
 use web::security::{Client, Context};
 
 const MAX_WORKERS: usize = 16; // 止めている途中のものも合わせる
-const MAX_ENDING: usize = 2; // 止めている途中のものがこれだけあれば、次を始めずに待つ（番地を使い切らないように）
+const MAX_ENDING: usize = 2; // 止めている途中のものがこれだけあれば、次を始めずに START_MS まで待つ（番地を使い切らないように）
+const START_MS: f64 = 5000.0;
 const HEAP: usize = 128 << 20; // 番地だけなので、使うまでメモリは要らない
 const MAX_LOGS: usize = 256; // 親が読むまでに、ためておく console の数
 const MAX_WAITING: usize = 4 << 20; // Worker が読むまでに、届いたものをためておく量。超えたら受け取らず、相手を待たせる
@@ -42,8 +43,11 @@ enum Down {
 impl Down {
     // 届いたものの大きさ
     fn size(&self) -> usize {
-        match self {
+        size_of::<Down>() + match self {
             Down::Net(_, Delivery::Data(data)) | Down::Socket(_, Event::Data(data)) => data.len(),
+            Down::Net(_, Delivery::Head { text, headers, url, .. }) => {
+                text.len() + url.len() + headers.iter().map(|(name, value)| size_of::<(String, String)>() + name.len() + value.len()).sum::<usize>()
+            }
             _ => 0,
         }
     }
@@ -105,6 +109,12 @@ impl Link {
         if first {
             wake_parent();
         }
+    }
+
+    // 始められなかった
+    fn fail(&self, why: &str) {
+        self.up(Up::Error(String::from(why), String::new(), 0, 0));
+        self.up(Up::End);
     }
 
     // 届いたものが多すぎて、これ以上受け取らない
@@ -237,8 +247,7 @@ impl Body {
     // ヒープの番地が足りなければ None。Worker の error にする
     fn new(link: Arc<Link>) -> Option<Body> {
         let Some(mut vm) = Vm::try_new(HEAP) else {
-            link.up(Up::Error(String::from("Failed to start worker: out of memory"), String::new(), 0, 0));
-            link.up(Up::End);
+            link.fail("Failed to start worker: out of memory");
             return None;
         };
         vm.set_discard(|p, n| {
@@ -302,6 +311,7 @@ fn run(link: Arc<Link>) {
 struct Worker {
     id: u32,
     link: Arc<Link>,
+    since: f64, // 頼まれた時刻
     started: bool,
     body: Option<Body>, // スレッドを作れないときは、親と同じスレッドで動かす
     thread: Option<JoinHandle<()>>,
@@ -360,7 +370,7 @@ impl Workers {
                 }
                 let link = Link::new();
                 link.down(Down::Start { url, module, name, source, context });
-                self.list.push(Worker { id, link, started: false, body: None, thread: None, streams: None, wires: Wires::default() });
+                self.list.push(Worker { id, link, since: now_ms(), started: false, body: None, thread: None, streams: None, wires: Wires::default() });
             }
             Op::Post(id, data) => self.send(id, Down::Post(data)),
             Op::Packet(id, packet) => self.send(id, Down::Packet(packet)),
@@ -374,11 +384,14 @@ impl Workers {
         ending.retain(|thread| !thread.is_finished());
         let mut alive = ending.len() + self.list.iter().filter(|w| w.started).count();
         for w in self.list.iter_mut().filter(|w| !w.started) {
-            if alive >= MAX_WORKERS || ending.len() >= MAX_ENDING {
-                break;
+            let waited = now_ms() - w.since >= START_MS;
+            if alive < MAX_WORKERS && (waited || ending.len() < MAX_ENDING) {
+                w.start();
+                alive += 1;
+            } else if waited {
+                w.started = true;
+                w.link.fail("Failed to start worker: too many workers");
             }
-            w.start();
-            alive += 1;
         }
     }
 
