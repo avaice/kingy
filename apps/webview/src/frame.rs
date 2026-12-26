@@ -311,6 +311,7 @@ impl Frame {
                 live.use_sessions(self.sessions.clone(), self.frames.outside.as_ref().and_then(|outside| outside.origins.last()).map(String::as_str));
                 let top = self.frames.outside.as_ref().and_then(|outside| outside.urls.last());
                 live.set_site(top.map_or(url.as_str(), String::as_str));
+                live.set_refresh(headers);
                 if let Some(history) = self.history.take() {
                     live.set_history(&history);
                 }
