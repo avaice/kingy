@@ -65,7 +65,7 @@ impl Browser {
         let disk = out.join("disk");
         std::fs::create_dir_all(disk.join("system/storage")).unwrap();
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
-        host::start(host::Setup { root, out, disk, usb: None, name: "pages".into(), package: Vec::new(), size: SIZE, scale: 100, lang: 1, steps: Vec::new(), timeout: 0, window: false, test: false, browser: true, wifi: host::Wifi::None, touchpad: false, block: Vec::new(), disk_size: 256 << 20, battery: false });
+        host::start(host::Setup { root, out, disk, usb: None, name: "pages".into(), package: Vec::new(), size: SIZE, scale: 100, lang: 1, steps: Vec::new(), timeout: 0, window: false, test: false, browser: true, wifi: host::Wifi::None, touchpad: false, block: Vec::new(), disk_size: 256 << 20, battery: false, connections: false });
         let view = Viewport { screen: (SIZE.0 as u64, SIZE.1 as u64), outer: None };
         let mut page = Page::new(100);
         page.frame.use_host_scrollbar();

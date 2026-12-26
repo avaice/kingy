@@ -1,4 +1,4 @@
-// シェル：画面の下のバー、スタートメニュー、アプリの右クリックのメニュー、バッテリーと音量の表示。
+// シェル：画面の下のバー、スタートメニュー、アプリの右クリックのメニュー、バッテリー・通信・音量の表示。
 // バーとメニューは、ほかのウィンドウより前に出す（overlay）。その上のポインターは、前面でなくてもここに届く
 import { isDialogOpen, showDialog } from "./dialog.ts";
 import { setOverlay } from "./overlay.ts";
@@ -9,6 +9,7 @@ import { type Found, closeSearch, searchFiles, stopSearch } from "./search.ts";
 
 type Vars = Record<string, string | number>;
 interface Win { task: number; app: string; foreground: boolean; minimized: boolean; top: boolean; fixed: boolean; maximized: boolean; width: number }
+interface Connection { app: string; localPort: number; address: string; port: number } // address と port は相手
 interface App { name: string; title: string }
 
 declare const kingy: {
@@ -29,6 +30,7 @@ declare const kingy: {
     apps(): App[];
     reserve(height: number): boolean;
     netLights(): number[];
+    connections(): Connection[];
     battery(): { ac: boolean; percent: number; minutes: number | null } | null; // minutes は使える残り時間
     power(restart: boolean): void;
     screenshot(): Shot | null; // キーが押されていれば、そのときの画面
@@ -50,7 +52,9 @@ const startButton = $("start-button");
 const pinsBox = $("pins");
 const pinLine = $("pin-line");
 const tasksBox = $("tasks");
+const netBox = $("net");
 const lightsBox = $("lights");
+const netInfo = $("net-info");
 const memBox = $("mem");
 const memFill = $("mem-fill");
 const batteryBox = $("battery");
@@ -113,7 +117,7 @@ function syncOverlay(): void {
   };
   const areas = [area(bar)];
   if (isStartOpen()) areas.push(area(startMenu, true), area(startLeft));
-  for (const box of [appMenu, batteryInfo, volumeBox]) if (box.classList.contains("open")) areas.push(area(box));
+  for (const box of [appMenu, batteryInfo, netInfo, volumeBox]) if (box.classList.contains("open")) areas.push(area(box));
   setOverlay("shell", areas);
 }
 
@@ -160,7 +164,7 @@ function hold(): void {
 }
 
 function release(restore: boolean): void {
-  if (!holding || startMenu.classList.contains("open") || appMenu.classList.contains("open") || isBatteryOpen() || isPicking()) return;
+  if (!holding || startMenu.classList.contains("open") || appMenu.classList.contains("open") || info !== null || isPicking()) return;
   holding = false;
   if (restore && back !== null) kingy.shell.focus(back);
   back = null;
@@ -216,6 +220,7 @@ function updateTray(): void {
   kingy.shell.netLights().forEach((light, i) => {
     lights[i].className = ["", "open", "busy"][light] ?? "";
   });
+  if (info?.box === netInfo) updateConnections();
 }
 
 function updateSlow(): void {
@@ -226,19 +231,71 @@ function updateSlow(): void {
   clock.textContent = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
 }
 
+// ---- バーの表示を押すと出る、くわしい内容 ----
+interface Info { button: HTMLElement; box: HTMLElement }
+let info: Info | null = null; // 開いているもの
+
+function closeInfo(restore = true): void {
+  if (info === null) return;
+  info.box.classList.remove("open");
+  info.button.classList.remove("on");
+  info = null;
+  syncOverlay();
+  release(restore);
+}
+
+function addInfo(button: HTMLElement, box: HTMLElement, update: () => void): void {
+  button.addEventListener("click", () => {
+    if (info?.box === box) return closeInfo();
+    hold();
+    update();
+    info = { button, box };
+    box.classList.add("open");
+    button.classList.add("on");
+    box.style.right = `${document.body.clientWidth - button.getBoundingClientRect().right}px`;
+    syncOverlay();
+  });
+}
+
+// ---- 通信 ----
+let shownConnections = "";
+
+function updateConnections(): void {
+  const list = kingy.shell.connections();
+  const key = JSON.stringify(list);
+  if (key === shownConnections) return;
+  shownConnections = key;
+  const row = (className: string, app: Node[], port: string, remote: string): HTMLElement => {
+    const node = document.createElement("div");
+    node.className = className;
+    const name = span("", "net-app");
+    name.append(...app);
+    node.append(name, span(port, "net-port"), span(remote, "net-remote"));
+    return node;
+  };
+  netInfo.textContent = list.length ? "" : t("netNone");
+  if (list.length) netInfo.append(row("net-row head", [span(t("netApp"))], t("netPort"), t("netRemote")));
+  for (const c of list) netInfo.append(row("net-row", [img(icon(c.app, 16), 16), span(title(c.app))], String(c.localPort), `${c.address}:${c.port}`));
+  if (info?.box === netInfo) syncOverlay(); // 大きさが変わる
+}
+
+addInfo(netBox, netInfo, updateConnections);
+netInfo.addEventListener("mousedown", (e: MouseEvent) => e.stopPropagation()); // 接続先を選ぶドラッグで、デスクトップの範囲選択を始めない
+
 // ---- バッテリー ----
 function updateBattery(): void {
   const battery = kingy.shell.battery();
   batteryBox.classList.toggle("open", battery !== null);
-  if (battery === null) closeBattery();
-  else {
+  if (battery === null) {
+    if (info?.box === batteryInfo) closeInfo();
+  } else {
     const percent = battery.percent;
     batteryFill.style.width = `${percent}%`;
     batteryBox.classList.toggle("low", !battery.ac && percent <= 15);
     batteryBox.classList.toggle("ac", battery.ac);
     batteryPercent.textContent = `${percent}%`;
     batteryTime.textContent = battery.ac ? t("batteryAc") : battery.minutes === null ? "" : timeLeft(battery.minutes);
-    if (isBatteryOpen()) syncOverlay(); // 文字の幅が変わる
+    if (info?.box === batteryInfo) syncOverlay(); // 文字の幅が変わる
   }
 }
 
@@ -247,27 +304,7 @@ function timeLeft(minutes: number): string {
   return h > 0 ? t("batteryHours", { h, m: minutes % 60 }) : t("batteryMinutes", { m: minutes });
 }
 
-function isBatteryOpen(): boolean {
-  return batteryInfo.classList.contains("open");
-}
-
-function closeBattery(restore = true): void {
-  if (!isBatteryOpen()) return;
-  batteryInfo.classList.remove("open");
-  batteryBox.classList.remove("on");
-  syncOverlay();
-  release(restore);
-}
-
-batteryBox.addEventListener("click", () => {
-  if (isBatteryOpen()) return closeBattery();
-  hold();
-  updateBattery();
-  batteryInfo.classList.add("open");
-  batteryBox.classList.add("on");
-  batteryInfo.style.right = `${document.body.clientWidth - batteryBox.getBoundingClientRect().right}px`;
-  syncOverlay();
-});
+addInfo(batteryBox, batteryInfo, updateBattery);
 
 // ---- 窓の一覧 ----
 function updateWindows(): void {
@@ -350,7 +387,7 @@ function toggleStart(): void {
 
 function openStart(): void {
   closeAppMenu(false);
-  closeBattery(false);
+  closeInfo(false);
   hold();
   apps = kingy.shell.apps();
   hiddenTitles.clear();
@@ -556,9 +593,9 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
     if (e.key === "Escape") closeAppMenu();
     return;
   }
-  if (isBatteryOpen()) {
+  if (info !== null) {
     e.stopPropagation();
-    if (e.key === "Escape") closeBattery();
+    if (e.key === "Escape") closeInfo();
     return;
   }
   if (!isStartOpen()) return;
@@ -601,11 +638,11 @@ document.addEventListener("mousedown", (e: MouseEvent) => {
   const inside = (box: HTMLElement): boolean => box.contains(e.target as Node);
   if (isStartOpen() && !inside(startMenu) && !inside(startButton) && !inside(appMenu)) closeStart(false);
   if (appMenu.classList.contains("open") && !inside(appMenu)) closeAppMenu(false);
-  if (isBatteryOpen() && !inside(batteryInfo) && !inside(batteryBox)) closeBattery(false);
+  if (info !== null && !inside(info.box) && !inside(info.button)) closeInfo(false);
 }, true);
 
 // バーとメニューの上の右クリックは、デスクトップのメニューにしない
-for (const box of [bar, startMenu, appMenu, batteryInfo]) {
+for (const box of [bar, startMenu, appMenu, batteryInfo, netInfo]) {
   box.addEventListener("contextmenu", (e: MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
@@ -616,7 +653,7 @@ window.addEventListener("blur", () => {
   holding = false;
   closeStart(false);
   closeAppMenu(false);
-  closeBattery(false);
+  closeInfo(false);
   cancelPick(false);
 });
 
@@ -628,7 +665,7 @@ function checkScreenshot(): void {
   if (isPicking() || isDialogOpen()) return;
   closeStart(false);
   closeAppMenu(false);
-  closeBattery(false);
+  closeInfo(false);
   hold();
   pick(shot, release);
 }
