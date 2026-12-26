@@ -896,6 +896,10 @@ impl Live {
         &mut self.vm
     }
 
+    pub(crate) fn vm_ptr(&self) -> *const Vm {
+        &raw const *self.vm
+    }
+
     // フォーカスのある要素
     pub fn focused(&self) -> Option<NodeId> {
         web::Page::focused(&self.vm)
@@ -1469,6 +1473,7 @@ impl Live {
 
 impl Drop for Live {
     fn drop(&mut self) {
+        crate::pulse::forget(self.vm_ptr());
         if !self.pcm.is_empty() || web::media::active(&self.vm) {
             kingy::audio_stop();
         }

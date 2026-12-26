@@ -2,9 +2,11 @@
 use engine::NodeId;
 
 use crate::frame::Frame;
+use crate::kit::Kit;
 use crate::live;
+use crate::pulse::{self, Gliding, Ground};
 
-const USER_MS: f64 = 120.0;   // ホイールとキー
+pub(crate) const USER_MS: f64 = 120.0;   // ホイールとキー
 const SMOOTH_MS: f64 = 350.0; // behavior: 'smooth'
 
 pub struct Glide {
@@ -17,6 +19,56 @@ pub struct Glide {
 }
 
 impl Frame {
+    // スクリプトを動かす前に、ページの様子を pulse に貸す。動かせないページなら、貸さない
+    pub(crate) fn lend(&mut self) {
+        if !pulse::running() || self.frames.outside.is_some() {
+            return;
+        }
+        self.take_moved();
+        let kit = self.kit.as_ref();
+        let still = !self.own_scrollbar || self.lidded || self.live.is_none() || kit.is_none_or(Kit::popped) || self.asking() || self.holding();
+        let screen = self.screen.borrow();
+        if still || screen.visible_media().is_some() {
+            return pulse::lend(None);
+        }
+        let locked = screen.locked();
+        drop(screen);
+        let (left, right) = self.scroll_sides();
+        let [x, y, w, h] = self.rect;
+        let glide = self.glides.iter().find(|glide| glide.node.is_none() && glide.at == self.at());
+        pulse::lend(Some(Ground {
+            screen: self.screen.clone(),
+            vm: self.live.as_ref().map_or(core::ptr::null(), live::Live::vm_ptr),
+            area: self.content(),
+            scale: self.scale,
+            at: self.at(),
+            fine: self.fine,
+            min: (left, 0),
+            max: (right, self.max_scroll() as i32),
+            locked,
+            glide: glide.map(|glide| Gliding { from: glide.from, to: glide.to, start: glide.start, ms: glide.ms }),
+            over: kit.into_iter().flat_map(Kit::painted).map(|rect| [rect.x, rect.y, rect.w, rect.h]).collect(),
+            bar: Some([x + w - self.bar_width(), y, self.bar_width(), h]),
+        }));
+    }
+
+    // スクリプトの間に pulse が進めた分を受け取る
+    pub(crate) fn take_moved(&mut self) {
+        let Some(glide) = pulse::take_moved() else { return };
+        if let Some(Gliding { from, to, start, ms }) = glide {
+            let now = live::now_ms();
+            let at = Gliding { from, to, start, ms }.at(now);
+            self.scroll_across(at.0);
+            self.scroll_to(at.1.max(0) as u32);
+            let at = self.at();
+            self.glides.retain(|glide| glide.node.is_some());
+            self.glides.push(Glide { node: None, from: at, to, at, start: now, ms: (start + ms - now).max(1.0) });
+        }
+        // スクロールバーも、上に重ねた部品も描き直す
+        self.drawn_scroll = (i32::MIN, i32::MIN);
+        self.ahead = true;
+    }
+
     // 今の位置と、動ける範囲（画素）
     fn scroll_range(&self, node: Option<NodeId>) -> Option<[(i32, i32); 3]> {
         match node {
