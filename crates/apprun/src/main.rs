@@ -74,7 +74,7 @@ fn connector(root: PathBuf, args: &[String]) {
     std::io::stdin().read_to_end(&mut request).unwrap_or_else(|e| fail(&e.to_string()));
     let disk = PathBuf::from(disk);
     // browser: 通信に合わせて実際の時刻で動く
-    host::start(host::Setup { root, out: disk.clone(), disk, usb: usb.first().map(PathBuf::from), name: name.clone(), package: bytes.clone(), size: (16, 16), scale: 100, lang: lang.parse().unwrap_or_else(|_| usage()), steps: Vec::new(), timeout: 0, window: false, test: false, browser: true, wifi: host::Wifi::None, touchpad: false, battery: false, block: hosts(block), disk_size: disk_size.parse().unwrap_or_else(|_| usage()) });
+    host::start(host::Setup { root, out: disk.clone(), disk, usb: usb.first().map(PathBuf::from), name: name.clone(), package: bytes.clone(), size: (16, 16), scale: 100, lang: lang.parse().unwrap_or_else(|_| usage()), steps: Vec::new(), timeout: 0, window: false, test: false, browser: true, wifi: host::Wifi::None, touchpad: false, battery: false, connections: false, block: hosts(block), disk_size: disk_size.parse().unwrap_or_else(|_| usage()) });
     kingy::drop_permissions(permissions);
     let reply = webview::connector::serve(name, &bytes, connector, &request);
     std::io::stdout().write_all(reply.as_bytes()).unwrap_or_else(|e| fail(&e.to_string()));
@@ -144,6 +144,7 @@ fn main() {
     // （トラックパッドも同じ。test.json の touchpad でつなぐ）
     let touchpad = test.as_ref().is_none_or(|test| test.touchpad);
     let battery = test.as_ref().is_some_and(|test| test.battery);
+    let connections = test.as_ref().is_some_and(|test| test.connections);
     let wifi = wifi.unwrap_or(if test.is_some() { host::Wifi::None } else { host::Wifi::Ready });
     let name = app.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| usage());
 
@@ -177,6 +178,7 @@ fn main() {
         }
     }
     std::fs::create_dir_all(disk.join("apps")).unwrap();
+    std::fs::create_dir_all(disk.join("downloads")).unwrap();
     if test.as_ref().is_some_and(|test| test.usb) {
         let dir = out.join("usb");
         let _ = std::fs::remove_dir_all(&dir);
@@ -184,7 +186,7 @@ fn main() {
         usb = Some(dir);
     }
 
-    host::start(host::Setup { root, out, disk, usb, name: name.clone(), package: bytes.clone(), size, scale, lang, steps, timeout, window, test: test.is_some(), browser: false, wifi, touchpad, battery, block, disk_size: disk_size << 20 });
+    host::start(host::Setup { root, out, disk, usb, name: name.clone(), package: bytes.clone(), size, scale, lang, steps, timeout, window, test: test.is_some(), browser: false, wifi, touchpad, battery, connections, block, disk_size: disk_size << 20 });
     if name == "desktop" {
         kingy::apply_settings(); // apps/webapp と同じく、シェルは画面を作る前に設定を渡す
     }

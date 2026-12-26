@@ -158,6 +158,7 @@ def user_area():
     yield DIRECTORY, DRIVERS.rstrip("/"), None
     for name in DRIVER_NAMES:
         yield SEED, f"{DRIVERS}{name}", BUILD / "drivers" / name
+    yield DIRECTORY, "downloads", None
     for space in ("docs", "default_user_space", "custom_user_space"):
         root = ROOT / space
         if not root.is_dir():

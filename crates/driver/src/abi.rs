@@ -4,7 +4,7 @@ use crate::{FrameCounts, Light, Network, Pci, Volume, WifiError};
 use touchpad::{Frame, Size};
 
 // ここにあるものの並びや意味を変えたら増やす。合わないドライバは読み込まれない
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 pub const MAGIC: [u8; 4] = *b"KDRV";
 
@@ -63,6 +63,8 @@ pub struct Api {
     pub random: extern "C" fn(out: &mut [u8; 32]),
     pub now: extern "C" fn() -> u64,
     pub rest: extern "C" fn(),
+    pub lock: extern "C" fn(),
+    pub unlock: extern "C" fn(),
     pub delay_us: extern "C" fn(us: u64),
     pub log: extern "C" fn(line: Bytes),
     pub panic: extern "C" fn() -> !,

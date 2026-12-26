@@ -1,6 +1,6 @@
 // USB のトラックパッド。はじめはふつうのマウスとして動くので、指ごとの位置が届く形式に切り替えて、touchpad に渡す。
 // 切り替え方・待つ時間・データの読み方はドライバ（driver の UsbTouchpad）が決める。切り替えられなければ、マウスのまま使う
-use crate::{hid::MAX_DRIVERS, io::without_interrupts, log::{self, Part}, timer, touchpad, usb::{Endpoint, Host}};
+use crate::{hid::MAX_DRIVERS, lock, log::{self, Part}, timer, touchpad, usb::{Endpoint, Host}};
 use driver::abi::{Control, UsbTouchpadOps};
 
 const STRAY: usize = 5;  // マウスの形式のレポートがこれだけ続いたら、つなぎ直す
@@ -38,7 +38,7 @@ fn pad() -> Option<&'static mut Pad> {
 
 // この機器を切り替えられるドライバ。もう試さないときは None
 pub fn driver(vendor: u16, product: u16) -> Option<&'static UsbTouchpadOps> {
-    if without_interrupts(|| pad().is_some()) {
+    if lock::with(|| pad().is_some()) {
         return None;
     }
     unsafe { DRIVERS }.into_iter().flatten().find(|ops| ops.supports(vendor, product)).filter(|ops| ops.wait(tries(ops)).is_some())
@@ -64,7 +64,7 @@ pub fn switch<H: Host>(host: &mut H, device: &mut H::Device, ops: &UsbTouchpadOp
 }
 
 pub fn start(source: usize, ops: &'static UsbTouchpadOps) {
-    without_interrupts(|| unsafe {
+    lock::with(|| unsafe {
         if pad().is_some() {
             return; // マウスの口の分
         }
@@ -74,7 +74,7 @@ pub fn start(source: usize, ops: &'static UsbTouchpadOps) {
 }
 
 pub fn stop() {
-    without_interrupts(|| unsafe {
+    lock::with(|| unsafe {
         let Some(pad) = (*(&raw mut PAD)).take() else { return };
         touchpad::stop();
         if !pad.working {
@@ -90,7 +90,7 @@ pub enum Received {
 }
 
 pub fn report(data: &[u8]) -> Received {
-    without_interrupts(|| {
+    lock::with(|| {
         let Some(pad) = pad() else { return Received::Mouse };
         let now = timer::ticks();
         let Some(frame) = pad.ops.fingers(data) else {

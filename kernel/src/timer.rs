@@ -1,6 +1,6 @@
 mod local;
 
-use crate::{entropy, hpet::Hpet, io::{inb, outb}, log, pic, process, profile};
+use crate::{entropy, hpet::Hpet, io::{inb, outb}, lock, log, pic, process, profile};
 
 const PIT_FREQ: u32 = 1_193_182; // PITは1秒に 1,193,182 回振動する
 const HZ: u32 = 1000; // 1秒に1000回タイマー発生
@@ -85,6 +85,7 @@ pub extern "C" fn timer_entry() {
 }
 
 extern "C" fn timer_handler(frame: &Frame) {
+    lock::enter();
     let ticks = unsafe {
         TICKS += 1;
         TICKS
@@ -114,6 +115,7 @@ extern "C" fn timer_handler(frame: &Frame) {
     }
     crate::mouse::tick();
     process::tick(ticks);
+    lock::release();
 }
 
 // 起動してからのミリ秒
@@ -168,7 +170,7 @@ fn wait(us: u64, chunk_us: u64) {
         let chunk = left.min(chunk_us);
         let count = (PIT_FREQ as u64 * chunk / 1_000_000).max(1) as u16;
         let tsc_hz = unsafe { TSC_HZ };
-        crate::io::without_interrupts(|| unsafe {
+        lock::with(|| unsafe {
             outb(0x61, (inb(0x61) & !0x02) | 0x01); // スピーカーは鳴らさず、数え始める
             outb(0x43, 0xB0); // チャンネル2、0になったら止まる
             outb(0x42, count as u8);
