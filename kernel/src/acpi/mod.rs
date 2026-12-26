@@ -4,6 +4,7 @@ pub mod aml;
 
 use crate::io;
 use crate::{lock, log, memory, paging, process, timer};
+use battery::{Estimator, Reading};
 use aml::{Aml, Host, Node, Obj, Value};
 use driver::abi::{AcpiNode, AcpiOps};
 
@@ -11,12 +12,11 @@ use driver::abi::{AcpiNode, AcpiOps};
 pub struct Power {
     pub ac: bool,
     pub percent: Option<u8>,  // バッテリーが外されていれば None
-    pub minutes: Option<u16>, // 使える残り時間。AC につながっているか、放電の速さが分からなければ None
+    pub minutes: Option<u16>, // 使える残り時間。AC につながっているか、まだ分からなければ None
 }
 
 const INTERVAL: u64 = 3000; // 状態を読み直す間隔（ms）
 const LID_INTERVAL: u64 = 500; // ふたの開け閉めを見に行く間隔（ms）
-const DRAIN_SAMPLES: i64 = 40; // 放電の速さを、およそ何回分でならすか（INTERVAL ごとに 1 回）
 const NODES: usize = 8192;
 const BYTES: usize = 64 * 1024;
 const VALUES: usize = 4096;
@@ -56,7 +56,7 @@ static mut STATE: State = State::Starting;
 static mut WORKING: bool = false;
 static mut NEXT: u64 = 0;
 static mut POWER: Option<Power> = None;
-static mut DRAIN: (i64, i64) = (0, 0); // ならした放電の速さ（16 倍）と、使った回数。AC につなぐと最初から
+static mut ESTIMATOR: Estimator = Estimator::new();
 static mut AML: Option<Aml<Machine>> = None;
 static mut DEVICES: Devices = Devices {
     batteries: [Battery { node: 0, full: None, amps: false }; MAX_BATTERIES],
@@ -886,22 +886,16 @@ fn read() -> Option<Power> {
     }
     let percent = any.then(|| ((remaining * 100 + full / 2) / full).min(100) as u8);
     let ac = ac.unwrap_or(!discharging);
-    let minutes = minutes_left(ac, drain.unwrap_or(0), remaining).filter(|_| any);
+    let estimator = unsafe { &mut *(&raw mut ESTIMATOR) };
+    let minutes = if ac {
+        estimator.charging();
+        None
+    } else if any {
+        estimator.discharging(Reading { now: timer::ticks(), full, remaining, rate: drain.filter(|&rate| rate != 0) })
+    } else {
+        None
+    };
     Some(Power { ac, percent, minutes })
-}
-
-// 残りの容量を、ならした放電の速さで割る。drain は今の速さ（0 なら分からない）
-fn minutes_left(ac: bool, drain: u64, remaining: u64) -> Option<u16> {
-    let (average, count) = unsafe { &mut *(&raw mut DRAIN) };
-    if ac {
-        (*average, *count) = (0, 0);
-        return None;
-    }
-    if drain != 0 {
-        *count = (*count + 1).min(DRAIN_SAMPLES);
-        *average += (drain.min(UNKNOWN) as i64 * 16 - *average) / *count;
-    }
-    (*average > 0).then(|| (remaining * 60 * 16 / *average as u64).clamp(1, u16::MAX as u64) as u16)
 }
 
 // --- ドライバが扱う機器 ---
