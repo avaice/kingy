@@ -19,7 +19,7 @@ use webview::pulse::Turn;
 use webview::swipe::Swipe;
 
 const SIZE: (usize, usize) = (400, 300);
-const PAGES: [(&str, &str); 23] = [
+const PAGES: [(&str, &str); 24] = [
     ("/wide", "<body style='margin:0'><div id=a style='width:1000px;height:900px;background:linear-gradient(90deg, red 500px, blue 500px)'></div>"),
     ("/vertical", "<html style='writing-mode:vertical-rl'><body style='margin:0'><div style='width:400px;background:red'></div><div id=a style='width:600px;background:blue'></div>"),
     ("/rtl", "<html dir=rtl><body style='margin:0'><div id=a style='width:1000px;height:10px'></div>"),
@@ -28,6 +28,7 @@ const PAGES: [(&str, &str); 23] = [
     ("/inner", "<body style='margin:0'><iframe style='border:0;width:300px;height:200px' srcdoc=\"<body style='margin:0;writing-mode:vertical-rl'><div style='width:900px'></div>\"></iframe>"),
     ("/columns", "<body style='margin:0'><div style='columns:2;column-gap:0;height:100px;width:200px'><div id=a style='height:150px'></div></div>"),
     ("/fields", "<body style='margin:0'><textarea id=t style='width:200px;height:50px'></textarea><div style='width:1000px;height:900px'></div>"),
+    ("/scroller", "<style>input { display: block; width: 100px; height: 20px; border: 0; padding: 0; background: white; color: red }</style><body style='margin:0'><div id=a style='position:absolute;top:50px;width:200px;height:100px;overflow:auto'><div style='height:20px'></div><input id=i><input id=f style='position:fixed;left:200px;top:20px'><div style='height:900px'></div></div>"),
     ("/clip", "<html style='overflow-x:hidden'><body style='margin:0'><div style='width:1000px;font-size:20px'>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</div>"),
     ("/grow", "<html style='writing-mode:vertical-rl'><body style='margin:0'><div id=a style='width:600px'></div><iframe src=/slow></iframe><script>setTimeout(() => a.style.width = '3000px', 200)</script>"),
     ("/view", "<html dir=rtl><style>@keyframes k { from { opacity: 0 } to { opacity: 1 } }</style><body style='margin:0'><div style='width:1000px;height:10px'></div><div id=a style='position:absolute;left:-300px;width:100px;height:10px;animation:k linear both;animation-timeline:view(x)'></div>"),
@@ -430,6 +431,23 @@ fn passing(b: &mut Browser) {
     assert_eq!(b.eval("location.pathname"), "/later");
 }
 
+// スクロールする箱の中の入力欄のカーソルは、箱の外に描かない（箱に切り抜かれない fixed は描く）
+fn scroller(b: &mut Browser) {
+    b.open("/scroller");
+    for (field, top, shown) in [("i", 0, true), ("i", 45, false), ("i", 0, true), ("f", 45, true)] {
+        b.eval(&format!("{field}.focus(); a.scrollTop = {top}"));
+        b.wait();
+        // カーソルは点滅する
+        let end = Instant::now() + Duration::from_millis(1200);
+        let mut seen = false;
+        while Instant::now() < end {
+            b.step();
+            seen |= b.pixels.iter().any(|pixel| pixel & 0xFF_FFFF == 0xFF_0000);
+        }
+        assert_eq!(seen, shown, "{field} {top}");
+    }
+}
+
 // ページを動かす部分は、プロセスに 1 つ
 #[test]
 fn pages() {
@@ -440,4 +458,5 @@ fn pages() {
     focus_returns(&mut b);
     swipes(&mut b);
     passing(&mut b);
+    scroller(&mut b);
 }

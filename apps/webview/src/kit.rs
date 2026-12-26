@@ -70,6 +70,7 @@ struct Slot {
     kind: Kind,
     used: bool,
     rect: Rect,
+    clip: Rect, // 描いてよい範囲
     items: Vec<String>, // k-select の選択肢の値、k-list の行の字
 }
 
@@ -479,11 +480,11 @@ impl Kit {
 
     // 文書の部品を探して、中身と場所を合わせる。rect_of は要素の場所（画素。画面の左上から）
     // layers は部品より手前に出る要素（要素, z-index, 色を塗る場所）。部品より z-index が大きければ、その場所を避けて描く
-    // clip は文書を出している四角。部品はその外に出さない
-    pub fn sync(&mut self, doc: &Document, rect_of: impl Fn(NodeId) -> Option<[i32; 4]>, layers: &[(NodeId, i32, Vec<[i32; 4]>)], clip: [i32; 4], mut places: Vec<(NodeId, Place)>) {
+    // clip は文書を出している四角、clip_of は要素を切り抜く祖先の四角。部品はその外に出さない
+    pub fn sync(&mut self, doc: &Document, rect_of: impl Fn(NodeId) -> Option<[i32; 4]>, clip_of: impl Fn(NodeId) -> Option<[i32; 4]>, layers: &[(NodeId, i32, Vec<[i32; 4]>)], clip: [i32; 4], mut places: Vec<(NodeId, Place)>) {
         const FAR: i32 = 1 << 20;
-        let [cx, cy, cw, ch] = clip;
-        let outside = [Rect::new(-FAR, -FAR, 2 * FAR, cy + FAR), Rect::new(-FAR, cy + ch, 2 * FAR, FAR), Rect::new(-FAR, cy, cx + FAR, ch), Rect::new(cx + cw, cy, FAR, ch)];
+        let clip = Rect::new(clip[0], clip[1], clip[2], clip[3]);
+        let margin = 2 * self.panel.look.line(); // フォーカスの枠が出る分
         let mut seen = alloc::vec![false; self.slots.len()];
         for node in doc.flat_descendants(doc.root()) {
             let Some(kind) = kind_of(doc, node) else { continue };
@@ -512,20 +513,27 @@ impl Kit {
             // 部品の z-index は、いちばん近い手前の要素のもの（なければ 0）
             let inside = |root: NodeId| core::iter::successors(doc.flat_parent(node), |&a| doc.flat_parent(a)).any(|a| a == root);
             let own = layers.iter().filter(|(root, ..)| inside(*root)).map(|&(_, z, _)| z).last().unwrap_or(0);
+            let cut = clip_of(node).map_or(clip, |[x, y, w, h]| clip.intersect(Rect::new(x, y, w, h)));
+            let Rect { x: cx, y: cy, w: cw, h: ch } = cut;
+            let outside = [Rect::new(-FAR, -FAR, 2 * FAR, cy + FAR), Rect::new(-FAR, cy + ch, 2 * FAR, FAR), Rect::new(-FAR, cy, cx + FAR, ch), Rect::new(cx + cw, cy, FAR, ch)];
+            let area = rect.map(|rect| rect.inset(-margin));
             let covers = layers
                 .iter()
                 .filter(|(root, z, _)| *z > own && !inside(*root))
                 .flat_map(|(.., rects)| rects.iter().map(|&[x, y, w, h]| Rect::new(x, y, w, h)))
                 .chain(outside)
-                .filter(|cover| rect.is_some_and(|rect| cover.intersect(rect).w > 0 && cover.intersect(rect).h > 0))
+                .filter(|cover| area.is_some_and(|area| cover.intersect(area).w > 0 && cover.intersect(area).h > 0))
                 .collect();
             self.panel.set_covers(slot.id, covers);
             if let Some(rect) = rect
-                && (changed || rect != slot.rect)
+                && (changed || rect != slot.rect || cut != slot.clip)
             {
                 // 動く前の場所は、ページを描き直してもらう
-                self.moved.push(slot.rect);
+                if slot.rect.w > 0 {
+                    self.moved.push(slot.rect.inset(-margin));
+                }
                 slot.rect = rect;
+                slot.clip = cut;
                 self.panel.set_rect(slot.id, rect);
             }
             if rect.is_none() {
@@ -574,7 +582,7 @@ impl Kit {
                 put!(list)
             }
         };
-        let slot = Slot { node, id, kind, used: true, rect: Rect::default(), items: Vec::new() };
+        let slot = Slot { node, id, kind, used: true, rect: Rect::default(), clip: Rect::default(), items: Vec::new() };
         match index {
             Some(index) => {
                 self.slots[index] = slot;
