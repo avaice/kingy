@@ -112,6 +112,11 @@ pub enum Event {
     Failed(&'static str), // つながった後でも、error を起こす
 }
 
+// ws を http に、wss を https にする
+pub fn address(url: &web::url::Url) -> Option<Url> {
+    Url::parse(&format!("http{}", url.href().strip_prefix("ws")?), None).ok()
+}
+
 #[derive(Default)]
 pub struct Wires {
     list: Vec<Wire>,
@@ -120,7 +125,7 @@ pub struct Wires {
 
 impl Wires {
     pub fn open(&mut self, id: u32, url: &web::url::Url, client: &Client) -> bool {
-        let Some(mut url) = url.href().strip_prefix("ws").and_then(|rest| Url::parse(&format!("http{rest}"), None).ok()) else { return false };
+        let Some(mut url) = address(url) else { return false };
         crate::hsts::upgrade(&mut url);
         let guard = Guard::new(Initiator::new(client.clone(), ""), "", "websocket", Credentials::Include);
         let scope = guard.cookies(&Request::get(url.clone()));
@@ -131,6 +136,13 @@ impl Wires {
     // ページが送る 1 通を、ためておけるか。できなければ、次の poll で切る
     pub fn room(&mut self, id: u32, len: usize) -> bool {
         self.find(id).is_none_or(|wire| wire.room(len))
+    }
+
+    // ためておけなかったものとして、次の poll で切る
+    pub fn overflow(&mut self, id: u32) {
+        if let Some(wire) = self.find(id) {
+            wire.overflow();
+        }
     }
 
     pub fn send(&mut self, id: u32, data: Vec<u8>) {
@@ -201,13 +213,18 @@ impl From<Trouble> for String {
 impl Wire {
     fn room(&mut self, len: usize) -> bool {
         let size = self.held.size + len;
-        self.full |= if self.held.third { size > THIRD_HELD } else { size > SHARE && HELD.load(Relaxed) + len > MAX_HELD };
-        if self.full {
-            self.sending.clear();
-            self.held.set(0);
-            self.at = 0;
+        let over = if self.held.third { size > THIRD_HELD } else { size > SHARE && HELD.load(Relaxed) + len > MAX_HELD };
+        if over {
+            self.overflow();
         }
         !self.full
+    }
+
+    fn overflow(&mut self) {
+        self.full = true;
+        self.sending.clear();
+        self.held.set(0);
+        self.at = 0;
     }
 
     // close と pong は、room で断らずに送る
@@ -353,14 +370,12 @@ impl Wire {
     }
 }
 
-pub fn deliver(vm: &mut Vm, events: Vec<(u32, Event)>) {
-    for (id, event) in events {
-        match event {
-            Event::Open(headers) => web::websocket::opened(vm, id, &headers),
-            Event::Data(data) => web::websocket::received(vm, id, &data),
-            Event::Sent(n) => web::websocket::sent(vm, id, n),
-            Event::Closed(why) => web::websocket::closed(vm, id, &why),
-            Event::Failed(why) => web::websocket::failed(vm, id, why),
-        }
+pub fn deliver(vm: &mut Vm, id: u32, event: Event) {
+    match event {
+        Event::Open(headers) => web::websocket::opened(vm, id, &headers),
+        Event::Data(data) => web::websocket::received(vm, id, &data),
+        Event::Sent(n) => web::websocket::sent(vm, id, n),
+        Event::Closed(why) => web::websocket::closed(vm, id, &why),
+        Event::Failed(why) => web::websocket::failed(vm, id, why),
     }
 }

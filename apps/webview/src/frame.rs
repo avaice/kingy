@@ -20,6 +20,7 @@ use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use engine::NodeId;
@@ -294,7 +295,7 @@ impl Frame {
         let scripting = self.scripts && self.context.scripting();
         let parsed = if scripting { engine::parse_scripting(body) } else { engine::parse(body) };
         csp.add_meta(&parsed, url.as_str());
-        self.context.csp = Rc::new(csp);
+        self.context.csp = Arc::new(csp);
         let own = self.context.origin(url.as_str());
         self.context.permissions = self.frames.outside.as_ref().map_or_else(Permissions::default, |outside| Permissions::inherit(&outside.container, &own));
         self.context.permissions.declare(headers, &own);

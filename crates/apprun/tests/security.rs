@@ -1217,7 +1217,7 @@ fn onward() {
     let client = |origin: &str, csp: &str| {
         let mut policies = web::security::Policies::default();
         policies.add(csp, &format!("{origin}/secret"), false);
-        web::security::Client { csp: std::rc::Rc::new(policies), ..Context { space: Space::Public, ..Context::default() }.client(&format!("{origin}/page")) }
+        web::security::Client { csp: std::sync::Arc::new(policies), ..Context { space: Space::Public, ..Context::default() }.client(&format!("{origin}/page")) }
     };
     let form = |origin: &str| Visiting::form(Initiator::new(client(origin, "form-action 'self' https://b.test https://c.test/x"), ""), url("https://b.test/go"), Some("x=1".into()));
     let pass = |visiting: &Visiting| {

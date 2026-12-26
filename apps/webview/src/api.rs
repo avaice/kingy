@@ -1035,7 +1035,7 @@ pub(crate) fn exiting() -> bool {
 }
 
 pub(crate) struct Static<T>(pub(crate) UnsafeCell<T>);
-unsafe impl<T> Sync for Static<T> {} // アプリは1つの流れでしか動かない
+unsafe impl<T> Sync for Static<T> {} // 最初のスレッドだけが触る
 
 impl<T> Static<T> {
     #[allow(clippy::mut_from_ref)]
