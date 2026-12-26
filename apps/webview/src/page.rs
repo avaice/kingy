@@ -8,6 +8,7 @@ use crate::live::{self, HEAP_LIMIT, Requests};
 use crate::modal;
 use crate::net::{self, Download, Opened, Url};
 use crate::pdf_view::{self, Viewer};
+use crate::swipe::Swipe;
 use crate::wire::{self, Fields, Reader};
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
@@ -1510,6 +1511,7 @@ pub fn run() -> ! {
     let mut asked = false; // 引き継いだ移動のダイアログを、親に頼んである
     files::start_child();
     let mut moved: Option<(Point, i32)> = None;
+    let mut swipe = Swipe::default();
     let mut leaving = false; // 利用者に頼まれて、ほかのページを読み込んでいる
     loop {
         files::refresh();
@@ -1655,7 +1657,9 @@ pub fn run() -> ! {
                     page.frame.pointer_move(Some(at), buttons);
                 }
                 let at = Point { x: px(scroll.x), y: px(scroll.y) };
-                page.frame.scroll_fine(at, (scroll.dx, scroll.dy), (keyboard().shift_pressed(), keyboard().ctrl_pressed()));
+                if let Some(key) = swipe.scroll(&mut page.frame, at, scroll, (keyboard().shift_pressed(), keyboard().ctrl_pressed())) {
+                    send_key(key, (false, false, true), false);
+                }
                 continue;
             }
             let Some(pointer) = kingy::pointer_event(event) else { break };

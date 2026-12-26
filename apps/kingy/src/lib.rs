@@ -341,6 +341,15 @@ pub struct Scroll {
     pub dy: i32,
     pub x: i64,
     pub y: i64,
+    pub phase: ScrollPhase,
+}
+
+/// スクロールが、指の動きのどこで起きたか
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScrollPhase {
+    Inertia, // 指が離れた後の慣性
+    Start,   // 2本指で動かし始めた
+    Move,    // 続けて動かしている
 }
 
 /// ポインタのイベントを、カーネルが渡す値のまま受け取ります。`scroll_event` か `pointer_event` で読みます。
@@ -350,7 +359,12 @@ pub fn poll_pointer_event() -> Option<u64> {
 
 pub fn scroll_event(event: u64) -> Option<Scroll> {
     let part = |shift: u32| (event << (52 - shift)) as i64 >> 52;
-    (event >> 48 & 0xF == 6).then(|| Scroll { dx: part(36) as i32, dy: part(52) as i32, x: (event >> 16) as i16 as i64, y: event as i16 as i64 })
+    let phase = match event >> 32 & 0xF {
+        1 => ScrollPhase::Start,
+        2 => ScrollPhase::Move,
+        _ => ScrollPhase::Inertia,
+    };
+    (event >> 48 & 0xF == 6).then(|| Scroll { dx: part(36) as i32, dy: part(52) as i32, x: (event >> 16) as i16 as i64, y: event as i16 as i64, phase })
 }
 
 /// カーネルが渡すポインタのイベント（POLL_POINTER の値）を読みます。

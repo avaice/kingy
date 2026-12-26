@@ -9,6 +9,7 @@ use crate::modal;
 use crate::net::{self, Url};
 use crate::session::Sessions;
 use crate::page::{self, Asked, Handover, LAUNCH_MAX, Page, Question, State, message};
+use crate::swipe::Swipe;
 use crate::wire::{self, Fields, Joiner, Reader};
 use alloc::format;
 use alloc::rc::Rc;
@@ -108,6 +109,7 @@ pub struct View {
     focus: Option<usize>,        // キーを渡すページ（None ならアプリ）
     app_focus: Option<NodeId>,   // 最後に見た、アプリの文書のフォーカス
     hover: Option<usize>,        // ポインタの下のページ（同じプロセスのもの）
+    swipe: Swipe,
     held: Option<Option<usize>>, // ボタンを押した所（離すまでそこへ渡す）
     buf: Vec<u8>,                // 子からの知らせを受け取る所
     focused: bool,               // 最後に見た、ウィンドウが前面かどうか
@@ -638,6 +640,7 @@ impl View {
             focus: None,
             app_focus: None,
             hover: None,
+            swipe: Swipe::default(),
             held: None,
             buf: vec![0; 64 << 10],
             focused: headless.is_some() || kingy::focused(),
@@ -1175,7 +1178,12 @@ impl View {
                 }
                 let (at, mods) = (Point { x: px(scroll.x), y: px(scroll.y) }, self.mods());
                 let target = self.page_at(at);
-                self.frame(target).scroll_fine(at, (scroll.dx, scroll.dy), mods);
+                let mut swipe = core::mem::take(&mut self.swipe);
+                let key = swipe.scroll(self.frame(target), at, scroll, mods);
+                self.swipe = swipe;
+                if let Some(key) = key {
+                    self.app.swiped(key);
+                }
                 continue;
             }
             let Some(pointer) = kingy::pointer_event(event) else { break };

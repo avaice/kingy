@@ -200,11 +200,11 @@ pub fn parse(step: &str) -> Result<Step, String> {
             let [x, y, n] = numbers()?[..] else { return Err("wheel <x> <y> <n>".into()) };
             Ok(Step::Pointer(vec![pointer(1, 0, 0, x, y), pointer(4, n as i8 as u8, 0, x, y)]))
         }
-        // トラックパッドのスクロール（論理座標の量）
+        // トラックパッドで、2本指を置いてスクロールする（論理座標の量）
         "scroll" => {
             let [x, y, dx, dy] = numbers()?[..] else { return Err("scroll <x> <y> <dx> <dy>".into()) };
             let part = |v: i64| (v.clamp(-2047, 2047) & 0xFFF) as u64;
-            Ok(Step::Pointer(vec![pointer(1, 0, 0, x, y), part(dy) << 52 | part(dx) << 36 | pointer(6, 0, 0, x, y)]))
+            Ok(Step::Pointer(vec![pointer(1, 0, 0, x, y), part(dy) << 52 | part(dx) << 36 | pointer(6, 0, 1, x, y)]))
         }
         "shot" if !rest.trim().is_empty() => Ok(Step::Shot(rest.trim().to_string())),
         _ => Err("unknown step (wait, key, text, click, rclick, down, move, up, wheel, scroll, shot)".into()),

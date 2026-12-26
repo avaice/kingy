@@ -6,12 +6,13 @@ use std::time::{Duration, Instant};
 
 use apprun::host;
 use kingy::ui::Key;
-use kingy::{MouseButton, PointerKind};
+use kingy::{MouseButton, PointerKind, Scroll, ScrollPhase};
 use ui::Point;
 use webview::frame::Viewport;
 use webview::guard::Visiting;
 use webview::net::Url;
 use webview::page::Page;
+use webview::swipe::Swipe;
 
 const SIZE: (usize, usize) = (400, 300);
 const PAGES: [(&str, &str); 18] = [
@@ -320,6 +321,39 @@ fn focus_returns(b: &mut Browser) {
     assert_eq!(b.eval("a.value + ',' + z.value"), ",k");
 }
 
+// 2本指の横の動きは、ページが使わないときだけ、戻る・進むになる
+fn swipes(b: &mut Browser) {
+    use ScrollPhase::{Inertia, Move, Start};
+    let mut swipe = Swipe::default();
+    let mut go = |b: &mut Browser, phase, dx, dy| swipe.scroll(&mut b.page.frame, Point { x: 200, y: 100 }, Scroll { dx, dy, x: 200, y: 100, phase }, (false, false));
+
+    b.open("/wide");
+    // 端まで動いても、同じ動きの続きでは進まない
+    assert_eq!(go(b, Start, 500, 0), None);
+    assert_eq!(go(b, Move, 500, 0), None);
+    assert_eq!(go(b, Move, 500, 0), None);
+    // もう一度動かすと進む。残りの動きと慣性は使わない
+    assert_eq!(go(b, Start, 100, 0), None);
+    assert_eq!(go(b, Move, 100, 0), Some(Key::Right));
+    let at = b.eval("scrollX");
+    assert_eq!(go(b, Move, -300, 0), None);
+    assert_eq!(go(b, Inertia, -300, 0), None);
+    assert_eq!(b.eval("scrollX"), at);
+
+    b.open("/narrow");
+    assert_eq!(go(b, Start, -200, 0), Some(Key::Left));
+    // 慣性、縦の動き、短い動きでは戻らない
+    assert_eq!(go(b, Start, -100, 0), None);
+    assert_eq!(go(b, Inertia, -200, 0), None);
+    assert_eq!(go(b, Start, -200, 5), None);
+    assert_eq!(go(b, Move, -200, 0), None);
+    assert_eq!(go(b, Start, -100, 0), None);
+    assert_eq!(go(b, Move, 100, 0), None);
+    // ページが wheel を取り消したら戻らない
+    b.eval("addEventListener('wheel', e => e.preventDefault(), { passive: false })");
+    assert_eq!(go(b, Start, -200, 0), None);
+}
+
 // ページを動かす部分は、プロセスに 1 つ
 #[test]
 fn pages() {
@@ -328,4 +362,5 @@ fn pages() {
     focus(&mut b);
     tab(&mut b);
     focus_returns(&mut b);
+    swipes(&mut b);
 }

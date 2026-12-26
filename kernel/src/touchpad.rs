@@ -46,7 +46,7 @@ fn act(source: usize, buttons: &mut u8, action: Action) {
             *buttons = now;
             mouse::push(source, now, 0, 0, 0);
         }
-        Action::Scroll { dx, dy } => mouse::scroll(source, *buttons, dx, dy),
+        Action::Scroll { dx, dy, phase } => mouse::scroll(source, *buttons, (dx, dy), phase),
         Action::Swipe { fingers, direction } => swipe(fingers, direction),
     }
 }

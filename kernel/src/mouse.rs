@@ -4,6 +4,7 @@ use crate::{
     io::{inb, outb, without_interrupts},
     log, pic, process, timer, touchpad,
 };
+use ::touchpad::Phase;
 
 const DATA: u16 = 0x60;
 const STATUS: u16 = 0x64;
@@ -19,6 +20,7 @@ struct Packet {
     dy: i32,   // 下が正
     wheel: i8, // 手前に回すと正
     scroll: (i32, i32), // トラックパッドのスクロール（論理画素）
+    phase: Phase,
 }
 
 static mut ENABLED: bool = false;
@@ -31,6 +33,7 @@ static mut QUEUE: [Packet; QUEUE_SIZE] = [Packet {
     dy: 0,
     wheel: 0,
     scroll: (0, 0),
+    phase: Phase::Inertia,
 }; QUEUE_SIZE];
 static mut HEAD: usize = 0;
 static mut TAIL: usize = 0;
@@ -234,7 +237,7 @@ extern "C" fn handle_irq() {
                     let [flags, dx, dy, wheel] = PACKET;
                     let wheel = if PACKET_SIZE == 4 { wheel as i8 } else { 0 };
                     let (dx, dy) = (delta(dx, flags & 0x10 != 0, flags & 0x40 != 0), -delta(dy, flags & 0x20 != 0, flags & 0x80 != 0));
-                    enqueue(0, flags & 7, dx, dy, wheel, (0, 0));
+                    enqueue(0, flags & 7, dx, dy, wheel, (0, 0), Phase::Inertia);
                 }
             }
         }
@@ -246,7 +249,7 @@ extern "C" fn handle_irq() {
 }
 
 // 割り込みを止めた状態で呼ぶ
-fn enqueue(source: usize, buttons: u8, dx: i32, dy: i32, wheel: i8, scroll: (i32, i32)) {
+fn enqueue(source: usize, buttons: u8, dx: i32, dy: i32, wheel: i8, scroll: (i32, i32), phase: Phase) {
     touchpad::mouse_used(source);
     unsafe {
         if let Some(held) = HELD[source].as_mut() {
@@ -257,7 +260,7 @@ fn enqueue(source: usize, buttons: u8, dx: i32, dy: i32, wheel: i8, scroll: (i32
         if next == TAIL {
             TAIL = (TAIL + 1) % QUEUE_SIZE;
         }
-        QUEUE[HEAD] = Packet { buttons, dx, dy, wheel, scroll };
+        QUEUE[HEAD] = Packet { buttons, dx, dy, wheel, scroll, phase };
         HEAD = next;
     }
 }
@@ -274,7 +277,7 @@ pub fn connect() -> usize {
 pub fn disconnect(source: usize) {
     without_interrupts(|| unsafe {
         if HELD[source].is_some_and(|held| held != 0) {
-            enqueue(source, 0, 0, 0, 0, (0, 0));
+            enqueue(source, 0, 0, 0, 0, (0, 0), Phase::Inertia);
             ARRIVED = true;
         }
         HELD[source] = None;
@@ -284,15 +287,15 @@ pub fn disconnect(source: usize) {
 // USB マウスが動いた。右・下・手前が正
 pub fn push(source: usize, buttons: u8, dx: i32, dy: i32, wheel: i8) {
     without_interrupts(|| unsafe {
-        enqueue(source, buttons, dx, dy, wheel, (0, 0));
+        enqueue(source, buttons, dx, dy, wheel, (0, 0), Phase::Inertia);
         ARRIVED = true;
     })
 }
 
 // トラックパッドでスクロールした（論理画素。右・下の中身を見る向きが正）
-pub fn scroll(source: usize, buttons: u8, dx: i32, dy: i32) {
+pub fn scroll(source: usize, buttons: u8, by: (i32, i32), phase: Phase) {
     without_interrupts(|| unsafe {
-        enqueue(source, buttons, 0, 0, 0, (dx, dy));
+        enqueue(source, buttons, 0, 0, 0, by, phase);
         ARRIVED = true;
     })
 }
@@ -356,9 +359,9 @@ fn delta(value: u8, negative: bool, overflow: bool) -> i32 {
 
 // ホームのタスクから処理する。ランチャーをクリックしたらディスクへアクセスすることがある。
 pub fn poll() {
-    let mut scrolled = (0, 0); // まだ伝えていないスクロール
+    let mut scrolled = ((0, 0), Phase::Inertia); // まだ伝えていないスクロール
     for _ in 0..QUEUE_SIZE {
-        let Some(Packet { buttons, dx, dy, wheel, scroll }) = pop() else {
+        let Some(Packet { buttons, dx, dy, wheel, scroll, phase }) = pop() else {
             return;
         };
         let buttons = buttons & (desktop::LEFT | desktop::RIGHT);
@@ -384,9 +387,13 @@ pub fn poll() {
             .min(graphics::pixel_height() - 1);
         let before = unsafe { BUTTONS };
         unsafe { (POSITION, BUTTONS) = (Some((x, y)), buttons) };
-        scrolled = (scrolled.0 + scroll.0, scrolled.1 + scroll.1);
+        if scroll != (0, 0) {
+            let (by, first) = scrolled;
+            scrolled = ((by.0 + scroll.0, by.1 + scroll.1), if by == (0, 0) { phase } else { first });
+        }
         // 溜まった動きは、ボタンが変わらない間は最後の位置だけを描く
-        if buttons == before && wheel == 0 && peek().is_some_and(|next| next.buttons & (desktop::LEFT | desktop::RIGHT) == buttons) {
+        let same = |next: Packet| next.buttons & (desktop::LEFT | desktop::RIGHT) == buttons && (scrolled.0 == (0, 0) || next.scroll == (0, 0) || desktop::same_scroll(scrolled.1, next.phase));
+        if buttons == before && wheel == 0 && peek().is_some_and(same) {
             continue;
         }
         let position = Some((x, y));
@@ -398,9 +405,9 @@ pub fn poll() {
         if moved || scroll == (0, 0) || buttons != before {
             desktop::pointer(x, y, buttons, before, wheel);
         }
-        let (dx, dy) = core::mem::take(&mut scrolled);
-        if (dx, dy) != (0, 0) {
-            desktop::scroll(x, y, dx, dy);
+        let (by, phase) = core::mem::take(&mut scrolled);
+        if by != (0, 0) {
+            desktop::scroll(x, y, by, phase);
         }
     }
 }

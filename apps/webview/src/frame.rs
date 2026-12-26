@@ -1437,6 +1437,17 @@ impl Frame {
         self.scroll_to(i64::from(self.scroll).saturating_add(delta).clamp(0, i64::from(u32::MAX)) as u32);
     }
 
+    // 2本指で横に動かした。Alt+← か Alt+→ を押したことにする。部品やスクロールには渡さない
+    pub fn swiped(&mut self, key: Key) {
+        self.touched = live::now_ms();
+        self.dirty = true;
+        if let Some(live) = self.live.as_mut() {
+            (live.mods, live.alt, live.numpad) = ((false, false), true, false);
+            live.key(key, false, None);
+            live.alt = false;
+        }
+    }
+
     // キーをページに渡す。ページか部品かスクロールが使ったら true
     // mods = (Shift, Ctrl, Alt)。numpad は、テンキーのキー
     pub fn key(&mut self, key: Key, mods: (bool, bool, bool), numpad: bool) -> bool {
