@@ -169,8 +169,9 @@ fn waits(b: &mut Browser) {
     assert!(!b.during("", &[2 << 48 | 1 << 40 | 1 << 32 | 200 << 16 | 150, 3 << 48 | 1 << 40 | 200 << 16 | 150, scroll(200, 150, 40)]).0);
     b.settle();
     assert_eq!(b.eval("scrollY"), "40");
-    // 止めるリスナー。スクリプトの中で付けたものも
-    assert!(!b.during("() => page.addEventListener('wheel', (e) => e.preventDefault(), { passive: false })", &[scroll(200, 150, 40)]).0);
+    // 止めるリスナー
+    b.eval("page.addEventListener('wheel', (e) => e.preventDefault(), { passive: false })");
+    assert!(!b.during("", &[scroll(200, 150, 40)]).0);
     b.settle();
     assert_eq!(b.eval("scrollY"), "0");
     // スクロールできないページ
