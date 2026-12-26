@@ -1,6 +1,6 @@
 #![no_std]
 
-#[cfg(all(feature = "heap", not(feature = "host")))]
+#[cfg(feature = "heap")]
 extern crate alloc;
 
 pub mod ui;
@@ -30,7 +30,7 @@ mod heap;
 mod slab;
 #[cfg(all(feature = "heap", not(feature = "host")))]
 pub use heap::usage as heap_usage;
-#[cfg(all(feature = "heap", not(feature = "host")))]
+#[cfg(feature = "heap")]
 pub mod thread;
 
 // host: Mac の上で動かすとき、システムコールなどを動かす側（crates/apprun）が用意する

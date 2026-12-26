@@ -13,6 +13,7 @@ ui = { path = "../ui" }
 minifb = "0.29"
 
 [dev-dependencies]
+i3engine-js = { path = "../../i3engine/crates/i3engine-js" }
 fetch = { path = "../../i3engine/crates/fetch" }
 web = { path = "../../i3engine/crates/web" }
 

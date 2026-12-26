@@ -7,6 +7,7 @@ use crate::socket::{Conn, Trouble};
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::net::Ipv4Addr;
@@ -48,14 +49,15 @@ struct Wire {
     broken: bool, // もう送れない
     closing: bool,
     sending: VecDeque<Vec<u8>>,
-    held: Held, // sending の大きさ（先頭の、渡し終えた分も含む）
+    size: usize, // sending の大きさ（先頭の、渡し終えた分も含む）
+    held: Arc<Held>,
     at: usize, // sending の先頭のうち、渡し終えた量
     full: bool,
 }
 
 static OPENED: AtomicUsize = AtomicUsize::new(0);
 static THIRD: AtomicUsize = AtomicUsize::new(0); // OPENED のうち、別のサイトのもの
-static HELD: AtomicUsize = AtomicUsize::new(0); // sending の大きさの合計（別のサイトの分を除く）
+static HELD: AtomicUsize = AtomicUsize::new(0); // Held の大きさの合計（別のサイトの分を除く）
 
 // 開いている 1 本分
 struct Opened {
@@ -81,25 +83,42 @@ impl Drop for Opened {
     }
 }
 
-// HELD のうち、1 本の分
-struct Held {
-    size: usize,
+// 1 本に、送るためにためている量。Worker のスレッドでは、親に渡す前の分も数える
+pub struct Held {
+    size: AtomicUsize,
     third: bool,
 }
 
 impl Held {
-    fn set(&mut self, n: usize) {
+    pub fn new(client: &Client) -> Arc<Held> {
+        Arc::new(Held { size: AtomicUsize::new(0), third: client.third_party })
+    }
+
+    // あと len をためておけるか
+    pub fn room(&self, len: usize) -> bool {
+        let size = self.size.load(Relaxed) + len;
+        if self.third { size <= THIRD_HELD } else { size <= SHARE || HELD.load(Relaxed) + len <= MAX_HELD }
+    }
+
+    pub fn add(&self, n: usize) {
+        self.size.fetch_add(n, Relaxed);
         if !self.third {
-            HELD.fetch_sub(self.size, Relaxed);
             HELD.fetch_add(n, Relaxed);
         }
-        self.size = n;
+    }
+
+    pub fn sub(&self, n: usize) {
+        self.size.fetch_sub(n, Relaxed);
+        if !self.third {
+            HELD.fetch_sub(n, Relaxed);
+        }
     }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        self.set(0);
+        let size = *self.size.get_mut();
+        self.sub(size);
     }
 }
 
@@ -112,6 +131,11 @@ pub enum Event {
     Failed(&'static str), // つながった後でも、error を起こす
 }
 
+// ws を http に、wss を https にする
+pub fn address(url: &web::url::Url) -> Option<Url> {
+    Url::parse(&format!("http{}", url.href().strip_prefix("ws")?), None).ok()
+}
+
 #[derive(Default)]
 pub struct Wires {
     list: Vec<Wire>,
@@ -119,23 +143,43 @@ pub struct Wires {
 }
 
 impl Wires {
-    pub fn open(&mut self, id: u32, url: &web::url::Url, client: &Client) -> bool {
-        let Some(mut url) = url.href().strip_prefix("ws").and_then(|rest| Url::parse(&format!("http{rest}"), None).ok()) else { return false };
+    pub fn open(&mut self, id: u32, url: &web::url::Url, client: &Client, held: Arc<Held>) -> bool {
+        let Some(mut url) = address(url) else { return false };
         crate::hsts::upgrade(&mut url);
         let guard = Guard::new(Initiator::new(client.clone(), ""), "", "websocket", Credentials::Include);
         let scope = guard.cookies(&Request::get(url.clone()));
-        self.list.push(Wire { id, url, client: client.clone(), scope, stage: Stage::Waiting, conn: Conn::None, slot: None, since: now_ms(), answered: 0, broken: false, closing: false, sending: VecDeque::new(), held: Held { size: 0, third: client.third_party }, at: 0, full: false });
+        self.list.push(Wire { id, url, client: client.clone(), scope, stage: Stage::Waiting, conn: Conn::None, slot: None, since: now_ms(), answered: 0, broken: false, closing: false, sending: VecDeque::new(), size: 0, held, at: 0, full: false });
         true
     }
 
     // ページが送る 1 通を、ためておけるか。できなければ、次の poll で切る
     pub fn room(&mut self, id: u32, len: usize) -> bool {
-        self.find(id).is_none_or(|wire| wire.room(len))
+        let Some(wire) = self.find(id) else { return true };
+        if !wire.held.room(len) {
+            wire.overflow();
+        }
+        !wire.full
+    }
+
+    // ためておけなかったものとして、次の poll で切る
+    pub fn overflow(&mut self, id: u32) {
+        if let Some(wire) = self.find(id) {
+            wire.overflow();
+        }
     }
 
     pub fn send(&mut self, id: u32, data: Vec<u8>) {
         if let Some(wire) = self.find(id) {
+            wire.held.add(data.len());
             wire.push(data);
+        }
+    }
+
+    // もう held に足してあるものを送る
+    pub fn send_held(&mut self, id: u32, data: Vec<u8>, held: &Held) {
+        match self.find(id) {
+            Some(wire) => wire.push(data),
+            None => held.sub(data.len()),
         }
     }
 
@@ -198,24 +242,27 @@ impl From<Trouble> for String {
     }
 }
 
+impl Drop for Wire {
+    fn drop(&mut self) {
+        self.held.sub(self.size);
+    }
+}
+
 impl Wire {
-    fn room(&mut self, len: usize) -> bool {
-        let size = self.held.size + len;
-        self.full |= if self.held.third { size > THIRD_HELD } else { size > SHARE && HELD.load(Relaxed) + len > MAX_HELD };
-        if self.full {
-            self.sending.clear();
-            self.held.set(0);
-            self.at = 0;
-        }
-        !self.full
+    fn overflow(&mut self) {
+        self.full = true;
+        self.sending.clear();
+        self.held.sub(self.size);
+        (self.size, self.at) = (0, 0);
     }
 
     // close と pong は、room で断らずに送る
     fn push(&mut self, mut data: Vec<u8>) {
         if self.full {
+            self.held.sub(data.len());
             return;
         }
-        self.held.set(self.held.size + data.len());
+        self.size += data.len();
         match self.sending.back_mut() {
             Some(last) if last.len() + data.len() <= CHUNK => last.append(&mut data), // 短いものはまとめる
             _ => self.sending.push_back(data),
@@ -274,9 +321,9 @@ impl Wire {
         if self.broken {
             return Ok(!self.closing);
         }
-        let before = self.held.size - self.at;
+        let before = self.size - self.at;
         let written = self.write(until);
-        let left = self.held.size - self.at;
+        let left = self.size - self.at;
         if !self.closing && left < before {
             events.push((self.id, Event::Sent(before - left)));
         }
@@ -297,7 +344,8 @@ impl Wire {
             let n = self.conn.write(&data[self.at..])?;
             self.at += n;
             if self.at == data.len() {
-                self.held.set(self.held.size - self.at);
+                self.held.sub(self.at);
+                self.size -= self.at;
                 self.at = 0;
                 self.sending.pop_front();
             }
@@ -353,14 +401,12 @@ impl Wire {
     }
 }
 
-pub fn deliver(vm: &mut Vm, events: Vec<(u32, Event)>) {
-    for (id, event) in events {
-        match event {
-            Event::Open(headers) => web::websocket::opened(vm, id, &headers),
-            Event::Data(data) => web::websocket::received(vm, id, &data),
-            Event::Sent(n) => web::websocket::sent(vm, id, n),
-            Event::Closed(why) => web::websocket::closed(vm, id, &why),
-            Event::Failed(why) => web::websocket::failed(vm, id, why),
-        }
+pub fn deliver(vm: &mut Vm, id: u32, event: Event) {
+    match event {
+        Event::Open(headers) => web::websocket::opened(vm, id, &headers),
+        Event::Data(data) => web::websocket::received(vm, id, &data),
+        Event::Sent(n) => web::websocket::sent(vm, id, n),
+        Event::Closed(why) => web::websocket::closed(vm, id, &why),
+        Event::Failed(why) => web::websocket::failed(vm, id, why),
     }
 }

@@ -5,6 +5,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::collections::VecDeque;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell, UnsafeCell};
 use web::net::{Credentials, Redirect, Tainting};
@@ -1203,7 +1204,7 @@ impl Ahead {
 
     // 要求元を、分かっている決まりに合わせる
     fn settle(&mut self) {
-        let context = Context { sandbox: self.csp.sandbox(), csp: Rc::new(self.csp.clone()), space: self.space, storage: self.storage, ..Context::default() };
+        let context = Context { sandbox: self.csp.sandbox(), csp: Arc::new(self.csp.clone()), space: self.space, storage: self.storage, ..Context::default() };
         self.batch.from = Initiator::new(context.client(self.base.as_str()), &self.policy);
     }
 

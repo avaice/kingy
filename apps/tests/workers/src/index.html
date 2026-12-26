@@ -1,0 +1,156 @@
+<!doctype html>
+<title>start</title>
+<p></p>
+<script>
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+const start = (source) => new Worker(URL.createObjectURL(new Blob([source])));
+const next = (worker) => new Promise((done, fail) => {
+  worker.onmessage = (e) => done(e.data);
+  worker.onerror = (e) => fail(new Error(e.message));
+});
+const same = (got, want) => {
+  if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(JSON.stringify(got) + " is not " + JSON.stringify(want));
+};
+const COUNT = `const count = (n) => { let found = 0; next: for (let i = 2; i < n; i++) { for (let d = 2; d * d <= i; d++) if (i % d === 0) continue next; found++; } return found; };`;
+
+const tests = {
+  async messages() {
+    const worker = start(`onmessage = (e) => postMessage({ got: e.data, name: typeof document });`);
+    for (let i = 0; i < 50; i++) {
+      worker.postMessage([i, "あ"]);
+      same(await next(worker), { got: [i, "あ"], name: "undefined" });
+    }
+    worker.terminate();
+  },
+
+  // 計算が終わるのを待つ間も、ページのタイマーは止まらない
+  async parallel() {
+    const workers = [0, 1, 2].map(() => start(COUNT + `onmessage = (e) => postMessage(count(e.data));`));
+    let ticks = 0;
+    const timer = setInterval(() => ticks++, 10);
+    const answers = workers.map(next);
+    workers.forEach((worker) => worker.postMessage(60000));
+    same(await Promise.all(answers), [6057, 6057, 6057]);
+    clearInterval(timer);
+    if (ticks < 5) throw new Error("the page stopped: " + ticks);
+    workers.forEach((worker) => worker.terminate());
+  },
+
+  // 計算中の Worker に送っても、ページは待たされない
+  async busy() {
+    const worker = start(`onmessage = (e) => { postMessage(e.data); for (const end = performance.now() + e.data; performance.now() < end;); };`);
+    worker.postMessage(1000);
+    same(await next(worker), 1000);
+    const at = performance.now();
+    worker.postMessage(0);
+    await sleep(50);
+    const waited = performance.now() - at;
+    if (waited > 500) throw new Error("the page stopped: " + waited);
+    same(await next(worker), 0);
+    worker.terminate();
+  },
+
+  // 終わらないスクリプトを止める。止めたスレッドは、次の Worker のために空く
+  async terminate() {
+    for (let i = 0; i < 40; i++) {
+      const worker = start(`postMessage(1); for (;;);`);
+      same(await next(worker), 1);
+      worker.terminate();
+    }
+  },
+
+  // 組み込みの関数の途中のものは、すぐには止まらない。作り直しても、番地を使い切らない
+  async slow() {
+    for (let i = 0; i < 12; i++) {
+      const worker = start(`postMessage(1); ("a".repeat(LENGTH)).indexOf("a".repeat(LENGTH / 2) + "b");`.replaceAll("LENGTH", 60000));
+      same(await next(worker), 1);
+      worker.terminate();
+    }
+  },
+
+  // 終わらない正規表現も止まる
+  async regexp() {
+    for (let i = 0; i < 4; i++) {
+      const worker = start(`postMessage(1); /^(a+)+$/.test("a".repeat(60) + "b");`);
+      same(await next(worker), 1);
+      worker.terminate();
+    }
+  },
+
+  // 上限を超えた分は error になり、ページや iframe の分の番地は残る
+  async many() {
+    const workers = Array.from({ length: 20 }, () => start(`postMessage(1);`));
+    const results = await Promise.allSettled(workers.map(next));
+    const started = results.filter((result) => result.status === "fulfilled").length;
+    if (started < 8 || started > 16) throw new Error("started: " + started);
+    const frame = document.createElement("iframe");
+    const loaded = new Promise((done) => onmessage = (e) => done(e.data));
+    frame.srcdoc = "<script>parent.postMessage('loaded', '*')<\/script>";
+    document.body.append(frame);
+    same(await loaded, "loaded");
+    frame.remove();
+    workers.forEach((worker) => worker.terminate());
+    return started + " started";
+  },
+
+  async close() {
+    const worker = start(`postMessage("last"); close(); setTimeout(() => postMessage("never"), 0);`);
+    same(await next(worker), "last");
+    worker.onmessage = () => { document.title = "fail: a closed worker"; };
+    await sleep(100);
+  },
+
+  async timers() {
+    const worker = start(`const t = performance.now(); setTimeout(() => postMessage([performance.now() - t >= 49, Math.abs(Date.now() - t0) < 60000]), 50); const t0 = Date.now();`);
+    same(await next(worker), [true, true]);
+    worker.terminate();
+  },
+
+  async errors() {
+    const worker = start(`throw new Error("oops");`);
+    const message = await next(worker).then(() => "", (e) => e.message);
+    if (!message.includes("oops")) throw new Error(message);
+  },
+
+  // 通信は親のスレッドを通る
+  async fetches() {
+    const worker = start(`fetch("http://127.0.0.1:1/").then(() => "answered", (e) => e.name).then(postMessage);`);
+    same(await next(worker), "TypeError");
+    worker.terminate();
+  },
+
+  async video() {
+    const video = document.createElement("video");
+    video.muted = true;
+    video.src = "pattern.mp4";
+    document.body.append(video);
+    const event = (name) => new Promise((done) => video.addEventListener(name, done, { once: true }));
+    const ended = event("ended");
+    await video.play();
+    await ended;
+    const frames = video.getVideoPlaybackQuality();
+    if (frames.totalVideoFrames < 80) throw new Error("frames: " + frames.totalVideoFrames);
+    for (const at of [2.5, 0.4, 1.3]) {
+      const seeked = event("seeked");
+      video.currentTime = at;
+      await seeked;
+    }
+    return frames.totalVideoFrames - frames.droppedVideoFrames + " frames";
+  },
+};
+
+(async () => {
+  for (const [name, test] of Object.entries(tests)) {
+    document.title = name;
+    const at = performance.now();
+    try {
+      const note = await test();
+      document.querySelector("p").append(`${name}: ${Math.round(performance.now() - at)} ms${note ? ", " + note : ""}; `);
+    } catch (e) {
+      document.title = `fail: ${name}: ${e.message}`;
+      return;
+    }
+  }
+  document.title = "ok";
+})();
+</script>
