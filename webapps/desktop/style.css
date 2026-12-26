@@ -6,11 +6,11 @@ body { font: 12px/16px sans-serif; color: #1a1c20; cursor: default; user-select:
 #logo { display: none; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
 #desk.plain #logo { display: block; }
 
-.item { position: absolute; width: 76px; height: 72px; display: flex; flex-direction: column; align-items: center; padding-top: 4px; }
-.item img { width: 32px; height: 32px; flex: none; }
-.ico { position: relative; flex: none; width: 32px; height: 32px; }
+.item { position: absolute; width: 84px; height: 80px; display: flex; flex-direction: column; align-items: center; padding-top: 4px; }
+.item img { width: 40px; height: 40px; flex: none; }
+.ico { position: relative; flex: none; width: 40px; height: 40px; }
 .item .mark { position: absolute; left: 0; bottom: 0; width: 16px; height: 16px; }
-.item span { max-width: 74px; max-height: 32px; margin-top: 2px; padding: 0 2px; overflow: hidden; overflow-wrap: anywhere; text-align: center; color: #fff; text-shadow: 1px 1px 0 #000; }
+.item span { max-width: 82px; max-height: 32px; margin-top: 2px; padding: 0 2px; overflow: hidden; overflow-wrap: anywhere; text-align: center; color: #fff; text-shadow: 1px 1px 0 #000; }
 .item.sel img, .item.drop img { opacity: 0.6; }
 .item.sel span, .item.drop span { background: #2460b9; text-shadow: none; }
 .item.cut img { opacity: 0.4; }

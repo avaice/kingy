@@ -3,7 +3,7 @@ name: kingy-docs
 description: Kingy の機能、動作環境、対応機器、権限、システムコール、開発ルールに関する質問に答えるときに使う。
 ---
 
-ユーザー領域の docs/ から質問に関係するページを explorer_read_text で読み、記載を確認してから答える。パスはルートから指定する。
+ユーザースペースの docs/ から質問に関係するページを explorer_read_text で読み、記載を確認してから答える。パスはルートから指定する。
 
 - 概要・機能・動作環境は docs/index.html
 - 仕様の目次は docs/specs.html

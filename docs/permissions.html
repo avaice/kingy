@@ -102,7 +102,7 @@
   <tbody>
     <tr><td>READ_SYSTEM_LOG</td><td>システムログの読み取り</td><td><code>ERROR</code></td></tr>
     <tr><td>READ_SYSCALL_LOG</td><td>システムコールの記録の読み取り</td><td><code>ERROR</code></td></tr>
-    <tr><td>APPLY_UPDATE</td><td>更新の適用（カーネルとユーザー領域）</td><td>2</td></tr>
+    <tr><td>APPLY_UPDATE</td><td>更新の適用（カーネルとユーザースペース）</td><td>2</td></tr>
     <tr><td>INSTALL_APP</td><td>アプリのインストール・置き換え</td><td><code>ERROR</code></td></tr>
     <tr><td>REMOVE_APP</td><td>アプリの削除</td><td><code>ERROR</code></td></tr>
     <tr><td>FORMAT_DRIVE</td><td>外部の USB メモリの初期化</td><td>2</td></tr>
@@ -251,7 +251,7 @@
   </tbody>
 </table>
 
-<p>本体は、カーネルとユーザー領域の大きさ（4 バイトずつ、リトルエンディアン）のあとに、カーネル（393216 バイトまで）とユーザー領域（134217728 バイトまで）を続けたもの。</p>
+<p>本体は、カーネルとユーザースペースの大きさ（4 バイトずつ、リトルエンディアン）のあとに、カーネル（393216 バイトまで）とユーザースペース（134217728 バイトまで）を続けたもの。</p>
 
 <ol>
   <li>カーネルは、書き込みの前に、署名・ハッシュ・大きさ・本体の形式を検証しなければならない。1 つでも通らなければ、何も書いてはならない（戻り値 1）。</li>

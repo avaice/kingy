@@ -9,5 +9,5 @@
   "askSave": "「{name}」への変更を保存しますか？", "overwrite": "「{name}」は既にあります。上書きしますか？",
   "loadFailed": "読み込めませんでした", "notText": "テキストのファイルだけ開けます", "saveFailed": "保存できませんでした",
   "badName": "この名前は使えません", "noFile": "ファイルが見つかりません",
-  "userSpace": "ユーザー領域"
+  "userSpace": "ユーザースペース"
 }
