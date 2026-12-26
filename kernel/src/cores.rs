@@ -14,7 +14,7 @@ pub fn index() -> usize {
 #[cfg(target_arch = "x86_64")]
 mod start;
 #[cfg(target_arch = "x86_64")]
-pub use start::{count, end_of_interrupt, interrupt, nmi_entry, start, stop_others};
+pub use start::{answer_forget, count, end_of_interrupt, forget_pages, interrupt, nmi_entry, start, stop_others};
 
 // 32bit 版は、起動したコアだけで動かす
 #[cfg(target_arch = "x86")]
@@ -25,5 +25,7 @@ mod single {
         1
     }
     pub fn interrupt(_: usize) {}
+    pub fn forget_pages(_: usize) {}
+    pub fn answer_forget(_: usize) {}
     pub fn stop_others() {}
 }

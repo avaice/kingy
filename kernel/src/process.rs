@@ -5,6 +5,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 // アプリの数は決めない。空きメモリが LOW_MEMORY を切っていたら起動しない
 const LOW_MEMORY: usize = 16 * 1024 * 1024;
 const SERVICES: usize = 4;       // 同時に動かせるサービス（コネクタ経由で起動した、画面を持たないアプリ）の数
+const THREADS: usize = 32;       // 1つのアプリが同時に持てる、最初のもの以外のスレッドの数
 pub const CHILDREN: usize = 16;  // 同時に動かせる子のタスク（親の窓の一部に絵を出す。embed.rs）の数
 const HOME: usize = 0;           // タスク0 = ホーム画面（カーネル）
 const STACK_SIZE: usize = 16384; // アプリごとのカーネルスタック（割り込みやシステムコールの処理に使う）
@@ -18,6 +19,7 @@ enum Kind {
     App,
     Service, // コネクタ経由で起動した、画面を持たないアプリ
     Child,   // 親の窓の一部に絵を出す（embed.rs）
+    Thread,  // アプリの2つ目からのスレッド（spawn_thread）。アドレス空間や権限などは、最初のスレッドのタスク（owner）が持つ
     Worker,  // カーネルの時間のかかる仕事（spawn_worker）
     Idle,    // 起動したコア以外の、することがないとき（コアごとに 1 つ）
 }
@@ -34,6 +36,7 @@ enum Confirmation {
 struct Task {
     used: bool,
     kind: Kind,
+    owner: usize,  // Thread だけが持つ。アプリの最初のスレッドのタスク
     running: bool, // どこかのコアで動いている
     first_core: bool, // 起動したコアでだけ動かす
     stack: usize,  // カーネルスタックと fxsave の場所（STACK_PAGES ページ）。タスクが終わっても、次に使うタスクのために残す
@@ -52,11 +55,14 @@ struct Task {
     waiting: bool,       // コネクタやユーザーの返事を待っている（その間は動かさない）
     sleep_until: u64,    // WAIT で眠っている期限（起動してからの ms）。眠っていなければ 0
     woken: bool,         // 前に WAIT から戻った後に、起こすきっかけが届いた
+    address: usize,      // WAIT_ADDRESS で待っている番地（0 = なし）
     result: Option<u64>, // 返ってきた返事の大きさ
     confirmed: bool,     // 確認を求めたシステムコールへの返事
     close_requested: bool,
     handles_close: bool,
-    killed: bool,        // ほかのタスクに終わらされた
+    killed: bool,        // 終わらせる。どのスレッドも、ユーザー空間との境界で終わる
+    ending: (u64, Option<Fault>), // killed のときの、終了コードとエラー
+    threaded: bool,      // スレッドを作ったことがある
     permissions: u8,     // 使える権限（user::READ など）。サービスはコネクタに書いた分だけ
     doomed: bool,        // カーネルの中でメモリが足りなくなった。システムコールから戻るときに終わらせる
     scratch: usize,      // doomed のとき、書き込み先の代わりに写す使い捨てのページ（0 = まだない）
@@ -79,18 +85,24 @@ impl Task {
 
     // どのコアで動かしてもよい
     fn movable(&self) -> bool {
-        matches!(self.kind, Kind::App | Kind::Service | Kind::Child) && !self.first_core
+        matches!(self.kind, Kind::App | Kind::Service | Kind::Child | Kind::Thread) && !self.first_core
     }
 
     // 順番を渡してよい
     fn ready(&self) -> bool {
         let frozen = crate::power::frozen() && !matches!(self.kind, Kind::Home | Kind::Worker);
-        self.used && !frozen && !self.waiting && (self.woken || self.sleep_until <= crate::timer::ticks())
+        self.used && !frozen && !self.waiting && (self.sleep_until <= crate::timer::ticks() || if self.address != 0 { self.leaving() } else { self.woken })
+    }
+
+    // ユーザー空間との境界で終わる
+    fn leaving(&self) -> bool {
+        self.killed || self.close_requested && !self.handles_close
     }
 
     const EMPTY: Task = Task {
         used: false,
         kind: Kind::Home,
+        owner: HOME,
         running: false,
         first_core: false,
         stack: 0,
@@ -109,11 +121,14 @@ impl Task {
         waiting: false,
         sleep_until: 0,
         woken: false,
+        address: 0,
         result: None,
         confirmed: false,
         close_requested: false,
         handles_close: false,
         killed: false,
+        ending: (0, None),
+        threaded: false,
         permissions: user::ALL,
         doomed: false,
         scratch: 0,
@@ -125,6 +140,7 @@ impl Task {
 static mut TASKS: Table<Task> = Table::new(&Task::EMPTY);
 
 static mut CURRENT: [usize; cores::MAX] = [HOME; cores::MAX]; // コアごとの、動いているタスク
+static mut CURRENT_APP: [usize; cores::MAX] = [HOME; cores::MAX]; // そのアプリの、最初のスレッドのタスク
 static mut IDLE: [usize; cores::MAX] = [HOME; cores::MAX]; // コアごとの、することがないときのタスク
 static mut CALLED: [bool; cores::MAX] = [false; cores::MAX]; // 休んでいるコアを起こした
 static SLICE_OVER: [AtomicBool; cores::MAX] = [const { AtomicBool::new(false) }; cores::MAX]; // 続けて動かす時間が終わった
@@ -262,16 +278,16 @@ pub fn reset_screens(old_pages: usize) {
 
 // task が次に選ばれたら、space の entry から args を引数にして動き出すようにする
 fn start(task: usize, app: usize, space: usize, entry: usize, args: [usize; 2]) {
-    start_at(task, app, space, entry, args, user::enter as *const ());
+    start_at(task, app, space, entry, args, user::STACK_TOP, user::enter as *const ());
 }
 
-fn start_at(task: usize, app: usize, space: usize, entry: usize, args: [usize; 2], enter: *const ()) {
+fn start_at(task: usize, app: usize, space: usize, entry: usize, args: [usize; 2], stack: usize, enter: *const ()) {
     // switch_stack が保存レジスタを取り出して、enter に ret するように積んでおく
     let top = stack_top(task);
     #[cfg(target_arch = "x86")]
-    let frame = [args[1], args[0], entry, 0, enter as usize]; // edi, esi, ebx, ebp, eip
+    let frame = [args[1], args[0], entry, stack, enter as usize]; // edi, esi, ebx, ebp, eip
     #[cfg(target_arch = "x86_64")]
-    let frame = [0, args[1], args[0], entry, 0, 0, enter as usize];
+    let frame = [0, args[1], args[0], entry, 0, stack, enter as usize]; // r15, r14, r13, r12, rbx, rbp, rip
     let rsp = top - size_of_val(&frame);
     unsafe { (rsp as *mut usize).copy_from_nonoverlapping(frame.as_ptr(), frame.len()) };
     tasks()[task] = Task {
@@ -445,7 +461,7 @@ pub fn spawn_worker(work: extern "C" fn()) -> bool {
     let Some(task) = slot(Kind::Worker) else {
         return false;
     };
-    start_at(task, 0, paging::kernel_space(), work as usize, [0; 2], enter_worker as *const ());
+    start_at(task, 0, paging::kernel_space(), work as usize, [0; 2], 0, enter_worker as *const ());
     true
 }
 
@@ -459,9 +475,92 @@ extern "C" fn enter_worker() -> ! {
 }
 
 extern "C" fn finish_worker() -> ! {
-    tasks()[current()].used = false;
+    finish()
+}
+
+// 動いているタスクだけを終わらせる
+fn finish() -> ! {
+    tasks()[thread()].used = false;
     schedule(); // 終わったタスクは二度と選ばれないので、ここには戻ってこない
     unreachable!()
+}
+
+// 動いているアプリに、entry から argument を引数にして動くスレッドを足す。stack はスタックの上端
+pub fn spawn_thread(entry: usize, stack: usize, argument: usize) -> Option<()> {
+    let owner = current();
+    if tasks().iter().filter(|t| t.used && t.kind == Kind::Thread && t.owner == owner).count() >= THREADS {
+        return None;
+    }
+    let task = slot(Kind::Thread)?;
+    start_at(task, tasks()[owner].app, tasks()[owner].space, entry, [argument, 0], stack & !15, user::enter as *const ());
+    tasks()[task].owner = owner;
+    tasks()[owner].threaded = true;
+    Some(())
+}
+
+// 動いているスレッドを終わらせる。最初のスレッドなら、何もせずに戻る
+pub fn exit_thread() {
+    if thread() != current() {
+        finish();
+    }
+}
+
+// アプリのほかのスレッドがすべて止まるまで待つ（最初のスレッドから呼ぶ）
+fn end_threads() {
+    let owner = current();
+    tasks()[owner].killed = true; // 動いているスレッドは、ユーザー空間との境界で終わる
+    let mut called = false;
+    loop {
+        let mut running = false;
+        for task in tasks().iter_mut().filter(|t| t.used && t.kind == Kind::Thread && t.owner == owner) {
+            // 止まっているスレッドは、ユーザー空間から割り込まれたか、眠っているだけで、カーネルのものを持っていない
+            (task.used, running) = (task.running, running | task.running);
+        }
+        if !running {
+            return;
+        }
+        if !core::mem::replace(&mut called, true) {
+            for core in sharing_cores() {
+                SLICE_OVER[core].store(true, Ordering::Relaxed);
+                cores::interrupt(core);
+            }
+        }
+        lock::without(core::hint::spin_loop);
+    }
+}
+
+// 動いているアプリのスレッドを動かしている、ほかのコア
+fn sharing_cores() -> impl Iterator<Item = usize> {
+    let (me, app) = (cores::index(), current());
+    (0..cores::count()).filter(move |&core| core != me && app != HOME && unsafe { CURRENT_APP[core] } == app)
+}
+
+// 動いているアプリの番地 virt から pages ページを外して、返す。返したページの数を返す
+pub fn unmap(virt: usize, pages: usize) -> usize {
+    const BATCH: usize = 64;
+    let space = space();
+    let mut freed = 0;
+    for first in (0..pages).step_by(BATCH) {
+        let mut batch = [0; BATCH];
+        let mut len = 0;
+        for page in first..pages.min(first + BATCH) {
+            if let Some(phys) = paging::unmap_user_page(space, virt + page * memory::PAGE_SIZE) {
+                batch[len] = phys;
+                len += 1;
+            }
+        }
+        if len == 0 {
+            continue;
+        }
+        // どのコアからも書けなくなってから返す
+        paging::forget();
+        sharing_cores().for_each(cores::forget_pages);
+        for &phys in &batch[..len] {
+            memory::free(phys);
+        }
+        freed += len;
+    }
+    freed
 }
 
 // 他のタスクに順番を譲る。どこにもやることがなければ、次の割り込みまで CPU を止める（割り込みを止めた状態で呼ぶ）
@@ -506,6 +605,15 @@ pub fn reply(data: &[u8]) {
 // 動いているアプリを終わらせて、次のタスクに切り替える（exit システムコールや、アプリのエラーから呼ばれる）
 pub fn exit(code: u64, fault: Option<Fault>) -> ! {
     let current = current();
+    if thread() != current {
+        // 最初のスレッドがカーネルの中で持っているものを片付けられるように、終わるのは任せる
+        if !tasks()[current].killed {
+            tasks()[current].ending = (code, fault);
+            kill(current);
+        }
+        finish();
+    }
+    end_threads();
     net::socket::release(current); // 閉じ忘れた接続を切る
     profile::release(current);
     paging::switch(paging::kernel_space()); // 解放するアドレス空間を使ったままにしない
@@ -579,7 +687,7 @@ pub fn exit(code: u64, fault: Option<Fault>) -> ! {
 
 // 次のタスクに切り替える
 pub fn schedule() {
-    let (current, core, count) = (current(), cores::index(), tasks().len());
+    let (current, core, count) = (thread(), cores::index(), tasks().len());
     // 起動したコアにはいつもホームがいる。ほかのコアは、動かすものがなければ休む
     let next = (1..=count).map(|i| (current + i) % count).find(|&task| can_run(task, core));
     switch_to(next.unwrap_or(unsafe { IDLE[core] }));
@@ -587,7 +695,7 @@ pub fn schedule() {
 
 // core 番のコアが、次に task を動かしてよいか
 fn can_run(task: usize, core: usize) -> bool {
-    let mine = task == current();
+    let mine = task == thread();
     let task = &tasks()[task];
     if !task.ready() || task.running && !mine {
         return false;
@@ -624,7 +732,7 @@ pub fn prepare_core(core: usize) -> Option<usize> {
         if IDLE[core] == HOME {
             let task = slot(Kind::Idle)?;
             tasks()[task] = Task { used: true, kind: Kind::Idle, running: true, stack: tasks()[task].stack, space: paging::kernel_space(), ..Task::EMPTY };
-            (IDLE[core], CURRENT[core]) = (task, task);
+            (IDLE[core], CURRENT[core], CURRENT_APP[core]) = (task, task, task);
         }
         Some(stack_top(IDLE[core]))
     })
@@ -655,25 +763,48 @@ pub fn slice_over() -> bool {
 
 // 動いているタスクを、起動したコアに移す（割り込みを止めた状態で呼ぶ）
 pub fn move_to_first_core() {
-    tasks()[current()].first_core = true;
+    tasks()[thread()].first_core = true;
     while cores::index() != 0 {
         schedule();
     }
 }
 
 pub fn leave_first_core() {
-    tasks()[current()].first_core = false;
+    tasks()[thread()].first_core = false;
 }
 
 // 動いているタスクを、wake されるか ms 経つまで眠らせる（割り込みを止めた状態で呼ぶ）。
 // 前に戻ってから wake されていれば、すぐ戻る。調べてから眠るまでの間に届いたものを取りこぼさない
 pub fn sleep(ms: u64) {
-    let current = current();
+    let current = thread();
     if !tasks()[current].woken {
         tasks()[current].sleep_until = crate::timer::ticks().saturating_add(ms);
         schedule();
     }
     (tasks()[current].sleep_until, tasks()[current].woken) = (0, false);
+}
+
+// 動いているスレッドを、同じアプリのスレッドが address を wake_address するか、ms 経つまで眠らせる。起こされたら true
+pub fn sleep_on(address: usize, ms: u64) -> bool {
+    let current = thread();
+    tasks()[current].address = address;
+    tasks()[current].sleep_until = crate::timer::ticks().saturating_add(ms);
+    schedule();
+    tasks()[current].sleep_until = 0;
+    core::mem::take(&mut tasks()[current].address) == 0
+}
+
+// 動いているアプリの、address で眠っているスレッドを count 個まで起こす。起こした数を返す
+pub fn wake_address(address: usize, count: usize) -> usize {
+    let app = current();
+    let sleeping = tasks().iter_mut().enumerate().filter(|(i, t)| t.used && t.address == address && (*i == app || t.kind == Kind::Thread && t.owner == app));
+    let mut woken = 0;
+    for (_, task) in sleeping.take(count) {
+        (task.address, task.sleep_until) = (0, 0);
+        woken += 1;
+    }
+    call_cores();
+    woken
 }
 
 // task が待っていたかもしれないことが起きた（割り込みを止めた状態で呼ぶ）
@@ -705,13 +836,16 @@ pub fn run_home() {
 }
 
 fn switch_to(next: usize) {
-    let current = current();
+    let current = thread();
     if next == current {
         return;
     }
 
     check_stack(current);
-    unsafe { CURRENT[cores::index()] = next };
+    unsafe {
+        CURRENT[cores::index()] = next;
+        CURRENT_APP[cores::index()] = if tasks()[next].kind == Kind::Thread { tasks()[next].owner } else { next };
+    }
     (tasks()[current].running, tasks()[next].running) = (false, true);
     if next == HOME {
         paging::switch(paging::kernel_space());
@@ -873,10 +1007,10 @@ pub fn poll_close_request() -> bool {
 
 // ほかのタスクを終わらせる。ユーザー空間との境界で終わる
 pub fn kill(task: usize) -> bool {
-    if task == HOME || matches!(kind(task), None | Some(Kind::Worker | Kind::Idle)) {
+    if task == HOME || matches!(kind(task), None | Some(Kind::Worker | Kind::Idle | Kind::Thread)) {
         return false;
     }
-    if task == current() {
+    if task == thread() {
         exit(0, None);
     }
     tasks()[task].killed = true;
@@ -907,8 +1041,9 @@ pub fn restart_shell() -> ! {
 // ディスクやネットワークの処理を中断しないよう、ユーザー空間との境界で終了する。
 pub fn finish_close_request() {
     let task = &tasks()[current()];
-    if task.killed || task.close_requested && !task.handles_close {
-        exit(0, None);
+    if task.leaving() {
+        exit_thread();
+        exit(task.ending.0, task.ending.1);
     }
 }
 
@@ -920,8 +1055,13 @@ pub fn redraw() {
     }
 }
 
-// 動いているタスクの番号
+// 動いているアプリのタスクの番号。どのスレッドでも、最初のスレッドのものを返す
 pub fn current() -> usize {
+    lock::with(|| unsafe { CURRENT_APP[cores::index()] })
+}
+
+// 動いているタスクの番号
+fn thread() -> usize {
     lock::with(|| unsafe { CURRENT[cores::index()] })
 }
 
@@ -1002,6 +1142,11 @@ fn finish_confirmation(allowed: bool) {
     desktop::clear_clicks();
     tasks()[task].confirmed = allowed;
     tasks()[task].waiting = false;
+}
+
+// アプリの最初のスレッドが動いている
+pub fn is_first_thread() -> bool {
+    thread() == current()
 }
 
 // 動いているタスクが使える権限
@@ -1089,7 +1234,7 @@ pub fn surface() -> bool {
         return true;
     }
     if task.surface != 0 {
-        user::unmap_surface(task.space, task.surface_pages); // 画面の大きさが変わる前のバッファ
+        unmap(user::SURFACE_BASE, task.surface_pages); // 画面の大きさが変わる前のバッファ
         task.surface = 0;
     }
     if task.frame_buffer == 0 {
@@ -1158,7 +1303,7 @@ pub fn resident_pages() -> usize {
 // 使い捨てのページを写して task を doomed にする（システムコールを終わらせてから終わらせる）。どうしても写せなければ false
 fn fill_for_kernel(task: usize, addr: usize) -> bool {
     let heap = (tasks()[task].heap_end - user::HEAP_BASE) / memory::PAGE_SIZE;
-    if !tasks()[task].doomed {
+    if !tasks()[task].doomed && reserve::contains(task, addr) {
         if let reserve::Fill::Mapped = reserve::fill(task, addr, heap, user::RESIDENT_MAX / memory::PAGE_SIZE) {
             return true;
         }
@@ -1176,15 +1321,20 @@ fn fill_for_kernel(task: usize, addr: usize) -> bool {
     })
 }
 
+// space のアプリの、最初のスレッドのタスク
+fn app_of(space: usize) -> Option<usize> {
+    (1..tasks().len()).find(|&t| tasks()[t].used && tasks()[t].kind != Kind::Thread && tasks()[t].space == space)
+}
+
 // space のアプリの予約のメモリの virt に、まだページがなければ渡す（別のアプリの返事を書き込むとき用）。渡せなければ false
 pub fn fill_reserved(space: usize, virt: usize) -> bool {
-    let Some(task) = (1..tasks().len()).find(|&t| tasks()[t].used && tasks()[t].space == space) else { return false };
+    let Some(task) = app_of(space) else { return false };
     reserve::contains(task, virt) && fill_for_kernel(task, virt)
 }
 
 // space の virt が、予約のメモリの中にある（さわれば、ページが渡される）
 pub fn in_reservation(space: usize, virt: usize) -> bool {
-    (1..tasks().len()).find(|&t| tasks()[t].used && tasks()[t].space == space).is_some_and(|task| reserve::contains(task, virt))
+    app_of(space).is_some_and(|task| reserve::contains(task, virt))
 }
 
 // 予約のメモリへのページフォルトを受ける。予約の外なら None、ページを渡せたら Some(true)、渡せなければ Some(false)（アプリは終わらせる）
@@ -1194,7 +1344,15 @@ pub fn demand_page(addr: usize, kernel: bool) -> Option<bool> {
     let task = &tasks()[current];
     let cr3: usize;
     unsafe { core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags)) };
-    if current == HOME || !task.used || cr3 != task.space || !reserve::contains(current, addr) {
+    if current == HOME || !task.used || cr3 != task.space {
+        return None;
+    }
+    if paging::is_mapped(task.space, addr) {
+        return Some(true); // 同じアプリの別のスレッドが、先にさわった
+    }
+    // システムコールの途中で、別のスレッドがバッファを手放していたら、予約の外でも使い捨てのページを渡す
+    let taken = kernel && task.threaded && paging::user_address(addr);
+    if !reserve::contains(current, addr) && !taken {
         return None;
     }
     if kernel {
@@ -1224,6 +1382,11 @@ pub fn exit_if_doomed() {
     }
 }
 
+// メモリが足りなくなって、終わるところ
+pub fn doomed() -> bool {
+    tasks()[current()].doomed
+}
+
 pub fn text_y() -> &'static mut usize {
     &mut tasks()[current()].text_y
 }
@@ -1242,7 +1405,7 @@ pub struct Info {
 
 // 動いているアプリとサービス（ホームとカーネルの仕事は除く）
 pub fn list() -> impl Iterator<Item = Info> {
-    (1..tasks().len()).filter(|&t| tasks()[t].used && !matches!(tasks()[t].kind, Kind::Worker | Kind::Idle)).map(|t| {
+    (1..tasks().len()).filter(|&t| tasks()[t].used && !matches!(tasks()[t].kind, Kind::Worker | Kind::Idle | Kind::Thread)).map(|t| {
         let task = &tasks()[t];
         Info {
             task: t,

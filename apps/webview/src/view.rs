@@ -153,7 +153,7 @@ impl Task {
 
     // 終わらせる
     fn end(self) {
-        kingy::kill(self.id as u8);
+        kingy::kill(self.id as u16);
         modal::remove_child(self.id);
         ENDED.get().push(self.id);
     }

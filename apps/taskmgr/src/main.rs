@@ -35,7 +35,7 @@ const GB: u64 = 1024 * MB;
 struct Table {
     list: Id,
     end: Id, // 終了ボタン
-    ids: Vec<u8>, // 行ごとのタスクの番号
+    ids: Vec<u16>, // 行ごとのタスクの番号
     sort: (usize, bool),
 }
 
@@ -298,7 +298,7 @@ impl App {
         }
     }
 
-    fn name_of(&self, id: u8) -> &str {
+    fn name_of(&self, id: u16) -> &str {
         if id == 0 {
             return tr("Home", "ホーム");
         }
@@ -324,7 +324,7 @@ impl App {
             .iter()
             .map(|p| Row::new(&[p.name(), &format!("{}", p.id), &format!("{} KB", p.heap_kb), caller(p), &permissions(p)]))
             .collect();
-        let ids: Vec<u8> = items.iter().map(|p| p.id).collect();
+        let ids: Vec<u16> = items.iter().map(|p| p.id).collect();
         let table = &self.tables[index];
         let Some(list) = self.panel.get::<List>(table.list) else { return };
         let same = list.rows.len() == rows.len() && list.rows.iter().zip(&rows).all(|(a, b)| a.cells == b.cells);
@@ -341,7 +341,7 @@ impl App {
         self.enable_end(index);
     }
 
-    fn chosen(&self, index: usize) -> Option<u8> {
+    fn chosen(&self, index: usize) -> Option<u16> {
         let table = &self.tables[index];
         let row = self.panel.get::<List>(table.list)?.selected().next()?;
         table.ids.get(row).copied()

@@ -1,5 +1,8 @@
 #![no_std]
 
+#[cfg(all(feature = "heap", not(feature = "host")))]
+extern crate alloc;
+
 pub mod ui;
 
 #[path = "../../../shared/remote_update.rs"]
@@ -27,6 +30,8 @@ mod heap;
 mod slab;
 #[cfg(all(feature = "heap", not(feature = "host")))]
 pub use heap::usage as heap_usage;
+#[cfg(all(feature = "heap", not(feature = "host")))]
+pub mod thread;
 
 // host: Mac の上で動かすとき、システムコールなどを動かす側（crates/apprun）が用意する
 #[cfg(feature = "host")]
@@ -900,11 +905,11 @@ pub fn apply_settings() {
 
 #[derive(Clone, Copy)]
 pub struct Process {
-    pub id: u8,               // タスクの番号
+    pub id: u16,              // タスクの番号
     pub service: bool,        // コネクタ経由で起動した、画面を持たないアプリ
     pub foreground: bool,     // 画面とキーボードを使っている
     pub waiting: bool,        // 呼んだコネクタの返事を待っている
-    pub caller: Option<u8>,   // サービスを呼んだタスクの番号（0 はホーム）
+    pub caller: Option<u16>,  // サービスを呼んだタスクの番号（0 はホーム）
     pub heap_kb: u32,
     pub permissions: u8,      // Permission を足したもの
     name: [u8; 24],
@@ -930,11 +935,11 @@ pub fn processes(buf: &mut [Process]) -> &[Process] {
     let count = ok(syscall(PROCESSES, [raw.as_mut_ptr() as u64, (max * 40) as u64, 0, 0, 0, 0])).unwrap_or(0) as usize;
     for (slot, bytes) in buf.iter_mut().zip(raw.chunks_exact(40)).take(count) {
         *slot = Process {
-            id: bytes[0],
+            id: u16::from_le_bytes([bytes[0], bytes[33]]),
             service: bytes[1] == 1,
             foreground: bytes[2] == 1,
             waiting: bytes[2] == 2,
-            caller: (bytes[3] != 0xFF).then_some(bytes[3]),
+            caller: Some(u16::from_le_bytes([bytes[3], bytes[34]])).filter(|&caller| caller != 0xFFFF),
             heap_kb: u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
             permissions: bytes[32],
             name: bytes[8..32].try_into().unwrap(),
@@ -944,7 +949,7 @@ pub fn processes(buf: &mut [Process]) -> &[Process] {
 }
 
 // タスクを終わらせる
-pub fn kill(id: u8) -> bool {
+pub fn kill(id: u16) -> bool {
     interactive() && ok(syscall(KILL, [u64::from(id), 0, 0, 0, 0, 0])).is_some()
 }
 

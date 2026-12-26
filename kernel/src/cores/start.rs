@@ -56,6 +56,25 @@ pub fn interrupt(core: usize) {
     send(unsafe { IDS[core] }, FIXED | timer::CORE_VECTOR as u32);
 }
 
+static FORGET: [AtomicBool; MAX] = [const { AtomicBool::new(false) }; MAX];
+
+// core 番のコアが覚えているページの登録を忘れさせて、終わるまで待つ（ロックを持って呼ぶ）
+pub fn forget_pages(core: usize) {
+    FORGET[core].store(true, Ordering::SeqCst);
+    interrupt(core);
+    while FORGET[core].load(Ordering::Acquire) {
+        ::core::hint::spin_loop();
+    }
+}
+
+// 頼まれていたら忘れる。割り込みと、割り込みを止めてロックを待っている間に呼ぶ
+pub fn answer_forget(core: usize) {
+    if FORGET[core].load(Ordering::Acquire) {
+        paging::forget();
+        FORGET[core].store(false, Ordering::Release);
+    }
+}
+
 pub fn end_of_interrupt() {
     write(EOI, 0);
 }
