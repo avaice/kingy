@@ -1206,7 +1206,7 @@ impl Screen {
                 page.layouter.mark(video.node);
                 *fitted = true;
             }
-            painter.add_image(&name, paint::Image { pixels, width: size.0 as u32, height: size.1 as u32, natural, opaque: true });
+            painter.add_frame(&name, pixels, (size.0 as u32, size.1 as u32), natural);
         }
     }
 
