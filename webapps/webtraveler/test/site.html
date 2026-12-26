@@ -5,6 +5,7 @@
 <p id="text">copied</p>
 <button onclick="getSelection().selectAllChildren(document.getElementById('text')); log(document.execCommand('copy'))">Copy</button>
 <button onclick="log(window.open('https://example.com/') === null)">Open</button>
+<noscript>JavaScript is off</noscript>
 <script>
 const log = (result) => { document.title += ` ${result}`; };
 </script>

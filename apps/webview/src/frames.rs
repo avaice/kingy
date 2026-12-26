@@ -305,7 +305,8 @@ impl Frame {
                 }
                 self.screen.borrow_mut().set_live(node, 0, 0, Vec::new(), true);
             }
-            let lazy = self.screen.borrow().doc().is_some_and(|doc| doc.attr(node, names::LOADING).is_some_and(|v| v.eq_ignore_ascii_case("lazy")));
+            // スクリプトを止めた文書では、読んだ所がサーバーに伝わらないように、すぐに読む
+            let lazy = self.context.scripting() && self.screen.borrow().doc().is_some_and(|doc| doc.attr(node, names::LOADING).is_some_and(|v| v.eq_ignore_ascii_case("lazy")));
             if lazy {
                 frames::gone(live.vm(), node); // load を待たせない
             } else if !quiet {
@@ -466,6 +467,7 @@ impl Frame {
             third_party: from.client.third_party || headers.is_some() && !same_site(&self.url, &url),
             space: space.unwrap_or(from.client.space), // 通信していない文書は、この文書のものを受け継ぐ
             permissions: Default::default(), // show が決める
+            noscript: self.context.noscript,
         };
         let own = bare(self.url.as_str());
         let mut urls = alloc::vec![String::from(own)];

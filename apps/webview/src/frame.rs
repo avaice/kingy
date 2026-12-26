@@ -10,7 +10,7 @@ use crate::{select, sites};
 use crate::guard::{Initiator, policies, same_site};
 use crate::net::{self, Url};
 use web::permissions::Permissions;
-use web::security::{Context, Policies, Sandbox};
+use web::security::{Context, Policies};
 use crate::pdf_view::{self, Viewer};
 use crate::styled::{Doc, Screen};
 use crate::video_controls::Part;
@@ -94,7 +94,8 @@ pub struct Frame {
     pub(crate) glides: Vec<crate::glide::Glide>, // なめらかにスクロールしている所
     selection_version: u32,     // 画面に写した、文書の選択の版
     pub(crate) frames: Frames,
-    pub(crate) scripts: bool,   // スクリプトを動かす
+    pub(crate) scripts: bool,   // JS のエンジンを使う
+    pub(crate) viewer: bool,    // 次の show で出すのは、アプリが作った、PDF や動画を見る画面
     pub(crate) outer: Context,  // 外から決められている、文書がしてよいこと（iframe の sandbox など）
     pub(crate) context: Context, // 出している文書がしてよいこと
     pub(crate) pdf: Option<Rc<Viewer>>, // 次の show で、PDF を見る画面に渡す
@@ -171,6 +172,7 @@ impl Frame {
             selection_version: 0,
             frames: Frames::new(),
             scripts: true,
+            viewer: false,
             outer: Context { app: is_app, ..Context::default() },
             context: Context::default(),
             pdf: None,
@@ -271,16 +273,23 @@ impl Frame {
         let mut csp = Policies::clone(&self.outer.csp);
         csp.extend(&policies(headers, &url));
         let sandbox = self.outer.sandbox.with(csp.sandbox());
-        let scripts = self.scripts && !sandbox.blocks(Sandbox::SCRIPTS);
-        let parsed = if scripts { engine::parse_scripting(body) } else { engine::parse(body) };
+        let viewer = core::mem::take(&mut self.viewer);
+        let (storage, noscript) = if self.frames.outside.is_some() || self.outer.app {
+            (self.outer.storage, self.outer.noscript)
+        } else {
+            let site = sites::of(url.as_str());
+            (site.storage, !site.scripts && !viewer)
+        };
+        self.context = Context { sandbox, storage, noscript, ..self.outer.clone() };
+        let scripting = self.scripts && self.context.scripting();
+        let parsed = if scripting { engine::parse_scripting(body) } else { engine::parse(body) };
         csp.add_meta(&parsed, url.as_str());
-        let storage = if self.frames.outside.is_some() || self.outer.app { self.outer.storage } else { sites::of(url.as_str()).storage };
-        self.context = Context { csp: Rc::new(csp), sandbox, storage, ..self.outer.clone() };
+        self.context.csp = Rc::new(csp);
         let own = self.context.origin(url.as_str());
         self.context.permissions = self.frames.outside.as_ref().map_or_else(Permissions::default, |outside| Permissions::inherit(&outside.container, &own));
         self.context.permissions.declare(headers, &own);
         self.screen.borrow_mut().context = self.context.clone();
-        let opened = if scripts { Live::open_sized(parsed, &url, self.screen.clone(), heap, self.context.clone()) } else { Err(parsed) };
+        let opened = if self.scripts { Live::open_sized(parsed, &url, self.screen.clone(), heap, self.context.clone()) } else { Err(parsed) };
         let doc = match opened {
             Ok(mut live) => {
                 if let Some(outside) = &self.frames.outside {
@@ -313,7 +322,7 @@ impl Frame {
         };
         let [_, _, width, height] = self.content();
         let script = self.live.is_some();
-        if self.screen.borrow_mut().layout(doc, &url, width.max(1), height.max(1), self.scale, script).is_err() {
+        if self.screen.borrow_mut().layout(doc, &url, width.max(1), height.max(1), self.scale, script, scripting).is_err() {
             self.screen.borrow_mut().clear();
             self.live = None;
             return Err(format!("cannot lay out {}", url.as_str()));

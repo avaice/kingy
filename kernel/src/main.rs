@@ -206,7 +206,6 @@ fn desktop() -> ! {
         system_ui::draw_home();
     }
     unsafe { core::arch::asm!("sti") };
-    audio::chime(); // コーデックの電源を入れた直後は音が出ないので、ホーム画面が出てから鳴らす
     const STALLED: u64 = 20_000; // デスクトップを開いてから、これだけたっても出なければログを出す（ms）
     let mut stalled_at = timer::ticks() + STALLED;
 

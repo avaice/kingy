@@ -415,7 +415,7 @@ pub fn site(name: &str) -> Site {
         2 => Storage::Allowed,
         _ => Storage::Blocked,
     };
-    Site { clipboard: field(0) == 1, popups: field(1) == 1, autoplay, storage }
+    Site { clipboard: field(0) == 1, popups: field(1) == 1, autoplay, storage, scripts: field(4) == 1 }
 }
 
 pub fn save_console(text: &str) {
@@ -668,7 +668,7 @@ impl Desk {
                     Storage::FirstParty => 1,
                     Storage::Allowed => 2,
                 };
-                return Some(vec![site.clipboard.into(), site.popups.into(), autoplay, storage]);
+                return Some(vec![site.clipboard.into(), site.popups.into(), autoplay, storage, site.scripts.into()]);
             }
             FORGET => forget(&self.forgetting.pop_front()?, &self.sessions),
             COOKIE => {
