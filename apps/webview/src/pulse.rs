@@ -210,24 +210,26 @@ fn beat() {
     if stage.busy || stage.ground.is_none() && stage.playing.is_empty() || stage.base.saturating_sub(stack()) > STACK {
         return;
     }
-    let now = now_ms();
+    let start = now_ms();
     stage.busy = true;
-    if !stage.playing.is_empty() && now >= stage.play_at {
+    let played = !stage.playing.is_empty() && start >= stage.play_at;
+    if played {
         for playing in &stage.playing {
             // SAFETY: Vm は Live の Box の中にあり、Live を捨てるときに forget を呼ぶ
             if let Some(vm) = unsafe { playing.vm.as_ref() } {
-                live::play_on(vm, &playing.screen, &playing.pcm, now);
+                live::play_on(vm, &playing.screen, &playing.pcm, start);
             }
         }
-        // 復号が遅くても、スクリプトに同じだけの時間を残す
-        let end = now_ms();
-        stage.play_at = end + MEDIA_MS.max(end - now);
-        stage.busy = false;
-        return; // 描くのは、次に呼ばれたとき
     }
-    if now - stage.drawn >= FRAME_MS && show(stage, now) {
-        let end = now_ms();
-        stage.drawn = end + (end - now - FRAME_MS).max(0.0);
+    let now = now_ms();
+    let drew = now - stage.drawn >= FRAME_MS && show(stage, now);
+    // 復号や描画が遅くても、スクリプトに同じだけの時間を残す
+    let end = now_ms();
+    if played {
+        stage.play_at = end + MEDIA_MS.max(end - start);
+    }
+    if drew {
+        stage.drawn = end + (end - start - FRAME_MS).max(0.0);
     }
     stage.busy = false;
 }
