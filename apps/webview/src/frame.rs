@@ -330,6 +330,10 @@ impl Frame {
                 self.live = Some(live);
                 Doc::Js(page)
             }
+            Err(doc) if scripting && live::has_script(&doc) => {
+                self.screen.borrow_mut().clear();
+                return Err(format!("not enough memory to open {}", url.as_str()));
+            }
             Err(doc) => Doc::Own(doc),
         };
         let [_, _, width, height] = self.content();

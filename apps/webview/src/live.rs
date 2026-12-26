@@ -87,7 +87,7 @@ pub fn wall_ms() -> f64 {
 }
 
 // 文書に JS があるか（srcset のある画像を選ぶのも JS の側）
-fn has_script(doc: &Document) -> bool {
+pub(crate) fn has_script(doc: &Document) -> bool {
     let (mut any, mut handlers) = (false, false);
     for n in doc.descendants(doc.root()) {
         if doc.kind(n) != NodeKind::Element {
@@ -809,8 +809,9 @@ impl Live {
         if has_script(&doc) { Live::open_sized(doc, url, screen, HEAP_LIMIT, Context::default()) } else { Err(doc) }
     }
 
-    // JS のヒープの大きさ（byte）を決めて開く。スクリプトのない文書でも JS を用意する
+    // JS のヒープの大きさ（byte）を決めて開く。スクリプトのない文書でも JS を用意する。ヒープの番地が足りなければ doc を返す
     pub fn open_sized(doc: Document, url: &Url, screen: Rc<RefCell<Screen>>, heap: usize, context: Context) -> Result<Live, Document> {
+        let Some(mut vm) = Vm::try_new(heap) else { return Err(doc) };
         i3engine_js::builtins::date::set_now(wall_ms);
         // Date の地方時と Intl は、今のタイムゾーンで
         let mut zone = [0u8; 64];
@@ -853,7 +854,6 @@ impl Live {
             next_frame: None,
         }));
         let host = Host { shared: shared.clone(), screen: screen.clone(), fonts: font::Fonts::new(), absent: Vec::new() };
-        let mut vm = Vm::new(heap);
         // 空いた JS ヒープのページを OS に返す
         vm.set_discard(|p, n| {
             kingy::discard(p as usize, n);

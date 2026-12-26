@@ -16,10 +16,13 @@ use web::frames::{PARENT, Packet};
 use web::net::NetRequest;
 use web::security::{Client, Context};
 
-const MAX_WORKERS: usize = 16; // 止めている途中のものも合わせる
+// 同時に動かす数（止めている途中のものも合わせる）と、JS のヒープの上限。番地だけなので、使うまでメモリは要らない。
+// x86 で予約できる番地は 1GB なので、ページと iframe の分を残す
+const MAX_WORKERS: usize = if cfg!(target_pointer_width = "64") { 16 } else { 8 };
+const HEAP: usize = if cfg!(target_pointer_width = "64") { 128 << 20 } else { 64 << 20 };
+const MAX_LIST: usize = 256; // 始まるのを待つものも合わせた数
 const MAX_ENDING: usize = 2; // 止めている途中のものがこれだけあれば、次を始めずに START_MS まで待つ（番地を使い切らないように）
 const START_MS: f64 = 5000.0;
-const HEAP: usize = 128 << 20; // 番地だけなので、使うまでメモリは要らない
 const MAX_LOGS: usize = 256; // 親が読むまでに、ためておく console の数
 const MAX_WAITING: usize = 4 << 20; // Worker が読むまでに、届いたものをためておく量。超えたら受け取らず、相手を待たせる
 
@@ -40,14 +43,17 @@ enum Down {
     Socket(u32, Event),
 }
 
+fn headers_size(headers: &[(String, String)]) -> usize {
+    headers.iter().map(|(name, value)| size_of::<(String, String)>() + name.len() + value.len()).sum()
+}
+
 impl Down {
     // 届いたものの大きさ
     fn size(&self) -> usize {
         size_of::<Down>() + match self {
             Down::Net(_, Delivery::Data(data)) | Down::Socket(_, Event::Data(data)) => data.len(),
-            Down::Net(_, Delivery::Head { text, headers, url, .. }) => {
-                text.len() + url.len() + headers.iter().map(|(name, value)| size_of::<(String, String)>() + name.len() + value.len()).sum::<usize>()
-            }
+            Down::Net(_, Delivery::Head { text, headers, url, .. }) => text.len() + url.len() + headers_size(headers),
+            Down::Socket(_, Event::Open(headers)) => headers_size(headers),
             _ => 0,
         }
     }
@@ -365,7 +371,7 @@ impl Workers {
     pub fn apply(&mut self, op: Op) {
         match op {
             Op::Start { id, url, module, name, source, context } => {
-                if self.list.len() >= MAX_WORKERS {
+                if self.list.len() >= MAX_LIST {
                     return;
                 }
                 let link = Link::new();

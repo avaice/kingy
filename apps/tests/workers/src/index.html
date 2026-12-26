@@ -77,6 +77,22 @@ const tests = {
     }
   },
 
+  // 上限を超えた分は error になり、ページや iframe の分の番地は残る
+  async many() {
+    const workers = Array.from({ length: 20 }, () => start(`postMessage(1);`));
+    const results = await Promise.allSettled(workers.map(next));
+    const started = results.filter((result) => result.status === "fulfilled").length;
+    if (started < 8 || started > 16) throw new Error("started: " + started);
+    const frame = document.createElement("iframe");
+    const loaded = new Promise((done) => onmessage = (e) => done(e.data));
+    frame.srcdoc = "<script>parent.postMessage('loaded', '*')<\/script>";
+    document.body.append(frame);
+    same(await loaded, "loaded");
+    frame.remove();
+    workers.forEach((worker) => worker.terminate());
+    return started + " started";
+  },
+
   async close() {
     const worker = start(`postMessage("last"); close(); setTimeout(() => postMessage("never"), 0);`);
     same(await next(worker), "last");

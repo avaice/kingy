@@ -17,7 +17,7 @@ kingy::app! {
 const DIR: &str = "tests/workers";
 const PAGE: &[u8] = include_bytes!("index.html");
 const VIDEO: &[u8] = include_bytes!("../../../../i3engine/crates/media/tests/data/pattern.mp4");
-const TIMEOUT: u64 = 40; // 秒
+const TIMEOUT: u64 = 60; // 秒
 
 #[unsafe(no_mangle)]
 fn main() {
