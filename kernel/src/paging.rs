@@ -202,7 +202,7 @@ pub fn new_address_space() -> usize {
     pml4
 }
 
-fn user_address(virt: usize) -> bool {
+pub fn user_address(virt: usize) -> bool {
     virt >= USER_BASE && (virt as u64) < USER_END
 }
 
@@ -239,7 +239,7 @@ pub fn map_shared_page(root: usize, virt: usize, phys: usize) {
     map_page(root, virt, phys, SHARED).unwrap();
 }
 
-// アプリの番地 virt の登録を外して、登録されていたページを返す（外した後は forget を呼ぶ）
+// アプリの番地 virt の登録を外して、登録されていたページを返す（ページを返す前に、そのアプリを動かしているすべてのコアで forget を呼ぶ）
 pub fn unmap_user_page(pml4: usize, virt: usize) -> Option<usize> {
     if !user_address(virt) {
         return None;
@@ -266,6 +266,10 @@ pub fn unmap_user_page(pml4: usize, virt: usize) -> Option<usize> {
 // アプリの番地 virt に登録されているページ
 fn user_page(pml4: usize, virt: usize) -> Option<usize> {
     user_entry(pml4, virt).map(|entry| (entry & ADDR_MASK) as usize)
+}
+
+pub fn is_mapped(pml4: usize, virt: usize) -> bool {
+    user_entry(pml4, virt).is_some()
 }
 
 // アプリの番地 virt の PT の行（登録されていなければ None）

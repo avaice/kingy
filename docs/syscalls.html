@@ -825,6 +825,50 @@ int 0x80
   </tbody>
 </table>
 
+<h3>スレッド</h3>
+
+<p>1 つのアプリが、最初のスレッドのほかに 32 個まで持てる。メモリと権限はアプリの中で共有し、どれかが EXIT や PANIC、例外で終わると、アプリ全体が終わる。</p>
+
+<table border="1">
+  <thead>
+    <tr><th>番号</th><th>名前</th><th>権限</th><th>引数</th><th>戻り値</th><th>説明</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>123</td><td>SPAWN_THREAD</td><td>-</td>
+      <td>entry, stack, argument</td>
+      <td>0</td>
+      <td>entry の関数を argument を引数にして、新しいスレッドで動かす。stack はスタックの上端。関数から戻ってはいけない</td>
+    </tr>
+    <tr>
+      <td>124</td><td>EXIT_THREAD</td><td>-</td>
+      <td>addr</td>
+      <td>戻らない</td>
+      <td>addr の u32 に 1 を書き、そこで待っているスレッドをすべて起こして、このスレッドを終わらせる。最初のスレッドでは <code>ERROR</code></td>
+    </tr>
+    <tr>
+      <td>125</td><td>WAIT_ADDRESS</td><td>-</td>
+      <td>addr, value, ms</td>
+      <td>0。時間切れなら 1</td>
+      <td>addr の u32 が value なら、WAKE_ADDRESS で起こされるか、ms 経つまで眠る。違えばすぐ戻る。addr は 4 の倍数</td>
+    </tr>
+    <tr>
+      <td>126</td><td>WAKE_ADDRESS</td><td>-</td>
+      <td>addr, count</td>
+      <td>起こした数</td>
+      <td>addr で眠っている、同じアプリのスレッドを count 個まで起こす</td>
+    </tr>
+    <tr>
+      <td>127</td><td>CORES</td><td>-</td>
+      <td>-</td>
+      <td>コアの数</td>
+      <td>同時に動けるスレッドの数</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>最初のスレッド以外が呼べるのは、上の表のほかに TIME、TICKS_PER_SECOND、ENTROPY、MEMORY、GROW、RESERVE、RELEASE、DISCARD、RESIDENT、LANGUAGE、LOG、WAIT、PANIC、EXIT だけ。ほかは <code>ERROR</code>。</p>
+
 <h3>終了コード</h3>
 
 <table border="1">

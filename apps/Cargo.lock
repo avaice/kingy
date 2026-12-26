@@ -1047,6 +1047,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "threads"
+version = "0.1.0"
+dependencies = [
+ "kingy",
+]
+
+[[package]]
 name = "tiny-skia"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

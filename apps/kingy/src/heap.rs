@@ -3,6 +3,7 @@
 //   小さいもの（slab::MAX まで）は slab から、中くらいのものは空きの列（linked_list_allocator）から出す
 //   BIG 以上は reserve システムコールで 1 つずつ予約して、返すときに release する（さわったページだけがメモリを使い、返せば戻る）
 use crate::slab::{self, Backing, Slabs};
+use crate::thread::{self, Lock};
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
 use core::ptr::NonNull;
@@ -24,12 +25,30 @@ struct State {
     slabs: Slabs,
 }
 
-struct Allocator(UnsafeCell<State>);
+struct Allocator {
+    state: UnsafeCell<State>,
+    lock: Lock,
+}
 
-unsafe impl Sync for Allocator {} // アプリは1つの流れでしか動かない
+unsafe impl Sync for Allocator {} // state は with の中でだけ触る
+
+impl Allocator {
+    // スレッドが1つの間は、ロックを取らない
+    fn with<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
+        let shared = thread::started();
+        if shared {
+            self.lock.enter();
+        }
+        let result = f(unsafe { &mut *self.state.get() });
+        if shared {
+            self.lock.leave();
+        }
+        result
+    }
+}
 
 #[global_allocator]
-static ALLOCATOR: Allocator = Allocator(UnsafeCell::new(State { large: Large(None), slabs: Slabs::new() }));
+static ALLOCATOR: Allocator = Allocator { state: UnsafeCell::new(State { large: Large(None), slabs: Slabs::new() }), lock: Lock::new() };
 
 impl Large {
     // ヒープを size 以上伸ばす
@@ -72,11 +91,10 @@ unsafe impl GlobalAlloc for Allocator {
         if is_big(&layout) {
             return crate::reserve(layout.size().next_multiple_of(PAGE)).map_or(core::ptr::null_mut(), |addr| addr as *mut u8);
         }
-        let state = unsafe { &mut *self.0.get() };
-        match slab::class_of(&layout) {
+        self.with(|state| match slab::class_of(&layout) {
             Some(class) => unsafe { state.slabs.alloc(class, &mut state.large) },
             None => state.large.alloc(layout),
-        }
+        })
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
@@ -93,11 +111,10 @@ unsafe impl GlobalAlloc for Allocator {
             crate::release(ptr as usize, layout.size().next_multiple_of(PAGE));
             return;
         }
-        let state = unsafe { &mut *self.0.get() };
-        match slab::class_of(&layout) {
+        self.with(|state| match slab::class_of(&layout) {
             Some(class) => unsafe { state.slabs.dealloc(ptr, class, &mut state.large) },
             None => state.large.dealloc(ptr, layout),
-        }
+        })
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
@@ -129,8 +146,7 @@ unsafe impl GlobalAlloc for Allocator {
 
 // (使っている量, 持っている量)。伸ばした分はカーネルに返さない。予約したメモリは、さわったページだけを数える
 pub fn usage() -> (usize, usize) {
-    let state = unsafe { &*ALLOCATOR.0.get() };
-    let (used, grown) = state.large.0.as_ref().map_or((0, 0), |heap| (heap.used() - state.slabs.idle(), heap.size()));
+    let (used, grown) = ALLOCATOR.with(|state| state.large.0.as_ref().map_or((0, 0), |heap| (heap.used() - state.slabs.idle(), heap.size())));
     let resident = crate::resident().max(grown);
     (used + resident - grown, resident)
 }

@@ -147,22 +147,13 @@ fn locate(s: &Space, addr: usize, len: usize) -> Option<(usize, usize, usize)> {
 }
 
 // [first, last) のページを外して返す。外したページ数を返す
-fn free_pages(task: usize, first: usize, last: usize) -> usize {
-    let pml4 = process::space_of(task);
-    let mut freed = 0;
-    for page in first..last {
-        if let Some(phys) = paging::unmap_user_page(pml4, BASE + page * memory::PAGE_SIZE) {
-            memory::free(phys);
-            freed += 1;
-        }
-    }
-    paging::forget();
-    freed
+fn free_pages(first: usize, last: usize) -> usize {
+    process::unmap(BASE + first * memory::PAGE_SIZE, last - first)
 }
 
-// 予約を手放して、ページを返す。予約の一部だけでもよい。範囲が予約の外にかかっていたら false
-pub fn release(task: usize, addr: usize, len: usize) -> bool {
-    let Some(s) = space(task) else { return false };
+// 動いているアプリの予約を手放して、ページを返す。予約の一部だけでもよい。範囲が予約の外にかかっていたら false
+pub fn release(addr: usize, len: usize) -> bool {
+    let Some(s) = space(process::current()) else { return false };
     let Some((i, first, last)) = locate(s, addr, len) else { return false };
     let r = s.live[i];
     let (before, after) = (first > r.start as usize, last < r.end as usize);
@@ -179,7 +170,7 @@ pub fn release(task: usize, addr: usize, len: usize) -> bool {
         }
     }
     s.reserved -= last - first;
-    s.resident -= free_pages(task, first, last);
+    s.resident -= free_pages(first, last);
     add_hole(s, Range { start: first as u32, end: last as u32 });
     true
 }
@@ -205,10 +196,10 @@ fn add_hole(s: &mut Space, mut hole: Range) {
 }
 
 // ページだけ返して、予約は残す（次にさわると、0 で埋まった新しいページが来る）
-pub fn discard(task: usize, addr: usize, len: usize) -> bool {
-    let Some(s) = space(task) else { return false };
+pub fn discard(addr: usize, len: usize) -> bool {
+    let Some(s) = space(process::current()) else { return false };
     let Some((_, first, last)) = locate(s, addr, len) else { return false };
-    s.resident -= free_pages(task, first, last);
+    s.resident -= free_pages(first, last);
     true
 }
 

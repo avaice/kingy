@@ -407,6 +407,11 @@ check_app() {
             fi
             check+=(--test)
         fi
+        # apps/tests/ のアプリは、確かめるときだけ入れる
+        if [ -d "apps/tests/$app" ]; then
+            mcopy -o -i "$fat" "$out/$app.bin" "::/apps/$app" || return 1
+            check+=(--test)
+        fi
         { printf %s "$app"; [ -z "$test" ] || { printf ' --test '; cat "webapps/$app/test.json"; }; } > "$disk.autorun"
         autorun=(-fw_cfg "name=opt/kingy/autorun,file=$disk.autorun")
     fi
@@ -453,7 +458,7 @@ check_app() {
 # ./dev.sh check [アプリ名...]。--all なら、HTML アプリと、単体で開くネイティブアプリのすべて
 if [ "$mode" = "check" ]; then
     if [ -n "$check_all" ]; then
-        check_apps=(taskmgr ttt)
+        check_apps=(taskmgr ttt threads)
         for manifest in webapps/*/app.json; do
             check_apps+=("$(basename "$(dirname "$manifest")")")
         done

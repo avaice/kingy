@@ -3,6 +3,7 @@ use crate::{gdt, language, memory, paging};
 pub const APP_SIZE: usize = 0x100_0000;                 // アプリの大きさの上限 16MB（crates/sdk/app.ld と同じにする）
 const STACK_BOTTOM: usize = paging::USER_BASE + APP_SIZE + memory::PAGE_SIZE; // 間を開けると、スタックオーバーフローした時にページフォルトにできる
 const STACK_SIZE: usize = 0x10_0000;                    // スタックの大きさ（1MB。ブラウザの JS は入れ子が深い）
+pub const STACK_TOP: usize = STACK_BOTTOM + STACK_SIZE;
 
 // アプリのヒープ（malloc で使う場所）。grow システムコールで、後ろに少しずつページを足していく
 #[cfg(target_arch = "x86")]
@@ -262,16 +263,6 @@ pub fn map_surface(space: usize, buffer: usize, pages: usize) {
     }
 }
 
-// SURFACE_BASE に写してあった pages ページを外して、返す
-pub fn unmap_surface(space: usize, pages: usize) {
-    for i in 0..pages {
-        if let Some(page) = paging::unmap_user_page(space, SURFACE_BASE + i * memory::PAGE_SIZE) {
-            memory::free(page);
-        }
-    }
-    paging::forget();
-}
-
 // space のヒープを bytes だけ伸ばして、end を新しい終わりにする。メモリが足りなければ false（end は足せたところまで進む）。
 // reserved は、アプリが RESERVE の中で持っているページ数
 pub fn grow_heap(space: usize, end: &mut usize, bytes: usize, reserved: usize) -> bool {
@@ -291,7 +282,7 @@ pub fn grow_heap(space: usize, end: &mut usize, bytes: usize, reserved: usize) -
     true
 }
 
-// 新しいアプリが初めて動くときに来る場所。Ring3 に降りて、switch_stack が復元した番地から実行を始める
+// 新しいアプリやスレッドが初めて動くときに来る場所。Ring3 に降りて、switch_stack が復元した番地とスタック（ebp / rbp）で実行を始める
 #[unsafe(naked)]
 pub extern "C" fn enter() -> ! {
     #[cfg(target_arch = "x86")]
@@ -302,13 +293,13 @@ pub extern "C" fn enter() -> ! {
         "xorps xmm0, xmm0", "xorps xmm1, xmm1", "xorps xmm2, xmm2", "xorps xmm3, xmm3",
         "xorps xmm4, xmm4", "xorps xmm5, xmm5", "xorps xmm6, xmm6", "xorps xmm7, xmm7",
         // cdecl: 戻り先の次に引数を並べる。call の直前は 16 byte 境界。
-        "mov eax, {stack}", "mov [eax+4], esi", "mov [eax+8], edi",
+        "lea eax, [ebp-20]", "mov [eax+4], esi", "mov [eax+8], edi",
         "push {ss}", "push eax", "push 0x202", "push {cs}", "push ebx",
         "call {release}", // アプリのスタックに書いてから放す（ページフォールトの中でロックを取り直さないように）
         "mov ax, {ss}", "mov ds, ax", "mov es, ax", "xor eax, eax",
         "mov fs, ax", "mov gs, ax", "xor ecx, ecx", "xor edx, edx", "iretd",
         ss = const gdt::USER_DATA | 3, cs = const gdt::USER_CODE | 3,
-        stack = const STACK_BOTTOM + STACK_SIZE - 20, release = sym crate::lock::release,
+        release = sym crate::lock::release,
     );
     #[cfg(target_arch = "x86_64")]
     core::arch::naked_asm!(
@@ -326,7 +317,7 @@ pub extern "C" fn enter() -> ! {
         "xorps xmm12, xmm12", "xorps xmm13, xmm13", "xorps xmm14, xmm14", "xorps xmm15, xmm15",
         // iretq が取り出す5つを積んで、Ring3 に降りる
         "push {ss}",           // スタックの番号（Ring3）
-        "mov rax, {stack}",
+        "lea rax, [rbp-8]",    // 関数が呼ばれた直後と同じ並び（rsp + 8 が 16 の倍数）にする
         "push rax",            // スタックの番地
         "push 0x202",          // フラグ（割り込み有効）
         "push {cs}",           // コードの番号（Ring3）
@@ -335,6 +326,5 @@ pub extern "C" fn enter() -> ! {
         ss = const gdt::USER_DATA | 3,
         cs = const gdt::USER_CODE | 3,
         release = sym crate::lock::release,
-        stack = const STACK_BOTTOM + STACK_SIZE - 8, // 関数が呼ばれた直後と同じ並び（rsp + 8 が 16 の倍数）にする
     )
 }

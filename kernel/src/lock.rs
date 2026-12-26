@@ -19,6 +19,7 @@ pub fn enter() {
     }
     let ticket = NEXT.fetch_add(1, Ordering::Relaxed);
     while SERVING.load(Ordering::Acquire) != ticket {
+        cores::answer_forget(core); // 割り込みを受け取れないので、ここで答える
         core::hint::spin_loop();
     }
     OWNER.store(core, Ordering::Relaxed);
