@@ -53,11 +53,11 @@ done
 [ -n "$label" ] || exit 1
 disk="${disks[$((REPLY - 1))]}"
 
-read -r -p "ユーザー領域を初期化しますか？ [y/N] " initialize
+read -r -p "ユーザースペースを初期化しますか？ [y/N] " initialize
 if [ "$initialize" = "y" ] || [ "$initialize" = "Y" ]; then
-    echo "ユーザー領域のデータはすべて消去されます。"
+    echo "ユーザースペースのデータはすべて消去されます。"
 else
-    echo "既存のKingyのユーザー領域を維持します。"
+    echo "既存のKingyのユーザースペースを維持します。"
 fi
 read -r -p "$label に書き込みます。よろしいですか？ [y/N] " answer
 if [ "$answer" != "y" ]; then
@@ -133,9 +133,9 @@ diskutil unmountDisk "$disk"
 echo "ブート領域を書き込んでいます…"
 sudo dd if="$raw" of="$tmpdir/mbr" bs=512 count=1 2>/dev/null
 
-# ブート領域だけを更新し、ユーザー領域（パーティション2）の大きさは今のものを残す。
+# ブート領域だけを更新し、ユーザースペース（パーティション2）の大きさは今のものを残す。
 # 初期化する場合は、パーティション2をディスク末尾まで広げる。
-start=$(od -An -t u4 -j 470 -N 4 "$out/disk.img" | tr -d ' ') # ユーザー領域の位置（MBR のパーティション2）
+start=$(od -An -t u4 -j 470 -N 4 "$out/disk.img" | tr -d ' ') # ユーザースペースの位置（MBR のパーティション2）
 sectors=$(python3 - "$tmpdir" "$initialize" "$out" "$start" "$installer" <<'PY'
 import os, plistlib, struct, sys
 from pathlib import Path
@@ -162,7 +162,7 @@ else:
             or old[0x1ce + 4] not in (0x0b, 0x0c)
             or struct.unpack_from('<I', old, 0x1ce + 8)[0] != start
             or sum(struct.unpack_from('<II', old, 0x1ce + 8)) > sectors):
-        sys.exit('error: 既存のKingyユーザー領域が見つかりません。初期化してから書き込んでください')
+        sys.exit('error: 既存のKingyユーザースペースが見つかりません。初期化してから書き込んでください')
     # パーティション表は新しい形（boot.asm）にして、パーティション2の大きさだけ引き継ぐ
     struct.pack_into('<I', boot, 0x1ce + 12, struct.unpack_from('<I', old, 0x1ce + 12)[0])
 boot[-512:-488] = b'KNGYUP1!' + os.urandom(16)
@@ -176,9 +176,9 @@ PY
 sudo dd if="$tmpdir/boot" of="$raw" bs=1m 2>/dev/null
 fat="$raw@@$((start * 512))"
 # MBR の更新直後は macOS がボリュームを検出し直すことがある。
-echo "ユーザー領域への書き込みを準備しています…"
+echo "ユーザースペースへの書き込みを準備しています…"
 if [ "$initialize" = "y" ] || [ "$initialize" = "Y" ]; then
-    echo "ユーザー領域を初期化しています…"
+    echo "ユーザースペースを初期化しています…"
     run_mtools mformat -i "$fat" -F -T "$sectors" -H $start -v KINGY ::
 fi
 echo "フォント、辞書、音色バンク、ドライバ、アプリを書き込んでいます…"
