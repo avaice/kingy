@@ -76,7 +76,7 @@ static SOCKETS: Static<Option<Sockets>> = Static(UnsafeCell::new(None));
 
 // ページの見分け。iframe のページも同じプロセスで動くので、結果はつないだページにだけ渡す
 fn page_of(vm: &Vm) -> usize {
-    vm as *const Vm as usize
+    web::page(vm) as *const web::Page as usize
 }
 
 // ページがなくなる。そのページの接続を閉じる

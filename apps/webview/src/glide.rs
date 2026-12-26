@@ -38,7 +38,7 @@ impl Frame {
         let glide = self.glides.iter().find(|glide| glide.node.is_none() && glide.at == self.at());
         pulse::lend(Ground {
             screen: self.screen.clone(),
-            vm: self.live.as_ref().map_or(core::ptr::null(), live::Live::vm_ptr),
+            page: self.live.as_mut().map_or(core::ptr::null_mut(), live::Live::page_ptr),
             area: self.content(),
             scale: self.scale,
             at: self.at(),

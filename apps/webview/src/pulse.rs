@@ -12,9 +12,9 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::{RefCell, UnsafeCell};
 use engine::NodeId;
-use i3engine_js::Vm;
 use kingy::{PointerKind, Scroll, ScrollPhase, Surface};
 use ui::Point;
+use web::Page;
 
 const FRAME_MS: f64 = 12.0;  // 描いてから、次に描くまで
 const STACK: usize = 256 << 10; // スクリプトがスタックをこれより使っていたら、描かない（アプリのスタックは 1MB）
@@ -53,7 +53,7 @@ pub fn further(lead: (i32, i32), at: (i32, i32), to: (i32, i32)) -> (i32, i32) {
 // スクリプトを動かす前のページの様子
 pub struct Ground {
     pub screen: Rc<RefCell<Screen>>,
-    pub vm: *const Vm,
+    pub page: *mut Page,
     pub area: [i32; 4], // 文書を出す四角
     pub scale: u32,
     pub at: (i32, i32),
@@ -100,7 +100,7 @@ impl Turn {
 
 // 動画のあるページ。画面に出せないとき（ground がないとき）も、音は進める
 struct Playing {
-    vm: *const Vm,
+    page: *mut Page,
     screen: Rc<RefCell<Screen>>,
     pcm: Rc<RefCell<Vec<i16>>>, // まだ音の機器に渡せていない音
 }
@@ -159,27 +159,27 @@ pub fn running() -> bool {
     !STAGE.get().surface.is_null()
 }
 
-// vm を捨てる
-pub fn forget(vm: *const Vm) {
-    play(vm, None);
+// page を捨てる
+pub fn forget(page: *mut Page) {
+    play(page, None);
     let stage = STAGE.get();
-    if stage.ground.as_ref().is_some_and(|ground| ground.vm == vm) {
+    if stage.ground.as_ref().is_some_and(|ground| ground.page == page) {
         stage.ground = None;
     }
 }
 
-// vm の動画を、スクリプトの間も進める。None なら進めない
-pub fn play(vm: *const Vm, page: Option<(Rc<RefCell<Screen>>, Rc<RefCell<Vec<i16>>>)>) {
+// page の動画を、スクリプトの間も進める。None なら進めない
+pub fn play(page: *mut Page, with: Option<(Rc<RefCell<Screen>>, Rc<RefCell<Vec<i16>>>)>) {
     let stage = STAGE.get();
-    match page {
+    match with {
         Some(_) if !running() => {}
         Some((screen, pcm)) => {
             stage.play_at = now_ms() + MEDIA_MS;
-            if !stage.playing.iter().any(|playing| playing.vm == vm) {
-                stage.playing.push(Playing { vm, screen, pcm });
+            if !stage.playing.iter().any(|playing| playing.page == page) {
+                stage.playing.push(Playing { page, screen, pcm });
             }
         }
-        None => stage.playing.retain(|playing| playing.vm != vm),
+        None => stage.playing.retain(|playing| playing.page != page),
     }
 }
 
@@ -243,9 +243,9 @@ fn moves_page(ground: &Ground, node: NodeId, screen: &Screen, (dx, dy): (i32, i3
     if own.iter().any(|&name| doc.is_html(node, name)) || screen.scroller_from(node, dx, dy).is_some() {
         return false;
     }
-    // SAFETY: Vm は Live の Box の中にあり、Live を捨てるときに forget を呼ぶ
-    let vm = unsafe { ground.vm.as_ref() };
-    vm.is_none_or(|vm| !web::events::may_hold_wheel(vm, node))
+    // SAFETY: Page は Live がある間は動かず、Live を捨てるときに forget を呼ぶ
+    let page = unsafe { ground.page.as_ref() };
+    page.is_none_or(|page| !web::events::may_hold_wheel(page, node))
 }
 
 // from から、トラックパッドのまとまりを順に渡した後の位置
@@ -273,9 +273,9 @@ fn beat() {
     let played = !stage.playing.is_empty() && start >= stage.play_at;
     if played {
         for playing in &stage.playing {
-            // SAFETY: Vm は Live の Box の中にあり、Live を捨てるときに forget を呼ぶ
-            if let Some(vm) = unsafe { playing.vm.as_ref() } {
-                live::play_on(vm, &playing.screen, &playing.pcm, start);
+            // SAFETY: Page は Live がある間は動かず、Live を捨てるときに forget を呼ぶ
+            if let Some(page) = unsafe { playing.page.as_mut() } {
+                live::play_on(page, &playing.screen, &playing.pcm, start);
             }
         }
     }
