@@ -110,6 +110,28 @@ pub fn pointer_event() -> Option<u64> {
     STAGE.get().late.pop_front().or_else(kingy::poll_pointer_event)
 }
 
+// スクリプトの実行中に届いたポインタのイベントを、ページに渡すまで持っておく。続けて動いた分は、最後だけ残す
+pub fn gather_pointers() {
+    let late = &mut STAGE.get().late;
+    while let Some(event) = kingy::poll_pointer_event() {
+        if event >> 48 == 1 && late.back().is_some_and(|last| last >> 48 == 1) {
+            late.pop_back();
+        }
+        late.push_back(event);
+    }
+}
+
+// 次に pointer_event が返すもの
+pub fn next_pointer() -> Option<u64> {
+    gather_pointers();
+    STAGE.get().late.front().copied()
+}
+
+// まだページに渡していないもの
+pub fn waiting_pointers() -> impl Iterator<Item = u64> {
+    STAGE.get().late.iter().copied()
+}
+
 pub fn late_pointer() -> Option<u64> {
     STAGE.get().late.pop_front()
 }

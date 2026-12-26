@@ -919,6 +919,10 @@ impl Live {
         &mut self.vm
     }
 
+    pub(crate) fn vm_ptr(&self) -> *const Vm {
+        &raw const *self.vm
+    }
+
     // フォーカスのある要素
     pub fn focused(&self) -> Option<NodeId> {
         web::Page::focused(&self.vm)
@@ -961,9 +965,16 @@ impl Live {
             shared.view = view;
             shared.screen_size = screen;
             shared.ratio = ratio;
-            if shared.scroll_to.is_none() {
-                shared.scroll = scroll;
-            }
+        }
+        self.set_scroll(scroll);
+    }
+
+    // スクロール位置（CSS px）を伝える
+    pub fn set_scroll(&mut self, scroll: (f64, f64)) {
+        if let Ok(mut shared) = self.shared.try_borrow_mut()
+            && shared.scroll_to.is_none()
+        {
+            shared.scroll = scroll;
         }
     }
 
@@ -1103,8 +1114,7 @@ impl Live {
     // 動画を進めて、フレームを Screen に、音を音の機器に渡す
     fn media(&mut self, now: f64) {
         let queued = kingy::audio_queued().map(|bytes| bytes / 4 + self.pcm.len() / 2);
-        let outputs = web::media::tick(&mut self.vm, now as u64, queued);
-        for output in outputs {
+        web::media::tick(&mut self.vm, now as u64, queued, |output| {
             if output.stop_audio {
                 kingy::audio_stop();
                 self.pcm.clear();
@@ -1118,7 +1128,7 @@ impl Live {
                     screen.set_frame(output.node, frame);
                 }
             }
-        }
+        });
         self.screen.borrow_mut().set_media_states(web::media::control_states(&self.vm));
         self.feed_audio();
     }
@@ -1492,6 +1502,7 @@ impl Live {
 
 impl Drop for Live {
     fn drop(&mut self) {
+        crate::pulse::forget(self.vm_ptr());
         if !self.pcm.is_empty() || web::media::active(&self.vm) {
             kingy::audio_stop();
         }

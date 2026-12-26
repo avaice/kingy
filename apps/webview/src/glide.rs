@@ -2,9 +2,11 @@
 use engine::NodeId;
 
 use crate::frame::Frame;
+use crate::kit::Kit;
 use crate::live;
+use crate::pulse::{self, Ground};
 
-const USER_MS: f64 = 120.0;   // ホイールとキー
+pub(crate) const USER_MS: f64 = 120.0;   // ホイールとキー
 const SMOOTH_MS: f64 = 350.0; // behavior: 'smooth'
 
 pub struct Glide {
@@ -17,6 +19,81 @@ pub struct Glide {
 }
 
 impl Frame {
+    // スクリプトを動かす前に、ページの様子を pulse に貸す（reclaim まで）。動かせないページなら、貸さない
+    pub(crate) fn lend(&mut self) {
+        if !pulse::running() || self.frames.outside.is_some() {
+            return;
+        }
+        self.reclaim();
+        let kit = self.kit.as_ref();
+        let still = !self.own_scrollbar || self.lidded || self.live.is_none() || kit.is_none_or(Kit::popped) || self.asking() || self.holding();
+        let screen = self.screen.borrow();
+        if still || screen.visible_media().is_some() {
+            return;
+        }
+        let locked = screen.locked();
+        drop(screen);
+        let (left, right) = self.scroll_sides();
+        let [x, y, w, h] = self.rect;
+        let glide = self.glides.iter().find(|glide| glide.node.is_none() && glide.at == self.at());
+        pulse::lend(Ground {
+            screen: self.screen.clone(),
+            vm: self.live.as_ref().map_or(core::ptr::null(), live::Live::vm_ptr),
+            area: self.content(),
+            scale: self.scale,
+            at: self.at(),
+            fine: self.fine,
+            min: (left, 0),
+            max: (right, self.max_scroll() as i32),
+            locked,
+            glide: glide.map(|glide| pulse::Gliding { from: glide.from, to: glide.to, start: glide.start, ms: glide.ms }),
+            over: kit.into_iter().flat_map(Kit::painted).map(|rect| [rect.x, rect.y, rect.w, rect.h]).collect(),
+            bar: Some([x + w - self.bar_width(), y, self.bar_width(), h]),
+        });
+    }
+
+    // 貸したものを返してもらう
+    pub(crate) fn reclaim(&mut self) {
+        // 貸したのは、いちばん外の文書
+        if self.frames.outside.is_none() && pulse::reclaim() {
+            // スクロールバーも、上に重ねた部品も描き直す
+            self.drawn_scroll = (i32::MIN, i32::MIN);
+            self.ahead = true;
+        }
+    }
+
+    // 画面に出ている位置へ、ページの位置を合わせる。なめらかなスクロールは、そこから続ける。
+    // 返すのは、まだ動かしていない分
+    pub(crate) fn catch_up(&mut self) -> Option<(i32, i32)> {
+        let (dx, dy) = pulse::take_lead()?;
+        let at = self.at();
+        let Some(i) = self.glides.iter().position(|glide| glide.node.is_none() && glide.at == at) else { return Some((dx, dy)) };
+        let lead = (at.0.saturating_add(dx), at.1.saturating_add(dy));
+        let Glide { from, to, start, ms, .. } = self.glides[i];
+        let glide = pulse::Gliding { from, to, start, ms }.lead(lead, live::now_ms());
+        let (x, y) = pulse::further(lead, at, to);
+        self.scroll_across(x);
+        self.scroll_to(y.max(0) as u32);
+        let now = self.at();
+        self.glides[i] = Glide { node: None, from: glide.from, to, at: now, start: glide.start, ms: glide.ms };
+        Some((lead.0 - now.0, lead.1 - now.1))
+    }
+
+    // ボタンを渡す前に、ページを、最後に描いた位置に合わせる。渡したスクロールの届き方が先に描いたときと違っても、見えている所に届く
+    pub(crate) fn face_pointer(&mut self) {
+        self.catch_up();
+        let at = self.at();
+        if let Some((x, y)) = pulse::take_seen().filter(|&seen| seen != at) {
+            self.scroll_across(x);
+            self.scroll_to(y.max(0) as u32);
+            let now = self.at();
+            if let Some(glide) = self.glides.iter_mut().find(|glide| glide.node.is_none() && glide.at == at) {
+                (glide.from, glide.at, glide.start) = (now, now, live::now_ms());
+            }
+        }
+        self.settle_scroll();
+    }
+
     // 今の位置と、動ける範囲（画素）
     fn scroll_range(&self, node: Option<NodeId>) -> Option<[(i32, i32); 3]> {
         match node {
