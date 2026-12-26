@@ -1,0 +1,9 @@
+[workspace]
+resolver = "3"
+members = ["abi", "kernel", "user"]
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+lto = true
+codegen-units = 1
