@@ -12,6 +12,7 @@ use crate::net::{self, Url};
 use web::permissions::Permissions;
 use web::security::{Context, Policies};
 use crate::pdf_view::{self, Viewer};
+use crate::pulse;
 use crate::styled::{Doc, Screen};
 use crate::video_controls::Part;
 use crate::view::intersect;
@@ -58,9 +59,10 @@ pub struct Frame {
     pub(crate) scale: u32,  // 画面の倍率（%）
     pub scroll: u32,        // 画素
     pub scroll_x: i32,      // 横（左へはみ出すページでは負）
-    drawn_scroll: (i32, i32), // 最後に描いたときの位置
+    pub(crate) drawn_scroll: (i32, i32), // 最後に描いたときの位置
+    pub ahead: bool,          // 画面は、まだ受け取っていないスクロールの先を出している（pulse.rs）
     told_scroll: (i32, i32),  // 最後の tick での位置
-    fine: (f64, f64),       // トラックパッドのスクロールの、1 画素に満たない分
+    pub(crate) fine: (f64, f64),       // トラックパッドのスクロールの、1 画素に満たない分
     notch: i32,             // 同じく、部品に渡す 1 目盛りに満たない分（論理座標）
     full: bool,             // 次の draw で、全部描き直す
     pub lidded: bool,       // 描いた上に、ほかの文書のメニューなどが重なる
@@ -76,7 +78,7 @@ pub struct Frame {
     pub(crate) left: Option<NodeId>, // 外の文書へフォーカスが移る前に、フォーカスのあった要素
     passed: bool, // Tab で、この文書の端を越えた
     app: Option<String>,       // アプリの文書なら、strings/ を探すフォルダ（kingy を使える）
-    own_scrollbar: bool,
+    pub(crate) own_scrollbar: bool,
     last_kit: f64,
     kit_used: f64, // 最後に部品へ、マウスの知らせを渡した時刻
     touched: f64, // 最後にキー・ボタン・ホイール・ドラッグを受けた時刻
@@ -115,6 +117,10 @@ pub fn union(a: Option<[i32; 4]>, b: Option<[i32; 4]>) -> Option<[i32; 4]> {
     }
 }
 
+fn bar_unit(scale: u32) -> u32 {
+    (BAR_UNIT * scale as i64 / 100).max(1) as u32
+}
+
 pub fn inside(rect: [i32; 4], at: Point) -> bool {
     at.x >= rect[0] && at.y >= rect[1] && at.x < rect[0] + rect[2] && at.y < rect[1] + rect[3]
 }
@@ -136,6 +142,7 @@ impl Frame {
             scroll: 0,
             scroll_x: 0,
             drawn_scroll: (0, 0),
+            ahead: false,
             told_scroll: (0, 0),
             fine: (0.0, 0.0),
             notch: 0,
@@ -195,12 +202,12 @@ impl Frame {
         self.own_scrollbar = false;
     }
 
-    fn bar_width(&self) -> i32 {
+    pub(crate) fn bar_width(&self) -> i32 {
         BAR * self.scale as i32 / 100
     }
 
     fn unit(&self) -> u32 {
-        (BAR_UNIT * self.scale as i64 / 100).max(1) as u32
+        bar_unit(self.scale)
     }
 
     // スクロールバーを今のスクロールに合わせる
@@ -210,13 +217,16 @@ impl Frame {
         }
         let [x, y, w, h] = self.rect;
         let bar = [x + w - self.bar_width(), y, self.bar_width(), h];
-        let unit = self.unit();
-        let total = self.screen.borrow().height().div_ceil(unit) as i32;
-        let page = (h as u32 / unit) as i32;
-        let top = ((self.scroll + unit / 2) / unit) as i32;
+        let total = self.screen.borrow().height();
         if let Some(kit) = self.kit.as_mut() {
-            kit.set_scrollbar(bar, total, page, top);
+            Frame::set_bar(kit, bar, self.scale, total, self.scroll);
         }
+    }
+
+    // スクロールバーを、高さ total（画素）のページの scroll の位置に合わせる
+    pub(crate) fn set_bar(kit: &mut Kit, bar: [i32; 4], scale: u32, total: u32, scroll: u32) {
+        let unit = bar_unit(scale);
+        kit.set_scrollbar(bar, total.div_ceil(unit) as i32, (bar[3] as u32 / unit) as i32, ((scroll + unit / 2) / unit) as i32);
     }
 
     pub fn ratio(&self) -> f64 {
@@ -369,6 +379,22 @@ impl Frame {
         }
     }
 
+    // 変えたスクロール位置を、次の tick を待たずに、当たり判定と部品に伝える
+    pub(crate) fn settle_scroll(&mut self) {
+        let ratio = self.ratio();
+        let scroll = (self.scroll_x as f64 / ratio, self.scroll as f64 / ratio);
+        if let Some(live) = self.live.as_mut() {
+            live.set_scroll(scroll);
+        }
+        {
+            let mut screen = self.screen.borrow_mut();
+            screen.refresh();
+            screen.set_scroll((self.scroll_x, self.scroll as i32));
+        }
+        self.sync_kit();
+        self.sync_bar();
+    }
+
     // 場所と大きさを変える。大きさが変われば並べ直す
     pub fn place(&mut self, rect: [i32; 4], scale: u32, view: &Viewport) {
         if rect == self.rect && scale == self.scale {
@@ -397,9 +423,14 @@ impl Frame {
         self.stirred = false;
         self.glide_tick();
         self.tell_view(view);
+        self.lend();
         let ratio = self.ratio();
         let mut requests = self.live.as_mut().map(Live::tick);
+        self.reclaim();
         if let Some((x, y)) = requests.as_ref().and_then(|r| r.scroll_to) {
+            if self.frames.outside.is_none() {
+                pulse::take_seen();
+            }
             (self.scroll_x, self.scroll) = ((x * ratio) as i32, (y * ratio) as u32);
             self.dirty = true;
         }
@@ -445,7 +476,9 @@ impl Frame {
             }
         }
         if let Some(requests) = requests.as_mut() {
+            self.lend();
             self.frames_tick(requests, layout_changed, view);
+            self.reclaim();
         }
         self.dirty |= self.screen.borrow().has_fresh_frame();
         let moved = layout_changed || self.resync || self.at() != self.drawn_scroll;
@@ -1408,6 +1441,11 @@ impl Frame {
             }
         }
         let before = self.at();
+        // なめらかなスクロールは、画面に出ている所でやめて、そこから動かす（先に描くのは、いちばん外の文書だけ）
+        if self.frames.outside.is_none() {
+            let rest = self.catch_up();
+            pulse::keep_lead(rest);
+        }
         let locked = self.screen.borrow().locked();
         if !locked.0 {
             self.scroll_across(self.scroll_x.saturating_add(px));
