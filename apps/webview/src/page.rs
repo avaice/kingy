@@ -596,8 +596,8 @@ pub(crate) fn json_str(text: &str) -> String {
 
 impl Page {
     // 届いているポインタのイベントを渡す（カーネルは、このページに向いたものだけを渡す）。
-    // 続けて届いた動きとスクロールは、1 つにまとめる
-    pub fn take_pointers(&mut self, scale: usize) {
+    // 続けて届いた動きとスクロールは、1 つにまとめる。ボタンを押したら、渡す前に pressed を呼ぶ
+    pub fn take_pointers(&mut self, scale: usize, pressed: impl Fn()) {
         let px = |v: i64| (v * scale as i64 / 100) as i32;
         let mods = || (modal::keyboard().shift_pressed(), modal::keyboard().ctrl_pressed());
         let mut moved: Option<(Point, i32)> = None;
@@ -627,7 +627,7 @@ impl Page {
                 continue;
             }
             if matches!(pointer.kind, PointerKind::Down(_)) {
-                wire::tell(message::PRESSED, &[]);
+                pressed();
             }
             self.frame.lend();
             self.frame.pointer(pointer.kind, at, mods());
@@ -1550,6 +1550,7 @@ pub fn run() -> ! {
     let mut asked = false; // 引き継いだ移動のダイアログを、親に頼んである
     files::start_child();
     pulse::start();
+    let pressed = || wire::tell(message::PRESSED, &[]);
     let mut leaving = false; // 利用者に頼まれて、ほかのページを読み込んでいる
     loop {
         files::refresh();
@@ -1689,7 +1690,7 @@ pub fn run() -> ! {
                 send_key(key, mods, numpad);
             }
         }
-        page.take_pointers(surface.scale);
+        page.take_pointers(surface.scale, pressed);
         if size.0 == 0 || size.1 == 0 {
             kingy::wait(kingy::IDLE_MS);
             continue; // 場所が決まるまで待つ
@@ -1721,7 +1722,7 @@ pub fn run() -> ! {
         }
         // 画面に出したスクロールを、描く前にページにも渡す
         if page.frame.ahead {
-            page.take_pointers(surface.scale);
+            page.take_pointers(surface.scale, pressed);
         }
         page.follow();
         if modal::take_shown() {

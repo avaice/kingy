@@ -232,6 +232,11 @@ pub fn finish(status: &str, code: i32) -> ! {
     std::process::exit(code);
 }
 
+// ポインタのイベントを届ける
+pub fn point(events: impl IntoIterator<Item = u64>) {
+    host().pointers.extend(events);
+}
+
 // test.json を流した結果を、finish の報告に入れる。shots は (名前, 画素の幅・高さ・中身)
 pub fn test_result(shots: &[(String, (usize, usize), &[u32])], console: String) {
     shared(|s| {
