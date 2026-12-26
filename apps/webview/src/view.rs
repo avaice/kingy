@@ -7,14 +7,16 @@ use crate::guard::{self, Visiting};
 use crate::live::HEAP_LIMIT;
 use crate::modal;
 use crate::net::{self, Url};
+use crate::session::Sessions;
 use crate::page::{self, Asked, Handover, LAUNCH_MAX, Page, Question, State, message};
 use crate::wire::{self, Fields, Joiner, Reader};
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::collections::VecDeque;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::cell::UnsafeCell;
+use core::cell::{RefCell, UnsafeCell};
 use engine::{NodeId, NodeKind, names};
 use kingy::ui::Key;
 use kingy::{PointerKind, Received, Surface};
@@ -66,10 +68,11 @@ struct Pending {
 // 子のタスクで動いているページ
 struct Remote {
     task: Option<Task>,    // None = 落ちた
-    other: Option<Task>,   // Web のページと手元のファイルは、別の子で開く。今は出していない方（cookie とダウンロードを残す）
+    other: Option<Task>,   // Web のページと手元のファイルは、別の子で開く。今は出していない方（ダウンロードを残す）
     coming: Option<Coming>, // other が、task から引き継いだ移動を読み込んでいる
     turns: u64,            // 最後に使った、TAKE_OVER と SYNC の番号
     pending: Option<Pending>,
+    sessions: Rc<RefCell<Sessions>>,
     opened: Opened,
     busy: bool,            // 子からの知らせが、まだ残っているかもしれない
     lost: bool,            // 子がなくなったことを、まだアプリに伝えていない
@@ -121,9 +124,9 @@ pub struct Headless {
 }
 
 impl Task {
-    fn spawn() -> Option<Task> {
+    fn spawn(sessions: &Rc<RefCell<Sessions>>) -> Option<Task> {
         let id = kingy::spawn_child("")?;
-        Some(Task { id, local: None, outbox: VecDeque::new(), amend: None, leaving: None, joiner: Joiner::default(), desk: Desk::default(), heard: 0 })
+        Some(Task { id, local: None, outbox: VecDeque::new(), amend: None, leaving: None, joiner: Joiner::default(), desk: Desk::new(sessions.clone()), heard: 0 })
     }
 
     // 送る。子の受け取りが追いつかない分は、ためておく
@@ -207,7 +210,8 @@ fn late(since: u64) -> bool {
 
 impl Remote {
     fn new() -> Remote {
-        Remote { task: Task::spawn(), other: None, coming: None, turns: 0, pending: None, opened: Opened::default(), busy: false, lost: false, placed: Vec::new(), size: (0, 0, 0), state: State::default(), download: State::default(), history: String::from("[]") }
+        let sessions = Rc::default();
+        Remote { task: Task::spawn(&sessions), sessions, other: None, coming: None, turns: 0, pending: None, opened: Opened::default(), busy: false, lost: false, placed: Vec::new(), size: (0, 0, 0), state: State::default(), download: State::default(), history: String::from("[]") }
     }
 
     // 出していない方の子のダウンロードも見せる
@@ -267,7 +271,7 @@ impl Remote {
     fn open(&mut self, url: &Url, kind: u8, body: &[u8]) {
         if self.task.is_none() {
             self.end_stuck(|other| other.leaving.is_some());
-            self.task = self.other.take_if(|other| other.local == Some(files::is_local(url))).or_else(Task::spawn);
+            self.task = self.other.take_if(|other| other.local == Some(files::is_local(url))).or_else(|| Task::spawn(&self.sessions));
             self.download = State::default();
             self.reset();
         }
@@ -305,7 +309,7 @@ impl Remote {
         let local = files::is_local(handover.to());
         self.leave_coming();
         if self.other.is_none() {
-            self.other = Task::spawn();
+            self.other = Task::spawn(&self.sessions);
         }
         let Some(other) = &mut self.other else { return self.tell_abandoned(from, false, true) };
         other.local.get_or_insert(local);
@@ -341,7 +345,7 @@ impl Remote {
         let Some(coming) = self.coming.as_ref().filter(|coming| coming.held.is_some()) else { return };
         let local = self.task.as_ref().and_then(|task| task.local).map(|local| !local);
         let from = coming.from;
-        self.other = Task::spawn().map(|other| Task { local, ..other });
+        self.other = Task::spawn(&self.sessions).map(|other| Task { local, ..other });
         if self.other.is_none() {
             self.coming = None;
             return self.tell_abandoned(from, false, true);
@@ -502,17 +506,15 @@ impl Remote {
             WebviewOp::CancelDownload => self.send(message::CANCEL_DOWNLOAD, &[]),
             WebviewOp::ClearData(text) => {
                 let Some(url) = net::parse(&text) else { return };
-                if let Some(other) = &mut self.other {
-                    if self.coming.is_some() {
-                        other.desk.forget(url.clone());
-                    }
+                if let Some(other) = self.other.as_mut().filter(|other| self.coming.is_some() || other.leaving.is_some()) {
+                    other.desk.forget(url.clone());
                     other.send(message::CLEAR_DATA, text.as_bytes());
                 }
                 if let Some(task) = &mut self.task {
                     task.desk.forget(url);
                     self.command(message::CLEAR_DATA, text.as_bytes());
                 } else {
-                    files::forget_storage(&url);
+                    files::forget(&url, &self.sessions);
                     self.op(WebviewOp::Reload);
                 }
             }
