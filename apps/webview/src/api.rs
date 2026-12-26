@@ -15,6 +15,7 @@
 //! timeZone（今のタイムゾーンの識別子） / timeZones() → [{ id, offset }]（IANA の識別子と、今の UTC からのオフセット（分）） / setTimeZone(id) → system/config/timezone.ini に書いてそのタイムゾーンにする。真偽（Write がなければ例外）
 //! setTime(ms) → 時計を合わせる（1970 年からのミリ秒。秒に丸める。2000〜2099 年）。真偽（Write がなければ例外）
 //! networkTime(server) → Promise<ミリ秒か null>。NTP サーバーに今の時刻を聞く。時計は変えない（画面のあるときだけ。External がなければ例外）
+//! findServices("_ipp._tcp") → Promise<[{ name, address, port, text }] か null>。LAN のサービスを探す（画面のあるときだけ。services.rs）
 //! revision() → ファイルや背景、音量が変わるたびに変わる文字列
 //! launch(app, argument) → apps/ の app を起動する。真偽（画面のあるときだけ）
 //! runFolder(dir) → フォルダ（app.json のあるところ）のアプリを、パッケージにせず app.json の権限で動かす。初めてなら確認が出る。うまくいけば null、だめならその理由（画面のあるときだけ）
@@ -33,6 +34,7 @@
 //! connector(name, fn) → コネクタ name を受ける関数を登録する（connectors.ts で使う。fn の戻り値が返事）
 //! edit(textarea, command, text) → 入力欄に編集を頼む（画面のあるときだけ）。command は undo・redo・cut・copy・paste・selectAll・insert（text を入れる）。
 //!   次に描くまでに、フォーカスを移してから行う。結果は input と selectionchange で届く
+//! pdf → PDF のページを画素にする（画面のあるときだけ。pdf_pages.rs）
 //! audio → 音を鳴らす（画面のあるときだけ。audio.rs）
 //! restartInstaller() → インストーラーで再起動する。戻るのは再起動できなかったときで、理由を返す: unavailable（更新の権限がない）・missing（インストーラーがない）・write（画面のあるときだけ。update.rs）
 //! dialog({ title, text, icon, buttons: [{ label, value }], default, cancel, field }) → Promise<{ button, text }>（画面のあるときだけ）
@@ -78,6 +80,8 @@ const DIR_ENTRY: usize = 255 * 3 + 2; // 一覧の 1 件の最大の長さ（名
 const PRELUDE: &str = r#"(() => {
     const n = globalThis.__kingy;
     delete globalThis.__kingy;
+    const finding = new Map(); // findServices で探している途中のもの
+    let last = Promise.resolve(); // 最後に始めたものの結果
     // k- 部品。状態は属性にあり、同じ名前のプロパティで読み書きする
     const part = (tag, props) => {
         if (typeof HTMLElement === "undefined") return; // 画面のないとき（コネクタ）
@@ -200,6 +204,22 @@ const PRELUDE: &str = r#"(() => {
                 if (time !== undefined) return time;
                 await new Promise(resolve => setTimeout(resolve, 20));
             }
+        }),
+        findServices: n.findServices && (type => {
+            // 同じものを続けて探すときは、前に始めた分の結果を待つ。違うものは、1つずつ順に探す
+            type = String(type);
+            const ask = async () => {
+                for (;;) {
+                    const found = n.findServices(`${type}.local`);
+                    if (found !== undefined) return found;
+                    await new Promise(resolve => setTimeout(resolve, 20));
+                }
+            };
+            if (!finding.has(type)) {
+                last = last.catch(() => {}).then(ask).finally(() => finding.delete(type));
+                finding.set(type, last);
+            }
+            return finding.get(type).then(JSON.parse);
         }),
         restartShell: n.restartShell,
         revision: n.revision,
@@ -357,6 +377,14 @@ const PRELUDE: &str = r#"(() => {
             return wait(done => { id = n.socketOpen(String(host), Number(port), Boolean(tls), String(certificate), done); }).then(() => connection);
         }),
         restartInstaller: n.restartInstaller,
+        pdf: n.pdfOpen && Object.freeze({
+            open: (path, password = "") => n.pdfOpen(String(path), String(password)),
+            pages() {
+                const s = n.pdfPages();
+                return s === null ? null : JSON.parse(s).map(([width, height]) => ({ width, height }));
+            },
+            render: (page, scale, x, y, width, height) => n.pdfRender(page, scale, x, y, width, height),
+        }),
         touchpad: Object.freeze({
             settings() {
                 const s = n.touchpad();
@@ -1569,6 +1597,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
     builtins::method(vm, natives, "argument", 0, argument);
     if page {
         builtins::method(vm, natives, "networkTime", 1, network_time);
+        builtins::method(vm, natives, "findServices", 1, crate::services::find);
         builtins::method(vm, natives, "exit", 0, exit);
         builtins::method(vm, natives, "launch", 2, launch);
         builtins::method(vm, natives, "runFolder", 1, run_folder);
@@ -1595,6 +1624,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
         crate::update::install(vm, natives);
         crate::unpack::install(vm, natives);
         crate::socket::install(vm, natives);
+        crate::pdf_pages::install(vm, natives);
     } else {
         crate::reader::install(vm, natives);
         crate::preview::install(vm, natives);

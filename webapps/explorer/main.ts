@@ -787,6 +787,17 @@ function openWith(): MenuItem {
   return { label: t("openWith"), off: full === null || !kingy.openers(full).length, run };
 }
 
+const PRINTABLE = ["pdf", "png", "jpg", "jpeg", "gif", "webp", "svg", "txt"];
+
+function printMenu(): MenuItem {
+  const entry = one() ? selectedEntries()[0] : undefined;
+  const off = !entry || entry.dir || !PRINTABLE.includes(entry.name.slice(entry.name.lastIndexOf(".") + 1).toLowerCase());
+  const run = (): void => {
+    if (entry && !kingy.launch("print", join(path, entry.name))) void alertBox(t("openFailed"));
+  };
+  return { label: t("print"), off, run };
+}
+
 interface Source { path: string; dir: boolean }
 interface Job { label: string; percent: number; cancelled: boolean }
 
@@ -1225,7 +1236,7 @@ function menuItems(name: string): MenuItem[] {
   const copy = { label: t("copy"), key: "Ctrl+C", off: !hasSel(), run: () => pick(false) };
   const pasteItem = { label: t("paste"), key: "Ctrl+V", off: !clip.length || job !== null, run: () => paste() };
   if (name === "file") {
-    return [open, openWith(), "-", { label: t("newFolder"), key: "Ctrl+Shift+N", run: () => void newFolder() }, "-", rename, del, "-", ...zipMenu(selectedSources()), "-", { label: t("close"), run: close }];
+    return [open, openWith(), printMenu(), "-", { label: t("newFolder"), key: "Ctrl+Shift+N", run: () => void newFolder() }, "-", rename, del, "-", ...zipMenu(selectedSources()), "-", { label: t("close"), run: close }];
   }
   if (name === "edit") return [cut, copy, pasteItem, "-", { label: t("selectAll"), key: "Ctrl+A", off: !items.length, run: selectAll }];
   return [{ label: t("refresh"), key: "F5", run: refresh }];
@@ -1234,7 +1245,7 @@ function menuItems(name: string): MenuItem[] {
 function itemMenu(item: Entry): MenuItem[] {
   const m = menuItems("file").concat(menuItems("edit"));
   const by = (label: string): MenuItem => m.find(x => x !== "-" && x.label === label) as MenuItem;
-  const menu: MenuItem[] = [by(t("open")), by(t("openWith")), "-", by(t("cut")), by(t("copy")), by(t("paste")), "-", ...zipMenu(selectedSources()), "-", ...linkMenu(selectedSources()), "-", by(t("rename")), by(t("delete"))];
+  const menu: MenuItem[] = [by(t("open")), by(t("openWith")), by(t("print")), "-", by(t("cut")), by(t("copy")), by(t("paste")), "-", ...zipMenu(selectedSources()), "-", ...linkMenu(selectedSources()), "-", by(t("rename")), by(t("delete"))];
   if (item.dir) menu.push("-", addFavorite());
   return menu;
 }

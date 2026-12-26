@@ -200,8 +200,15 @@ def reversi(g):
     g.shape(circle((21.5, 10.5, 4)), '#485260', '#0a0e14', width=.7, deep='#181c24')
     g.shape(circle((10.5, 21.5, 4)), '#485260', '#0a0e14', width=.7, deep='#181c24')
 
+def print_(g):
+    g.shadow(16, 28.8, 12)
+    g.shape(rrect(8, 3, 16, 11, 1), '#ffffff', '#5a6470', deep='#dfe5ee')
+    g.shape(rrect(3, 10.5, 26, 13, 2.5), '#8d9bb0', '#1c2430', sheen_to=16, deep='#4a576c')
+    g.shape(rrect(8, 18.5, 16, 10, 1), '#ffffff', '#5a6470', deep='#e4e9f1')
+    g.raw('<path d="M11 22 H21 M11 25.2 H18" stroke="#2f7fd6" stroke-width="1.5" stroke-linecap="round"/><circle cx="25" cy="14.2" r="1.3" fill="#7df08a"/>')
+
 APPS = dict(webtraveler=web_, explorer=explorer_, chat=chat, memo=memo, player=player, settings=settings,
-            sysinfo=sysinfo, taskmgr=taskmgr, i3js=i3js, webapp=webapp, desktop=folder, code=code, calc=calc, clock=clock, store=store, paint=paint, format=format_, reversi=reversi)
+            sysinfo=sysinfo, taskmgr=taskmgr, i3js=i3js, webapp=webapp, desktop=folder, code=code, calc=calc, clock=clock, store=store, paint=paint, format=format_, reversi=reversi, print=print_)
 OUT = D
 for name, draw in APPS.items():
     open(os.path.join(OUT, f'{name}-32.svg'), 'w').write(make('aero', False, draw))

@@ -53,7 +53,7 @@ pub fn send_to(mac: Mac, dst: Ip, protocol: u8, parts: &[&[u8]]) -> bool {
     });
     super::put16(&mut header[4..], id);
     header[6] = 0x40; // 分割しないで（DF）
-    header[8] = 64;   // TTL: ルーターを64回越えたら捨てられる
+    header[8] = if dst[0] >> 4 == 14 { 255 } else { 64 }; // TTL: ルーターを64回越えたら捨てられる。マルチキャストは mDNS だけで、255 にする決まり（RFC 6762 の 11）
     header[9] = protocol;
     header[12..16].copy_from_slice(&config.ip);
     header[16..20].copy_from_slice(&dst);

@@ -8,7 +8,7 @@ const SERVICES: usize = 4;       // 同時に動かせるサービス（コネ�
 const THREADS: usize = 32;       // 1つのアプリが同時に持てる、最初のもの以外のスレッドの数
 pub const CHILDREN: usize = 16;  // 同時に動かせる子のタスク（親の窓の一部に絵を出す。embed.rs）の数
 const HOME: usize = 0;           // タスク0 = ホーム画面（カーネル）
-const STACK_SIZE: usize = 16384; // アプリごとのカーネルスタック（割り込みやシステムコールの処理に使う）
+const STACK_SIZE: usize = 32768; // アプリごとのカーネルスタック（割り込みやシステムコールの処理に使う）
 const STACK_PAGES: usize = 1 + STACK_SIZE / memory::PAGE_SIZE; // 先頭の1ページは fxsave の 512 byte を置く
 const STACK_MARK: u64 = 0x4B49_4E47_5953_544B; // スタックのいちばん下に置く印。消えていたら、スタックがあふれた
 const SLICE: u64 = 10;           // 1つのタスクを続けて動かす時間（ms）

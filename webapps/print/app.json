@@ -1,0 +1,14 @@
+{
+  "name": {
+    "en": "Print",
+    "ja": "印刷"
+  },
+  "icon": "icon.png",
+  "small_icon": "small_icon.png",
+  "permissions": [
+    "Read",
+    "Write",
+    "External"
+  ],
+  "resizable": false
+}
