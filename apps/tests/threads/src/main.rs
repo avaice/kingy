@@ -21,13 +21,15 @@ const PAGE: usize = 4096;
 #[unsafe(no_mangle)]
 fn main() {
     kingy::log(&format!("{} cores", thread::cores()));
-    let tests: [(&str, fn() -> bool); 6] = [
+    let tests: [(&str, fn() -> bool); 8] = [
         ("compute", compute),
         ("mutex", mutex),
         ("heap", heap),
         ("first touch", first_touch),
         ("release", release),
         ("simultaneous", simultaneous),
+        ("guard", guard),
+        ("wake", wake),
     ];
     let failed = tests.into_iter().find(|(_, test)| !test());
     kingy::log(&failed.map_or(String::from("test ok"), |(name, _)| format!("test fail: {name}")));
@@ -160,6 +162,48 @@ fn simultaneous() -> bool {
         rdtsc() - start < kingy::ticks_per_second() / 2
     };
     thread::cores() == 1 || (0..10).any(|_| quick()) // QEMU のコアが止められていることもあるので、繰り返す
+}
+
+// 隣の予約を手放しても、スタックの下のさわれないページは使い回されない
+fn guard() -> bool {
+    const SIZE: usize = 0x200_0000; // 穴に入らず、いちばん後ろに置かれる大きさ
+    const STACK: usize = 0x10_0000;
+    let Some(below) = kingy::reserve(SIZE) else { return false };
+    let go = Arc::new(AtomicU32::new(0));
+    let place = Arc::new(AtomicU32::new(0));
+    let (shared_go, shared_place) = (go.clone(), place.clone());
+    let thread = thread::spawn(move || {
+        let local = 0u8;
+        shared_place.store((&raw const local as usize - below) as u32, Ordering::Release);
+        wait_until(|| shared_go.load(Ordering::Acquire) == 1);
+    });
+    wait_until(|| place.load(Ordering::Acquire) != 0);
+    let next = (SIZE + PAGE..SIZE + PAGE + STACK).contains(&(place.load(Ordering::Relaxed) as usize)); // below のすぐ後ろにある
+    let released = kingy::release(below, SIZE);
+    let again = kingy::reserve(SIZE + PAGE);
+    let apart = again.is_some_and(|again| again != below && kingy::release(again, SIZE + PAGE));
+    go.store(1, Ordering::Release);
+    drop(thread);
+    next && released && apart
+}
+
+// 最初のスレッドは、入力を待ちながら、ほかのスレッドの知らせでも起きる
+fn wake() -> bool {
+    const TIMES: u32 = 10;
+    let start = rdtsc();
+    for _ in 0..TIMES {
+        let done = Arc::new(AtomicU32::new(0));
+        let shared = done.clone();
+        let _thread = thread::spawn(move || {
+            kingy::wait(20);
+            shared.store(1, Ordering::Release);
+            thread::wake();
+        });
+        while done.load(Ordering::Acquire) == 0 {
+            kingy::wait(2_000);
+        }
+    }
+    rdtsc() - start < kingy::ticks_per_second() * 10
 }
 
 fn rdtsc() -> u64 {

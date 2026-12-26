@@ -191,7 +191,7 @@ int 0x80
       <td>117</td><td>WAIT</td>
       <td>ms</td>
       <td>0</td>
-      <td>入力、終了の求め、SEND の知らせ、通信、画面やウィンドウの変化があるか、ms 経つまで眠る。前の WAIT から戻った後にあれば、すぐ戻る。用がなくても戻ることがある</td>
+      <td>入力、終了の求め、SEND の知らせ、通信、画面やウィンドウの変化があるか、WAKE で起こされるか、ms 経つまで眠る。前の WAIT から戻った後にあれば、すぐ戻る。用がなくても戻ることがある</td>
     </tr>
     <tr>
       <td>90</td><td>LOCK_POINTER</td>
@@ -526,6 +526,12 @@ int 0x80
       <td>ヒープを伸ばす。ヒープは 256 MB まで</td>
     </tr>
     <tr>
+      <td>70</td><td>RESERVE</td><td>-</td>
+      <td>bytes, guard</td>
+      <td>先頭</td>
+      <td>ページ単位で予約する。0 で埋まっていて、メモリはさわった時に使う。guard が 1 なら、先頭の 1 ページはさわれない</td>
+    </tr>
+    <tr>
       <td>32</td><td>MEMORY</td><td>-</td>
       <td>-</td>
       <td>(使用中 &lt;&lt; 32) | 全体</td>
@@ -619,7 +625,7 @@ int 0x80
       <td>31</td><td>PROCESSES</td><td>-</td>
       <td>buf, buf_len</td>
       <td>書いた個数</td>
-      <td>動いているアプリとサービスを 1 件 32 バイトで書く（下の表）</td>
+      <td>動いているアプリとサービスを 1 件 40 バイトで書く（下の表）</td>
     </tr>
     <tr>
       <td>115</td><td>TOUCHPAD</td><td>-</td>
@@ -664,19 +670,22 @@ int 0x80
   </tbody>
 </table>
 
-<h3>PROCESSES の 1 件（32 バイト）</h3>
+<h3>PROCESSES の 1 件（40 バイト）</h3>
 
 <table border="1">
   <thead>
     <tr><th>位置</th><th>長さ</th><th>内容</th></tr>
   </thead>
   <tbody>
-    <tr><td>0</td><td>1</td><td>タスクの番号</td></tr>
+    <tr><td>0</td><td>1</td><td>タスクの番号の下 1 バイト</td></tr>
     <tr><td>1</td><td>1</td><td>種類。0 = アプリ、1 = サービス</td></tr>
     <tr><td>2</td><td>1</td><td>状態。0 = 裏、1 = 前、2 = 返事待ち</td></tr>
-    <tr><td>3</td><td>1</td><td>呼び出し元のタスク。なければ 0xFF</td></tr>
+    <tr><td>3</td><td>1</td><td>呼び出し元のタスクの番号の下 1 バイト。なければ上と合わせて 0xFFFF</td></tr>
     <tr><td>4</td><td>4</td><td>ヒープの大きさ（KB、リトルエンディアン）</td></tr>
     <tr><td>8</td><td>24</td><td>名前。残りは 0</td></tr>
+    <tr><td>32</td><td>1</td><td>権限</td></tr>
+    <tr><td>33</td><td>1</td><td>タスクの番号の上 1 バイト</td></tr>
+    <tr><td>34</td><td>1</td><td>呼び出し元のタスクの番号の上 1 バイト</td></tr>
   </tbody>
 </table>
 
@@ -863,6 +872,12 @@ int 0x80
       <td>-</td>
       <td>コアの数</td>
       <td>同時に動けるスレッドの数</td>
+    </tr>
+    <tr>
+      <td>128</td><td>WAKE</td><td>-</td>
+      <td>-</td>
+      <td>0</td>
+      <td>最初のスレッドの WAIT を終わらせる</td>
     </tr>
   </tbody>
 </table>

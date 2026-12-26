@@ -23,9 +23,10 @@ const HOLE_MAX: usize = 128; // 覚えておく穴の数（溢れた穴は忘れ
 struct Range {
     start: u32, // BASE からのページ番号
     end: u32,
+    guard: bool, // 先頭の1ページは、さわると止まる
 }
 
-const NONE: Range = Range { start: 0, end: 0 };
+const NONE: Range = Range { start: 0, end: 0, guard: false };
 
 struct Space {
     next: usize,         // これより先はまだ予約したことがない
@@ -89,8 +90,10 @@ fn find(s: &Space, addr: usize) -> Option<usize> {
     live.get(i).filter(|r| r.start as usize <= page).map(|_| i)
 }
 
+// 番地 addr が、さわってよい予約の中にある
 pub fn contains(task: usize, addr: usize) -> bool {
-    space(task).is_some_and(|s| find(s, addr).is_some())
+    let Some(s) = space(task) else { return false };
+    find(s, addr).is_some_and(|i| !s.live[i].guard || (addr - BASE) / memory::PAGE_SIZE > s.live[i].start as usize)
 }
 
 fn insert(list: &mut [Range], len: &mut usize, at: usize, range: Range) {
@@ -104,8 +107,8 @@ fn remove(list: &mut [Range], len: &mut usize, at: usize) {
     *len -= 1;
 }
 
-// len byte を予約して、先頭の番地を返す
-pub fn reserve(task: usize, len: usize) -> Option<usize> {
+// len byte を予約して、先頭の番地を返す。guard なら、先頭の1ページはさわれない
+pub fn reserve(task: usize, len: usize, guard: bool) -> Option<usize> {
     let s = space_or_new(task)?;
     let pages = len.div_ceil(memory::PAGE_SIZE);
     if pages == 0 || pages > VIRTUAL_MAX_PAGES - s.reserved || s.live_len == LIVE_MAX {
@@ -130,7 +133,7 @@ pub fn reserve(task: usize, len: usize) -> Option<usize> {
         }
     };
     let at = s.live[..s.live_len].partition_point(|r| (r.start as usize) < start);
-    insert(&mut s.live, &mut s.live_len, at, Range { start: start as u32, end: (start + pages) as u32 });
+    insert(&mut s.live, &mut s.live_len, at, Range { start: start as u32, end: (start + pages) as u32, guard });
     s.reserved += pages;
     Some(BASE + start * memory::PAGE_SIZE)
 }
@@ -163,15 +166,15 @@ pub fn release(addr: usize, len: usize) -> bool {
     match (before, after) {
         (false, false) => remove(&mut s.live, &mut s.live_len, i),
         (true, false) => s.live[i].end = first as u32,
-        (false, true) => s.live[i].start = last as u32,
+        (false, true) => (s.live[i].start, s.live[i].guard) = (last as u32, false),
         (true, true) => {
             s.live[i].end = first as u32;
-            insert(&mut s.live, &mut s.live_len, i + 1, Range { start: last as u32, end: r.end });
+            insert(&mut s.live, &mut s.live_len, i + 1, Range { start: last as u32, end: r.end, guard: false });
         }
     }
     s.reserved -= last - first;
     s.resident -= free_pages(first, last);
-    add_hole(s, Range { start: first as u32, end: last as u32 });
+    add_hole(s, Range { start: first as u32, end: last as u32, guard: false });
     true
 }
 

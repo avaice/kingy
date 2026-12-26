@@ -184,6 +184,7 @@ const EXIT_THREAD: u64 = 124;
 const WAIT_ADDRESS: u64 = 125;
 const WAKE_ADDRESS: u64 = 126;
 const CORES: u64 = 127;
+const WAKE: u64 = 128;
 const EXIT: u64 = u64::MAX - 1;
 const ERROR: u64 = u64::MAX;
 
@@ -211,7 +212,7 @@ fn needs(number: u64) -> u8 {
 
 // アプリの2つ目からのスレッドも呼べる。ほかは、画面やファイルなどを途中まで扱ったまま重ならないように、最初のスレッドだけ
 fn any_thread(number: u64) -> bool {
-    matches!(number, TIME | TICKS_PER_SECOND | ENTROPY | MEMORY | GROW | RESERVE | RELEASE | DISCARD | RESIDENT | LANGUAGE | LOG | WAIT | SPAWN_THREAD | EXIT_THREAD | WAIT_ADDRESS | WAKE_ADDRESS | CORES | PANIC | EXIT)
+    matches!(number, TIME | TICKS_PER_SECOND | ENTROPY | MEMORY | GROW | RESERVE | RELEASE | DISCARD | RESIDENT | LANGUAGE | LOG | WAIT | SPAWN_THREAD | EXIT_THREAD | WAIT_ADDRESS | WAKE_ADDRESS | CORES | WAKE | PANIC | EXIT)
 }
 
 // システムコールの名前（ログに出す）
@@ -245,7 +246,7 @@ pub fn name(number: u64) -> &'static [u8] {
         CHILD_FOCUS => b"CHILD_FOCUS", PARENT => b"PARENT", TIMEZONE => b"TIMEZONE", SET_TIMEZONE => b"SET_TIMEZONE",
         WIFI_STATUS => b"WIFI_STATUS", WIFI_SCAN => b"WIFI_SCAN", SET_WIFI => b"SET_WIFI", RESTART_INSTALLER => b"RESTART_INSTALLER",
         INSTALL_APP => b"INSTALL_APP", REMOVE_APP => b"REMOVE_APP", RESTART_SHELL => b"RESTART_SHELL", RUN_FOLDER => b"RUN_FOLDER", DROP_PERMISSIONS => b"DROP_PERMISSIONS", LOG => b"LOG", OPENERS => b"OPENERS", FORMAT_DRIVE => b"FORMAT_DRIVE", RENAME_FILE => b"RENAME_FILE",
-        SPAWN_THREAD => b"SPAWN_THREAD", EXIT_THREAD => b"EXIT_THREAD", WAIT_ADDRESS => b"WAIT_ADDRESS", WAKE_ADDRESS => b"WAKE_ADDRESS", CORES => b"CORES",
+        SPAWN_THREAD => b"SPAWN_THREAD", EXIT_THREAD => b"EXIT_THREAD", WAIT_ADDRESS => b"WAIT_ADDRESS", WAKE_ADDRESS => b"WAKE_ADDRESS", CORES => b"CORES", WAKE => b"WAKE",
         EXIT => b"EXIT",
         _ => b"?",
     }
@@ -258,7 +259,7 @@ pub fn logged_name(number: u8) -> &'static [u8] {
 
 // 描画・入力・時刻取得のように繰り返し呼ばれるものは、ログでは続けて届いた分をまとめる
 fn noisy(number: u64) -> bool {
-    matches!(number, WRITE | PRINT | RECT | CLEAR | DRAW_KBMP | PRINT_SMALL | FIT_TEXT | BEGIN_FRAME | PRESENT_FRAME | SURFACE | PRESENT | SCREEN_SIZE | DISPLAY | LANGUAGE | REVISION | FOCUSED | GET_KEY_CODE | TIME | POLL_CLOSE_REQUEST | POLL_CLICK | POLL_POINTER | POLL_MOTION | SEND | RECEIVE | PLACE_CHILD | WIFI_STATUS | WINDOWS | NET_LIGHTS | CONNECTIONS | SCREENSHOT | WAIT | WAIT_ADDRESS | WAKE_ADDRESS | NETWORK_TIME)
+    matches!(number, WRITE | PRINT | RECT | CLEAR | DRAW_KBMP | PRINT_SMALL | FIT_TEXT | BEGIN_FRAME | PRESENT_FRAME | SURFACE | PRESENT | SCREEN_SIZE | DISPLAY | LANGUAGE | REVISION | FOCUSED | GET_KEY_CODE | TIME | POLL_CLOSE_REQUEST | POLL_CLICK | POLL_POINTER | POLL_MOTION | SEND | RECEIVE | PLACE_CHILD | WIFI_STATUS | WINDOWS | NET_LIGHTS | CONNECTIONS | SCREENSHOT | WAIT | WAIT_ADDRESS | WAKE_ADDRESS | WAKE | NETWORK_TIME)
 }
 
 // ログに残す。戻り値が ERROR なら（GET_KEY_CODE は、キーがないときの普通の返事）、イベントのログにも書く
@@ -274,7 +275,7 @@ fn record(number: u64, args: &[u64; 6], ret: u64, denied: bool) {
         last: now,
         count: 1,
         number: number.min(255) as u8, // EXIT（u64::MAX - 1）は 255
-        task: task as u8,
+        task: task as u16,
         app: app as u8,
         error,
         noisy: noisy(number),
@@ -370,7 +371,7 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         },
         ENTROPY => read_entropy(args[0], args[1]),
         GROW => grow(args[0]),
-        RESERVE => crate::reserve::reserve(process::current(), args[0] as usize).map_or(ERROR, |addr| addr as u64),
+        RESERVE => crate::reserve::reserve(process::current(), args[0] as usize, args[1] == 1).map_or(ERROR, |addr| addr as u64),
         RELEASE => if !process::doomed() && crate::reserve::release(args[0] as usize, args[1] as usize) { 0 } else { ERROR },
         DISCARD => if !process::doomed() && crate::reserve::discard(args[0] as usize, args[1] as usize) { 0 } else { ERROR },
         RESIDENT => process::resident_pages() as u64,
@@ -598,6 +599,10 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         },
         WAKE_ADDRESS => process::wake_address(args[0] as usize, args[1] as usize) as u64,
         CORES => crate::cores::count() as u64,
+        WAKE => {
+            process::wake(process::current());
+            0
+        }
         EXIT => process::exit(args[0], None),
         _ => ERROR, // 知らない番号
     }
@@ -1755,8 +1760,8 @@ fn resolutions(addr: u64, len: u64) -> u64 {
 
 // 動いているアプリとサービスを、1つ 40byte で buf に入るだけ書く。書いた個数を返す
 //   0: タスクの番号   1: 種類（0 = アプリ, 1 = サービス）   2: 状態（0 = 裏, 1 = 前, 2 = 返事待ち）
-//   3: 呼び出し元のタスク（なければ 0xFF）   4: ヒープの大きさ（KB, 4byte）   8〜: 名前（24byte まで、残りは 0）
-//   32: 権限（user::READ などを足したもの）
+//   3: 呼び出し元のタスク（なければ上の 1byte と合わせて 0xFFFF）   4: ヒープの大きさ（KB, 4byte）   8〜: 名前（24byte まで、残りは 0）
+//   32: 権限（user::READ などを足したもの）   33, 34: タスクの番号と呼び出し元の、上の 1byte
 fn processes(addr: u64, len: u64) -> u64 {
     let Some(buf) = user_slice_mut(addr, len) else {
         return ERROR;
@@ -1764,10 +1769,10 @@ fn processes(addr: u64, len: u64) -> u64 {
     let mut count = 0;
     for (info, slot) in process::list().zip(buf.chunks_exact_mut(40)) {
         slot.fill(0);
-        slot[0] = info.task as u8;
+        [slot[0], slot[33]] = (info.task as u16).to_le_bytes();
         slot[1] = info.service as u8;
         slot[2] = if info.waiting { 2 } else { info.foreground as u8 };
-        slot[3] = info.caller.map_or(0xFF, |caller| caller as u8);
+        [slot[3], slot[34]] = info.caller.map_or(0xFFFF, |caller| caller as u16).to_le_bytes();
         slot[4..8].copy_from_slice(&((info.heap / 1024) as u32).to_le_bytes());
         let name = launcher::name(info.app);
         let name = &name[..name.len().min(24)];
@@ -1800,8 +1805,6 @@ fn windows(addr: u64, len: u64) -> u64 {
     let front = crate::desktop::front();
     let mut used = 0;
     for (task, app, foreground) in process::apps() {
-        let digits = [b'0' + (task / 100) as u8, b'0' + (task / 10 % 10) as u8, b'0' + (task % 10) as u8];
-        let start = digits.iter().position(|&d| d != b'0').unwrap_or(2);
         let (width, fixed, maximized) = crate::desktop::frame_info(task).unwrap_or((0, false, false));
         let flags = [(foreground, b'f'), (crate::desktop::minimized(task), b'm'), (front == Some(task), b't'), (fixed, b'x'), (maximized, b'M')];
         let mut line = [0u8; 64];
@@ -1811,7 +1814,7 @@ fn windows(addr: u64, len: u64) -> u64 {
             line[n..n + take].copy_from_slice(&bytes[..take]);
             n += take;
         };
-        put(&digits[start..]);
+        put(decimal(task as u64, &mut [0u8; 20]));
         put(b"\t");
         put(launcher::name(app));
         put(b"\t");

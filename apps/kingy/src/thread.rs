@@ -10,6 +10,7 @@ const EXIT_THREAD: u64 = 124;
 const WAIT_ADDRESS: u64 = 125;
 const WAKE_ADDRESS: u64 = 126;
 const CORES: u64 = 127;
+const WAKE: u64 = 128;
 
 const STACK: usize = 0x10_0000; // 最初のスレッドと同じ
 const PAGE: usize = 4096;
@@ -25,6 +26,11 @@ pub(crate) fn started() -> bool {
 /// 同時に動けるスレッドの数（コアの数）
 pub fn cores() -> usize {
     crate::syscall(CORES, [0; 6]) as usize
+}
+
+/// 最初のスレッドの `wait` を終わらせます。待つ前に呼んでも、次の `wait` がすぐ戻ります。
+pub fn wake() {
+    crate::syscall(WAKE, [0; 6]);
 }
 
 struct Start {
@@ -43,8 +49,7 @@ unsafe impl<T: Send> Send for JoinHandle<T> {}
 
 /// `run` を新しいスレッドで動かします。作れなければ None。スレッドのパニックは、アプリ全体を終わらせます。
 pub fn spawn<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> Option<JoinHandle<T>> {
-    let stack = crate::reserve(PAGE + STACK)?;
-    crate::release(stack, PAGE); // あふれたら止まるように、下の1ページを空ける
+    let stack = crate::ok(crate::syscall(crate::RESERVE, [(PAGE + STACK) as u64, 1, 0, 0, 0, 0]))? as usize; // 下の1ページは、あふれたら止まるようにさわれない
     STARTED.store(true, Ordering::Relaxed);
     let result = Arc::new(Mutex::new(None));
     let to = result.clone();
@@ -58,10 +63,10 @@ pub fn spawn<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> Opt
     let args = [enter as *const () as u64, (stack + PAGE + STACK) as u64, start as u64, 0, 0, 0];
     if crate::syscall(SPAWN_THREAD, args) == crate::ERROR {
         drop(unsafe { Box::from_raw(start) });
-        crate::release(stack + PAGE, STACK);
+        crate::release(stack, PAGE + STACK);
         return None;
     }
-    Some(JoinHandle { start, stack: stack + PAGE, result })
+    Some(JoinHandle { start, stack, result })
 }
 
 extern "C" fn enter(start: *mut Start) -> ! {
@@ -91,7 +96,7 @@ impl<T> Drop for JoinHandle<T> {
     fn drop(&mut self) {
         self.wait();
         drop(unsafe { Box::from_raw(self.start) });
-        crate::release(self.stack, STACK);
+        crate::release(self.stack, PAGE + STACK);
     }
 }
 

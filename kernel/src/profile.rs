@@ -1,6 +1,7 @@
 // どこで時間を使っているかを調べる。タイマー割り込み（1ms ごと）のたびに、対象のタスクが実行していた番地を記録する
 //   割り込みを止めている間（システムコールの中など）は記録されない
 use crate::memory;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 const MAX: usize = 65536; // 記録できる数（約65秒ぶん）
 const PAGES: usize = MAX * 8 / memory::PAGE_SIZE;
@@ -8,6 +9,16 @@ const PAGES: usize = MAX * 8 / memory::PAGE_SIZE;
 static mut TASK: usize = 0;   // 記録しているタスク（0 = なし）
 static mut BUFFER: usize = 0; // 番地（8byte）を並べる場所
 static mut COUNT: usize = 0;
+static LOCKED: AtomicBool = AtomicBool::new(false); // sample はカーネルのロックを取らずに、複数のコアから呼ばれる
+
+fn locked<T>(run: impl FnOnce() -> T) -> T {
+    while LOCKED.swap(true, Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+    let value = run();
+    LOCKED.store(false, Ordering::Release);
+    value
+}
 
 // ここから下は、割り込みを止めた状態で呼ぶ
 
@@ -20,9 +31,7 @@ pub fn start(task: usize) -> bool {
         let Some(buffer) = memory::alloc_contiguous(PAGES) else {
             return false;
         };
-        BUFFER = buffer;
-        COUNT = 0;
-        TASK = task;
+        locked(|| (BUFFER, COUNT, TASK) = (buffer, 0, task));
     }
     true
 }
@@ -30,10 +39,15 @@ pub fn start(task: usize) -> bool {
 // タイマー割り込みから呼ばれる。task = 割り込まれたタスク、rip = 実行していた番地
 pub fn sample(task: usize, rip: u64) {
     unsafe {
-        if TASK != 0 && task == TASK && COUNT < MAX {
-            *((BUFFER + COUNT * 8) as *mut u64) = rip;
-            COUNT += 1;
+        if TASK == 0 || task != TASK {
+            return;
         }
+        locked(|| {
+            if task == TASK && COUNT < MAX {
+                *((BUFFER + COUNT * 8) as *mut u64) = rip;
+                COUNT += 1;
+            }
+        });
     }
 }
 
@@ -43,7 +57,7 @@ pub fn stop(task: usize) -> Option<&'static [u8]> {
         if TASK == 0 || task != TASK {
             return None;
         }
-        TASK = 0;
+        locked(|| TASK = 0);
         Some(core::slice::from_raw_parts(BUFFER as *const u8, COUNT * 8))
     }
 }
