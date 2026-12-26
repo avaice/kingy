@@ -1026,7 +1026,7 @@ fn apply_wallpaper(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let done = path.as_deref().is_none_or(is_image);
     let ini = alloc::format!("path={}\n", path.as_deref().unwrap_or(""));
     let done = done && kingy::write_file(WALLPAPER_INI, ini.as_bytes()).is_some();
-    Ok(Value::bool(done && kingy::apply_wallpaper().is_some()))
+    Ok(Value::bool(done))
 }
 
 fn is_image(path: &str) -> bool {

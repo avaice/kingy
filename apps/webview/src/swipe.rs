@@ -1,7 +1,7 @@
 // トラックパッドの2本指で、戻る・進む
 use crate::frame::Frame;
 use crate::pulse::Turn;
-use kingy::ui::Key;
+use kingy::keyboard::Key;
 use kingy::ScrollPhase;
 
 const SWIPE: i32 = 150; // 横にこれだけ（論理座標）動かしたら、戻る・進む

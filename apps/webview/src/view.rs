@@ -20,7 +20,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::{RefCell, UnsafeCell};
 use engine::{NodeId, NodeKind, names};
-use kingy::ui::Key;
+use kingy::keyboard::Key;
 use kingy::{PointerKind, Received, Surface};
 use ui::Point;
 

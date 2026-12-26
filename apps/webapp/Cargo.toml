@@ -7,3 +7,5 @@ edition = "2024"
 kingy = { path = "../kingy", features = ["heap"] }
 webview = { path = "../webview" }
 package = { path = "../../crates/package" }
+ui = { path = "../../crates/ui" }
+font = { path = "../../i3engine/crates/font" }

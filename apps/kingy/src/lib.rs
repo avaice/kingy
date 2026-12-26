@@ -3,13 +3,12 @@
 #[cfg(feature = "heap")]
 extern crate alloc;
 
-pub mod ui;
 
 #[path = "../../../shared/remote_update.rs"]
 pub mod remote_update;
 
 #[path = "../../../shared/keyboard.rs"]
-mod keyboard;
+pub mod keyboard;
 
 #[path = "../../../shared/romaji.rs"]
 mod romaji;
@@ -49,13 +48,7 @@ pub fn heap_usage() -> (usize, usize) {
 #[cfg(not(feature = "host"))]
 use core::panic::PanicInfo;
 
-const WRITE: u64 = 1;
-const PRINT: u64 = 2;
-const RECT: u64 = 3;
-const CLEAR: u64 = 4;
-const DRAW_KBMP: u64 = 5;
 const GET_KEY_CODE: u64 = 6;
-const PRINT_SMALL: u64 = 7;
 const DNS_RESOLVE: u64 = 8;
 const TCP_CONNECT: u64 = 9;
 const TCP_SEND: u64 = 10;
@@ -65,9 +58,6 @@ const SCREEN_SIZE: u64 = 13;
 const TIME: u64 = 14;
 const ENTROPY: u64 = 15;
 const GROW: u64 = 16;
-const FIT_TEXT: u64 = 17;
-const BEGIN_FRAME: u64 = 18;
-const PRESENT_FRAME: u64 = 19;
 const READ_FILE: u64 = 21;
 const WRITE_FILE: u64 = 22;
 const DELETE_FILE: u64 = 23;
@@ -105,7 +95,6 @@ const INSTALL_APP: u64 = 102;
 const REMOVE_APP: u64 = 103;
 const RESTART_SHELL: u64 = 104;
 const POLL_CLOSE_REQUEST: u64 = 54;
-const POLL_CLICK: u64 = 55;
 const POLL_POINTER: u64 = 56;
 const APP_NAME: u64 = 57;
 const READ_SELF: u64 = 58;
@@ -119,7 +108,6 @@ const SYSTEM_INFO: u64 = 65;
 const CLIPBOARD_WRITE: u64 = 66;
 const CLIPBOARD_READ: u64 = 67;
 const DRIVES: u64 = 68;
-const APPLY_WALLPAPER: u64 = 69;
 const REVISION: u64 = 86;
 const LAUNCH: u64 = 87;
 const OVERLAY: u64 = 88;
@@ -131,7 +119,6 @@ const SCREENSHOT: u64 = 110;
 const WINDOWS: u64 = 93;
 const WINDOW: u64 = 94;
 const APPS: u64 = 95;
-const OPENERS: u64 = 111;
 const FORMAT_DRIVE: u64 = 112;
 const RESERVE_AREA: u64 = 96;
 const NET_LIGHTS: u64 = 97;
@@ -140,7 +127,6 @@ const USER_DICTIONARY: u64 = 99;
 const FRAME: u64 = 100;
 const FRAME_STYLE: u64 = 101;
 const APPEARANCE: u64 = 105;
-const APPEND_FILE: u64 = 106;
 const RENAME_FILE: u64 = 113;
 const RUN_FOLDER: u64 = 107;
 const DROP_PERMISSIONS: u64 = 108;
@@ -155,7 +141,6 @@ const RESERVE: u64 = 70;
 const RELEASE: u64 = 71;
 const DISCARD: u64 = 72;
 const RESIDENT: u64 = 73;
-const READ_FILE_AT: u64 = 74;
 const SPAWN_CHILD: u64 = 75;
 const PLACE_CHILD: u64 = 76;
 const SEND: u64 = 77;
@@ -208,43 +193,6 @@ fn syscall(number: u64, args: [u64; 6]) -> u64 {
     result
 }
 
-pub fn write(text: &[u8]) -> u64 {
-    syscall(WRITE, [text.as_ptr() as u64, text.len() as u64, 0, 0, 0, 0])
-}
-
-pub fn print(text: &[u8], x: u64, y: u64, color: u8) -> u64 {
-    syscall(PRINT, [text.as_ptr() as u64, text.len() as u64, x, y, color as u64, 0])
-}
-
-// 小さい文字で書く（1回に256バイトまで）
-pub fn print_small(text: &[u8], x: u64, y: u64, color: u8) -> u64 {
-    syscall(PRINT_SMALL, [text.as_ptr() as u64, text.len() as u64, x, y, color as u64, 0])
-}
-
-fn fit_text(text: &[u8], width: u64, small: bool) -> (usize, u64) {
-    if text.is_empty() {
-        return (0, 0);
-    }
-    let len = text.len().min(259); // 256バイト目にかかるUTF-8文字も判定する
-    let result = syscall(FIT_TEXT, [text.as_ptr() as u64, len as u64, width, small as u64, 0, 0]);
-    if result == ERROR {
-        return (0, 0);
-    }
-    ((result >> 32) as usize, result & 0xFFFF_FFFF)
-}
-
-pub fn rect(x: u64, y: u64, width: u64, height: u64, color: u8) -> u64 {
-    syscall(RECT, [x, y, width, height, color as u64, 0])
-}
-
-pub fn clear() -> u64 {
-    syscall(CLEAR, [0; 6])
-}
-
-pub fn draw_kbmp(data: &[u8], x: u64, y: u64, scale: u64, transparent: bool) -> u64 {
-    syscall(DRAW_KBMP, [data.as_ptr() as u64, data.len() as u64, x, y, scale, transparent as u64])
-}
-
 // 押されたキーのスキャンコード（JIS 配列なら ui::JIS を足したもの）。無ければ None
 pub fn get_key_code() -> Option<u16> {
     match syscall(GET_KEY_CODE, [0; 6]) {
@@ -289,12 +237,6 @@ pub fn use_virtual_clock(epoch: u64) {
     };
     #[cfg(feature = "host")]
     let _ = epoch;
-}
-
-/// 前面のウィンドウでクリックされた位置を、アプリ内の論理座標で返します。
-pub fn poll_click() -> Option<(u64, u64)> {
-    let click = ok(syscall(POLL_CLICK, [0; 6]))?.checked_sub(1)?;
-    Some((click >> 32, click & u32::MAX as u64))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -690,10 +632,10 @@ pub fn read_file(path: &str, buf: &mut [u8]) -> Option<usize> {
     with_path(READ_FILE, path, buf.as_mut_ptr() as u64, buf.len()).map(|size| size as usize)
 }
 
-// ファイルの offset から buf に入るだけ読んで、読んだ長さを返す。カーネルが対応していなければ None
+// ファイルの offset から buf に入るだけ読んで、読んだ長さを返す
 pub fn read_file_at(path: &str, offset: usize, buf: &mut [u8]) -> Option<usize> {
-    ok(syscall(READ_FILE_AT, [path.as_ptr() as u64, path.len() as u64, buf.as_mut_ptr() as u64, buf.len() as u64, offset as u64, 0]))
-        .map(|size| size as usize)
+    let size = ok(syscall(READ_FILE, [path.as_ptr() as u64, path.len() as u64, buf.as_mut_ptr() as u64, buf.len() as u64, offset as u64, 0]))?;
+    Some((size as usize).saturating_sub(offset).min(buf.len()))
 }
 
 // ファイルの中身を data にする。なければ作る
@@ -703,7 +645,7 @@ pub fn write_file(path: &str, data: &[u8]) -> Option<()> {
 
 // ファイルの後ろに data を書き足す。ファイルがなければ None
 pub fn append_file(path: &str, data: &[u8]) -> Option<()> {
-    with_path(APPEND_FILE, path, data.as_ptr() as u64, data.len()).map(|_| ())
+    ok(syscall(WRITE_FILE, [path.as_ptr() as u64, path.len() as u64, data.as_ptr() as u64, data.len() as u64, 1, 0])).map(|_| ())
 }
 
 // ファイルか、空のディレクトリを消す
@@ -788,10 +730,6 @@ fn display_settings(boot: bool) -> Option<()> {
 // ファイルや背景が書き換えられるたびに変わる数。見た目を作り直すかを調べる
 pub fn revision() -> u64 {
     syscall(REVISION, [0; 6])
-}
-
-pub fn apply_wallpaper() -> Option<()> {
-    ok(syscall(APPLY_WALLPAPER, [0; 6])).map(|_| ())
 }
 
 // 言語
@@ -1047,7 +985,7 @@ pub fn apply_ime() {
 
 // 画面に直接描く
 
-// アプリが画素を直接書ける画面。借りた後は rect や print もここに描かれ、どれも present するまで画面には出ない
+// アプリが画素を直接書ける画面。present するまで画面には出ない
 pub struct Surface {
     pixels: *mut u32,
     pub width: usize,  // 画素数（screen_size に倍率を掛けたもの）
@@ -1065,7 +1003,7 @@ impl Surface {
         Surface { pixels: pixels.as_mut_ptr(), width, height, stride: width, scale, memory: true }
     }
 
-    // 座標 v の画素の位置（rect や print と同じ丸め方）
+    // 座標 v の画素の位置
     pub fn px(&self, v: usize) -> usize {
         v * self.scale / 100
     }
@@ -1362,9 +1300,13 @@ pub fn set_frame_effects(layout: &FrameLayout, rgba: &[u8], width: usize, close:
 
 // 一覧に出すアプリ（apps/ の名前, 今の言語の名前）
 pub fn apps(buf: &mut [u8]) -> impl Iterator<Item = (&str, &str)> {
-    let len = ok(syscall(APPS, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0])).unwrap_or(0) as usize;
-    let text = core::str::from_utf8(&buf[..len.min(buf.len())]).unwrap_or("");
-    text.lines().filter_map(|line| line.split_once('\t'))
+    app_list("", buf)
+}
+
+// カーネルが 1 行に「apps/ の名前 TAB 今の言語の名前」で書いた一覧。extension が空なら、一覧に出すアプリ
+fn app_list<'a>(extension: &str, buf: &'a mut [u8]) -> impl Iterator<Item = (&'a str, &'a str)> + use<'a> {
+    let len = ok(syscall(APPS, [buf.as_mut_ptr() as u64, buf.len() as u64, extension.as_ptr() as u64, extension.len() as u64, 0, 0])).unwrap_or(0) as usize;
+    core::str::from_utf8(&buf[..len.min(buf.len())]).unwrap_or("").lines().filter_map(|line| line.split_once('\t'))
 }
 
 // 画面の下に height（論理）だけ取る。ほかの窓はその上に置かれる
@@ -1474,9 +1416,7 @@ fn extension<'a>(path: &str, buf: &'a mut [u8; EXTENSION_LEN]) -> Option<&'a str
 // path の種類を開けると app.json の file_types に書いたアプリ（apps/ の名前, 今の言語の名前）
 pub fn openers<'a>(path: &str, buf: &'a mut [u8]) -> impl Iterator<Item = (&'a str, &'a str)> {
     let mut key = [0; EXTENSION_LEN];
-    let key = extension(path, &mut key).unwrap_or("");
-    let len = ok(syscall(OPENERS, [key.as_ptr() as u64, key.len() as u64, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0])).unwrap_or(0) as usize;
-    core::str::from_utf8(&buf[..len.min(buf.len())]).unwrap_or("").lines().filter_map(|line| line.split_once('\t'))
+    extension(path, &mut key).map(|key| app_list(key, buf)).into_iter().flatten()
 }
 
 // path の種類を開くアプリとして、ユーザーが選んだもの（system/config/associations.ini の「拡張子=apps/ の名前」）。
@@ -2068,10 +2008,8 @@ pub fn exit(code: u64) -> ! {
     }
 }
 
+// Esc が押されるまで待って終わる
 pub fn pause() -> ! {
-    let (_, height) = screen_size();
-    rect(10, height - 40, 300, 30, 15);
-    print(b"[ESC] to continue..", 10, height - 35, 0);
     loop{
         if let Some(code) = get_key_code() {
             if code == 0x01 {

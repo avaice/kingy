@@ -20,7 +20,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use engine::{Document, NodeKind, names};
-use kingy::ui::Key;
+use kingy::keyboard::Key;
 use kingy::{PointerKind, ScrollPhase, Surface};
 use ui::Point;
 use web::location::{HistoryEntry, HistoryStep};
@@ -1577,7 +1577,7 @@ pub fn encode_key(key: Key, mods: (bool, bool, bool), numpad: bool) -> Option<[u
         Key::F12 => (28, 0),
         Key::Kana(None) => (29, 0),
         Key::Kana(Some(on)) => (30, on as u8),
-        Key::Click { .. } | Key::Meta => return None, // Meta はシェルにだけ届く
+        Key::Meta => return None, // Meta はシェルにだけ届く
     };
     Some([code, value, mods.0 as u8 | (mods.1 as u8) << 1 | (mods.2 as u8) << 2 | (numpad as u8) << 3])
 }

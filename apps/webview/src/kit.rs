@@ -19,7 +19,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use engine::{Atom, Document, NodeId, NodeKind, names};
 use font::Fonts;
-use kingy::ui::Key;
+use kingy::keyboard::Key;
 use ui::{Button, Canvas, Checkbox, Choice, Dialog, Edit, Event, Icon, Id, Item, Label, List, Look, Message, Mods, Panel, Point, Progress, Radio, Rect, Row, Scrollbar, Select, Slider, TextArea, TextField, Widget};
 
 // 部品の大きさと、中の字を描かないための決まり（ページのスタイルシートより先に入れる）
@@ -211,7 +211,7 @@ fn convert(key: Key, shift: bool, ctrl: bool) -> Option<(ui::Key, Mods)> {
         Key::F10 => (ui::Key::F(10), mods(shift)),
         Key::F11 => (ui::Key::F(11), mods(shift)),
         Key::F12 => (ui::Key::F(12), mods(shift)),
-        Key::Click { .. } | Key::Kana(_) | Key::Meta => return None,
+        Key::Kana(_) | Key::Meta => return None,
     })
 }
 

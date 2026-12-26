@@ -106,7 +106,7 @@ pub fn blur(task: usize, title: Rect, full: bool, corner: usize) {
         return;
     };
     let base = unsafe { CANVAS };
-    if base == 0 || unsafe { CANVAS_IS_APP } {
+    if base == 0 {
         return;
     }
     let w = pixel_width();
@@ -129,7 +129,7 @@ pub fn blur_overlay(rect: Rect, full: bool) {
         return;
     };
     let base = unsafe { CANVAS };
-    if base == 0 || unsafe { CANVAS_IS_APP } {
+    if base == 0 {
         return;
     }
     let shift = unsafe { SHIFT };
