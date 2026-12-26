@@ -694,9 +694,10 @@ impl View {
     }
 
     // 最初の画面をまだ出さない。スクリプトが window.resizeTo で大きさを決める前の、大きなウィンドウを見せないように、読み込みが終わるのを待つ
+    // <k-webview> があれば待たない。子のタスクが描くとウィンドウが出るので、アドレス欄などより先にページだけが見えてしまう
     fn held_back(&self) -> bool {
         let loading = self.app.live.as_ref().is_some_and(|live| live.stats.loaded_ms.is_none());
-        loading && self.opening.is_some_and(|since| crate::live::now_ms() - since < OPENING_MS)
+        loading && self.pages.is_empty() && self.opening.is_some_and(|since| crate::live::now_ms() - since < OPENING_MS)
     }
 
     // JS・画像の読み込みを進め、変わっていれば描く。入力がない間、繰り返し呼ぶ
