@@ -227,6 +227,7 @@ struct Channel {
     pressure: f32,
     reverb: f32,
     chorus: f32,
+    chorus_off: bool, // 曲が CC93 で 0 を指定した
     cutoff: u8,
     resonance: u8,
     sound: Option<Sound>,
@@ -243,7 +244,7 @@ const CHANNEL: Channel = Channel {
     program: 0, volume: 100.0 / 127.0, expression: 1.0, pan: 0.0, sustain: false, bend: 0,
     bend_semitones: 2, bend_cents: 0, fine_tuning: 8192, coarse_tuning: 0, tuning: 0.0,
     rpn: [127; 2], nrpn: [127; 2], modulation: 0.0, pressure: 0.0,
-    reverb: 0.18, chorus: 0.0, cutoff: 64, resonance: 64, sound: None,
+    reverb: 0.18, chorus: 0.0, chorus_off: false, cutoff: 64, resonance: 64, sound: None,
 };
 
 impl Channel {
@@ -267,7 +268,10 @@ impl Channel {
             71 => self.resonance = value,
             74 => self.cutoff = value,
             91 => self.reverb = ratio,
-            93 => self.chorus = ratio,
+            93 => {
+                self.chorus = ratio;
+                self.chorus_off = value == 0;
+            }
             98 | 99 => {
                 self.rpn = [127; 2];
                 self.nrpn[usize::from(99 - control)] = value;
@@ -619,9 +623,11 @@ impl Voice {
 
         let pan = (channel.pan + region.pan).clamp(-1.0, 1.0);
         let sides = [(1.0 - pan).min(1.0), (1.0 + pan).min(1.0)];
-        let extra = if self.bass { BASS_REVERB } else { 0.0 };
+        // 曲が 0 を指定したときは、ベースに響きを足さない。
+        let extra = if self.bass && channel.reverb > 0.0 { BASS_REVERB } else { 0.0 };
+        let ensemble = if self.bass && channel.chorus_off { 0.0 } else { self.ensemble };
         let reverb = (region.reverb + channel.reverb + extra).min(1.0) * self.reverb_scale;
-        let chorus = (region.chorus + channel.chorus + self.ensemble).min(1.0);
+        let chorus = (region.chorus + channel.chorus + ensemble).min(1.0);
         let room = if self.channel == 9 {
             let weight = match self.key {
                 35 | 36 => 0.12, // キックの低音は短く保つ
@@ -1009,6 +1015,21 @@ mod tests {
         let (kick, muted, hat) = (bass(36, 100), bass(36, 0), bass(42, 100));
         assert!(kick < hat * 0.75, "{kick} {hat}");
         assert_eq!(muted, hat);
+    }
+
+    #[test]
+    fn bass_effects_turn_off_with_zero_sends() {
+        // 左右の差の大きさ。
+        let width = |sends: &[(u8, u8)]| {
+            let mut messages = vec![Message::Program(0, 33)];
+            messages.extend(sends.iter().map(|&(control, value)| Message::Control(0, control, value)));
+            messages.push(Message::NoteOn(0, 36, 100));
+            let (_, sound) = play(messages, AUDIO_RATE / 2);
+            sound.iter().map(|&[left, right]| (f64::from(left) - f64::from(right)).powi(2)).sum::<f64>()
+        };
+        let wet = width(&[]);
+        let [no_reverb, no_chorus, dry] = [&[(91, 0)][..], &[(93, 0)], &[(91, 0), (93, 0)]].map(width);
+        assert!(no_reverb != wet && no_chorus < wet * 0.5 && dry < wet * 0.01, "{wet} {no_reverb} {no_chorus} {dry}");
     }
 
     #[test]
