@@ -601,12 +601,12 @@ pub(crate) fn json_str(text: &str) -> String {
 
 impl Page {
     // 届いているポインタのイベントを渡す（カーネルは、このページに向いたものだけを渡す）。
-    // 続けて届いた動きとスクロールは、1 つにまとめる。ボタンを押したら、渡す前に pressed を呼ぶ
+    // 続けて届いた動きと、同じ場所と向きのスクロールは、1 つにまとめる。ボタンを押したら、渡す前に pressed を呼ぶ
     pub fn take_pointers(&mut self, scale: usize, pressed: impl Fn()) {
         let px = |v: i64| (v * scale as i64 / 100) as i32;
         let mods = || (modal::keyboard().shift_pressed(), modal::keyboard().ctrl_pressed());
         let mut moved: Option<(Point, i32)> = None;
-        let mut scrolled: Option<(Point, (i32, i32))> = None;
+        let mut scrolled: Option<pulse::Turn> = None;
         self.frame.ahead = false;
         loop {
             // 渡し終えるまでは、待っているものに残しておく
@@ -617,18 +617,19 @@ impl Page {
                 self.frame.pointer_move(Some(at), buttons);
                 self.frame.reclaim();
             }
-            if next.and_then(kingy::scroll_event).is_none() && let Some((at, by)) = scrolled.take() {
+            let more = next.and_then(kingy::scroll_event).map(|scroll| pulse::Turn { at: Point { x: px(scroll.x), y: px(scroll.y) }, by: (scroll.dx, scroll.dy), notches: 0 });
+            if let Some(turn) = scrolled.take_if(|turn| !more.is_some_and(|more| turn.joins(&more))) {
                 self.frame.lend();
-                pulse::giving(Some(pulse::Turn { at, by, notches: 0 }));
-                self.frame.scroll_fine(at, by, mods());
+                pulse::giving(Some(turn));
+                self.frame.scroll_fine(turn.at, turn.by, mods());
                 self.frame.reclaim();
                 pulse::giving(None);
             }
             // 渡している間に続きの動きが届くと、新しいほうに替わっている
             let Some(event) = next.and_then(|_| modal::pointer_event()) else { break };
-            if let Some(scroll) = kingy::scroll_event(event) {
-                let (_, (dx, dy)) = scrolled.unwrap_or_default();
-                scrolled = Some((Point { x: px(scroll.x), y: px(scroll.y) }, (dx.saturating_add(scroll.dx), dy.saturating_add(scroll.dy))));
+            if let Some(turn) = more {
+                let (dx, dy) = scrolled.map_or((0, 0), |turn| turn.by);
+                scrolled = Some(pulse::Turn { by: (dx.saturating_add(turn.by.0), dy.saturating_add(turn.by.1)), ..turn });
                 continue;
             }
             let Some(pointer) = kingy::pointer_event(event) else { break };

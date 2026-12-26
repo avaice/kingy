@@ -320,7 +320,37 @@ fn presses_what_is_shown(b: &mut Browser) {
         }
         b.eval("mark.blur()");
     }
-    b.eval("mark.remove(); child.style.cssText = ''; onmousedown = null");
+    b.eval("mark.remove()");
+    // なめらかなスクロールの途中や、トラックパッドとホイールが重なったとき。赤と緑の境（420）で、画面の位置を調べる
+    let fine = scroll(350, 150, 130);
+    let wheel = WHEEL + (150 << 16);
+    for (smooth, under, events) in [(true, false, vec![fine]), (true, false, vec![wheel, fine]), (false, false, vec![fine, wheel]), (false, false, vec![wheel, fine]), (false, false, vec![wheel, fine, wheel, wheel]), (false, false, vec![fine, scroll(350, 150, -20), fine]), (false, true, vec![fine, wheel])] {
+        // スクロールしなければ押す所か、トラックパッドで動かすとポインタの下に来る所に、iframe を置く
+        let place = if under { "left:300px;top:200px;width:80px;height:140px" } else { "left:180px;top:130px;width:100px;height:140px" };
+        b.eval(&format!("scrollTo(0, 0); child.style.cssText = '{place}'"));
+        b.settle();
+        if smooth {
+            b.eval("scrollTo({ top: 200, behavior: 'smooth' })");
+            while b.page.frame.scroll == 0 {
+                b.tick();
+            }
+        }
+        b.eval("log = []; work()");
+        host::point(events.iter().copied().chain([PRESS]));
+        let end = Instant::now() + Duration::from_secs(20);
+        while !b.eval("String(log)").contains("end") {
+            assert!(Instant::now() < end, "動かない");
+            b.tick();
+        }
+        assert!(b.page.frame.ahead);
+        b.page.take_pointers(100, || ());
+        let shown = 420 - (20..SIZE.1).find(|y| b.pixels[y * SIZE.0 + 370] & 0xFF_FFFF == 0x00FF00).expect("境が見えない");
+        let log = b.eval("log.filter((e) => String(e).startsWith('down') || e == 1).join()");
+        assert_eq!(log, format!("down pagediv {}", 150 + shown), "{smooth} {under} {events:x?}");
+        host::point([RELEASE]);
+        b.settle();
+    }
+    b.eval("scrollTo(0, 0); child.style.cssText = ''; onmousedown = null");
 }
 
 // スタックをほとんど使ったところで長く動いても、続けられる
