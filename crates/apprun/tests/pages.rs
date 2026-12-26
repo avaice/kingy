@@ -1,4 +1,4 @@
-//! ページの操作（横のスクロール、iframe へのフォーカス）
+//! ページの操作（横のスクロール、iframe へのフォーカス、時間がたったら移るページ）
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -8,13 +8,14 @@ use apprun::host;
 use kingy::ui::Key;
 use kingy::{MouseButton, PointerKind};
 use ui::Point;
+use webview::api::WebviewOp;
 use webview::frame::Viewport;
 use webview::guard::Visiting;
 use webview::net::Url;
 use webview::page::Page;
 
 const SIZE: (usize, usize) = (400, 300);
-const PAGES: [(&str, &str); 18] = [
+const PAGES: [(&str, &str); 23] = [
     ("/wide", "<body style='margin:0'><div id=a style='width:1000px;height:900px;background:linear-gradient(90deg, red 500px, blue 500px)'></div>"),
     ("/vertical", "<html style='writing-mode:vertical-rl'><body style='margin:0'><div style='width:400px;background:red'></div><div id=a style='width:600px;background:blue'></div>"),
     ("/rtl", "<html dir=rtl><body style='margin:0'><div id=a style='width:1000px;height:10px'></div>"),
@@ -32,6 +33,11 @@ const PAGES: [(&str, &str); 18] = [
     ("/tab", "<input id=a><video controls id=v></video><iframe id=f src=/two></iframe><iframe id=g src=/deep></iframe><input id=z>"),
     ("/plain", "<input id=a><iframe id=f src=/two></iframe><input id=z>"),
     ("/deep", "<iframe id=d src=/two></iframe>"),
+    ("/meta", "<meta http-equiv=refresh content='0; url=/narrow'>"),
+    ("/header", "header"),
+    ("/later", "<meta http-equiv=refresh content='2; url=/narrow'>"),
+    ("/file", "file"),
+    ("/submit", "<form id=f method=post action=/narrow></form><script>f.submit()</script>"),
     ("/two", "<input id=p value=pp><a id=q href=#>q</a>"),
 ];
 
@@ -57,7 +63,9 @@ impl Browser {
                         std::thread::sleep(Duration::from_millis(600));
                     }
                     let body = PAGES.iter().find(|page| page.0 == path).map_or("", |page| page.1);
-                    let _ = write!(stream, "HTTP/1.1 200 x\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: {}\r\n\r\n<!doctype html>{body}", body.len() + 15);
+                    let refresh = if path == "/header" { "Refresh: 0; url=/narrow\r\n" } else { "" };
+                    let kind = if path == "/file" { "application/octet-stream" } else { "text/html" };
+                    let _ = write!(stream, "HTTP/1.1 200 x\r\n{refresh}Content-Type: {kind}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n<!doctype html>{body}", body.len() + 15);
                 });
             }
         });
@@ -321,6 +329,36 @@ fn focus_returns(b: &mut Browser) {
 }
 
 // ページを動かす部分は、プロセスに 1 つ
+// 自動で移るページは履歴に残らず、戻ると、その前のページに出る
+fn passing(b: &mut Browser) {
+    for path in ["/meta", "/header", "/submit"] {
+        b.open("/plain");
+        b.eval(&format!("location = '{path}'"));
+        b.until("location.pathname + document.readyState", "/narrowcomplete");
+        b.eval("history.back()");
+        b.until("location.pathname + document.readyState", "/plaincomplete");
+        b.wait();
+        assert_eq!(b.eval("location.pathname"), "/plain", "{path}");
+    }
+    // 移る時刻の前に別のページを読み始めたら、そちらに出る
+    b.open("/later");
+    b.until("performance.now() > 1800", "true");
+    b.open("/slow");
+    b.wait();
+    assert_eq!(b.eval("location.pathname"), "/slow");
+    // ファイルを保存するだけなら、続きを待って移る
+    b.open("/later");
+    b.eval("location = '/file'");
+    b.until("location.pathname", "/later");
+    b.until("location.pathname + document.readyState", "/narrowcomplete");
+    // 中止したら移らない
+    b.open("/later");
+    b.page.op(WebviewOp::Stop);
+    b.until("performance.now() > 2500", "true");
+    b.wait();
+    assert_eq!(b.eval("location.pathname"), "/later");
+}
+
 #[test]
 fn pages() {
     let mut b = Browser::new();
@@ -328,4 +366,5 @@ fn pages() {
     focus(&mut b);
     tab(&mut b);
     focus_returns(&mut b);
+    passing(&mut b);
 }
