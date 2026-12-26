@@ -161,6 +161,7 @@ const TIMEZONE: u64 = 81;
 const SET_TIMEZONE: u64 = 82;
 const SET_TIME: u64 = 118;
 const NETWORK_TIME: u64 = 121;
+const CONNECTIONS: u64 = 122;
 const WIFI_STATUS: u64 = 83;
 const WIFI_SCAN: u64 = 84;
 const SET_WIFI: u64 = 85;
@@ -1344,6 +1345,23 @@ pub fn screenshot(buf: &mut [u8]) -> usize {
 pub fn net_lights() -> [u8; 8] {
     let bits = syscall(NET_LIGHTS, [0; 6]);
     core::array::from_fn(|i| (bits >> (2 * i) & 3) as u8)
+}
+
+// 使っている TCP の接続
+pub struct Connection<'a> {
+    pub app: &'a str,     // つないだアプリ（apps/ の名前）
+    pub local_port: u16,
+    pub address: &'a str, // 相手の IP アドレス
+    pub port: u16,        // 相手のポート
+}
+
+pub fn connections(buf: &mut [u8]) -> impl Iterator<Item = Connection<'_>> {
+    let len = ok(syscall(CONNECTIONS, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0])).unwrap_or(0) as usize;
+    let text = core::str::from_utf8(&buf[..len.min(buf.len())]).unwrap_or("");
+    text.lines().filter_map(|line| {
+        let mut parts = line.split('\t');
+        Some(Connection { app: parts.next()?, local_port: parts.next()?.parse().ok()?, address: parts.next()?, port: parts.next()?.parse().ok()? })
+    })
 }
 
 // 電源の様子。バッテリーのない機械なら None

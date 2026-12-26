@@ -48,7 +48,8 @@ body { font: 12px/16px sans-serif; color: #1a1c20; cursor: default; user-select:
 .task:hover { background: #4f8ae0; }
 .task.front, .task:active { background: #1b4c96; border-color: #0f2d5c; border-top-color: #143a75; padding-top: 1px; }
 #tray { display: flex; align-items: center; padding: 0 6px; }
-#lights { display: grid; grid-template-columns: repeat(4, 4px); gap: 1px; margin-right: 8px; }
+#net { display: flex; align-items: center; height: 22px; margin: 0 3px 0 -5px; padding: 0 4px; border: 1px solid transparent; border-radius: 3px; }
+#lights { display: grid; grid-template-columns: repeat(4, 4px); gap: 1px; }
 #lights i { width: 4px; height: 4px; background: #1b4c96; }
 #lights i.open { background: #58b86a; }
 #lights i.busy { background: #b4f5ae; }
@@ -56,8 +57,8 @@ body { font: 12px/16px sans-serif; color: #1a1c20; cursor: default; user-select:
 #mem-fill { height: 100%; background: #e8eef8; }
 #battery { display: none; align-items: center; height: 22px; margin: 0 3px 0 -5px; padding: 0 4px; border: 1px solid transparent; border-radius: 3px; }
 #battery.open { display: flex; }
-#battery:hover { background: #394c5e; border-color: #89b4d4; }
-#battery:active, #battery.on { background: #1b4c96; border-color: #0f2d5c; }
+#net:hover, #battery:hover { background: #394c5e; border-color: #89b4d4; }
+#net:active, #net.on, #battery:active, #battery.on { background: #1b4c96; border-color: #0f2d5c; }
 #battery-frame { width: 22px; height: 11px; border: 1px solid #e8eef8; border-radius: 2px; padding: 1px; }
 #battery-fill { height: 100%; background: #e8eef8; }
 #battery.ac #battery-fill { background: #b4f5ae; }
@@ -100,11 +101,19 @@ body { font: 12px/16px sans-serif; color: #1a1c20; cursor: default; user-select:
 #shutdown:hover, #more:hover, #restart:hover, #shutdown.hot, #restart.hot { background: #4f8ae0; }
 #shutdown:active, #more:active, #more.on, #restart:active { background: #1b4c96; border-color: #0f2d5c; border-top-color: #143a75; }
 
-/* ---- アプリの右クリックのメニュー、バッテリー、音量 ---- */
+/* ---- アプリの右クリックのメニュー、バッテリー、通信、音量 ---- */
 #app-menu { min-width: 120px; }
 #app-menu .entry { padding-left: 12px; }
 #battery-info { min-width: 0; bottom: 28px; padding: 8px 12px; white-space: nowrap; }
 #battery-percent { font-weight: 600; }
+#net-info { min-width: 0; max-height: calc(100% - 36px); overflow-y: auto; bottom: 28px; padding: 8px 12px; white-space: nowrap; }
+.net-row { display: flex; align-items: center; height: 20px; }
+.net-row.head { color: #666c78; }
+.net-row span { overflow: hidden; text-overflow: ellipsis; }
+.net-app { flex: none; display: flex; align-items: center; width: 144px; }
+.net-app img { flex: none; margin-right: 6px; }
+.net-port { flex: none; width: 48px; margin-right: 16px; text-align: right; }
+.net-remote { flex: none; width: 136px; }
 #volume { display: none; position: absolute; left: 50%; bottom: 60px; transform: translateX(-50%); padding: 8px 16px; background: #fff; color: #000; font-size: 16px; line-height: 24px; }
 #volume.open { display: block; }
 

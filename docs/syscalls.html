@@ -885,6 +885,12 @@ int 0x80
       <td>TCP の接続の様子。0 = 使っていない、1 = つながっている、2 = 送ったり受け取ったりしている</td>
     </tr>
     <tr>
+      <td>122</td><td>CONNECTIONS</td><td>-</td>
+      <td>buf, buf_len</td>
+      <td>書いた長さ</td>
+      <td>使っている TCP の接続。1 行に「つないだアプリの apps/ の名前 TAB こちら側のポート TAB 相手の IP アドレス TAB 相手のポート」。アプリが閉じた後、残りを送っている接続も含む</td>
+    </tr>
+    <tr>
       <td>98</td><td>BATTERY</td><td>-</td>
       <td>-</td>
       <td>(使える残り時間（分） &lt;&lt; 16) | (バッテリーがある &lt;&lt; 9) | (AC &lt;&lt; 8) | 残り（%）</td>

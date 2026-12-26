@@ -69,6 +69,7 @@ static mut JOINING: bool = false; // 待たない呼び出しのために、IP�
 static mut JOIN_FAILED: Option<(dhcp::Error, u64)> = None; // もらえなかった理由と、それを忘れる時刻
 static mut NETWORK: u32 = 0; // 別のネットワークに移るたびに変わる番号
 static mut OWNERS: [Option<usize>; tcp::MAX] = [None; tcp::MAX]; // TCP の接続ごとの、使っているタスク
+static mut APPS: [usize; tcp::MAX] = [0; tcp::MAX]; // TCP の接続ごとの、つないだアプリ（launcher の何番目か）。閉じた後、残りを送っている間も使う
 
 fn owners() -> &'static mut [Option<usize>; tcp::MAX] {
     unsafe { &mut *(&raw mut OWNERS) }
@@ -204,6 +205,7 @@ pub fn connect(task: usize, ip: Ip, port: u16, wait: bool) -> Option<usize> {
     if wait { locked(up).ok()? } else { join().map(|_| ()).ok()? };
     let id = tcp::start(ip, port)?;
     owners()[id] = Some(task);
+    unsafe { APPS[id] = process::app(task) };
     if wait {
         unmasked(|| super::wait(TIMEOUT, || tcp::connected(id).is_some()));
         if tcp::connected(id) != Some(true) {
@@ -213,6 +215,11 @@ pub fn connect(task: usize, ip: Ip, port: u16, wait: bool) -> Option<usize> {
         }
     }
     Some(id)
+}
+
+// 使っている接続の (つないだアプリ, こちら側のポート, 相手, 相手のポート)（割り込みを止めた状態で呼ぶ）
+pub fn connections() -> impl Iterator<Item = (usize, u16, Ip, u16)> {
+    (0..tcp::MAX).filter_map(|id| tcp::ends(id).map(|(local, ip, port)| (unsafe { APPS[id] }, local, ip, port)))
 }
 
 // つながったか。まだなら None
