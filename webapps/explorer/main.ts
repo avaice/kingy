@@ -503,7 +503,7 @@ function setFavorites(next: string[]): void {
 // header は「お気に入り」の見出し、favorite はその中のフォルダー
 interface Node { path: string; name: string; depth: number; kind?: "header" | "favorite" }
 
-// 道すじの根（"" はユーザー領域、"usb1:" は外部の USB メモリ）
+// 道すじの根（"" はユーザースペース、"usb1:" は外部の USB メモリ）
 function rootOf(p: string): string {
   return /^usb\d+:/.exec(p)?.[0] ?? "";
 }
@@ -1443,7 +1443,7 @@ window.addEventListener("resize", () => {
   renderAll();
 });
 
-// 引数のフォルダーから開く。開けなければユーザー領域のルート
+// 引数のフォルダーから開く。開けなければユーザースペースのルート
 path = kingy.argument ?? "";
 if (!reload()) {
   path = "";

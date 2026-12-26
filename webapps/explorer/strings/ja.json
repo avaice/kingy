@@ -2,7 +2,7 @@
   "title": "エクスプローラー", "file": "ファイル", "edit": "編集", "view": "表示",
   "open": "開く", "openWith": "プログラムから開く...", "newFolder": "新しいフォルダ", "rename": "名前の変更", "delete": "削除", "close": "閉じる",
   "cut": "切り取り", "copy": "コピー", "paste": "貼り付け", "selectAll": "すべて選択", "refresh": "最新の情報に更新",
-  "back": "戻る", "forward": "進む", "up": "上へ", "userSpace": "ユーザー領域", "usbDrive": "USB メモリ",
+  "back": "戻る", "forward": "進む", "up": "上へ", "userSpace": "ユーザースペース", "usbDrive": "USB メモリ",
   "name": "名前", "size": "サイズ", "items": "{n} 項目", "selected": "{n} 項目を選択",
   "favorites": "お気に入り", "addFavorite": "お気に入りに追加", "removeFavorite": "お気に入りから削除",
   "createLink": "ショートカットを作成", "createDesktopLink": "デスクトップにショートカットを作成",

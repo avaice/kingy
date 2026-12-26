@@ -80,7 +80,7 @@
 <thead><tr><th scope="col">形式</th><th scope="col">判定</th></tr></thead>
 <tbody>
 <tr><td><code>{"text":"#s-name","is":"note.txt"}</code></td><td>最初に一致する要素の <code>textContent</code> を、前後の空白を除いて比較します。要素がなければ不合格。入力欄の <code>value</code> ではありません。</td></tr>
-<tr><td><code>{"file":"memo/note.txt","is":"hello"}</code></td><td>ユーザー領域からの相対パスで、ファイルの内容を UTF-8 のバイト列として比較します。存在しない、読めない、改行を含む内容が異なる場合は不合格です。</td></tr>
+<tr><td><code>{"file":"memo/note.txt","is":"hello"}</code></td><td>ユーザースペースからの相対パスで、ファイルの内容を UTF-8 のバイト列として比較します。存在しない、読めない、改行を含む内容が異なる場合は不合格です。</td></tr>
 </tbody>
 </table>
 <p>条件は手順の途中ではなく、最後に判定します。保存テストでは画面の表示だけでなく、ファイルの内容も確かめます。画像を期待値にする書式はありません。</p>

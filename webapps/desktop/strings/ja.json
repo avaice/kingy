@@ -22,7 +22,7 @@
   "apps": "アプリ",
   "files": "ファイル",
   "contents": "ファイルの内容",
-  "usbDrive": "USB メモリ",
+  "userSpace": "ユーザースペース",
   "downloads": "ダウンロード",
   "shutdown": "シャットダウン",
   "restart": "再起動",
