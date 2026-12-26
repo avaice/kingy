@@ -98,8 +98,11 @@ extern "C" fn fault_entry() -> ! {
 }
 
 extern "C" fn fault(frame: &Frame, vector: u64) -> ! {
-    lock::enter();
     let details = Fault { vector, rip: frame.rip as u64, code: frame.code as u64 };
+    if vector == 2 {
+        show_error(b"NMI", Some(details)); // 機器の故障。ロックを待っている途中にも届くので、ロックは取らない
+    }
+    lock::enter();
     // CS の下2bitが 3 なら、Ring3 のアプリが起こしたエラー
     if frame.cs & 3 == 3 {
         crate::process::exit(crate::user::KILLED, Some(details));

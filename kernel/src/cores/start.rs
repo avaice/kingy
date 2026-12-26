@@ -174,6 +174,8 @@ fn thread_bits() -> u32 {
     }
     let threads = if __cpuid(0x8000_0000).eax >= 0x8000_001E && __cpuid(0x8000_0001).ecx & 1 << 22 != 0 {
         (__cpuid(0x8000_001E).ebx >> 8 & 0xFF) + 1 // AMD
+    } else if __cpuid(0x8000_0000).eax >= 0x8000_0001 && __cpuid(0x8000_0001).ecx & 1 << 1 != 0 {
+        1 // スレッドのない AMD
     } else if max >= 4 && __cpuid(1).edx & 1 << 28 != 0 {
         let cores = (__cpuid_count(4, 0).eax >> 26) + 1;
         (__cpuid(1).ebx >> 16 & 0xFF) / cores
@@ -212,6 +214,7 @@ fn wake(core: usize, id: u8) -> bool {
         copy_nonoverlapping(start, PAGE as *mut u8, &raw const kingy_core_end as usize - start as usize);
         write_volatile(DATA as *mut Data, Data { space: paging::kernel_space() as u64, stack: stack as u64, core: core as u64, entry: run as *const () as u64 });
     }
+    READY.store(0, Ordering::Relaxed); // 時計が合わずに止めたコアが、同じ番号を書いていることがある
     let command = |command| crate::lock::with(|| send(id, command));
     command(INIT);
     timer::delay_us(10_000);

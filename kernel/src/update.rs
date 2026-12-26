@@ -141,6 +141,7 @@ pub fn apply(package: &[u8]) -> u64 {
     if !process::confirm_and_hold(&question[..used]) {
         return 2;
     }
+    process::move_to_first_core(); // 書いた後に、ほかのタスクに替わらないように
     // 時間のかかるユーザー領域を先に書く。カーネルは最後
     let written = disk::locked(|| {
         let fs = launcher::fs()?;
@@ -153,6 +154,7 @@ pub fn apply(package: &[u8]) -> u64 {
         }
     });
     if written.is_none() {
+        process::leave_first_core();
         process::release_screen();
         return 3;
     }
@@ -164,6 +166,7 @@ pub fn restart_installer() -> u64 {
     if disk::boot_partition().is_some() {
         return 1;
     }
+    process::move_to_first_core();
     let marked = disk::locked(|| {
         let mut sector = [0u8; SECTOR];
         disk::read(INSTALLER_LBA as u64, &mut sector).ok_or(2u64)?;
@@ -176,7 +179,10 @@ pub fn restart_installer() -> u64 {
     });
     match marked {
         Ok(()) => power::restart(),
-        Err(code) => code,
+        Err(code) => {
+            process::leave_first_core();
+            code
+        }
     }
 }
 

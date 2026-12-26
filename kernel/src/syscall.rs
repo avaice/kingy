@@ -814,6 +814,7 @@ fn power(kind: u64) -> u64 {
     if kind > 1 {
         return ERROR;
     }
+    process::move_to_first_core(); // ディスクを片付けた後に、ほかのタスクに替わらないように
     if kind == 0 {
         disk::locked(disk::shutdown);
         crate::power::shutdown()
