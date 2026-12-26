@@ -8,6 +8,7 @@ use crate::live::{self, HEAP_LIMIT, Requests};
 use crate::modal;
 use crate::net::{self, Download, Opened, Url};
 use crate::pdf_view::{self, Viewer};
+use crate::pulse;
 use crate::wire::{self, Fields, Reader};
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
@@ -594,6 +595,45 @@ pub(crate) fn json_str(text: &str) -> String {
 }
 
 impl Page {
+    // 届いているポインタのイベントを渡す（カーネルは、このページに向いたものだけを渡す）。
+    // 続けて届いた動きとスクロールは、1 つにまとめる
+    pub fn take_pointers(&mut self, scale: usize) {
+        let px = |v: i64| (v * scale as i64 / 100) as i32;
+        let mods = || (modal::keyboard().shift_pressed(), modal::keyboard().ctrl_pressed());
+        let mut moved: Option<(Point, i32)> = None;
+        let mut scrolled: Option<(Point, (i32, i32))> = None;
+        self.frame.ahead = false;
+        loop {
+            let event = modal::pointer_event();
+            let scroll = event.and_then(kingy::scroll_event);
+            let pointer = event.and_then(kingy::pointer_event);
+            let moving = pointer.as_ref().is_some_and(|pointer| pointer.kind == PointerKind::Move);
+            if !moving && let Some((at, buttons)) = moved.take() {
+                self.frame.lend();
+                self.frame.pointer_move(Some(at), buttons);
+            }
+            if scroll.is_none() && let Some((at, by)) = scrolled.take() {
+                self.frame.scroll_fine(at, by, mods());
+            }
+            if let Some(scroll) = scroll {
+                let (_, (dx, dy)) = scrolled.unwrap_or_default();
+                scrolled = Some((Point { x: px(scroll.x), y: px(scroll.y) }, (dx.saturating_add(scroll.dx), dy.saturating_add(scroll.dy))));
+                continue;
+            }
+            let Some(pointer) = pointer else { break };
+            let at = Point { x: px(pointer.x), y: px(pointer.y) };
+            if moving {
+                moved = Some((at, i32::from(pointer.left) | i32::from(pointer.right) << 1));
+                continue;
+            }
+            if matches!(pointer.kind, PointerKind::Down(_)) {
+                wire::tell(message::PRESSED, &[]);
+            }
+            self.frame.lend();
+            self.frame.pointer(pointer.kind, at, mods());
+        }
+    }
+
     pub fn new(scale: u32) -> Page {
         let blank = Url::parse("about:blank", None).expect("about:blank");
         Page {
@@ -1509,7 +1549,7 @@ pub fn run() -> ! {
     let mut synced = None; // まだ返していない SYNC の番号
     let mut asked = false; // 引き継いだ移動のダイアログを、親に頼んである
     files::start_child();
-    let mut moved: Option<(Point, i32)> = None;
+    pulse::start();
     let mut leaving = false; // 利用者に頼まれて、ほかのページを読み込んでいる
     loop {
         files::refresh();
@@ -1644,39 +1684,12 @@ pub fn run() -> ! {
             let Some(key) = keyboard().process(code) else { continue };
             let mods = (keyboard().shift_pressed(), keyboard().ctrl_pressed(), keyboard().alt_pressed());
             let numpad = keyboard().numpad();
+            page.frame.lend();
             if reserved(key, mods) || !page.frame.key(key, mods, numpad) {
                 send_key(key, mods, numpad);
             }
         }
-        while let Some(event) = modal::pointer_event() {
-            let px = |v: i64| (v * surface.scale as i64 / 100) as i32;
-            if let Some(scroll) = kingy::scroll_event(event) {
-                if let Some((at, buttons)) = moved.take() {
-                    page.frame.pointer_move(Some(at), buttons);
-                }
-                let at = Point { x: px(scroll.x), y: px(scroll.y) };
-                page.frame.scroll_fine(at, (scroll.dx, scroll.dy), (keyboard().shift_pressed(), keyboard().ctrl_pressed()));
-                continue;
-            }
-            let Some(pointer) = kingy::pointer_event(event) else { break };
-            let at = Point { x: px(pointer.x), y: px(pointer.y) };
-            let buttons = i32::from(pointer.left) | i32::from(pointer.right) << 1;
-            if pointer.kind == PointerKind::Move {
-                moved = Some((at, buttons));
-                continue;
-            }
-            if let Some((at, buttons)) = moved.take() {
-                page.frame.pointer_move(Some(at), buttons);
-            }
-            if matches!(pointer.kind, PointerKind::Down(_)) {
-                wire::tell(message::PRESSED, &[]);
-            }
-            let mods = (keyboard().shift_pressed(), keyboard().ctrl_pressed());
-            page.frame.pointer(pointer.kind, at, mods);
-        }
-        if let Some((at, buttons)) = moved.take() {
-            page.frame.pointer_move(Some(at), buttons);
-        }
+        page.take_pointers(surface.scale);
         if size.0 == 0 || size.1 == 0 {
             kingy::wait(kingy::IDLE_MS);
             continue; // 場所が決まるまで待つ
@@ -1691,6 +1704,7 @@ pub fn run() -> ! {
                 if x1 > x0 && y1 > y0 && !surface.present(x0 as usize, y0 as usize, (x1 - x0) as usize, (y1 - y0) as usize) {
                     return false;
                 }
+                pulse::drawn();
             }
             true
         };
@@ -1704,6 +1718,10 @@ pub fn run() -> ! {
         page.pump_download();
         if let Some(requests) = page.frame.tick(&view) {
             page.requests(requests);
+        }
+        // 画面に出したスクロールを、描く前にページにも渡す
+        if page.frame.ahead {
+            page.take_pointers(surface.scale);
         }
         page.follow();
         if modal::take_shown() {

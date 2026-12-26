@@ -110,6 +110,22 @@ pub fn pointer_event() -> Option<u64> {
     STAGE.get().late.pop_front().or_else(kingy::poll_pointer_event)
 }
 
+// スクリプトの実行中に届いたポインタのイベントを、ページに渡すまで持っておく。続けて動いた分は、最後だけ残す
+pub fn gather_pointers() {
+    let late = &mut STAGE.get().late;
+    while let Some(event) = kingy::poll_pointer_event() {
+        if event >> 48 == 1 && late.back().is_some_and(|last| last >> 48 == 1) {
+            late.pop_back();
+        }
+        late.push_back(event);
+    }
+}
+
+// まだページに渡していないもの
+pub fn waiting_pointers() -> impl Iterator<Item = u64> {
+    STAGE.get().late.iter().copied()
+}
+
 pub fn late_pointer() -> Option<u64> {
     STAGE.get().late.pop_front()
 }
@@ -167,6 +183,15 @@ fn unanswered() -> Result<Option<String>, Abort> {
     if stage.unanswered > MAX_UNANSWERED { Err(Abort) } else { Ok(None) }
 }
 
+// 絵を出す所
+pub fn surface() -> Option<Surface> {
+    match STAGE.get().place {
+        Place::None => None,
+        Place::Window | Place::Child => kingy::surface(),
+        Place::Memory(pixels, width, height) => Some(Surface::memory(unsafe { core::slice::from_raw_parts_mut(pixels, width * height) }, width, height, 100)),
+    }
+}
+
 struct Canvas {
     surface: Surface,
     screen: (u64, u64), // surface を借りたときの画面の大きさ（論理）
@@ -179,11 +204,7 @@ impl Canvas {
     fn open() -> Option<Canvas> {
         let stage = STAGE.get();
         let screen = kingy::screen_size();
-        let surface = match stage.place {
-            Place::None => return None,
-            Place::Window | Place::Child => kingy::surface()?,
-            Place::Memory(pixels, width, height) => Surface::memory(unsafe { core::slice::from_raw_parts_mut(pixels, width * height) }, width, height, 100),
-        };
+        let surface = surface()?;
         let (width, height) = match stage.place {
             Place::Child => (stage.size.0.min(surface.width), stage.size.1.min(surface.height)),
             _ => (surface.width, surface.height),
