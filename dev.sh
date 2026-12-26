@@ -17,6 +17,7 @@ no_pit=
 arat=
 gpt=
 installer=
+cores=1
 dual=
 replace=
 while [ "$#" -gt 0 ]; do
@@ -31,6 +32,7 @@ while [ "$#" -gt 0 ]; do
         --arat) arat=1 ;;
         --gpt) gpt=1 ;;
         --installer) installer=1 ;;
+        --cores) cores="${2:-}"; shift ;;
         --dual) dual=1 ;;
         --replace) dual=1; replace=1 ;;
         build|artifacts|ehci) mode="$1" ;;
@@ -59,7 +61,7 @@ case "$arch" in
         [ -z "$arat" ] || qemu=(qemu-system-i386 -cpu max,+arat)
         stage2_options=(-D KINGY_X86=1)
         ;;
-    *) echo "usage: ./dev.sh [build|artifacts|ehci|check [アプリ名... | --all] [--expect 行]] [--arch x86|x86_64] [--release] [--uefi [--gpt]] [--ahci | --nvme] [--no-pit] [--arat] [--installer [--dual | --replace]]" >&2; exit 1 ;;
+    *) echo "usage: ./dev.sh [build|artifacts|ehci|check [アプリ名... | --all] [--expect 行]] [--arch x86|x86_64] [--release] [--uefi [--gpt]] [--ahci | --nvme] [--no-pit] [--arat] [--cores 数] [--installer [--dual | --replace]]" >&2; exit 1 ;;
 esac
 if [ -n "$uefi" ] && [ "$arch" != x86_64 ]; then
     echo "error: --uefi は x86_64 だけです" >&2
@@ -321,6 +323,8 @@ if [ -n "$uefi" ]; then
     fi
     qemu+=(-drive "if=pflash,format=raw,readonly=on,file=$firmware")
 fi
+
+qemu+=(-smp "$cores")
 
 # --no-pit: PIT のない機種に似せる。--arat も付けると省電力時も動く APIC タイマーを使える
 [ -z "$no_pit" ] || qemu+=(-machine pc,pit=off)

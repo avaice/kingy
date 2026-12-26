@@ -218,6 +218,8 @@ pub struct Screen {
     field_selection: Option<(NodeId, u32, u32)>, // 入力欄の中の選択（UTF-16 の範囲）
     found: Option<(Point, Point)>, // ページ内検索で見つけた所
     selected: Vec<(u32, u32)>,     // 選んでいる字（DisplayList::text の範囲）
+    followers: layout::Followers, // painter の並びの中で、スクロールに追従する箱
+    followed: (i32, i32), // それを合わせたスクロール位置
     hold: bool, // 届いた画像を、まだ画素にしない（操作している間）
 }
 
@@ -291,9 +293,15 @@ fn font_faces(sheets: &StyleSheets, base: &Url) -> Vec<engine::css::FontFaceRule
     rules
 }
 
+// 画素の縦横比を入れた、フレームの元の大きさ
+fn natural(frame: &VideoFrame) -> (u32, u32) {
+    let (w, h) = (u64::from(frame.sar.0.max(1)), u64::from(frame.sar.1.max(1)));
+    ((frame.width as u64 * w / h) as u32, frame.height as u32)
+}
+
 impl Screen {
     pub fn new() -> Screen {
-        Screen { context: Context::default(), painter: Painter::new(), page: None, stale: false, relayout: false, restate: false, inner: false, kit: false, updated: false, videos: Vec::new(), controls: Vec::new(), media_states: Vec::new(), media_fonts: font::Fonts::new(), media_visible: None, media_hover: None, media_pressed: None, media_scrub: None, media_dirty: false, canvas_dirty: false, canvases: Vec::new(), pending: Vec::new(), font_queue: Vec::new(), absent: Vec::new(), font_ids: Vec::new(), asked: Vec::new(), wanted: None, svgs: Vec::new(), batch: net::Batch::new(Initiator::default()), ready: Vec::new(), on_screen: false, grew: false, fitted: false, refont: false, loads: Vec::new(), last: None, encoded: Vec::new(), refetch: Vec::new(), redoing: Vec::new(), lost: Vec::new(), selection: None, field_selection: None, found: None, selected: Vec::new(), hold: false }
+        Screen { context: Context::default(), painter: Painter::new(), page: None, stale: false, relayout: false, restate: false, inner: false, kit: false, updated: false, videos: Vec::new(), controls: Vec::new(), media_states: Vec::new(), media_fonts: font::Fonts::new(), media_visible: None, media_hover: None, media_pressed: None, media_scrub: None, media_dirty: false, canvas_dirty: false, canvases: Vec::new(), pending: Vec::new(), font_queue: Vec::new(), absent: Vec::new(), font_ids: Vec::new(), asked: Vec::new(), wanted: None, svgs: Vec::new(), batch: net::Batch::new(Initiator::default()), ready: Vec::new(), on_screen: false, grew: false, fitted: false, refont: false, loads: Vec::new(), last: None, encoded: Vec::new(), refetch: Vec::new(), redoing: Vec::new(), lost: Vec::new(), selection: None, field_selection: None, found: None, selected: Vec::new(), followers: Default::default(), followed: (0, 0), hold: false }
     }
 
     // 足りないフォントを1つ読む。読めたら true
@@ -389,6 +397,7 @@ impl Screen {
         }
         let list = self.page.as_ref().and_then(|page| page.layouter.list().cloned()).unwrap_or_default();
         self.painter.set_page(list);
+        (self.followers, self.followed) = self.page.as_ref().map_or_else(Default::default, |page| (page.layouter.followers(), page.layouter.scroll()));
         // 中身の変わった svg の、前の絵を捨てる
         for src in self.painter.retire_drawings() {
             self.asked.retain(|asked| *asked != src);
@@ -890,14 +899,35 @@ impl Screen {
         if page.sync_spans() {
             return self.refresh();
         }
+        if !self.stale && self.follow(at) {
+            self.paint_selection();
+        }
+        !shifts.is_empty()
+    }
+
+    // painter の並びを、スクロール位置に合わせる。動いた箱があれば true
+    fn follow(&mut self, at: (i32, i32)) -> bool {
+        if core::mem::replace(&mut self.followed, at) == at {
+            return false;
+        }
+        let shifts = self.followers.set_scroll(at);
         if shifts.is_empty() {
             return false;
         }
-        if !self.stale {
-            self.painter.shift(&shifts);
-            self.paint_selection();
-        }
+        self.painter.shift(&shifts);
         true
+    }
+
+    // スクリプトの実行中に、最後に描いた並びのまま scroll へ動かして描く。文書や並びの変更は、まだ見せない。
+    // over は、前に描いた後で上に重ねたものの場所
+    pub fn draw_moved(&mut self, pixels: &mut [u32], width: usize, area: [i32; 4], scroll: (i32, i32), over: &[[i32; 4]]) -> Option<[i32; 4]> {
+        for &rect in over {
+            self.overlaid(rect);
+        }
+        self.follow(scroll);
+        self.feed_live(false);
+        let area = Rect { x: area[0], y: area[1], w: area[2], h: area[3] };
+        self.painter.draw(pixels, width, area, scroll, None).map(|rect| [rect.x, rect.y, rect.w, rect.h])
     }
 
     // 利用者がページを (横, 縦) にスクロールできない
@@ -1064,6 +1094,11 @@ impl Screen {
         self.painter.set_ground(color);
     }
 
+    // 並べ直さずに描ける、動画の新しいフレームがある
+    pub fn has_fresh_video(&self) -> bool {
+        self.videos.iter().any(|video| video.fresh && natural(&video.frame) == video.natural)
+    }
+
     // 新しいフレームが届いた動画か、絵が変わった canvas がある
     pub fn has_fresh_frame(&self) -> bool {
         self.media_dirty || self.videos.iter().any(|video| video.fresh) || self.canvas_dirty
@@ -1166,7 +1201,8 @@ impl Screen {
     }
 
     // 届いたフレームを、置く大きさの画素にして painter に渡す。文書から消えたものは捨てる
-    fn feed_live(&mut self) {
+    // 動画のフレームを絵にする。settled でなければ、最後に描いた並びに出せるものだけ
+    fn feed_live(&mut self, settled: bool) {
         let Screen { videos, canvases, page, painter, fitted, .. } = self;
         let Some(page) = page.as_mut() else { return };
         let mut keep = |node: NodeId| {
@@ -1176,13 +1212,13 @@ impl Screen {
             }
             alive
         };
-        canvases.retain(|&node| keep(node));
-        videos.retain(|video| keep(video.node));
+        if settled {
+            canvases.retain(|&node| keep(node));
+            videos.retain(|video| keep(video.node));
+        }
         for video in videos.iter_mut() {
-            let (fw, fh) = (video.frame.width as u64, video.frame.height as u64);
-            let (sar_w, sar_h) = (video.frame.sar.0.max(1) as u64, video.frame.sar.1.max(1) as u64);
-            let natural = ((fw * sar_w / sar_h) as u32, fh as u32);
-            if fw < 2 || fh < 2 || natural.0 == 0 {
+            let natural = natural(&video.frame);
+            if video.frame.width < 2 || video.frame.height < 2 || natural.0 == 0 {
                 continue;
             }
             let name = layout::live_image(video.node);
@@ -1193,6 +1229,9 @@ impl Screen {
             });
             // 大きさが分かるまでは 1 画素だけ渡して、並べ直してもらう
             let known = video.natural == natural;
+            if !known && !settled {
+                continue;
+            }
             let size = size.filter(|_| known).unwrap_or((1, 1));
             if !video.fresh && video.size == size {
                 continue;
@@ -1206,7 +1245,7 @@ impl Screen {
                 page.layouter.mark(video.node);
                 *fitted = true;
             }
-            painter.add_image(&name, paint::Image { pixels, width: size.0 as u32, height: size.1 as u32, natural, opaque: true });
+            painter.add_frame(&name, pixels, (size.0 as u32, size.1 as u32), natural);
         }
     }
 
@@ -1722,7 +1761,7 @@ impl Screen {
         self.painter.set_scaled_limit(scaled_budget());
         self.set_scroll(scroll);
         self.sync();
-        self.feed_live();
+        self.feed_live(true);
         self.canvas_dirty = false;
         let painted = self.painter.draw(pixels, width, area, scroll, focus);
         let changed = painted.map(|rect| [rect.x, rect.y, rect.w, rect.h]);

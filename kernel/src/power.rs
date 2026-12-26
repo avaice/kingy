@@ -1,10 +1,17 @@
 // 電源を切る・再起動する・スリープする
-use crate::{acpi, audio, cpu, disk, graphics, io, keyboard, lock, log, mouse, process, system_ui, timer};
+use crate::{acpi, audio, cores, cpu, disk, graphics, io, keyboard, lock, log, mouse, process, system_ui, timer};
+
+// 起動したコアだけにする（電源を切る手順は、ほかのコアから始めると効かない機種がある）
+fn take_over() {
+    lock::enter();
+    process::move_to_first_core();
+    cores::stop_others();
+}
 
 // 効く方法は機械ごとに違うので、ACPI の表に書かれた方法から順に試す
 pub fn restart() -> ! {
     unsafe {
-        lock::enter();
+        take_over();
         acpi::reset();
         // キーボードコントローラ
         for _ in 0..10_000 {
@@ -27,7 +34,7 @@ pub fn restart() -> ! {
 }
 
 pub fn shutdown() -> ! {
-    lock::enter();
+    take_over();
     acpi::shutdown();
     unsafe {
         // ACPI で切れなければ、QEMU（q35 / piix4）と Bochs の決まった番地に書く
@@ -47,6 +54,7 @@ const QUIET: u64 = 700; // スリープさせたキーの押しっぱなしで�
 const JUST_WOKEN: u64 = 3000; // 復帰してから、電源ボタンで電源を切らない間（ms）
 
 static mut SLEEPING: bool = false;
+static mut FREEZING: bool = false; // スリープする前に、ほかのコアのアプリを止めている
 static mut REQUESTED: bool = false;
 static mut QUIET_UNTIL: u64 = 0;
 static mut JUST_WOKEN_UNTIL: u64 = 0;
@@ -72,6 +80,11 @@ pub fn sleeping() -> bool {
     unsafe { SLEEPING }
 }
 
+// アプリを動かさない
+pub fn frozen() -> bool {
+    unsafe { SLEEPING || FREEZING }
+}
+
 // 復帰したばかりで、起こすつもりの操作がまだ届くかもしれない
 pub fn just_woken() -> bool {
     timer::ticks() < unsafe { JUST_WOKEN_UNTIL }
@@ -91,8 +104,11 @@ pub fn poll() -> bool {
             return false;
         }
         disk::locked(disk::sync);
-        // 書き出している間に、取り消されたかもしれない
-        if !core::mem::take(unsafe { &mut *(&raw mut REQUESTED) }) {
+        unsafe { FREEZING = true };
+        process::empty_cores();
+        unsafe { FREEZING = false };
+        // 待っている間に、ディスクを使い始めたアプリがあれば、終わってからやり直す。取り消されたかもしれない
+        if disk::busy() || !core::mem::take(unsafe { &mut *(&raw mut REQUESTED) }) {
             return false;
         }
         sleep();
@@ -121,6 +137,10 @@ fn sleep() {
     }
     graphics::hide();
     tell_drivers(true);
+    // 休んでいるコアも、深く休ませる
+    for core in 1..cores::count() {
+        cores::interrupt(core);
+    }
 }
 
 pub fn wake() {
@@ -157,8 +177,8 @@ pub fn wake_by_input() -> bool {
     true
 }
 
-// 次の割り込みまで CPU を休ませる
-fn rest() {
+// 次の割り込みまで、このコアを休ませる
+pub fn rest() {
     static MONITORED: u64 = 0;
     match deepest() {
         // ecx = 1: 割り込みを止めていても、届いたら起きる

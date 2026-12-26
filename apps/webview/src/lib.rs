@@ -35,6 +35,7 @@ mod find;
 mod glide;
 pub mod net;
 pub mod preview;
+pub mod pulse;
 pub mod reader;
 pub mod script;
 mod socket;

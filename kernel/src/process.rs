@@ -1,5 +1,6 @@
 use crate::table::Table;
 use crate::{cores, exception::Fault, desktop, embed, reserve, gdt, graphics, keyboard, launcher, lock, memory, net, paging, profile, syscall, system_ui, user};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 // アプリの数は決めない。空きメモリが LOW_MEMORY を切っていたら起動しない
 const LOW_MEMORY: usize = 16 * 1024 * 1024;
@@ -18,6 +19,7 @@ enum Kind {
     Service, // コネクタ経由で起動した、画面を持たないアプリ
     Child,   // 親の窓の一部に絵を出す（embed.rs）
     Worker,  // カーネルの時間のかかる仕事（spawn_worker）
+    Idle,    // 起動したコア以外の、することがないとき（コアごとに 1 つ）
 }
 
 // 前面のタスクが出している確認の画面
@@ -32,6 +34,8 @@ enum Confirmation {
 struct Task {
     used: bool,
     kind: Kind,
+    running: bool, // どこかのコアで動いている
+    first_core: bool, // 起動したコアでだけ動かす
     stack: usize,  // カーネルスタックと fxsave の場所（STACK_PAGES ページ）。タスクが終わっても、次に使うタスクのために残す
     screen: usize, // 最後に表示した画面の控え（アプリだけ。0 = なし）
     app: usize,    // launcher の何番目か
@@ -73,15 +77,22 @@ impl Task {
         self.surface != 0 && self.surface == self.frame_buffer
     }
 
+    // どのコアで動かしてもよい
+    fn movable(&self) -> bool {
+        matches!(self.kind, Kind::App | Kind::Service | Kind::Child) && !self.first_core
+    }
+
     // 順番を渡してよい
     fn ready(&self) -> bool {
-        let frozen = crate::power::sleeping() && !matches!(self.kind, Kind::Home | Kind::Worker);
+        let frozen = crate::power::frozen() && !matches!(self.kind, Kind::Home | Kind::Worker);
         self.used && !frozen && !self.waiting && (self.woken || self.sleep_until <= crate::timer::ticks())
     }
 
     const EMPTY: Task = Task {
         used: false,
         kind: Kind::Home,
+        running: false,
+        first_core: false,
         stack: 0,
         screen: 0,
         app: 0,
@@ -114,6 +125,9 @@ impl Task {
 static mut TASKS: Table<Task> = Table::new(&Task::EMPTY);
 
 static mut CURRENT: [usize; cores::MAX] = [HOME; cores::MAX]; // コアごとの、動いているタスク
+static mut IDLE: [usize; cores::MAX] = [HOME; cores::MAX]; // コアごとの、することがないときのタスク
+static mut CALLED: [bool; cores::MAX] = [false; cores::MAX]; // 休んでいるコアを起こした
+static SLICE_OVER: [AtomicBool; cores::MAX] = [const { AtomicBool::new(false) }; cores::MAX]; // 続けて動かす時間が終わった
 static mut FOREGROUND: usize = HOME; // キーボードを受け取るタスク
 static mut CONFIRMATION: Confirmation = Confirmation::Closed;
 static mut DESKTOP: usize = 0;       // デスクトップのアプリのタスク（0 = なし）
@@ -127,7 +141,7 @@ fn tasks() -> &'static mut Table<Task> {
 // paging::init の後に呼ぶ
 pub fn init() {
     let home = slot(Kind::Home).expect("no memory for the home task");
-    tasks()[home].used = true;
+    (tasks()[home].used, tasks()[home].running) = (true, true);
 }
 
 // 空いているタスクの番号を探す。なければ表を伸ばす。カーネルスタックも用意する。メモリが足りなければ None
@@ -273,6 +287,7 @@ fn start_at(task: usize, app: usize, space: usize, entry: usize, args: [usize; 2
         ..Task::EMPTY
     };
     reserve::reset(task);
+    call_cores();
 }
 
 // アプリを起動して、前に出す。permissions は持たせる権限（user::permissions）。argument は、アプリに渡す引数（開くファイルの道すじ。なければ空）
@@ -564,15 +579,90 @@ pub fn exit(code: u64, fault: Option<Fault>) -> ! {
 
 // 次のタスクに切り替える
 pub fn schedule() {
-    let current = current();
-    let mut next = current;
-    loop {
-        next = (next + 1) % tasks().len();
-        if tasks()[next].ready() {
-            break; // ホームはいつもいて眠らないので、必ず見つかる
+    let (current, core, count) = (current(), cores::index(), tasks().len());
+    // 起動したコアにはいつもホームがいる。ほかのコアは、動かすものがなければ休む
+    let next = (1..=count).map(|i| (current + i) % count).find(|&task| can_run(task, core));
+    switch_to(next.unwrap_or(unsafe { IDLE[core] }));
+}
+
+// core 番のコアが、次に task を動かしてよいか
+fn can_run(task: usize, core: usize) -> bool {
+    let mine = task == current();
+    let task = &tasks()[task];
+    if !task.ready() || task.running && !mine {
+        return false;
+    }
+    match core {
+        // ホームがすぐ動けるように、休んでいるコアがあれば任せる
+        0 => task.kind != Kind::Idle && (mine || !task.movable() || resting().next().is_none()),
+        _ => task.movable(),
+    }
+}
+
+// 休んでいるコア
+fn resting() -> impl Iterator<Item = usize> {
+    (1..cores::count()).filter(|&core| unsafe { CURRENT[core] == IDLE[core] })
+}
+
+// 動かすものを待っているタスクの数だけ、休んでいるコアを起こす（割り込みを止めた状態で呼ぶ）
+fn call_cores() {
+    if resting().next().is_none() {
+        return;
+    }
+    let waiting = tasks().iter().filter(|task| task.movable() && !task.running && task.ready()).count();
+    for core in resting().take(waiting) {
+        if !unsafe { core::mem::replace(&mut CALLED[core], true) } {
+            cores::interrupt(core);
         }
     }
-    switch_to(next);
+}
+
+// core 番のコアを動かす準備をして、スタックの上端を返す
+#[cfg(target_arch = "x86_64")]
+pub fn prepare_core(core: usize) -> Option<usize> {
+    lock::with(|| unsafe {
+        if IDLE[core] == HOME {
+            let task = slot(Kind::Idle)?;
+            tasks()[task] = Task { used: true, kind: Kind::Idle, running: true, stack: tasks()[task].stack, space: paging::kernel_space(), ..Task::EMPTY };
+            (IDLE[core], CURRENT[core]) = (task, task);
+        }
+        Some(stack_top(IDLE[core]))
+    })
+}
+
+// 起動したコア以外が、アプリを動かし続ける。することがなければ、呼ばれるまで止まる
+#[cfg(target_arch = "x86_64")]
+pub fn run_core() -> ! {
+    loop {
+        lock::enter();
+        unsafe { CALLED[cores::index()] = false };
+        schedule();
+        if crate::power::sleeping() {
+            crate::power::rest();
+            lock::leave();
+            unsafe { core::arch::asm!("nop") }; // sti の次の命令までは割り込まれない
+        } else {
+            lock::leave_and_halt();
+        }
+    }
+}
+
+// core_handler が呼ぶ。続けて動かす時間が終わっていたら true
+#[cfg(target_arch = "x86_64")]
+pub fn slice_over() -> bool {
+    SLICE_OVER[cores::index()].swap(false, Ordering::Relaxed)
+}
+
+// 動いているタスクを、起動したコアに移す（割り込みを止めた状態で呼ぶ）
+pub fn move_to_first_core() {
+    tasks()[current()].first_core = true;
+    while cores::index() != 0 {
+        schedule();
+    }
+}
+
+pub fn leave_first_core() {
+    tasks()[current()].first_core = false;
 }
 
 // 動いているタスクを、wake されるか ms 経つまで眠らせる（割り込みを止めた状態で呼ぶ）。
@@ -591,6 +681,7 @@ pub fn wake(task: usize) {
     if let Some(task) = tasks().get_mut(task) {
         task.woken = true;
     }
+    call_cores();
 }
 
 // どのタスクに関わるか分からないことが起きた（割り込みを止めた状態で呼ぶ）
@@ -598,6 +689,7 @@ pub fn wake_all() {
     for task in tasks().iter_mut() {
         task.woken = true;
     }
+    call_cores();
 }
 
 // 前にいるアプリのキーを読むタスクを起こす
@@ -620,6 +712,7 @@ fn switch_to(next: usize) {
 
     check_stack(current);
     unsafe { CURRENT[cores::index()] = next };
+    (tasks()[current].running, tasks()[next].running) = (false, true);
     if next == HOME {
         paging::switch(paging::kernel_space());
     } else {
@@ -640,16 +733,37 @@ fn switch_to(next: usize) {
     }
 }
 
-// タイマー割り込みから呼ばれる
+// 起動したコアのタイマー割り込みから呼ばれる
 pub fn tick(ticks: u64) {
-    if ticks % SLICE == 0 {
+    let over = ticks % SLICE == 0;
+    for core in (1..cores::count()).filter(|&core| unsafe { CURRENT[core] != IDLE[core] }) {
+        if over {
+            SLICE_OVER[core].store(true, Ordering::Relaxed);
+        }
+        cores::interrupt(core);
+    }
+    call_cores(); // 眠る期限が来たタスクと、待っているタスクを任せる
+    if over {
         schedule();
     }
 }
 
-// ホームのほかに、動けるタスクがある
+// ホームのほかに、起動したコアで動かすタスクがある
 pub fn others_ready() -> bool {
-    tasks()[1..].iter().any(Task::ready)
+    (1..tasks().len()).any(|task| can_run(task, 0))
+}
+
+// ほかのコアで動いているアプリが、止まるのを待つ。power::frozen の間に、起動したコアから呼ぶ
+pub fn empty_cores() {
+    let busy = || (1..cores::count()).filter(|&core| unsafe { CURRENT[core] != IDLE[core] });
+    while busy().next().is_some() {
+        for core in busy() {
+            SLICE_OVER[core].store(true, Ordering::Relaxed);
+            cores::interrupt(core);
+        }
+        lock::leave_and_halt();
+        lock::enter();
+    }
 }
 
 // ホームにやることがないとき：動けるタスクがあれば順番を譲り、なければ割り込みが来るまで止まる（割り込みを止めた状態で呼ぶ）
@@ -657,6 +771,7 @@ pub fn idle() {
     if others_ready() {
         schedule();
     } else {
+        call_cores();
         lock::leave_and_halt();
         lock::enter();
     }
@@ -758,7 +873,7 @@ pub fn poll_close_request() -> bool {
 
 // ほかのタスクを終わらせる。ユーザー空間との境界で終わる
 pub fn kill(task: usize) -> bool {
-    if task == HOME || matches!(kind(task), None | Some(Kind::Worker)) {
+    if task == HOME || matches!(kind(task), None | Some(Kind::Worker | Kind::Idle)) {
         return false;
     }
     if task == current() {
@@ -1127,7 +1242,7 @@ pub struct Info {
 
 // 動いているアプリとサービス（ホームとカーネルの仕事は除く）
 pub fn list() -> impl Iterator<Item = Info> {
-    (1..tasks().len()).filter(|&t| tasks()[t].used && tasks()[t].kind != Kind::Worker).map(|t| {
+    (1..tasks().len()).filter(|&t| tasks()[t].used && !matches!(tasks()[t].kind, Kind::Worker | Kind::Idle)).map(|t| {
         let task = &tasks()[t];
         Info {
             task: t,
