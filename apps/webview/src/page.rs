@@ -1423,6 +1423,7 @@ pub mod message {
     pub const STATE: u8 = b'S';    // State::encode
     pub const HISTORY: u8 = b'H';  // 履歴の JSON
     pub const KEY: u8 = b'K';      // ページが使わなかったキー
+    pub const SWIPE: u8 = b'w';    // 2本指で横に動かした（0 = 戻る、1 = 進む）
     pub const POPUP: u8 = b'W';    // 新しいウィンドウで開くもの（Visiting::encode）
     pub const HAND_OVER: u8 = b'O'; // このタスクでは開けない移動（番号、Handover::encode）
     pub const DROP: u8 = b'X';      // HAND_OVER の移動をやめた
@@ -1543,7 +1544,7 @@ pub fn run() -> ! {
     let mut asked = false; // 引き継いだ移動のダイアログを、親に頼んである
     files::start_child();
     let mut moved: Option<(Point, i32)> = None;
-    let mut swipe = Swipe::default();
+    let mut swipe = Swipe::done(); // 前のページを戻る・進むにした動きの、残りを使わない
     let mut leaving = false; // 利用者に頼まれて、ほかのページを読み込んでいる
     loop {
         files::refresh();
@@ -1554,6 +1555,7 @@ pub fn run() -> ! {
             let view = Viewport { screen: (surface.width as u64, surface.height as u64), outer: None };
             match kind {
                 message::TAKE_OVER => {
+                    swipe = Swipe::done();
                     surface.pixels().fill(0xFFFFFF);
                     *ARRIVING.get() = true;
                     if let Some(handover) = Handover::decode(&body) {
@@ -1685,7 +1687,7 @@ pub fn run() -> ! {
                 }
                 let at = Point { x: px(scroll.x), y: px(scroll.y) };
                 if let Some(key) = swipe.scroll(&mut page.frame, at, scroll, (keyboard().shift_pressed(), keyboard().ctrl_pressed())) {
-                    send_key(key, (false, false, true), false);
+                    wire::tell(message::SWIPE, if key == Key::Left { b"0" } else { b"1" });
                 }
                 continue;
             }

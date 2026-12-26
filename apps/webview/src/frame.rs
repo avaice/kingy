@@ -1439,6 +1439,9 @@ impl Frame {
 
     // 2本指で横に動かした。Alt+← か Alt+→ を押したことにする。部品やスクロールには渡さない
     pub fn swiped(&mut self, key: Key) {
+        if self.kit.as_ref().is_some_and(|kit| kit.dialog_open() || kit.menu_open()) {
+            return;
+        }
         self.touched = live::now_ms();
         self.dirty = true;
         if let Some(live) = self.live.as_mut() {

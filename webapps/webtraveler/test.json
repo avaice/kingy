@@ -2,7 +2,7 @@
   "argument": "test/dialog.html",
   "steps": ["wait 1000", "shot alert", "click 563 354", "shot confirm", "click 485 337", "text hello", "shot prompt", "key Enter", "wait 1000", "shot page", "key Ctrl+f", "text page", "wait 1000", "shot find", "key Escape", "click 35 175", "wait 1000",
     "scroll 400 300 -100 0", "wait 300", "scroll 400 300 -200 0", "wait 300", "key Alt+Left", "wait 300", "scroll 400 300 200 0", "wait 1000", "click 16 166", "wait 1000", "click 30 236", "wait 1000", "shot pdf", "click 48 91", "wait 1000",
-    "key Alt+Left", "wait 1000", "click 30 268", "wait 1000", "shot drawing", "key Ctrl+0", "key Ctrl+=", "key Ctrl+=", "key Ctrl+=", "key Ctrl+=", "wait 1000", "shot enlarged",
+    "key Alt+Left", "wait 1000", "click 30 268", "wait 1000", "shot drawing", "key Ctrl+0", "key Ctrl+=", "key Ctrl+=", "key Ctrl+=", "key Ctrl+=", "wait 1000", "shot enlarged", "scroll 400 300 200 0", "wait 100", "scroll 400 300 -200 0", "wait 300",
     "key Alt+Left", "wait 1000", "click 30 315", "wait 1000", "shot password", "text secret", "key Enter", "wait 1000", "shot unlocked", "key Ctrl+d",
     "click #menubar>:nth-child(4)", "shot go", "click #popup>.item:nth-child(4)", "text javascript:alert(1)", "key Enter", "wait 100", "shot bad-home", "key Enter", "wait 100", "key Escape", "key Alt+Left", "wait 1000",
     "click #menubar>:nth-child(4)", "click #popup>.item:nth-child(4)", "wait 100", "click 398 346", "wait 100", "shot home", "key Enter", "key Alt+Right", "wait 1000", "key Alt+Home", "wait 1000", "key Ctrl+d", "key Alt+Left", "wait 1000",

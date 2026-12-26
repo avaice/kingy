@@ -1,13 +1,16 @@
 //! ページの操作（横のスクロール、iframe へのフォーカス）
+use std::cell::Cell;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use apprun::host;
 use kingy::ui::Key;
 use kingy::{MouseButton, PointerKind, Scroll, ScrollPhase};
 use ui::Point;
+use webview::api::DialogRequest;
 use webview::frame::Viewport;
 use webview::guard::Visiting;
 use webview::net::Url;
@@ -335,10 +338,14 @@ fn swipes(b: &mut Browser) {
     // もう一度動かすと進む。残りの動きと慣性は使わない
     assert_eq!(go(b, Start, 100, 0), None);
     assert_eq!(go(b, Move, 100, 0), Some(Key::Right));
-    let at = b.eval("scrollX");
+    b.step();
+    b.step();
+    assert_eq!(b.at(), "600,0");
     assert_eq!(go(b, Move, -300, 0), None);
     assert_eq!(go(b, Inertia, -300, 0), None);
-    assert_eq!(b.eval("scrollX"), at);
+    b.step();
+    b.step();
+    assert_eq!(b.at(), "600,0");
 
     b.open("/narrow");
     assert_eq!(go(b, Start, -200, 0), Some(Key::Left));
@@ -352,6 +359,37 @@ fn swipes(b: &mut Browser) {
     // ページが wheel を取り消したら戻らない
     b.eval("addEventListener('wheel', e => e.preventDefault(), { passive: false })");
     assert_eq!(go(b, Start, -200, 0), None);
+
+    // 前のページを離れた動きの残りでは、開いたページを動かさない
+    b.open("/wide");
+    let mut left = Swipe::done();
+    let mut rest = |b: &mut Browser, phase| left.scroll(&mut b.page.frame, Point { x: 200, y: 100 }, Scroll { dx: 100, dy: 0, x: 200, y: 100, phase }, (false, false));
+    rest(b, Move);
+    rest(b, Inertia);
+    b.step();
+    b.step();
+    assert_eq!(b.at(), "0,0");
+    rest(b, Start);
+    b.step();
+    b.step();
+    assert_eq!(b.at(), "100,0");
+
+    // ダイアログの選択は変えない
+    b.eval("window.keys = 0; onkeydown = () => keys++");
+    let answer = Rc::new(Cell::new(None));
+    let told = answer.clone();
+    b.page.frame.dialogs(vec![DialogRequest {
+        title: String::new(), text: "?".into(), warning: false, buttons: vec!["a".into(), "b".into()], default: 0, cancel: 0, field: None,
+        callback: Box::new(move |_, button, _| told.set(Some(button))),
+    }]);
+    b.step();
+    b.page.frame.swiped(Key::Right);
+    assert_eq!(b.eval("keys"), "0");
+    b.page.frame.key(Key::Enter, (false, false, false), false);
+    b.step();
+    assert_eq!(answer.get(), Some(0));
+    b.page.frame.swiped(Key::Right);
+    assert_eq!(b.eval("keys"), "1");
 }
 
 // ページを動かす部分は、プロセスに 1 つ

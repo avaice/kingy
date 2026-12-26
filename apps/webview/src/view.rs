@@ -969,6 +969,7 @@ impl View {
                                 self.app.key(key, mods, numpad);
                             }
                         }
+                        message::SWIPE => self.app.swiped(if body == b"0" { Key::Left } else { Key::Right }),
                         message::HAND_OVER => {
                             remote.hand_over(body, &mut self.app);
                         }

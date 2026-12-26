@@ -20,6 +20,11 @@ pub struct Swipe {
 }
 
 impl Swipe {
+    // 次に指を動かし始めるまで、何も動かさない
+    pub fn done() -> Swipe {
+        Swipe { state: State::Done }
+    }
+
     // frame をスクロールする。指を動かし始めてから何も動かず、横に十分動かしたら、戻る（左）か進む（右）のキーを返す
     pub fn scroll(&mut self, frame: &mut Frame, at: Point, scroll: Scroll, mods: (bool, bool)) -> Option<Key> {
         if scroll.phase == ScrollPhase::Start {
