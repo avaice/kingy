@@ -187,7 +187,7 @@ impl Frame {
         {
             requests.open = self.link(&url, referrer);
         }
-        if let Some((node, submitter)) = requests.submit {
+        if let Some((node, submitter, _)) = requests.submit {
             self.frames_submit(requests, node, submitter);
         }
         for (to, packet) in core::mem::take(&mut requests.posts) {
@@ -553,7 +553,7 @@ impl Frame {
             if let Some(url) = asked.changes.last().and_then(|change| Url::parse(&change.entry.url, None).ok()) {
                 frame.url = url;
             }
-            if let Some((form, submitter)) = asked.submit {
+            if let Some((form, submitter, _)) = asked.submit {
                 let screen = frame.screen.borrow();
                 let sent = screen.doc().and_then(|doc| form::submission(doc, submitter.unwrap_or(form), &frame.url).ok());
                 go = sent.map(|s| Visiting::form(from, s.url, s.body));

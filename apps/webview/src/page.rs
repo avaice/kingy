@@ -1320,13 +1320,13 @@ impl Page {
         if let Some(to) = requests.open {
             return self.navigate(to, false);
         }
-        if let Some((form_node, submitter)) = requests.submit {
+        if let Some((form_node, submitter, replace)) = requests.submit {
             let submission = {
                 let screen = self.frame.screen.borrow();
                 screen.doc().ok_or("no page").and_then(|doc| form::submission(doc, submitter.unwrap_or(form_node), &self.frame.url))
             };
             if let Ok(form::Submission { url, body }) = submission {
-                self.navigate(Visiting::form(self.frame.initiator(), url, body), false);
+                self.navigate(Visiting::form(self.frame.initiator(), url, body), replace);
             }
             return;
         }

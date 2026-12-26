@@ -72,25 +72,6 @@ pub fn join(base: &Url, href: &str) -> Option<Url> {
     base.join(href).ok().filter(openable)
 }
 
-// <meta http-equiv=refresh content="0; url=行き先"> の行き先。すぐ（5 秒まで）移るものだけ。行き先のない再読み込みは None
-pub fn refresh(doc: &engine::Document, base: &Url) -> Option<Url> {
-    use engine::names;
-    let meta = doc.descendants(doc.root()).find(|&n| {
-        doc.is_html(n, names::META) && doc.attr(n, names::HTTP_EQUIV).is_some_and(|v| v.trim().eq_ignore_ascii_case("refresh"))
-    })?;
-    let content = doc.attr(meta, names::CONTENT)?;
-    let (delay, rest) = content.split_once([';', ',']).unwrap_or((content, ""));
-    if delay.trim().parse::<u32>().is_ok_and(|seconds| seconds > 5) {
-        return None;
-    }
-    let rest = rest.trim();
-    let target = match rest.get(..3) {
-        Some(head) if head.eq_ignore_ascii_case("url") => rest[3..].trim_start().strip_prefix('=')?,
-        _ => rest,
-    };
-    join(base, target.trim().trim_matches(['"', '\'']).trim())
-}
-
 fn openable(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https" | "file")
 }
