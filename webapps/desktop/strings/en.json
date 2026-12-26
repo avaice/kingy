@@ -30,5 +30,9 @@
   "unpin": "Unpin",
   "batteryHours": "{h} hr {m} min left",
   "batteryMinutes": "{m} min left",
-  "batteryAc": "Plugged in"
+  "batteryAc": "Plugged in",
+  "netApp": "App",
+  "netPort": "Port",
+  "netRemote": "Connected to",
+  "netNone": "No connections"
 }

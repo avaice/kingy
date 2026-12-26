@@ -4,7 +4,7 @@
 //   DHCP は UDP の窓口（1つしかない）を使うので、BUSY で順番待ちする。
 //   DNS の問い合わせは同時に進む。TCP の接続は番号ごとに持ち主（OWNERS）のタスクだけが使う
 use super::{Ip, dhcp, dns, ntp, tcp};
-use crate::{process, timer};
+use crate::{lock, process, timer};
 pub use tcp::Recv;
 
 pub const TIMEOUT: u64 = 10_000; // 受信や、送信バッファの空きを待つ時間（ms）
@@ -69,6 +69,7 @@ static mut JOINING: bool = false; // 待たない呼び出しのために、IP�
 static mut JOIN_FAILED: Option<(dhcp::Error, u64)> = None; // もらえなかった理由と、それを忘れる時刻
 static mut NETWORK: u32 = 0; // 別のネットワークに移るたびに変わる番号
 static mut OWNERS: [Option<usize>; tcp::MAX] = [None; tcp::MAX]; // TCP の接続ごとの、使っているタスク
+static mut APPS: [usize; tcp::MAX] = [0; tcp::MAX]; // TCP の接続ごとの、つないだアプリ（launcher の何番目か）。閉じた後、残りを送っている間も使う
 
 fn owners() -> &'static mut [Option<usize>; tcp::MAX] {
     unsafe { &mut *(&raw mut OWNERS) }
@@ -77,23 +78,12 @@ fn owners() -> &'static mut [Option<usize>; tcp::MAX] {
 fn locked<T>(f: impl FnOnce() -> T) -> T {
     unsafe {
         while BUSY {
-            core::arch::asm!("sti", "hlt", "cli"); // 使っているタスクに順番を譲る
+            lock::leave_and_halt(); // 使っているタスクに順番を譲る
+            lock::enter();
         }
         BUSY = true;
-        core::arch::asm!("sti");
-        let result = f();
-        core::arch::asm!("cli");
+        let result = lock::without(f);
         BUSY = false;
-        result
-    }
-}
-
-// 割り込みを受け付けながら f を動かす（割り込みを止めた状態で呼ぶ）
-fn unmasked<T>(f: impl FnOnce() -> T) -> T {
-    unsafe {
-        core::arch::asm!("sti");
-        let result = f();
-        core::arch::asm!("cli");
         result
     }
 }
@@ -179,7 +169,7 @@ pub fn resolve(name: &[u8], wait: bool) -> Option<Result<Ip, ResolveError>> {
     }
     let mut answer = dns::ask(name);
     if wait && answer == dns::Answer::Waiting {
-        unmasked(|| super::wait(RESOLVE_TIMEOUT, || {
+        lock::without(|| super::wait(RESOLVE_TIMEOUT, || {
             answer = dns::ask(name);
             answer != dns::Answer::Waiting
         }));
@@ -204,8 +194,9 @@ pub fn connect(task: usize, ip: Ip, port: u16, wait: bool) -> Option<usize> {
     if wait { locked(up).ok()? } else { join().map(|_| ()).ok()? };
     let id = tcp::start(ip, port)?;
     owners()[id] = Some(task);
+    unsafe { APPS[id] = process::app(task) };
     if wait {
-        unmasked(|| super::wait(TIMEOUT, || tcp::connected(id).is_some()));
+        lock::without(|| super::wait(TIMEOUT, || tcp::connected(id).is_some()));
         if tcp::connected(id) != Some(true) {
             tcp::abort(id);
             owners()[id] = None;
@@ -213,6 +204,11 @@ pub fn connect(task: usize, ip: Ip, port: u16, wait: bool) -> Option<usize> {
         }
     }
     Some(id)
+}
+
+// 使っている接続の (つないだアプリ, こちら側のポート, 相手, 相手のポート)（割り込みを止めた状態で呼ぶ）
+pub fn connections() -> impl Iterator<Item = (usize, u16, Ip, u16)> {
+    (0..tcp::MAX).filter_map(|id| tcp::ends(id).map(|(local, ip, port)| (unsafe { APPS[id] }, local, ip, port)))
 }
 
 // つながったか。まだなら None
@@ -225,7 +221,7 @@ pub fn send(task: usize, id: usize, data: &[u8], wait: bool) -> Option<usize> {
     if !owns(task, id) {
         return None;
     }
-    unmasked(|| tcp::send(id, data, wait))
+    lock::without(|| tcp::send(id, data, wait))
 }
 
 // 届いた分を buf に移す。wait なら届くまで待つ（時間切れは Empty）
@@ -233,12 +229,12 @@ pub fn recv(task: usize, id: usize, buf: &mut [u8], wait: bool) -> Recv {
     if !owns(task, id) {
         return Recv::Closed;
     }
-    unmasked(|| tcp::recv(id, buf, if wait { TIMEOUT } else { 0 }))
+    lock::without(|| tcp::recv(id, buf, if wait { TIMEOUT } else { 0 }))
 }
 
 pub fn close(task: usize, id: usize) {
     if owns(task, id) {
-        unmasked(|| tcp::close(id));
+        lock::without(|| tcp::close(id));
         owners()[id] = None;
     }
 }

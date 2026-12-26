@@ -33,6 +33,7 @@ pub struct Setup {
     pub wifi: Wifi,
     pub touchpad: bool,
     pub battery: bool,
+    pub connections: bool,
     pub root: PathBuf,
     pub out: PathBuf,
     pub disk: PathBuf,
@@ -639,7 +640,11 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 }
                 copy_out(text.as_bytes(), bytes_mut(addr, len))
             }
-            96 | 97 | 110 => 0, // RESERVE_AREA, NET_LIGHTS, SCREENSHOT
+            96 | 110 => 0, // RESERVE_AREA, SCREENSHOT
+            97 if h.setup.connections => 1 | 2 << 2 | 1 << 4, // NET_LIGHTS（3 本。1 本は送受信中）
+            97 => 0,
+            122 if h.setup.connections => copy_out(b"webtraveler\t49153\t93.184.215.14\t443\nwebtraveler\t49154\t151.101.1.140\t443\nchat\t49160\t160.79.104.10\t443\n", bytes_mut(a[0], a[1])), // CONNECTIONS
+            122 => 0,
             98 if h.setup.battery => 204 << 16 | 1 << 9 | 62, // BATTERY（62%、残り 204 分）
             98 => 0,
             59 => unsupported(format!("power {}", a[0])),

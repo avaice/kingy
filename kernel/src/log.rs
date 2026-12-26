@@ -1,7 +1,7 @@
 // カーネルのログ。2本ある
 //   イベント: 輪っか状のバッファに「[秒.ミリ秒] 文」の行をためる（remote-debug ブランチの remote.rs が Mac に送る）
 //   システムコール: 呼び出しを1件ずつ決まった大きさで残す。描画・入力のように何度も呼ばれるものは、続けて届いたらまとめて回数にする
-use crate::{memory, timer};
+use crate::{lock, memory, timer};
 
 const SIZE: usize = 16384;
 
@@ -11,12 +11,7 @@ static mut WRITTEN: usize = 0; // 起動してから書いた量（BUFFER の位
 
 // f の間だけ割り込みを止める（別のタスクや割り込みが途中の書き込みに割り込まないように）
 fn locked<T>(f: impl FnOnce() -> T) -> T {
-    let flags = crate::io::save_and_disable_interrupts();
-    let result = f();
-    if flags & (1 << 9) != 0 {
-        unsafe { core::arch::asm!("sti") };
-    }
-    result
+    lock::with(f)
 }
 
 fn at(index: usize) -> *mut u8 {

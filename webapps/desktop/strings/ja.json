@@ -30,5 +30,9 @@
   "unpin": "固定を外す",
   "batteryHours": "残り {h} 時間 {m} 分",
   "batteryMinutes": "残り {m} 分",
-  "batteryAc": "電源に接続中"
+  "batteryAc": "電源に接続中",
+  "netApp": "アプリ",
+  "netPort": "ポート",
+  "netRemote": "接続先",
+  "netNone": "接続なし"
 }

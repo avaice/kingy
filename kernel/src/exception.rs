@@ -1,4 +1,4 @@
-use crate::{font, graphics};
+use crate::{font, graphics, io, lock};
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Fault {
@@ -12,6 +12,7 @@ struct Frame {
     code: usize,
     rip: usize,
     cs: usize,
+    flags: usize,
 }
 
 pub extern "C" fn double_fault() -> ! { show_error(b"DOUBLE FAULT", None) } // ダブルフォルト（エラー処理自体が失敗）
@@ -58,12 +59,19 @@ pub extern "C" fn page_fault() {
 }
 
 extern "C" fn page_fault_handler(frame: &Frame) {
+    lock::enter();
     // エラーコードの bit0 が 0 なら、ページがなかった（保護の違反ではない）。システムコールの中で、アプリの番地にさわったときも同じ
     if frame.code & 1 == 0 {
         let addr: usize;
         unsafe { core::arch::asm!("mov {}, cr2", out(reg) addr, options(nomem, nostack, preserves_flags)) };
         match crate::process::demand_page(addr, frame.cs & 3 != 3) {
-            Some(true) => return,
+            Some(true) => {
+                // 割り込みを止めたカーネルの処理に戻るときは、ロックを持ったまま続ける
+                if frame.flags & io::INTERRUPT_FLAG != 0 {
+                    lock::release();
+                }
+                return;
+            }
             Some(false) => crate::process::exit(crate::user::KILLED, Some(Fault { vector: 14, rip: frame.rip as u64, code: frame.code as u64 })),
             None => {}
         }
@@ -84,6 +92,7 @@ extern "C" fn fault_entry() -> ! {
 }
 
 extern "C" fn fault(frame: &Frame, vector: u64) -> ! {
+    lock::enter();
     let details = Fault { vector, rip: frame.rip as u64, code: frame.code as u64 };
     // CS の下2bitが 3 なら、Ring3 のアプリが起こしたエラー
     if frame.cs & 3 == 3 {
