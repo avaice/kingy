@@ -426,7 +426,7 @@ impl Panel {
     }
 
     // 部品が出したいメニューに合わせて、開く・切り替える・閉じる
-    fn sync_menu(&mut self, fonts: &Fonts) {
+    fn sync_menu(&mut self, fonts: &Fonts, event: Event) {
         let look = self.look;
         let request = self
             .items
@@ -440,6 +440,9 @@ impl Panel {
                 }
                 let (key, items) = (Some(request.key), request.items.to_vec());
                 let mut popup = Popup::new(index, key, items, request.at, request.min_width, request.hot);
+                if let Event::Down(at, Mouse::Left, _) = event {
+                    popup.pressed = Some(at);
+                }
                 popup.measure(fonts, look, self.bounds);
                 Some(popup)
             }
@@ -466,7 +469,9 @@ impl Panel {
         };
         match event {
             Event::Move(at) => {
-                if inside(at) {
+                let inside = inside(at);
+                popup.still(look, at);
+                if inside {
                     popup.hover(look, at);
                 } else if driven {
                     // 外では、メニューを出した部品だけが動きを受ける（メニューバーの隣の見出しへ移る）
@@ -477,6 +482,7 @@ impl Panel {
             }
             Event::Down(at, ..) => {
                 let inside = inside(at);
+                popup.pressed = None;
                 self.set_keyboard(false);
                 if inside {
                     return Some(None);
@@ -486,7 +492,8 @@ impl Panel {
                 None
             }
             Event::Up(at, Mouse::Left) => {
-                let index = popup.item_at(look, at);
+                // メニューが押した場所に重なって開いたとき、その押下を離しただけでは選ばない
+                let index = if popup.still(look, at) { None } else { popup.item_at(look, at) };
                 (self.capture, self.double) = (None, false);
                 Some(index.and_then(|index| pick(self, index)))
             }
@@ -643,7 +650,7 @@ impl Panel {
         {
             self.choose(index);
         }
-        self.sync_menu(fonts);
+        self.sync_menu(fonts, event);
         self.settle(fonts);
         self.sync_tip(fonts, event);
         result

@@ -1188,6 +1188,36 @@ fn select_opens_and_picks() {
     assert!(!panel.menu_open());
 }
 
+#[test]
+fn select_stays_open_when_the_opening_click_is_released_over_the_menu() {
+    let Some(mut screen) = Screen::new(100) else { return };
+    let options: Vec<String> = (0..10).map(|i| format!("項目 {i}")).collect();
+    let options: Vec<&str> = options.iter().map(String::as_str).collect();
+    let mut panel = Panel::new(screen.look, skin::FACE);
+    let select = panel.add(Rect::new(10, 200, 120, 22), Select::new(&options, 0));
+    let chosen = |panel: &Panel| panel.get::<Select>(select).unwrap().selected();
+    screen.paint(&mut panel, true);
+    // 下に収まらず、選択肢が欄に重なって開く。その場で離しても、手が少しずれても、選ばない
+    panel.event(&screen.fonts, down(50, 211));
+    panel.event(&screen.fonts, Event::Move(at(52, 212)));
+    assert_eq!(panel.event(&screen.fonts, up(52, 212)), None);
+    assert_eq!((chosen(&panel), panel.menu_open()), (0, true));
+    // 同じ場所をもう一度押して離すと選ぶ
+    panel.event(&screen.fonts, down(52, 212));
+    assert_eq!(panel.event(&screen.fonts, up(52, 212)), Some((select, Message::Change)));
+    assert_eq!((chosen(&panel), panel.menu_open()), (6, false));
+    // 押したまま動かせば、離した所の項目を選ぶ（元の場所に戻ってもよい）
+    panel.event(&screen.fonts, down(50, 211));
+    panel.event(&screen.fonts, Event::Move(at(50, 255)));
+    assert_eq!(panel.event(&screen.fonts, up(50, 255)), Some((select, Message::Change)));
+    assert_eq!((chosen(&panel), panel.menu_open()), (8, false));
+    panel.event(&screen.fonts, down(50, 211));
+    panel.event(&screen.fonts, Event::Move(at(50, 255)));
+    panel.event(&screen.fonts, Event::Move(at(50, 211)));
+    assert_eq!(panel.event(&screen.fonts, up(50, 211)), Some((select, Message::Change)));
+    assert_eq!((chosen(&panel), panel.menu_open()), (6, false));
+}
+
 // タブ（全般・表示）。全般のページにチェック、表示のページに同じ場所のボタンと入力欄。枠の外に OK。
 // タブは x = 10〜56 と 55〜101、ページの枠は y = 64 から、中身は (23, 77) から
 fn tabbed(screen: &Screen) -> (Panel, Id, [Id; 4]) {
