@@ -121,6 +121,12 @@ pub fn gather_pointers() {
     }
 }
 
+// 次に pointer_event が返すもの
+pub fn next_pointer() -> Option<u64> {
+    gather_pointers();
+    STAGE.get().late.front().copied()
+}
+
 // まだページに渡していないもの
 pub fn waiting_pointers() -> impl Iterator<Item = u64> {
     STAGE.get().late.iter().copied()
@@ -183,15 +189,6 @@ fn unanswered() -> Result<Option<String>, Abort> {
     if stage.unanswered > MAX_UNANSWERED { Err(Abort) } else { Ok(None) }
 }
 
-// 絵を出す所
-pub fn surface() -> Option<Surface> {
-    match STAGE.get().place {
-        Place::None => None,
-        Place::Window | Place::Child => kingy::surface(),
-        Place::Memory(pixels, width, height) => Some(Surface::memory(unsafe { core::slice::from_raw_parts_mut(pixels, width * height) }, width, height, 100)),
-    }
-}
-
 struct Canvas {
     surface: Surface,
     screen: (u64, u64), // surface を借りたときの画面の大きさ（論理）
@@ -204,7 +201,11 @@ impl Canvas {
     fn open() -> Option<Canvas> {
         let stage = STAGE.get();
         let screen = kingy::screen_size();
-        let surface = surface()?;
+        let surface = match stage.place {
+            Place::None => return None,
+            Place::Window | Place::Child => kingy::surface()?,
+            Place::Memory(pixels, width, height) => Surface::memory(unsafe { core::slice::from_raw_parts_mut(pixels, width * height) }, width, height, 100),
+        };
         let (width, height) = match stage.place {
             Place::Child => (stage.size.0.min(surface.width), stage.size.1.min(surface.height)),
             _ => (surface.width, surface.height),

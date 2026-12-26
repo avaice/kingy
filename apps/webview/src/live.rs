@@ -187,9 +187,10 @@ impl Host {
         if self.shared.try_borrow().is_ok_and(|shared| !shared.context.third_party) { Scope::ALL } else { Scope::CROSS }
     }
 
-    // origin の文書が、別のサイトの中の iframe か
-    fn framed(&self, origin: &str) -> bool {
-        self.shared.try_borrow().is_ok_and(|shared| session::site(&shared.top) != session::site(origin))
+    // origin の文書が、別のサイトの中の iframe なら、一番上の文書のサイト
+    fn framed(&self, origin: &str) -> Option<String> {
+        let top = session::site(&self.shared.try_borrow().ok()?.top);
+        (top != session::site(origin)).then(|| top.unwrap_or_default())
     }
 
     fn dialog_title(&self) -> String {
@@ -420,7 +421,7 @@ impl web::Embedder for Host {
     }
 
     fn storage_load(&mut self, origin: &str) -> Vec<(String, String)> {
-        let data = files::load_storage(origin, self.framed(origin));
+        let data = files::load_storage(origin, self.framed(origin).as_deref());
         let text = String::from_utf8_lossy(&data);
         let mut lines = text.lines();
         if lines.next() != Some(origin) {
@@ -439,7 +440,7 @@ impl web::Embedder for Host {
             text.push('\n');
         }
         let framed = self.framed(origin);
-        if !files::save_storage(origin, if items.is_empty() { &[] } else { text.as_bytes() }, framed)
+        if !files::save_storage(origin, if items.is_empty() { &[] } else { text.as_bytes() }, framed.as_deref())
             && let Ok(mut shared) = self.shared.try_borrow_mut()
         {
             shared.log(1, "localStorage could not be saved");

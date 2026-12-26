@@ -1,6 +1,6 @@
 // <k-webview> の中のページ。アプリと同じプロセスで動かすか（view.rs）、子のタスクとして動かす（run）
 use crate::api::{DialogCallback, DialogRequest, Find, Static, WebviewOp};
-use crate::{download, files};
+use crate::{download, files, hsts};
 use crate::form;
 use crate::frame::{Frame, Viewport};
 use crate::guard::{Visiting, decode_limit, encode_limit, outer};
@@ -147,7 +147,7 @@ pub struct Handover {
 
 impl Handover {
     // 大きすぎて送れなければ、history.state、離れた履歴の順に捨てる。それでも送れなければ None
-    fn encode(mut self) -> Option<Vec<u8>> {
+    pub fn encode(mut self) -> Option<Vec<u8>> {
         let limits = |entry: &Entry| encode_limit(entry.limit.as_ref()).len();
         let size = |entry: &Entry| entry.url.as_str().len() + entry.title.len() + entry.state.len() + limits(entry) + 64;
         let mut sizes: Vec<usize> = self.entries.iter().map(size).collect();
@@ -226,6 +226,10 @@ impl Handover {
         &self.go.to.url
     }
 
+    pub fn visiting(&mut self) -> &mut Visiting {
+        &mut self.go.to
+    }
+
     pub fn history(&self) -> Vec<&Url> {
         self.entries.iter().map(|entry| &entry.url).collect()
     }
@@ -242,9 +246,9 @@ pub struct Asked {
 }
 
 impl Asked {
-    fn encode(turn: u64, request: &DialogRequest) -> Vec<u8> {
+    fn encode(request: &DialogRequest) -> Vec<u8> {
         let mut out = Fields::default();
-        out.number(turn).text(&request.title).text(&request.text).number(request.warning.into());
+        out.text(&request.title).text(&request.text).number(request.warning.into());
         out.number(request.default as u64).number(request.cancel as u64);
         for button in &request.buttons {
             out.text(button);
@@ -252,7 +256,8 @@ impl Asked {
         out.0
     }
 
-    pub fn decode(from: &mut Reader) -> Option<Asked> {
+    pub fn decode(body: &[u8]) -> Option<Asked> {
+        let from = &mut Reader(body);
         let (title, text, warning) = (from.text()?, from.text()?, from.number()? != 0);
         let (default, cancel) = (from.number()? as usize, from.number()? as usize);
         let mut buttons = Vec::new();
@@ -604,33 +609,47 @@ impl Page {
         let mut scrolled: Option<(Point, (i32, i32))> = None;
         self.frame.ahead = false;
         loop {
-            let event = modal::pointer_event();
-            let scroll = event.and_then(kingy::scroll_event);
-            let pointer = event.and_then(kingy::pointer_event);
-            let moving = pointer.as_ref().is_some_and(|pointer| pointer.kind == PointerKind::Move);
-            if !moving && let Some((at, buttons)) = moved.take() {
+            // 渡し終えるまでは、待っているものに残しておく
+            let next = modal::next_pointer();
+            let moving = |event| kingy::pointer_event(event).is_some_and(|pointer| pointer.kind == PointerKind::Move);
+            if !next.is_some_and(moving) && let Some((at, buttons)) = moved.take() {
                 self.frame.lend();
                 self.frame.pointer_move(Some(at), buttons);
+                self.frame.reclaim();
             }
-            if scroll.is_none() && let Some((at, by)) = scrolled.take() {
+            if next.and_then(kingy::scroll_event).is_none() && let Some((at, by)) = scrolled.take() {
+                self.frame.lend();
+                pulse::giving(Some(pulse::Turn { at, by, notches: 0 }));
                 self.frame.scroll_fine(at, by, mods());
+                self.frame.reclaim();
+                pulse::giving(None);
             }
-            if let Some(scroll) = scroll {
+            // 渡している間に続きの動きが届くと、新しいほうに替わっている
+            let Some(event) = next.and_then(|_| modal::pointer_event()) else { break };
+            if let Some(scroll) = kingy::scroll_event(event) {
                 let (_, (dx, dy)) = scrolled.unwrap_or_default();
                 scrolled = Some((Point { x: px(scroll.x), y: px(scroll.y) }, (dx.saturating_add(scroll.dx), dy.saturating_add(scroll.dy))));
                 continue;
             }
-            let Some(pointer) = pointer else { break };
+            let Some(pointer) = kingy::pointer_event(event) else { break };
             let at = Point { x: px(pointer.x), y: px(pointer.y) };
-            if moving {
+            if pointer.kind == PointerKind::Move {
                 moved = Some((at, i32::from(pointer.left) | i32::from(pointer.right) << 1));
                 continue;
             }
             if matches!(pointer.kind, PointerKind::Down(_)) {
                 pressed();
             }
-            self.frame.lend();
+            // 押した後のスクロールがどこに届くかは、渡し終えるまで分からない
+            if !matches!(pointer.kind, PointerKind::Down(_)) {
+                self.frame.lend();
+            }
+            if let PointerKind::Wheel(notches) = pointer.kind {
+                pulse::giving(Some(pulse::Turn { at, by: (0, 0), notches: notches.into() }));
+            }
             self.frame.pointer(pointer.kind, at, mods());
+            self.frame.reclaim();
+            pulse::giving(None);
         }
     }
 
@@ -770,7 +789,8 @@ impl Page {
         }
     }
 
-    fn go(&mut self, to: Visiting, place: Place, asked: bool) {
+    fn go(&mut self, mut to: Visiting, place: Place, asked: bool) {
+        hsts::upgrade(&mut to.url); // 任せる子は、つなぐ URL で決まる
         self.close_question();
         self.dropped |= matches!(self.load, Some(Load::Elsewhere(..)));
         let active = self.active();
@@ -779,6 +799,11 @@ impl Page {
             self.load = Some(Load::Waiting(go));
             return;
         }
+        self.depart(go);
+    }
+
+    // 別の子に頼む
+    fn depart(&mut self, go: Go) {
         self.catch_up();
         self.stop_document();
         self.handovers += 1;
@@ -866,6 +891,15 @@ impl Page {
         self.go(go.to, go.place, go.asked);
         if let Some(Load::Waiting(started)) = &mut self.load {
             started.active = go.active;
+        }
+    }
+
+    // 別の子に頼んだ turn 番目の移動が、このタスクのサイトへ転送された。続きをする
+    fn come_back(&mut self, turn: Option<u64>, to: Visiting) {
+        if self.elsewhere(turn).is_some()
+            && let Some(Load::Elsewhere(_, go)) = self.load.take()
+        {
+            self.load = Some(Load::Waiting(Go { to, ..go }));
         }
     }
 
@@ -1277,6 +1311,7 @@ impl Page {
                     return self.open_pdf(view, Source { url, ..source }, &name, pdf, None, place);
                 }
                 Ok(Opened::Blocked(blocked)) => return self.ask_to_open(view, go, blocked),
+                Ok(Opened::Elsewhere(to)) => return self.depart(Go { to: *to, ..go }),
                 Err(message) => return self.show_error(view, source, &message, place),
             }
         };
@@ -1425,15 +1460,16 @@ pub mod message {
     }
     pub const FOCUS: u8 = b'F';
     pub const BLUR: u8 = b'B';
-    pub const TAKE_OVER: u8 = b't'; // ほかの子から引き継ぐ移動（番号、Handover::encode）。文書ができるまで画面には出ない
-    pub const LEAVE: u8 = b'l';     // 画面に出さなくなった。文書を片付けて、ダウンロードだけを続ける。片付けたら LEFT を返す
+    pub const TAKE_OVER: u8 = b't'; // ほかの子から引き継ぐ移動（Handover::encode）。最初に 1 回だけ届く。文書ができるまで画面には出ない
+    pub const LEAVE: u8 = b'l';     // 画面に出さなくなった。文書を片付けて、ダウンロードだけを続ける
     pub const SYNC: u8 = b'y';      // ここまでの操作を終えたら、同じ番号で SYNCED を返す
     pub const ABANDONED: u8 = b'u'; // HAND_OVER の移動は、文書を出さずに終わった（HAND_OVER の番号、Page::declined、開けなかったか）
-    pub const ASKING: u8 = b'q';    // HAND_OVER の移動で、利用者に聞いているか（番号、1 か 0）
-    pub const ANSWER: u8 = b'a';    // ASK の答え（番号、ボタンの番号）
+    pub const COME_BACK: u8 = b'k'; // HAND_OVER の移動が、この子のサイトへ転送された（HAND_OVER の番号、Handover::encode）
+    pub const ASKING: u8 = b'q';    // HAND_OVER の移動で、利用者に聞いているか（番号、1 か 0）。履歴を伝え直す
+    pub const ANSWER: u8 = b'a';    // ASK の答え（ボタンの番号）
     pub const CLOSE: u8 = b'c';     // ウィンドウを閉じる。書き終えたら CLOSED を返す
     // 両方
-    pub const AMEND: u8 = b'm';    // HAND_OVER の後で、履歴が変わった（Handover::encode。子へは、番号も）
+    pub const AMEND: u8 = b'm';    // HAND_OVER の後で、履歴が変わった（Handover::encode）
     pub const SAVE_FAILED: u8 = b'!'; // 出していない方の子のダウンロードの失敗。出している方の子がダイアログにする
     pub const FILE: u8 = b'D';     // ファイルや cookie の頼みと返事（files.rs）
     // 子から親へ
@@ -1443,11 +1479,11 @@ pub mod message {
     pub const POPUP: u8 = b'W';    // 新しいウィンドウで開くもの（Visiting::encode）
     pub const HAND_OVER: u8 = b'O'; // このタスクでは開けない移動（番号、Handover::encode）
     pub const DROP: u8 = b'X';      // HAND_OVER の移動をやめた
-    pub const ARRIVED: u8 = b'A';   // 引き継いだ移動の文書を描いた（番号）
-    pub const LEFT: u8 = b'L';
+    pub const ARRIVED: u8 = b'A';   // 引き継いだ移動の文書を描いた
+    pub const LEFT: u8 = b'L';      // LEAVE の文書を片付けた（ダウンロードを続けているか）
     pub const SYNCED: u8 = b'Y';
-    pub const HAND_BACK: u8 = b'R'; // 引き継いだ移動は、文書を出さずに終わった（番号、Page::declined）
-    pub const ASK: u8 = b'Q';       // 引き継いだ移動で、利用者に聞く（番号、Asked::encode）
+    pub const HAND_BACK: u8 = b'R'; // 引き継いだ移動は、文書を出さずに終わった（Page::declined）
+    pub const ASK: u8 = b'Q';       // 引き継いだ移動で、利用者に聞く（Asked::encode）
     pub const CLOSED: u8 = b'C';
     pub const PRESSED: u8 = b'P';  // ページの中でボタンを押した（フォーカスを移す）
 }
@@ -1527,12 +1563,22 @@ pub(crate) fn decode_size(body: &[u8]) -> Option<(usize, usize, usize)> {
     Some((width, height, scale))
 }
 
-static ARRIVING: Static<Option<u64>> = Static(UnsafeCell::new(None)); // 引き継いで、まだ終わらせていない移動の番号
+static ARRIVING: Static<bool> = Static(UnsafeCell::new(false)); // 引き継いだ移動を、まだ終わらせていない
 
 // 引き継いだ移動の文書を、画面に出してもらう
 pub fn arrive() {
-    if let Some(turn) = ARRIVING.get().take() {
-        wire::tell(message::ARRIVED, &wire::numbered(turn, &[]));
+    if core::mem::take(ARRIVING.get()) {
+        wire::tell(message::ARRIVED, &[]);
+    }
+}
+
+fn tell_moves(page: &mut Page, synced: &mut Option<u64>) {
+    if let Some((kind, body)) = page.tell_elsewhere() {
+        wire::tell(kind, &body);
+    }
+    // 移動を頼んだか、やめたかを伝えた後で返す
+    if let Some(number) = synced.take() {
+        wire::tell(message::SYNCED, &wire::numbered(number, &[]));
     }
 }
 
@@ -1549,7 +1595,7 @@ pub fn run() -> ! {
     let mut synced = None; // まだ返していない SYNC の番号
     let mut asked = false; // 引き継いだ移動のダイアログを、親に頼んである
     files::start_child();
-    pulse::start();
+    pulse::start(&raw mut surface);
     let pressed = || wire::tell(message::PRESSED, &[]);
     let mut leaving = false; // 利用者に頼まれて、ほかのページを読み込んでいる
     loop {
@@ -1559,33 +1605,21 @@ pub fn run() -> ! {
             let text = core::str::from_utf8(&body).unwrap_or("");
             leaving |= message::leaves(kind);
             let view = Viewport { screen: (surface.width as u64, surface.height as u64), outer: None };
-            // 出しているページのタスクが落ちて、開き直すときも、出す方になる
-            if kind == message::TAKE_OVER || away && matches!(kind, message::NAVIGATE | message::VISIT | message::REOPEN) {
-                page.clear(&view);
-                (away, told, told_history) = (false, None, None);
-            }
             match kind {
                 message::TAKE_OVER => {
-                    surface.pixels().fill(0xFFFFFF); // 前に出した絵を、また見せない
-                    let mut from = Reader(&body);
-                    *ARRIVING.get() = from.number();
-                    asked = false;
-                    if let Some(handover) = Handover::decode(from.0) {
+                    surface.pixels().fill(0xFFFFFF);
+                    *ARRIVING.get() = true;
+                    if let Some(handover) = Handover::decode(&body) {
                         page.take_over(handover);
                     }
                 }
                 message::AMEND => {
-                    let mut from = Reader(&body);
-                    if from.number() == *ARRIVING.get()
-                        && let Some(handover) = Handover::decode(from.0)
-                    {
+                    if let Some(handover) = Handover::decode(&body) {
                         page.amend(handover);
                     }
                 }
                 message::ANSWER => {
-                    let mut from = Reader(&body);
-                    if from.number() == *ARRIVING.get()
-                        && let (Some(button), Some(request)) = (from.number(), page.frame.relayed.as_mut().and_then(VecDeque::pop_front))
+                    if let (Some(button), Some(request)) = (Reader(&body).number(), page.frame.relayed.as_mut().and_then(VecDeque::pop_front))
                     {
                         asked = false;
                         (request.callback)(&mut page.frame, button as usize, "");
@@ -1594,7 +1628,14 @@ pub fn run() -> ! {
                 message::ASKING => {
                     let mut from = Reader(&body);
                     if let Some(elsewhere) = page.elsewhere(from.number()) {
-                        elsewhere.asking = from.number() == Some(1);
+                        (elsewhere.asking, elsewhere.stale) = (from.number() == Some(1), true);
+                    }
+                }
+                message::COME_BACK => {
+                    let mut from = Reader(&body);
+                    let turn = from.number();
+                    if let Some(handover) = Handover::decode(from.0) {
+                        page.come_back(turn, handover.go.to);
                     }
                 }
                 message::ABANDONED => {
@@ -1605,14 +1646,14 @@ pub fn run() -> ! {
                 }
                 message::LEAVE => {
                     page.clear(&view);
-                    (away, *ARRIVING.get(), told) = (true, None, None);
-                    wire::tell(message::LEFT, &[]);
+                    (away, *ARRIVING.get(), told) = (true, false, None);
+                    wire::tell(message::LEFT, &Fields::default().number(page.saving.borrow().is_some().into()).0);
                 }
                 message::SYNC => synced = Reader(&body).number(),
                 message::CLOSE => {
                     page = Page::new(surface.scale as u32);
                     wire::tell(message::CLOSED, &[]);
-                    (away, *ARRIVING.get()) = (true, None);
+                    (away, *ARRIVING.get()) = (true, false);
                 }
                 message::CLEAR_DATA if away => {
                     if let Some(url) = net::parse(text) {
@@ -1728,23 +1769,20 @@ pub fn run() -> ! {
         if modal::take_shown() {
             page.frame.invalidate();
         }
-        if let Some((kind, body)) = page.tell_elsewhere() {
-            wire::tell(kind, &body);
+        // 引き継いだ移動の文書がすぐに別のサイトへ移るときは、ARRIVED と STATE を先に伝える。この文書が頼んだ移動として扱わせ、大きなデータを送る間も、この文書の URL を出させる
+        let showing = *ARRIVING.get() && !page.vacant;
+        if !showing {
+            tell_moves(&mut page, &mut synced);
         }
-        // 移動を頼んだか、やめたかを伝えた後で返す
-        if let Some(number) = synced.take() {
-            wire::tell(message::SYNCED, &wire::numbered(number, &[]));
-        }
-        if let Some(turn) = ARRIVING.get().filter(|_| page.vacant) {
-            let mut out = Fields::default();
+        if *ARRIVING.get() && page.vacant {
             if let Some(request) = page.frame.relayed.as_ref().and_then(|relayed| relayed.front()) {
                 if !asked {
-                    wire::tell(message::ASK, &Asked::encode(turn, request));
+                    wire::tell(message::ASK, &Asked::encode(request));
                     asked = true;
                 }
             } else if page.load.is_none() {
-                wire::tell(message::HAND_BACK, &out.number(turn).number(page.declined.into()).0);
-                *ARRIVING.get() = None;
+                wire::tell(message::HAND_BACK, &Fields::default().number(page.declined.into()).0);
+                *ARRIVING.get() = false;
             }
             let state = page.download_state();
             if told.as_ref() != Some(&state) {
@@ -1774,6 +1812,9 @@ pub fn run() -> ! {
         if told_history.as_ref() != Some(&history) {
             wire::tell(message::HISTORY, history.as_bytes());
             told_history = Some(history);
+        }
+        if showing {
+            tell_moves(&mut page, &mut synced);
         }
         live::sleep(page.rest());
     }

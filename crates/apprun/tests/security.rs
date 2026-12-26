@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use kingy::ui::Key;
 use ui::Point;
 use web::net::Credentials;
+use fetch::http::Request;
 use web::security::{Context, Space, Storage};
 use webview::api::WebviewOp;
 use webview::cookie::{self, Scope};
@@ -209,7 +210,7 @@ impl Browser {
         std::fs::write(disk.join("secret.js"), "window.ran = 3").unwrap();
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
         let size = (600, 400);
-        host::start(host::Setup { root, out, disk, usb: None, name: "security".into(), package: Vec::new(), size, scale: 100, lang: 1, steps: Vec::new(), timeout: 0, window: false, test: false, browser: true, wifi: host::Wifi::None, touchpad: false, battery: false, block: Vec::new(), disk_size: 256 << 20 });
+        host::start(host::Setup { root, out, disk, usb: None, name: "security".into(), package: Vec::new(), size, scale: 100, lang: 1, steps: Vec::new(), timeout: 0, window: false, test: false, browser: true, wifi: host::Wifi::None, touchpad: false, battery: false, connections: false, block: Vec::new(), disk_size: 256 << 20 });
         let view = Viewport { screen: (size.0 as u64, size.1 as u64), outer: None };
         let mut page = Page::new(100);
         page.frame.use_host_scrollbar();
@@ -306,6 +307,7 @@ fn security() {
     suffixes();
     cookies();
     cookie_dates();
+    onward();
     cookie_limits();
     mixed();
     strict_transport();
@@ -683,12 +685,13 @@ fn storage(b: &mut Browser) {
     b.until("shop", |b| b.eval("String(results.length)") == "3"); // 途中の通信が、消したあとに cookie を足さないように
     let other = own.replace("127.0.0.1", "localhost");
     let origins = |list: Vec<String>| {
-        let mut list: Vec<_> = list.iter().map(|text| text.lines().next().unwrap_or("").to_string()).filter(|origin| origin.ends_with(own.rsplit(':').next().unwrap())).collect();
+        let mut list: Vec<_> = list.iter().map(|text| text.split(['\n', ' ']).next().unwrap_or("").to_string()).filter(|origin| origin.ends_with(own.rsplit(':').next().unwrap())).collect();
         list.sort();
         list
     };
     assert_eq!(origins(files()), [own.clone(), other.clone()]);
-    // 消すのは、出しているサイトの分だけ。http と https は分けない
+    // 消すのは、出しているサイトの分と、その中の iframe の分。http と https は分けない
+    files::save_storage(&other, format!("{other}\n").as_bytes(), None);
     kingy::write_file("system/storage/https.txt", format!("{}\n", own.replace("http:", "https:")).as_bytes()).unwrap();
     b.page.op(WebviewOp::ClearData(own.clone()));
     assert_eq!(origins(files()), [other.clone()]);
@@ -797,12 +800,13 @@ fn sessions(b: &mut Browser) {
         b.page.navigate(Visiting::user(Url::parse(&url, None).unwrap()), false);
         b.until(&url, |b| !b.page.loading_document());
     };
-    // 別のサイトの中の iframe だけが使った localStorage は、分けて数える。開いたページが読めば、そのページのものになる
+    // 別のサイトの中の iframe だけが使った localStorage は、一番上の文書のサイトごとに分け、開いたページからは見えない
     let index = b.disk.join("system/storage/index.txt");
     let listed = |b: &mut Browser, end: &str| b.until(end, |_| std::fs::read_to_string(&index).is_ok_and(|text| text.lines().any(|line| line.ends_with(end))));
-    listed(b, " 1 http://localhost");
+    listed(b, " 1 http://localhost http://127.0.0.1");
     go(b, format!("{other}/empty"));
-    assert_eq!(b.eval("String(localStorage.n)"), "1");
+    assert_eq!(b.eval("String(localStorage.n)"), "undefined");
+    b.eval("localStorage.n = 'top'");
     listed(b, " 0 http://localhost");
     assert_eq!(b.eval(read), "undefined");
     b.eval("sessionStorage.n = 'top'");
@@ -919,51 +923,60 @@ fn session_limits() {
     assert_eq!([top, other].map(|origin| has(&sessions, top, origin)), [false, true]);
 }
 
+const TOP: Option<&str> = Some("https://top.test");
+
+// localStorage のファイルがあるか。iframe のものは、origin の後に、一番上の文書のサイトを付ける。読まずに確かめる（読むと、新しいものになる）
+fn kept(key: &str) -> bool {
+    let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
+    kingy::read_file(&format!("system/storage/{hash:016x}.txt"), &mut []).is_some()
+}
+
 // localStorage の上限。1 つのサイトは 16MB と 50 個、全体は 256MB
 fn storage_limits(b: &Browser) {
     let data = |origin: &str| format!("{origin}\n{}", "x".repeat(5 << 20)).into_bytes();
     let files = || std::fs::read_dir(b.disk.join("system/storage")).unwrap().count() - 1; // index.txt を除く
-    let kept = |origin: &str| !files::load_storage(origin, true).is_empty();
-    files::save_storage("https://old.test", &data("https://old.test"), false);
+    files::save_storage("https://old.test", &data("https://old.test"), None);
     for n in 0..9 {
         let origin = format!("https://{n}.noisy.example");
-        files::save_storage(&origin, &data(&origin), false);
+        files::save_storage(&origin, &data(&origin), None);
     }
     assert!(kept("https://old.test") && !kept("https://5.noisy.example") && kept("https://6.noisy.example"));
     // 数だけ多くても、同じサイトの古いものから消す
     for n in 0..60 {
         let origin = format!("https://{n}.many.example");
-        files::save_storage(&origin, format!("{origin}\na\tb\n").as_bytes(), false);
+        files::save_storage(&origin, format!("{origin}\na\tb\n").as_bytes(), None);
     }
     assert!(kept("https://old.test") && !kept("https://9.many.example") && kept("https://10.many.example"));
     // 一覧から消えたものは、サイトをファイルから読んで、新しいものとする
     let index = b.disk.join("system/storage/index.txt");
     let lines = std::fs::read_to_string(&index).unwrap();
     std::fs::write(&index, lines.lines().filter(|line| !line.ends_with("//old.test")).map(|line| format!("{line}\n")).collect::<String>()).unwrap();
-    files::save_storage("https://60.many.example", b"https://60.many.example\n", false);
+    files::save_storage("https://60.many.example", b"https://60.many.example\n", None);
     let lines = std::fs::read_to_string(&index).unwrap();
     assert!(lines.lines().rev().take(2).any(|line| line.ends_with(" 0 https://old.test")), "{lines}");
     // iframe は、数と 1 つの大きさが決まっていて、開いたページのものを消さない
-    assert!(!files::save_storage("https://big.frame.example", &data(""), true) && !kept("https://big.frame.example"));
-    // 直に開いて書いたものは、iframe の中でも、開いたページのものとして書ける
-    assert!(files::save_storage("https://old.test", &data("https://old.test"), true));
+    assert!(!files::save_storage("https://big.frame.example", &data("https://big.frame.example"), TOP) && !kept("https://big.frame.example https://top.test"));
+    // 直に開いて書いたものは、iframe の中からは見えず、書き換えられない
+    assert!(files::load_storage("https://old.test", TOP).is_empty() && files::save_storage("https://old.test", b"https://old.test\nframe", TOP));
+    assert_eq!(files::load_storage("https://old.test", TOP), b"https://old.test\nframe");
+    assert!(files::load_storage("https://old.test", Some("https://top2.test")).is_empty() && files::load_storage("https://old.test", None).len() > 5 << 20);
     for n in 0..210 {
-        files::save_storage(&format!("https://frame{n}.test"), b"x", true);
+        files::save_storage(&format!("https://frame{n}.test"), format!("https://frame{n}.test\nx").as_bytes(), TOP);
     }
-    assert!(kept("https://old.test") && !kept("https://frame9.test") && kept("https://frame10.test") && kept("https://frame209.test"));
+    assert!(kept("https://old.test") && !kept("https://frame9.test https://top.test") && kept("https://frame10.test https://top.test") && kept("https://frame209.test https://top.test"));
     // 開いたページが読んだものは、新しいものとする
     for n in 0..30 {
         let origin = format!("https://site{n}.test");
-        files::save_storage(&origin, &data(&origin), false);
+        files::save_storage(&origin, &data(&origin), None);
     }
-    assert!(!files::load_storage("https://old.test", false).is_empty());
+    assert!(!files::load_storage("https://old.test", None).is_empty());
     for n in 30..60 {
         let origin = format!("https://site{n}.test");
-        files::save_storage(&origin, &data(&origin), false);
+        files::save_storage(&origin, &data(&origin), None);
     }
-    assert!(kept("https://old.test") && !kept("https://site9.test") && kept("https://site10.test") && kept("https://site59.test") && kept("https://frame10.test"));
+    assert!(kept("https://old.test") && !kept("https://site9.test") && kept("https://site10.test") && kept("https://site59.test") && kept("https://frame10.test https://top.test"));
     let count = files();
-    files::save_storage("https://site59.test", &[], false);
+    files::save_storage("https://site59.test", &[], None);
     assert_eq!(files(), count - 1);
 }
 
@@ -981,19 +994,19 @@ fn desk() {
     };
     let (create, append, finish, play, check) = (4, 5, 6, 8, 10);
     // 名前に入れた道すじでは、downloads/ の外に書けない
-    let path = String::from_utf8(desk.serve(&ask(create, Some(1), "../../system/evil.txt"), false).unwrap()).unwrap();
+    let path = String::from_utf8(desk.serve(&ask(create, Some(1), "../../system/evil.txt")).unwrap()).unwrap();
     assert!(path.starts_with("downloads/") && !path.contains(".."), "{path}");
-    assert!(desk.serve(&ask(create, Some(1), "again.txt"), false).unwrap().is_empty());
-    desk.serve(&ask(append, Some(1), "body"), false);
-    assert_eq!(desk.serve(&ask(check, Some(1), ""), false).unwrap(), [1]);
-    assert!(desk.serve(&ask(check, Some(2), ""), false).unwrap().is_empty());
+    assert!(desk.serve(&ask(create, Some(1), "again.txt")).unwrap().is_empty());
+    desk.serve(&ask(append, Some(1), "body"));
+    assert_eq!(desk.serve(&ask(check, Some(1), "")).unwrap(), [1]);
+    assert!(desk.serve(&ask(check, Some(2), "")).unwrap().is_empty());
     // 書き終えたもの以外は開けない
-    assert!(desk.serve(&ask(play, None, "secret.txt"), false).unwrap().is_empty());
-    assert!(desk.serve(&ask(play, None, &path), false).unwrap().is_empty());
-    assert_eq!(desk.serve(&ask(finish, Some(1), ""), false).unwrap(), [1]);
+    assert!(desk.serve(&ask(play, None, "secret.txt")).unwrap().is_empty());
+    assert!(desk.serve(&ask(play, None, &path)).unwrap().is_empty());
+    assert_eq!(desk.serve(&ask(finish, Some(1), "")).unwrap(), [1]);
     assert_eq!(kingy::read_file(&path, &mut []), Some(4));
     // 同時に書けるのは 4 つまで。捨てれば消える
-    let paths: Vec<Vec<u8>> = (10..15).map(|id| desk.serve(&ask(create, Some(id), "many.txt"), false).unwrap()).collect();
+    let paths: Vec<Vec<u8>> = (10..15).map(|id| desk.serve(&ask(create, Some(id), "many.txt")).unwrap()).collect();
     assert_eq!(paths.iter().filter(|path| !path.is_empty()).count(), 4);
     drop(desk);
     assert_eq!(kingy::read_file(std::str::from_utf8(&paths[0]).unwrap(), &mut []), None);
@@ -1001,25 +1014,27 @@ fn desk() {
     kingy::write_file("system/config/sites.txt", b"https://a.example\tpopups=block\tautoplay=allow\tstorage=first-party\nhttps://c.example\tautoplay=block\tstorage=block\tscripts=block\n").unwrap();
     let mut desk = Desk::new(Default::default());
     for (name, site) in [("https://a.example", [1, 0, 2, 1, 1]), ("https://b.example", [1, 1, 1, 2, 1]), ("https://c.example", [1, 1, 0, 0, 0])] {
-        assert_eq!(desk.serve(&ask(9, None, name), false).unwrap(), site);
+        assert_eq!(desk.serve(&ask(9, None, name)).unwrap(), site);
     }
     kingy::write_file("system/config/sites.txt", b"").unwrap();
     // localStorage を消すサイトは、子には選べない。子が頼まずに終わっても、消す
-    let kept = |origin: &str| !files::load_storage(origin, true).is_empty();
     for origin in ["https://a.example", "https://b.example", "https://c.example"] {
-        files::save_storage(origin, format!("{origin}\na\tb\n").as_bytes(), false);
+        files::save_storage(origin, format!("{origin}\na\tb\n").as_bytes(), None);
     }
-    desk.serve(&ask(11, None, "https://c.example/"), false);
+    desk.serve(&ask(11, None, "https://c.example/"));
     assert!(kept("https://a.example") && kept("https://c.example"));
     desk.forget(Url::parse("https://a.example/", None).unwrap());
-    desk.serve(&ask(11, None, "https://c.example/"), false);
+    desk.serve(&ask(11, None, "https://c.example/"));
     assert!(!kept("https://a.example") && kept("https://b.example") && kept("https://c.example"));
     desk.forget(Url::parse("http://b.example/", None).unwrap());
     drop(desk);
     assert!(!kept("https://b.example") && kept("https://c.example"));
     // cookie、sessionStorage、HSTS は親が持ち、別の子にも見える。サイトのデータを消すと、cookie と sessionStorage も消える
     let sessions = std::rc::Rc::<std::cell::RefCell<webview::session::Sessions>>::default();
-    let (mut desk, mut other) = (Desk::new(sessions.clone()), Desk::new(sessions));
+    let (mut desk, mut other) = (Desk::new(sessions.clone()), Desk::new(sessions.clone()));
+    for desk in [&mut desk, &mut other] {
+        desk.settle(&Url::parse("https://desk.example/", None).unwrap());
+    }
     let order = |kind: u64, texts: &[&str], numbers: &[u64]| {
         let mut fields = Fields::default();
         fields.number(kind);
@@ -1032,17 +1047,19 @@ fn desk() {
         fields.0
     };
     let origin = "https://desk.example";
-    desk.serve(&order(13, &[origin, "a=1; Secure"], &[0, 7]), false);
-    desk.serve(&order(13, &[origin, "b=2; Secure; HttpOnly"], &[1, 7]), false);
+    desk.serve(&order(13, &[origin, "a=1; Secure"], &[0, 7]));
+    desk.serve(&order(13, &[origin, "b=2; Secure; HttpOnly"], &[1, 7]));
     let session = order(18, &[origin, origin], &[]);
-    desk.serve(&order(16, &[origin], &[]), false);
-    desk.serve(&order(19, &[origin, origin, "key", "value"], &[]), false);
-    assert_eq!(other.serve(&order(12, &[origin], &[0, 7]), false).unwrap(), b"a=1");
-    assert_eq!(other.serve(&order(12, &[origin], &[1, 7]), false).unwrap(), b"a=1; b=2");
-    assert_eq!(other.serve(&session, false).unwrap(), order(0, &["key", "value"], &[])[8..]);
-    desk.serve(&order(15, &["https://sub.desk.example/", "max-age=1000"], &[]), false);
-    assert_eq!(other.serve(&order(14, &["sub.desk.example"], &[]), false).unwrap(), [1]);
-    assert!(other.serve(&order(14, &["desk.example"], &[]), false).unwrap().is_empty());
+    desk.serve(&order(16, &[origin], &[]));
+    desk.serve(&order(19, &[origin, origin, "key", "value"], &[]));
+    assert_eq!(other.serve(&order(12, &[origin], &[0, 7])).unwrap(), b"a=1");
+    assert_eq!(other.serve(&order(12, &[origin], &[1, 7])).unwrap(), b"a=1; b=2");
+    assert_eq!(other.serve(&session).unwrap(), order(0, &["key", "value"], &[])[8..]);
+    desk.serve(&order(15, &["https://sub.desk.example/", "max-age=1000"], &[]));
+    assert_eq!(other.serve(&order(14, &["sub.desk.example"], &[])).unwrap(), [1]);
+    assert!(other.serve(&order(14, &["desk.example"], &[])).unwrap().is_empty());
+    let mut local = Desk::new(sessions);
+    local.settle(&Url::parse("file:///q/a.html", None).unwrap());
     // 親に渡す URL は、どんなに長くてもホスト名が変わらない
     let long = "a".repeat(100_000);
     let place = |url: String| files::place(&Url::parse(&url, None).unwrap());
@@ -1061,27 +1078,94 @@ fn desk() {
     assert_eq!((webview::cookie::Scope::ALL.bits(), webview::cookie::Scope::CROSS.bits()), (7, 0));
     for (name, scope) in [("Strict", 7), ("Lax", 7), ("None", 0), ("Strict", 0), ("Lax", 0)] {
         let value = if scope == 0 { "x" } else { "" };
-        desk.serve(&order(13, &["https://scope.example", &format!("{name}{value}=1; Secure; SameSite={name}")], &[1, scope]), false);
+        desk.serve(&order(13, &["https://scope.desk.example", &format!("{name}{value}=1; Secure; SameSite={name}")], &[1, scope]));
     }
-    for (scope, local, sent) in [(7, false, "Strict=1; Lax=1; Nonex=1"), (6, false, "Lax=1; Nonex=1"), (0, false, "Nonex=1"), (7, true, "Nonex=1")] {
-        assert_eq!(other.serve(&order(12, &["https://scope.example"], &[1, scope]), local).unwrap(), sent.as_bytes());
+    for (own, scope, sent) in [(true, 7, "Strict=1; Lax=1; Nonex=1"), (true, 6, "Lax=1; Nonex=1"), (true, 0, "Nonex=1"), (false, 7, "Nonex=1")] {
+        let desk = if own { &mut other } else { &mut local };
+        assert_eq!(desk.serve(&order(12, &["https://scope.desk.example"], &[1, scope])).unwrap(), sent.as_bytes());
     }
     // 手元のファイルを開いて戻っても、大きい sessionStorage が残る。大きすぎるものは展開しない
     let long = "v".repeat(1 << 20);
-    desk.serve(&order(19, &[origin, origin, "key", &long], &[]), false);
-    other.serve(&order(16, &["null"], &[]), true);
-    assert!(desk.serve(&session, false).unwrap().len() > 1 << 20);
-    assert!(other.serve(&session, true).unwrap().is_empty());
+    desk.serve(&order(19, &[origin, origin, "key", &long], &[]));
+    local.serve(&order(16, &["null"], &[]));
+    assert!(desk.serve(&session).unwrap().len() > 1 << 20);
+    assert!(local.serve(&session).unwrap().is_empty());
     let many: Vec<&str> = std::iter::repeat_n(["k", ""], 300_000).flatten().collect();
-    desk.serve(&order(19, &[&[origin, origin], &many[..]].concat(), &[]), false);
-    assert!(desk.serve(&session, false).unwrap().is_empty());
-    desk.serve(&order(19, &[origin, origin, "key", "value"], &[]), false);
+    desk.serve(&order(19, &[&[origin, origin], &many[..]].concat(), &[]));
+    assert!(desk.serve(&session).unwrap().is_empty());
+    desk.serve(&order(19, &[origin, origin, "key", "value"], &[]));
     other.forget(Url::parse(origin, None).unwrap());
-    other.serve(&ask(11, None, ""), false);
-    assert!(desk.serve(&order(12, &[origin], &[1, 7]), false).unwrap().is_empty() && desk.serve(&session, false).unwrap().is_empty());
+    other.serve(&ask(11, None, ""));
+    assert!(desk.serve(&order(12, &[origin], &[1, 7])).unwrap().is_empty() && desk.serve(&session).unwrap().is_empty());
+    // 子に渡すのは、その子のサイトの分だけ。別のサイトの iframe には、分けたものと、SameSite=None の cookie を渡す
+    let (a, b) = ("https://a.example", "https://b.example");
+    let mut desk = Desk::new(Default::default());
+    desk.serve(&order(20, &[a], &[]));
+    desk.serve(&order(20, &[b], &[])); // 後からは変えられない
+    assert_eq!(desk.owner(), Some(a));
+    files::save_storage(a, b"https://a.example\nown", None);
+    files::save_storage(b, b"https://b.example\nsecret", None);
+    let load = |desk: &mut Desk, origin: &str| desk.serve(&order(0, &[origin], &[])).unwrap();
+    assert!(load(&mut desk, a).ends_with(b"own") && load(&mut desk, b).is_empty());
+    desk.serve(&order(1, &[b, "https://b.example\nframe"], &[0]));
+    assert!(load(&mut desk, b).ends_with(b"frame") && files::load_storage(b, None).ends_with(b"secret"));
+    let jar = |url: &str, text: &str| webview::cookie::set(&Url::parse(url, None).unwrap(), text, true, webview::cookie::Scope::ALL);
+    jar(b, "lax=1; Secure");
+    jar(b, "none=1; Secure; SameSite=None");
+    let cookie = |desk: &mut Desk| desk.serve(&order(12, &[b], &[1, 7])).unwrap();
+    assert_eq!(cookie(&mut desk), b"none=1");
+    desk.serve(&order(13, &[b, "lax=2; Secure"], &[1, 7]));
+    // sessionStorage は、一番上の文書のサイトがその子のものだけ
+    desk.serve(&order(16, &[b], &[]));
+    desk.serve(&order(19, &[b, b, "key", "value"], &[]));
+    assert!(desk.serve(&order(18, &[b, b], &[])).unwrap().is_empty());
+    let mut own = Desk::new(Default::default());
+    own.settle(&Url::parse(b, None).unwrap());
+    assert!(load(&mut own, b).ends_with(b"secret"));
+    assert_eq!(cookie(&mut own), b"lax=1; none=1");
+    // 出どころの形でないものと、名前が同じになった、ほかの出どころのものは渡さない
+    for origin in ["https://b.example/", "https://B.example", "https://b.example:443", "https://u@b.example", "x y", "x\ny"] {
+        desk.serve(&order(1, &[origin, &format!("{origin}\nbad")], &[0]));
+        assert!(load(&mut own, origin).is_empty() && !kept(origin) && !kept(&format!("{origin} {a}")), "{origin}");
+    }
+    let hash = b"https://b.example".iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
+    let path = format!("system/storage/{hash:016x}.txt");
+    kingy::write_file(&path, b"https://c.example\nother").unwrap();
+    assert!(load(&mut own, b).is_empty() && !files::save_storage(b, b"https://b.example\nnew", None) && !files::save_storage(b, b"", None));
+    assert!(kingy::read_file(&path, &mut []).is_some());
+    kingy::delete(&path);
+    // 一覧から行が消えても、一番上のサイトのデータと一緒に消える
+    assert!(load(&mut desk, b).starts_with(b"https://b.example\n") && kept(&format!("{b} {a}")));
+    kingy::delete("system/storage/index.txt");
+    files::forget(&Url::parse(a, None).unwrap(), &Default::default());
+    assert!(!kept(&format!("{b} {a}")));
+    // 読み込んでいる間は、前のサイトの sessionStorage を小さくしない
+    let sessions = std::rc::Rc::<std::cell::RefCell<webview::session::Sessions>>::default();
+    let big = "v".repeat(1 << 20);
+    let put = |desk: &mut Desk, site: &str, value: &str| desk.serve(&order(19, &[site, site, "key", value], &[]));
+    let has = |site: &str| !sessions.borrow().load(site, site).is_empty();
+    let mut front = Desk::new(sessions.clone());
+    front.serve(&order(20, &[a], &[]));
+    front.serve(&order(16, &[a], &[]));
+    for shown in [false, true] {
+        let mut coming = Desk::new(sessions.clone());
+        coming.arrive(&Url::parse(b, None).unwrap());
+        put(&mut front, a, &big);
+        coming.serve(&order(16, &[b], &[]));
+        put(&mut coming, b, &big);
+        put(&mut front, a, &big);
+        assert!(has(a) && has(b));
+        if shown {
+            coming.show();
+            front.leave();
+            front.serve(&order(16, &[a], &[]));
+        }
+        drop(coming);
+        assert_eq!((has(a), has(b)), (!shown, shown));
+    }
     // 壊れた頼み
     for order in [&b""[..], &[1, 0, 0], &[0xFF; 40], &ask(create, None, "x")[..9]] {
-        assert!(Desk::new(Default::default()).serve(order, false).is_none_or(|answer| answer.is_empty()));
+        assert!(Desk::new(Default::default()).serve(order).is_none_or(|answer| answer.is_empty()));
     }
 }
 
@@ -1090,20 +1174,23 @@ fn opened() {
     let url = |text: &str| Url::parse(text, None).unwrap();
     let (web, secret) = (url("https://a.example/"), url("file:///secret.txt"));
     let (first, second) = (url("file:///a.html"), url("file:///b.html"));
+    const WEB: Option<&str> = Some("https://a.example");
+    const LOCAL: Option<&str> = Some("file:");
     let mut opened = Opened::default();
     opened.add(&first);
     // Web のページのタスク
     assert!(opened.shows(false, &web) && opened.shows(false, &url("file:///a.html#x")) && !opened.shows(false, &secret));
-    assert!(opened.hands_over(Some(false), &first, &[&web]));
-    assert!(!opened.hands_over(Some(false), &secret, &[&web]) && !opened.hands_over(Some(false), &first, &[&secret]));
-    // 種類の同じ子や、まだ何も開いていない子は引き継げない
-    assert!(!opened.hands_over(Some(false), &web, &[]) && !opened.hands_over(Some(true), &first, &[]) && !opened.hands_over(None, &web, &[]));
+    assert!(opened.hands_over(WEB, &first, &[&web]));
+    assert!(!opened.hands_over(WEB, &secret, &[&web]) && !opened.hands_over(WEB, &first, &[&secret]));
+    // 同じサイトの移動と、どの子でも開けるものは引き継げない
+    assert!(!opened.hands_over(WEB, &web, &[]) && !opened.hands_over(LOCAL, &first, &[]) && !opened.hands_over(WEB, &url("data:text/html,x"), &[]));
+    assert!(opened.hands_over(WEB, &url("http://a.example/"), &[]) && opened.hands_over(WEB, &url("https://b.example/"), &[&web]));
     assert!(!opened.shows(false, &second));
     // 手元のファイルのタスクがたどったものには、数が多くても戻れる
     let many: Vec<Url> = (0..300).map(|n| url(&format!("file:///{n}.html"))).collect();
     let history: Vec<&Url> = many.iter().chain([&second]).collect();
-    assert!(opened.hands_over(Some(true), &web, &history));
-    assert!(opened.hands_over(Some(false), &second, &history) && !opened.shows(false, &secret));
+    assert!(opened.hands_over(LOCAL, &web, &history));
+    assert!(opened.hands_over(WEB, &second, &history) && !opened.shows(false, &secret));
 }
 
 // https://github.com/publicsuffix/list の tests/test_psl.txt から
@@ -1121,6 +1208,59 @@ fn suffixes() {
         assert_eq!(guard::site(host), site);
         assert!(!guard::public_suffix(site), "{site}");
     }
+}
+
+// 別の子へ引き継ぐ、転送された移動
+fn onward() {
+    let url = |text: &str| Url::parse(text, None).unwrap();
+    let (a, b, c) = (Some("https://a.test"), Some("https://b.test"), Some("https://c.test"));
+    let client = |origin: &str, csp: &str| {
+        let mut policies = web::security::Policies::default();
+        policies.add(csp, &format!("{origin}/secret"), false);
+        web::security::Client { csp: std::rc::Rc::new(policies), ..Context { space: Space::Public, ..Context::default() }.client(&format!("{origin}/page")) }
+    };
+    let form = |origin: &str| Visiting::form(Initiator::new(client(origin, "form-action 'self' https://b.test https://c.test/x"), ""), url("https://b.test/go"), Some("x=1".into()));
+    let pass = |visiting: &Visiting| {
+        let mut fields = Fields::default();
+        visiting.pack(&mut fields);
+        Visiting::unpack(&mut webview::wire::Reader(&fields.0)).unwrap()
+    };
+    let open = |visiting: &Visiting| {
+        let mut guard = Guard::page(visiting.from.clone().unwrap(), visiting.form);
+        if let Some(onward) = &visiting.onward {
+            guard.resume(onward, visiting.limit());
+        }
+        let mut request = Request::new("POST", visiting.url.clone());
+        guard.admit(&mut request).map(|()| (guard, request))
+    };
+    // a から b、b から a や c へ転送される
+    let first = pass(&form("https://a.test"));
+    let (guard, request) = open(&first).unwrap();
+    let header = |request: &Request, name: &str| request.headers.get(name).map(|value| String::from_utf8_lossy(value).into_owned()).unwrap_or_default();
+    let cookies = guard.cookies(&request).unwrap();
+    assert!(!cookies.strict && !cookies.lax && header(&request, "Origin") == "https://a.test" && header(&request, "Sec-Fetch-Site") == "cross-site");
+    assert!(guard.forwards(&url("https://c.test/y")) && guard.forwards(&url("https://a.test/")) && !guard.forwards(&url("https://d.test/")));
+    let lan = Context { space: Space::Local, ..Context::default() }.client("https://b.test/");
+    let to = |text: &str| guard.onward(url("https://b.test/go"), 3, Visiting { body: Some("x=1".into()), ..Visiting::again(url(text), Some(lan.clone())) });
+    let mut back = pass(&to("https://a.test/back"));
+    assert!(back.vet(b, a, Some(&first)) && back.onward.as_ref().is_some_and(|onward| onward.count == 3));
+    let (guard, request) = open(&back).unwrap();
+    assert!(header(&request, "Origin") == "null" && header(&request, "Sec-Fetch-Site") == "cross-site");
+    assert!(guard.connector().space == Space::Local && !guard.forwards(&url("https://d.test/")));
+    assert!(open(&pass(&to("https://d.test/"))).is_err());
+    // 子は、頼んだ文書、通った所、転送された数、中身を偽れない
+    let mut forged = to("https://c.test/");
+    forged.from = form("https://c.test").from;
+    assert!(forged.vet(b, a, Some(&first)));
+    let (guard, request) = open(&pass(&forged)).unwrap();
+    assert!(!guard.cookies(&request).unwrap().strict && header(&request, "Origin") == "null");
+    assert!(!to("https://c.test/").vet(c, a, Some(&first)) && !to("https://c.test/").vet(b, a, Some(&back)));
+    assert!(!to("https://c.test/").vet(b, a, Some(&Visiting { body: None, ..first.clone() })));
+    let mut forged = Visiting { url: url("https://c.test/"), ..form("https://c.test") };
+    assert!(forged.vet(a, a, None));
+    let (guard, request) = open(&pass(&forged)).unwrap_or_else(|message| panic!("{message}"));
+    assert!(!guard.cookies(&request).unwrap().strict && header(&request, "Origin") == "null" && header(&request, "Referer").is_empty());
+    assert!(!Visiting { from: None, ..form("https://a.test") }.vet(a, a, None));
 }
 
 fn cookie_dates() {

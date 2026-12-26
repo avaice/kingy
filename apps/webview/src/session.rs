@@ -46,7 +46,7 @@ struct Top {
 #[derive(Default)]
 pub struct Sessions {
     tops: Vec<Top>,
-    staying: bool, // 最後のものが、今開いている
+    staying: Vec<String>, // 今開いているもの。別のサイトのページを読み込んでいる間は、出しているものと 2 つ
 }
 
 // 出どころのサイト。出どころを持たない文書のものか、つなげない長さのホスト名なら None
@@ -85,17 +85,34 @@ impl Sessions {
         if !files::own() {
             return files::session_visit(top);
         }
-        let name = site(top);
-        if self.staying && self.tops.last().map(|top| &top.name) == name.as_ref() {
-            return;
+        self.enter(top);
+        self.stay(site(top).as_deref());
+    }
+
+    // name のほかから離れた
+    pub fn stay(&mut self, name: Option<&str>) {
+        for left in self.staying.extract_if(.., |staying| Some(&**staying) != name).collect::<Vec<_>>() {
+            self.trim(&left);
         }
-        if let Some(left) = self.tops.last_mut().filter(|_| self.staying) {
-            for (i, site) in left.sites.iter_mut().enumerate() {
-                site.trim(if i == 0 { LEFT_TOP_SIZE } else { LEFT_FRAME_SIZE });
-            }
+    }
+
+    // name から離れた
+    pub fn leave(&mut self, name: &str) {
+        self.staying.retain(|staying| staying != name);
+        self.trim(name);
+    }
+
+    fn trim(&mut self, name: &str) {
+        let Some(left) = self.tops.iter_mut().find(|top| top.name == name) else { return };
+        for (i, site) in left.sites.iter_mut().enumerate() {
+            site.trim(if i == 0 { LEFT_TOP_SIZE } else { LEFT_FRAME_SIZE });
         }
-        self.staying = name.is_some();
-        let Some(name) = name else { return };
+    }
+
+    // 一番上の文書を読み込んだ。前の文書からは、まだ離れていない。開いていなかったサイトなら true
+    pub fn enter(&mut self, top: &str) -> bool {
+        let Some(name) = site(top).filter(|name| !self.staying.contains(name)) else { return false };
+        self.staying.push(name.clone());
         let top = match self.tops.iter().position(|top| top.name == name) {
             Some(at) => self.tops.remove(at),
             None => Top { sites: [Site::new(name.clone())].into(), name },
@@ -104,6 +121,7 @@ impl Sessions {
         if self.tops.len() > TOPS_MAX {
             self.tops.remove(0);
         }
+        true
     }
 
     // top の中の、出どころが by の文書が、iframe で url を読み始める。
@@ -157,7 +175,7 @@ impl Sessions {
         }
         let (Some(top), Some(name)) = (site(top), site(origin)) else { return };
         let Some(at) = self.tops.iter().position(|found| found.name == top) else { return };
-        let now = self.staying && at + 1 == self.tops.len();
+        let now = self.staying.contains(&top);
         let Some(i) = self.tops[at].sites.iter().position(|site| site.name == name) else { return };
         let max = match (now, i) {
             (true, 0) => TOP_SIZE,

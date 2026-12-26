@@ -408,7 +408,7 @@ impl Frame {
         self.lend();
         let ratio = self.ratio();
         let mut requests = self.live.as_mut().map(Live::tick);
-        self.take_moved();
+        self.reclaim();
         if let Some((x, y)) = requests.as_ref().and_then(|r| r.scroll_to) {
             (self.scroll_x, self.scroll) = ((x * ratio) as i32, (y * ratio) as u32);
             self.dirty = true;
@@ -455,8 +455,9 @@ impl Frame {
             }
         }
         if let Some(requests) = requests.as_mut() {
+            self.lend();
             self.frames_tick(requests, layout_changed, view);
-            self.take_moved();
+            self.reclaim();
         }
         self.dirty |= self.screen.borrow().has_fresh_frame();
         let moved = layout_changed || self.resync || self.at() != self.drawn_scroll;
@@ -1393,14 +1394,13 @@ impl Frame {
         let (dx, dy) = (device(by.0), device(by.1));
         let (x, y) = self.css(at);
         let ratio = self.ratio();
-        self.lend();
         if let Some(live) = self.live.as_mut() {
             live.mods = mods;
-            crate::pulse::giving(by);
             if !live.wheel(x, y, dx / ratio, dy / ratio) {
                 return true;
             }
         }
+        self.reclaim();
         // Shift を押している間は横へ
         let (dx, dy) = if mods.0 && by.0 == 0 { (dy, 0.0) } else { (dx, dy) };
         let (dx, dy) = (self.fine.0 + dx, self.fine.1 + dy);

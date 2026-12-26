@@ -3,9 +3,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use apprun::host;
+use kingy::Surface;
 use webview::frame::Viewport;
 use webview::guard::Visiting;
-use webview::modal::{self, Place};
 use webview::net::Url;
 use webview::page::Page;
 use webview::pulse;
@@ -40,14 +40,14 @@ fn plays_while_scripts_run() {
     std::fs::write(disk.join("a.html"), PAGE).unwrap();
     std::fs::write(disk.join("a.mp4"), VIDEO).unwrap();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
-    host::start(host::Setup { root, out, disk, usb: None, name: "playing".into(), package: Vec::new(), size: SIZE, scale: 100, lang: 1, steps: Vec::new(), timeout: 0, window: false, test: false, browser: true, wifi: host::Wifi::None, touchpad: false, block: Vec::new(), disk_size: 256 << 20, battery: false });
+    host::start(host::Setup { root, out, disk, usb: None, name: "playing".into(), package: Vec::new(), size: SIZE, scale: 100, lang: 1, steps: Vec::new(), timeout: 0, window: false, test: false, browser: true, wifi: host::Wifi::None, touchpad: false, block: Vec::new(), disk_size: 256 << 20, battery: false, connections: false });
     let view = Viewport { screen: (SIZE.0 as u64, SIZE.1 as u64), outer: None };
     let mut page = Page::new(100);
     page.frame.place([0, 0, SIZE.0 as i32, SIZE.1 as i32], 100, &view);
     page.navigate(Visiting::user(Url::parse("file:///a.html", None).unwrap()), false);
     let mut pixels = vec![0u32; SIZE.0 * SIZE.1];
-    modal::set_place(Place::Memory(pixels.as_mut_ptr(), SIZE.0, SIZE.1));
-    pulse::start();
+    let mut surface = Surface::memory(&mut pixels, SIZE.0, SIZE.1, 100);
+    pulse::start(&raw mut surface);
     let end = Instant::now() + Duration::from_secs(20);
     let mut step = |page: &mut Page, pixels: &mut [u32]| {
         assert!(Instant::now() < end, "進まない");

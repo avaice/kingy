@@ -304,13 +304,15 @@ pub extern "C" fn enter() -> ! {
         // cdecl: 戻り先の次に引数を並べる。call の直前は 16 byte 境界。
         "mov eax, {stack}", "mov [eax+4], esi", "mov [eax+8], edi",
         "push {ss}", "push eax", "push 0x202", "push {cs}", "push ebx",
+        "call {release}", // アプリのスタックに書いてから放す（ページフォールトの中でロックを取り直さないように）
         "mov ax, {ss}", "mov ds, ax", "mov es, ax", "xor eax, eax",
         "mov fs, ax", "mov gs, ax", "xor ecx, ecx", "xor edx, edx", "iretd",
         ss = const gdt::USER_DATA | 3, cs = const gdt::USER_CODE | 3,
-        stack = const STACK_BOTTOM + STACK_SIZE - 20,
+        stack = const STACK_BOTTOM + STACK_SIZE - 20, release = sym crate::lock::release,
     );
     #[cfg(target_arch = "x86_64")]
     core::arch::naked_asm!(
+        "call {release}",
         "mov rdi, r13",
         "mov rsi, r14",
         // 小数と SSE のレジスタをまっさらにする（前に動いていたタスクの中身を見せない）
@@ -332,6 +334,7 @@ pub extern "C" fn enter() -> ! {
         "iretq",
         ss = const gdt::USER_DATA | 3,
         cs = const gdt::USER_CODE | 3,
+        release = sym crate::lock::release,
         stack = const STACK_BOTTOM + STACK_SIZE - 8, // 関数が呼ばれた直後と同じ並び（rsp + 8 が 16 の倍数）にする
     )
 }

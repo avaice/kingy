@@ -8,7 +8,7 @@ use crate::internal::{self, Internal};
 use crate::keyboard::{self, Key, Keyboard};
 use crate::language::{self, Language};
 use crate::remote_update::{INSTALL_FLAG_LBA, SECTOR};
-use crate::{acpi, desktop, disk, display, drivers, font, graphics, log, mouse, power, process, timer, usb_input};
+use crate::{acpi, desktop, disk, display, drivers, font, graphics, lock, log, mouse, power, process, timer, usb_input};
 use graphics::{color, Rect};
 use layout::{DiskMap, Kind, Layout, Part, Step};
 
@@ -415,15 +415,15 @@ fn load_language(usb: &Fat32) {
 
 // 起動したディスクを借りて f を動かす（USB の入力を調べる仕事と重ならないように）
 fn with_disk<T>(f: impl FnOnce() -> T) -> T {
-    unsafe { core::arch::asm!("cli") };
+    lock::enter();
     let result = disk::locked(f);
-    unsafe { core::arch::asm!("sti") };
+    lock::leave();
     result
 }
 
 // キーかクリックを1つ受け取る。なければ、USB の機器を探す仕事に順番を譲る
 fn next_input(keyboard: &mut Keyboard) -> Option<Input> {
-    unsafe { core::arch::asm!("cli") };
+    lock::enter();
     acpi::poll();
     usb_input::poll();
     mouse::poll();
@@ -432,7 +432,7 @@ fn next_input(keyboard: &mut Keyboard) -> Option<Input> {
     if click.is_none() && code.is_none() {
         process::idle();
     }
-    unsafe { core::arch::asm!("sti") };
+    lock::leave();
     match click {
         Some((x, y)) => Some(Input::Click(x, y)),
         None => keyboard.process(code?.into()).map(Input::Key),
@@ -441,11 +441,11 @@ fn next_input(keyboard: &mut Keyboard) -> Option<Input> {
 
 // 溜まっているキーとクリックを捨てる
 fn discard_input() {
-    unsafe { core::arch::asm!("cli") };
+    lock::enter();
     mouse::poll();
     unsafe { CLICK = None };
     keyboard::clear();
-    unsafe { core::arch::asm!("sti") };
+    lock::leave();
 }
 
 // マウスが動くたびに mouse.rs から呼ばれる（デスクトップの代わり）

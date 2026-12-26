@@ -2,8 +2,8 @@
 // ドライバが届け出た機器も、ここで探して渡す
 pub mod aml;
 
-use crate::io::{self, without_interrupts};
-use crate::{log, memory, paging, process, timer};
+use crate::io;
+use crate::{lock, log, memory, paging, process, timer};
 use aml::{Aml, Host, Node, Obj, Value};
 use driver::abi::{AcpiNode, AcpiOps};
 
@@ -136,9 +136,9 @@ extern "C" fn work() {
 
 // 割り込みを受け付けながら AML を動かし、割り込みを止めて返る
 extern "C" fn run() {
-    unsafe { core::arch::asm!("sti") };
+    lock::leave();
     step();
-    unsafe { core::arch::asm!("cli") };
+    lock::enter();
 }
 
 fn step() {
@@ -165,7 +165,7 @@ fn step() {
                 _ => {}
             }
         }
-        without_interrupts(|| {
+        lock::with(|| {
             POWER = now;
             // 残り時間は読むたびに変わるので、知らせない
             if now.map(|p| (p.ac, p.percent)) != before.map(|p| (p.ac, p.percent)) {
@@ -186,7 +186,7 @@ fn map(addr: u64, len: usize) -> Option<*mut u8> {
     if end <= WINDOW {
         return Some(addr as usize as *mut u8); // 最初の 2MB は、はじめから同じ番地で見える
     }
-    without_interrupts(|| unsafe {
+    lock::with(|| unsafe {
         let windows = &mut *(&raw mut WINDOWS);
         if let Some(&(start, _, virt)) = windows.iter().find(|&&(start, stop, _)| start <= addr && end <= stop) {
             return Some((virt + (addr - start) as usize) as *mut u8);
@@ -368,7 +368,7 @@ impl Host for Machine {
                     }
                 })
             }
-            aml::SYSTEM_IO => Some(without_interrupts(|| unsafe {
+            aml::SYSTEM_IO => Some(lock::with(|| unsafe {
                 let port = addr as u16;
                 match width {
                     1 => io::inb(port) as u64,
@@ -377,7 +377,7 @@ impl Host for Machine {
                 }
             })),
             aml::PCI_CONFIG if addr & 0xF00 == 0 => {
-                let dword = without_interrupts(|| unsafe {
+                let dword = lock::with(|| unsafe {
                     io::outl(0xCF8, Self::pci(addr));
                     io::inl(0xCFC)
                 });
@@ -408,7 +408,7 @@ impl Host for Machine {
                     }
                 }
             }
-            aml::SYSTEM_IO => without_interrupts(|| unsafe {
+            aml::SYSTEM_IO => lock::with(|| unsafe {
                 let port = addr as u16;
                 match width {
                     1 => io::outb(port, value as u8),
@@ -416,7 +416,7 @@ impl Host for Machine {
                     _ => io::outl(port, value as u32),
                 }
             }),
-            aml::PCI_CONFIG if addr & 0xF00 == 0 => without_interrupts(|| unsafe {
+            aml::PCI_CONFIG if addr & 0xF00 == 0 => lock::with(|| unsafe {
                 let shift = 8 * (addr & 3);
                 let mask = ((u64::MAX >> (64 - 8 * width)) << shift) as u32;
                 io::outl(0xCF8, Self::pci(addr));
@@ -436,14 +436,14 @@ impl Host for Machine {
     fn sleep(&mut self, ms: u64) {
         let end = timer::ticks() + ms;
         while timer::ticks() < end {
-            unsafe { core::arch::asm!("cli") };
+            lock::enter();
             process::rest();
-            unsafe { core::arch::asm!("sti") };
+            lock::leave();
         }
     }
 
     fn stall(&mut self, us: u64) {
-        without_interrupts(|| timer::delay_us(us));
+        lock::with(|| timer::delay_us(us));
     }
 
     fn timer(&mut self) -> u64 {
@@ -564,7 +564,7 @@ fn present(node: u16) -> bool {
 
 fn alloc<T: Copy>(count: usize, fill: T) -> Option<&'static mut [T]> {
     let pages = (count * size_of::<T>()).div_ceil(memory::PAGE_SIZE);
-    let addr = without_interrupts(|| memory::alloc_contiguous(pages))?;
+    let addr = lock::with(|| memory::alloc_contiguous(pages))?;
     if let Some(slot) = unsafe { (*(&raw mut PAGES)).iter_mut().find(|p| p.1 == 0) } {
         *slot = (addr, pages);
     }
@@ -855,7 +855,7 @@ fn find_registered() {
         let Some(node) = (0..aml.count() as u16).find(|&n| aml.is_device(n) && is(n, &device.id)) else { continue };
         let parent = eval_int(aml.node(node).parent, b"_ADR", &[]).unwrap_or(0) as u32;
         let working = device.ops.found(AcpiNode(node), parent);
-        without_interrupts(|| device.working = working);
+        lock::with(|| device.working = working);
     }
 }
 
@@ -967,7 +967,7 @@ fn enable(fadt: &[u8]) {
     let Some(pm1a) = port(fadt, 64, 172).filter(|_| u32_at(fadt, 112) & HW_REDUCED == 0) else { return };
     let (smi, value) = (u32_at(fadt, 48) as u16, fadt[52]);
     if unsafe { io::inw(pm1a) } & SCI_EN == 0 && smi != 0 && value != 0 {
-        without_interrupts(|| unsafe { io::outb(smi, value) });
+        lock::with(|| unsafe { io::outb(smi, value) });
         wait(|| unsafe { io::inw(pm1a) } & SCI_EN != 0, 3000);
     }
 }

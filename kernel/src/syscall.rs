@@ -1,4 +1,4 @@
-use crate::{audio, disk, display, drives, entropy, fat32::Fat32, font, graphics, kbmp, keyboard, language, launcher, log, memory, net, paging, process, profile, rtc, system_ui, timer, timezone, user};
+use crate::{audio, disk, display, drives, entropy, fat32::Fat32, font, graphics, kbmp, keyboard, language, launcher, lock, log, memory, net, paging, process, profile, rtc, system_ui, timer, timezone, user};
 
 // アプリからの「int 0x80」の入口
 #[cfg(target_arch = "x86")]
@@ -15,11 +15,13 @@ pub extern "C" fn syscall_entry() {
 
 #[cfg(target_arch = "x86")]
 extern "C" fn syscall32(number: u32, ptr: u32) -> u64 {
+    lock::enter();
     // 先に検証してカーネルスタックへコピーする。処理中にユーザー側のページが消えることもある。
-    let Some(bytes) = user_slice(ptr as u64, 48) else { return ERROR };
-    let args = unsafe { bytes.as_ptr().cast::<[u64; 6]>().read_unaligned() };
+    let args = user_slice(ptr as u64, 48).map(|bytes| unsafe { bytes.as_ptr().cast::<[u64; 6]>().read_unaligned() });
     // EAX の番号は符号拡張する。EXIT は -2。
-    handle(number as i32 as u64, args)
+    let result = args.map_or(ERROR, |args| handle(number as i32 as u64, args));
+    lock::release();
+    result
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -176,6 +178,7 @@ const SET_TIME: u64 = 118;
 const KEYBOARD: u64 = 119;
 const SET_KEYBOARD: u64 = 120;
 const NETWORK_TIME: u64 = 121;
+const CONNECTIONS: u64 = 122; // シェルだけが使う
 const EXIT: u64 = u64::MAX - 1;
 const ERROR: u64 = u64::MAX;
 
@@ -223,7 +226,7 @@ pub fn name(number: u64) -> &'static [u8] {
         POLL_CLOSE_REQUEST => b"POLL_CLOSE_REQUEST", POLL_CLICK => b"POLL_CLICK",
         POLL_POINTER => b"POLL_POINTER", APP_NAME => b"APP_NAME", READ_SELF => b"READ_SELF", POWER => b"POWER",
         PERMISSIONS => b"PERMISSIONS", FONT => b"FONT",
-        WINDOWS => b"WINDOWS", WINDOW => b"WINDOW", APPS => b"APPS", RESERVE_AREA => b"RESERVE_AREA", NET_LIGHTS => b"NET_LIGHTS", BATTERY => b"BATTERY", USER_DICTIONARY => b"USER_DICTIONARY", FRAME => b"FRAME", FRAME_STYLE => b"FRAME_STYLE", SCREENSHOT => b"SCREENSHOT", APPEARANCE => b"APPEARANCE",
+        WINDOWS => b"WINDOWS", WINDOW => b"WINDOW", APPS => b"APPS", RESERVE_AREA => b"RESERVE_AREA", NET_LIGHTS => b"NET_LIGHTS", CONNECTIONS => b"CONNECTIONS", BATTERY => b"BATTERY", USER_DICTIONARY => b"USER_DICTIONARY", FRAME => b"FRAME", FRAME_STYLE => b"FRAME_STYLE", SCREENSHOT => b"SCREENSHOT", APPEARANCE => b"APPEARANCE",
         FULLSCREEN => b"FULLSCREEN", WINDOW_SIZE => b"WINDOW_SIZE", RESIZE_WINDOW => b"RESIZE_WINDOW", KILL => b"KILL", SYSTEM_INFO => b"SYSTEM_INFO",
         CLIPBOARD_WRITE => b"CLIPBOARD_WRITE", CLIPBOARD_READ => b"CLIPBOARD_READ", DRIVES => b"DRIVES", APPLY_WALLPAPER => b"APPLY_WALLPAPER", REVISION => b"REVISION", LAUNCH => b"LAUNCH", OVERLAY => b"OVERLAY", FOCUSED => b"FOCUSED",
         LOCK_POINTER => b"LOCK_POINTER", POLL_MOTION => b"POLL_MOTION",
@@ -244,7 +247,7 @@ pub fn logged_name(number: u8) -> &'static [u8] {
 
 // 描画・入力・時刻取得のように繰り返し呼ばれるものは、ログでは続けて届いた分をまとめる
 fn noisy(number: u64) -> bool {
-    matches!(number, WRITE | PRINT | RECT | CLEAR | DRAW_KBMP | PRINT_SMALL | FIT_TEXT | BEGIN_FRAME | PRESENT_FRAME | SURFACE | PRESENT | SCREEN_SIZE | DISPLAY | LANGUAGE | REVISION | FOCUSED | GET_KEY_CODE | TIME | POLL_CLOSE_REQUEST | POLL_CLICK | POLL_POINTER | POLL_MOTION | SEND | RECEIVE | PLACE_CHILD | WIFI_STATUS | WINDOWS | NET_LIGHTS | SCREENSHOT | WAIT | NETWORK_TIME)
+    matches!(number, WRITE | PRINT | RECT | CLEAR | DRAW_KBMP | PRINT_SMALL | FIT_TEXT | BEGIN_FRAME | PRESENT_FRAME | SURFACE | PRESENT | SCREEN_SIZE | DISPLAY | LANGUAGE | REVISION | FOCUSED | GET_KEY_CODE | TIME | POLL_CLOSE_REQUEST | POLL_CLICK | POLL_POINTER | POLL_MOTION | SEND | RECEIVE | PLACE_CHILD | WIFI_STATUS | WINDOWS | NET_LIGHTS | CONNECTIONS | SCREENSHOT | WAIT | NETWORK_TIME)
 }
 
 // ログに残す。戻り値が ERROR なら（GET_KEY_CODE は、キーがないときの普通の返事）、イベントのログにも書く
@@ -275,7 +278,10 @@ fn record(number: u64, args: &[u64; 6], ret: u64, denied: bool) {
 #[cfg(target_arch = "x86_64")]
 extern "C" fn syscall_handler(frame: &Frame) -> u64 {
     let args = [frame.rdi, frame.rsi, frame.rdx, frame.r10, frame.r8, frame.r9];
-    handle(frame.rax, args)
+    lock::enter();
+    let result = handle(frame.rax, args);
+    lock::release();
+    result
 }
 
 // ファイルや背景、音量が変わるたびに増える。デスクトップが読み直すかを調べる
@@ -426,6 +432,7 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
                 net::tcp::Light::Busy => 2,
             }) << (2 * i)
         }),
+        CONNECTIONS if process::is_desktop(process::current()) => connections(args[0], args[1]),
         BATTERY => crate::acpi::power().map_or(0, |power| {
             (power.minutes.unwrap_or(0) as u64) << 16 | (power.percent.is_some() as u64) << 9 | (power.ac as u64) << 8 | power.percent.unwrap_or(0) as u64
         }),
@@ -1739,6 +1746,36 @@ fn windows(addr: u64, len: u64) -> u64 {
         put(b"\t");
         let mut digits = [0u8; 20];
         put(decimal(width as u64, &mut digits));
+        put(b"\n");
+        if used + n > buf.len() {
+            break;
+        }
+        buf[used..used + n].copy_from_slice(&line[..n]);
+        used += n;
+    }
+    used as u64
+}
+
+// TCP の接続を、1 行に「apps/ の名前 TAB こちら側のポート TAB 相手のアドレス TAB 相手のポート」で書く。書いた長さを返す
+fn connections(addr: u64, len: u64) -> u64 {
+    let Some(buf) = user_slice_mut(addr, len) else {
+        return ERROR;
+    };
+    let mut used = 0;
+    for (app, local, ip, port) in net::socket::connections() {
+        let mut line = [0u8; 64];
+        let mut n = 0;
+        let mut put = |bytes: &[u8]| {
+            let take = bytes.len().min(line.len() - n);
+            line[n..n + take].copy_from_slice(&bytes[..take]);
+            n += take;
+        };
+        put(launcher::name(app));
+        let [a, b, c, d] = ip;
+        for (mark, number) in [(b"\t", local), (b"\t", a.into()), (b".", b.into()), (b".", c.into()), (b".", d.into()), (b"\t", port)] {
+            put(mark);
+            put(decimal(number as u64, &mut [0u8; 20]));
+        }
         put(b"\n");
         if used + n > buf.len() {
             break;

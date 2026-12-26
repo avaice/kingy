@@ -803,6 +803,12 @@ pub fn lights() -> [Light; LIGHTS] {
     })
 }
 
+// 使っている接続の (こちら側のポート, 相手, 相手のポート)（割り込みを止めた状態で呼ぶ）
+pub fn ends(id: usize) -> Option<(u16, Ip, u16)> {
+    let c = conn(id);
+    c.used.then_some((c.local_port, c.remote, c.remote_port))
+}
+
 // 空いている接続を取って、相手を書き込む。取れなければ None（割り込みを止めた状態で呼ぶ）
 fn take(ip: Ip, port: u16) -> Option<usize> {
     let iss = super::random();
