@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Japanese Input</title>
+<link rel="stylesheet" href="style.css">
+<div id="body">
+  <div class="row"><label id="toggle-label"></label><k-select id="toggle"></k-select></div>
+  <div class="group"><span id="dictionary"></span><span class="line"></span></div>
+  <div class="row"><label id="reading-label"></label><k-field id="reading"></k-field></div>
+  <div class="row"><label id="word-label"></label><k-field id="word"></k-field><k-button id="add"></k-button></div>
+  <k-list id="words"></k-list>
+  <div class="row end"><k-button id="delete" disabled></k-button></div>
+</div>
+<script type="module" src="main.ts"></script>

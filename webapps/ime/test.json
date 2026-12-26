@@ -1,0 +1,15 @@
+{
+  "size": [360, 340],
+  "steps": [
+    "shot start", "click #toggle", "key Down 2", "key Enter",
+    "click #reading", "key Convert", "text kingi", "key Enter", "key NonConvert", "key Enter", "text Kingy", "key Enter",
+    "key Convert", "text tesuto", "key Enter", "key NonConvert", "key Enter", "text Test word", "click #add", "wait 200", "shot added",
+    "click 60 150", "key Delete",
+    "click #add", "wait 200", "shot error", "key Enter", "wait 200"
+  ],
+  "expect": [
+    {"file": "system/config/ime.ini", "is": "toggle=ctrl+space\n"},
+    {"file": "system/config/userdict.txt", "is": "てすと Test word\n"},
+    {"text": "#words k-item", "is": "てすと Test word"}
+  ]
+}

@@ -476,13 +476,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ime"
-version = "0.1.0"
-dependencies = [
- "kingy",
-]
-
-[[package]]
 name = "inout"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1103,7 +1096,9 @@ dependencies = [
 name = "ttt"
 version = "0.1.0"
 dependencies = [
+ "font",
  "kingy",
+ "ui",
 ]
 
 [[package]]
@@ -1165,8 +1160,10 @@ dependencies = [
 name = "webapp"
 version = "0.1.0"
 dependencies = [
+ "font",
  "kingy",
  "package",
+ "ui",
  "webview",
 ]
 
