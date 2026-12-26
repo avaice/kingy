@@ -1,4 +1,4 @@
-use crate::io::without_interrupts;
+use crate::lock;
 
 const CLEAR_ON_FREE: bool = true; // メモリを解放するときに0でクリアするかどうか（解放したはずの情報が残ってるのはなんか気持ち悪いと思った）
 pub const PAGE_SIZE: usize = 4096;
@@ -123,7 +123,7 @@ pub fn alloc_user() -> Option<usize> {
     #[cfg(target_arch = "x86_64")]
     unsafe {
         if USER_HINT < PAGE_COUNT {
-            let found = without_interrupts(|| {
+            let found = lock::with(|| {
                 let index = (USER_HINT..PAGE_COUNT).find(|&i| is_free(i));
                 USER_HINT = index.map_or(PAGE_COUNT, |index| index + 1);
                 index.map(reserve)
@@ -177,19 +177,19 @@ pub fn alloc() -> Option<usize> {
     if let Some(page) = alloc_free() {
         return Some(page);
     }
-    unsafe {
-        if URGENT && POOL_LEN > 0 {
-            POOL_LEN -= 1;
-            let page = POOL[POOL_LEN];
-            clear_memory(page);
-            return Some(page);
+    let page = lock::with(|| unsafe {
+        if !URGENT || POOL_LEN == 0 {
+            return None;
         }
-    }
-    None
+        POOL_LEN -= 1;
+        Some(POOL[POOL_LEN])
+    })?;
+    clear_memory(page);
+    Some(page)
 }
 
 fn alloc_free() -> Option<usize> {
-    let addr = without_interrupts(|| {
+    let addr = lock::with(|| {
         // ページングの表などは、先に 1MB〜2MB から借りる（HIGH はページングに登録されるまで触れないため）
         if let Some(index) = (LOW_START / PAGE_SIZE..LOW_END / PAGE_SIZE).find(|&i| is_free(i)) {
             return Some(reserve(index));
@@ -205,7 +205,7 @@ fn alloc_free() -> Option<usize> {
 
 // 番地が続いている count ページを借りる（大きなバッファ用。HIGH からだけ探す）
 pub fn alloc_contiguous(count: usize) -> Option<usize> {
-    let addr = without_interrupts(|| {
+    let addr = lock::with(|| {
         let mut run = 0;
         for index in high_start() / PAGE_SIZE..unsafe { PAGE_COUNT.min(DMA_PAGES) } {
             run = if is_free(index) { run + 1 } else { 0 };
@@ -244,7 +244,7 @@ pub fn free(addr: usize) -> Option<usize> {
     if CLEAR_ON_FREE {
         clear_memory(addr);
     }
-    without_interrupts(|| unsafe {
+    lock::with(|| unsafe {
         set_free(index, true);
         USED -= 1;
         #[cfg(target_arch = "x86_64")]

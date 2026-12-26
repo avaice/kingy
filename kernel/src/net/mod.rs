@@ -16,7 +16,7 @@ pub mod tcp;
 pub mod udp;
 pub mod wifi;
 
-use crate::timer;
+use crate::{lock, timer};
 use driver::FrameCounts;
 use driver::abi::NetOps;
 
@@ -118,12 +118,7 @@ pub fn set_config(config: Config) {
 // だから LANの機器・TX_FRAME・RX_FRAME・各プロトコルの変数は、タスクと割り込みの両方が触る。
 // 触っている途中で割り込まれないように、f の間だけ割り込みを止める（割り込みの中から呼んでもいい）
 pub fn critical<T>(f: impl FnOnce() -> T) -> T {
-    let flags = crate::io::save_and_disable_interrupts();
-    let result = f();
-    if flags & (1 << 9) != 0 {
-        unsafe { core::arch::asm!("sti") }; // 元々割り込みを受け付けていたなら戻す
-    }
-    result
+    lock::with(f)
 }
 
 // parts をつなげた中身に Ethernet のヘッダを付けて送る
@@ -209,18 +204,18 @@ pub fn poll_now() {
 pub fn wait(timeout_ms: u64, mut done: impl FnMut() -> bool) -> bool {
     let end = timer::ticks() + timeout_ms;
     loop {
-        unsafe { core::arch::asm!("cli") };
+        lock::enter();
         drain();
         let finished = done();
         let now = timer::ticks();
         if finished || now >= end {
-            unsafe { core::arch::asm!("sti") };
+            lock::leave();
             return finished;
         }
         crate::process::schedule();
         if timer::ticks() == now {
             // 他のタスクにもやることがなかった。次の割り込みまで CPU を止める
-            unsafe { core::arch::asm!("sti", "hlt") }; // sti の直後の hlt までは割り込まれないので、寝過ごさない
+            lock::leave_and_halt();
         }
     }
 }

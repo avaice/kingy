@@ -1,6 +1,6 @@
 // トラックパッド。届いた指の位置を、crates/touchpad で操作に直して、マウスやキーと同じ道に渡す。
 // 指の位置の届き方は機器によって違うので、ここでは扱わない（USB のものは usb_touchpad）
-use crate::{graphics, io::without_interrupts, keyboard, mouse, process, system_ui, timer};
+use crate::{graphics, lock, keyboard, mouse, process, system_ui, timer};
 use ::touchpad::{Action, Direction, Frame, Gestures, MAX_SPEED, Settings, Size};
 
 struct Pad {
@@ -19,18 +19,18 @@ fn pad() -> Option<&'static mut Pad> {
 }
 
 pub fn start(source: usize, size: Size) {
-    without_interrupts(|| unsafe {
+    lock::with(|| unsafe {
         PAD = Some(Pad { source, gestures: Gestures::new(size, graphics::pixel_width() as i32, SETTINGS), buttons: 0, foreground: 0 });
     });
 }
 
 pub fn stop() {
-    without_interrupts(|| unsafe { PAD = None });
+    lock::with(|| unsafe { PAD = None });
 }
 
 // 指の位置が届いた
 pub fn frame(frame: &Frame) {
-    without_interrupts(|| {
+    lock::with(|| {
         let Some(pad) = pad() else { return };
         pad.gestures.settings = unsafe { SETTINGS };
         pad.gestures.width = graphics::pixel_width() as i32;
@@ -74,7 +74,7 @@ fn alt(arrow: u8) {
 
 // キーを打った。しばらくは、触れたものを手のひらとみなす
 pub fn typed() {
-    without_interrupts(|| {
+    lock::with(|| {
         if let Some(pad) = pad() {
             pad.gestures.typed(timer::ticks());
         }
@@ -101,10 +101,10 @@ pub fn tick() {
 
 // 今の設定。トラックパッドがなければ None
 pub fn settings() -> Option<Settings> {
-    without_interrupts(|| pad().map(|_| unsafe { SETTINGS }))
+    lock::with(|| pad().map(|_| unsafe { SETTINGS }))
 }
 
 pub fn set(speed: u64, tap: bool) {
     let speed = speed.clamp(1, MAX_SPEED as u64) as u8;
-    without_interrupts(|| unsafe { SETTINGS = Settings { speed, tap } });
+    lock::with(|| unsafe { SETTINGS = Settings { speed, tap } });
 }

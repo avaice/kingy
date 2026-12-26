@@ -1,7 +1,7 @@
 // マウス。i8042 の補助ポートに接続された PS/2 マウスと、USB マウス（hid.rs）の動きをまとめて扱う。
 use crate::{
     desktop, graphics,
-    io::{inb, outb, without_interrupts},
+    io::{inb, outb}, lock,
     log, pic, process, timer, touchpad,
 };
 use ::touchpad::Phase;
@@ -223,6 +223,7 @@ pub extern "C" fn mouse_entry() {
 }
 
 extern "C" fn handle_irq() {
+    lock::enter();
     let status = unsafe { inb(STATUS) };
     if status & (OUTPUT_FULL | AUXILIARY) == OUTPUT_FULL | AUXILIARY {
         let byte = unsafe { inb(DATA) };
@@ -246,6 +247,7 @@ extern "C" fn handle_irq() {
     if unsafe { LENGTH } == 0 && unsafe { TAIL != HEAD } {
         process::run_home();
     }
+    lock::release();
 }
 
 // 割り込みを止めた状態で呼ぶ
@@ -267,7 +269,7 @@ fn enqueue(source: usize, buttons: u8, dx: i32, dy: i32, wheel: i8, scroll: (i32
 
 // USB マウスをつないだ。push に渡す番号を返す
 pub fn connect() -> usize {
-    without_interrupts(|| unsafe {
+    lock::with(|| unsafe {
         let source = (1..SOURCES).find(|&i| HELD[i].is_none()).unwrap_or(SOURCES - 1);
         HELD[source] = Some(0);
         source
@@ -275,7 +277,7 @@ pub fn connect() -> usize {
 }
 
 pub fn disconnect(source: usize) {
-    without_interrupts(|| unsafe {
+    lock::with(|| unsafe {
         if HELD[source].is_some_and(|held| held != 0) {
             enqueue(source, 0, 0, 0, 0, (0, 0), Phase::Inertia);
             ARRIVED = true;
@@ -286,7 +288,7 @@ pub fn disconnect(source: usize) {
 
 // USB マウスが動いた。右・下・手前が正
 pub fn push(source: usize, buttons: u8, dx: i32, dy: i32, wheel: i8) {
-    without_interrupts(|| unsafe {
+    lock::with(|| unsafe {
         enqueue(source, buttons, dx, dy, wheel, (0, 0), Phase::Inertia);
         ARRIVED = true;
     })
@@ -294,7 +296,7 @@ pub fn push(source: usize, buttons: u8, dx: i32, dy: i32, wheel: i8) {
 
 // トラックパッドでスクロールした（論理画素。右・下の中身を見る向きが正）
 pub fn scroll(source: usize, buttons: u8, by: (i32, i32), phase: Phase) {
-    without_interrupts(|| unsafe {
+    lock::with(|| unsafe {
         enqueue(source, buttons, 0, 0, 0, by, phase);
         ARRIVED = true;
     })

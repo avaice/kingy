@@ -1,7 +1,7 @@
 // USB キーボード（ブートプロトコル。ドライバが同じ形に直して渡すものも含む）。レポートを PS/2 のキーコード（セット1）にして keyboard に渡す
 //   USB のキーボードは押しっぱなしでも同じキーを送り直さないので、ここで繰り返す
 //   レポートはタスクの中でも届く（disk がコントローラを使っている間）ので、ためておいてタイマー割り込みで渡す
-use crate::{io::without_interrupts, keyboard, timer, touchpad};
+use crate::{lock, keyboard, timer, touchpad};
 use driver::usage;
 
 const DELAY: u64 = 500; // 押してから繰り返し始めるまで（ミリ秒）
@@ -130,7 +130,7 @@ pub fn report(keys: &mut Keys, data: &[u8]) {
     if usages.contains(&1) {
         return; // 一度に押しすぎた（ErrorRollOver）。どのキーかは分からない
     }
-    without_interrupts(|| unsafe {
+    lock::with(|| unsafe {
         let changed = keys.modifiers ^ modifiers;
         for bit in (0..8).filter(|bit| changed >> bit & 1 != 0) {
             send(MODIFIERS[bit], modifiers >> bit & 1 != 0);
