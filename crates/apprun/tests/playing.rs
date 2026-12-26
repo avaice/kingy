@@ -49,7 +49,7 @@ fn plays_while_scripts_run() {
     let mut surface = Surface::memory(&mut pixels, SIZE.0, SIZE.1, 100);
     pulse::start(&raw mut surface);
     let end = Instant::now() + Duration::from_secs(20);
-    let mut step = |page: &mut Page, pixels: &mut [u32]| {
+    let step = |page: &mut Page, pixels: &mut [u32]| {
         assert!(Instant::now() < end, "進まない");
         page.step(&view);
         page.take_pointers(100, || ());
