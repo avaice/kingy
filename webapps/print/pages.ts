@@ -42,7 +42,15 @@ function place(paper: Paper, width: number, height: number, grow: boolean): { sc
   return { scale, left: Math.round((paper.width - width * scale) / 2), top: Math.round((paper.height - height * scale) / 2) };
 }
 
-const lies = (width: number, height: number, paper: Paper): boolean => width > height !== paper.width > paper.height && width !== height;
+const lies = (width: number, height: number, paper: Size): boolean => width > height !== paper.width > paper.height && width !== height;
+
+// kingy.pdf で開いた PDF を、縮めずに置けるか。用紙の大きさは pt
+export function fits(paper: Size): boolean {
+  return (kingy.pdf.pages() ?? []).every(({ width, height }) => {
+    const [w, h] = lies(width, height, paper) ? [height, width] : [width, height];
+    return w <= paper.width + SAME && h <= paper.height + SAME;
+  });
+}
 
 // kingy.pdf で開いた PDF
 export function pdfBook(paper: Paper): Book | null {

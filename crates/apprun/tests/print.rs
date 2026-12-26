@@ -23,7 +23,11 @@ const URF: &[Attribute] = &[
     Attribute("document-format-supported", 0x49, &[b"image/urf"]),
     Attribute("urf-supported", 0x44, &[b"V1.4", b"CP1", b"W8", b"SRGB24", b"RS300", b"DM1"]),
 ];
-const PDF: &[Attribute] = &[Attribute("document-format-supported", 0x49, &[b"application/pdf"]), Attribute("page-ranges-supported", 0x22, &[&[1]])];
+const PDF: &[Attribute] = &[
+    Attribute("document-format-supported", 0x49, &[b"application/pdf"]),
+    Attribute("page-ranges-supported", 0x22, &[&[1]]),
+    Attribute("print-scaling-supported", 0x44, &[b"auto", b"none"]),
+];
 const COMMON: &[Attribute] = &[
     Attribute("printer-make-and-model", 0x41, &[b"Test Printer"]),
     Attribute("printer-state", 0x23, &[&[0, 0, 0, 3]]),
@@ -309,4 +313,12 @@ fn pdf_is_sent_as_it_is() {
     let job = print("pdf", PDF, "a.pdf", &data, &["click #some", "click #range", "text 4, 1-2"]);
     assert!(job.has("document-format", b"application/pdf") && job.has("page-ranges", &[0, 0, 0, 1, 0, 0, 0, 2]));
     assert_eq!(job.document, data);
+}
+
+#[test]
+fn only_larger_pdf_is_scaled_by_the_printer() {
+    let same = print("same", PDF, "a.pdf", &pdf(&[(595, 842), (842, 595)]), &[]);
+    assert!(same.has("print-scaling", b"none"));
+    let larger = print("larger", PDF, "a.pdf", &pdf(&[(595, 842), (842, 1191)]), &[]);
+    assert!(!larger.has("print-scaling", b"none"));
 }

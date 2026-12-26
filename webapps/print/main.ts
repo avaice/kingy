@@ -1,5 +1,5 @@
 import { Cancelled, Canceller, HttpError, type Address } from "./http.ts";
-import { imageBook, loadImage, pdfBook, textBook, type Book, type Paper } from "./pages.ts";
+import { fits, imageBook, loadImage, pdfBook, textBook, type Book, type Paper } from "./pages.ts";
 import { IppError, abilities, cancelJob, follow, parseAddress, printPages, printPdf, printerReasons, showAddress, type Abilities, type Job, type Media, type Printer, type Settings, type Typed } from "./printer.ts";
 import type { Side } from "./raster.ts";
 
@@ -446,7 +446,7 @@ async function start(): Promise<void> {
     let job: Job;
     let flaw: string | null = null;
     if (whole && gray) {
-      job = await printPdf(printer, now, settings, from.path, ranges ? parseRange(range, from.count ?? 0) : null, canceller);
+      job = await printPdf(printer, now, settings, from.path, ranges ? parseRange(range, from.count ?? 0) : null, fits({ width: (media.width * 72) / 2540, height: (media.height * 72) / 2540 }), canceller);
     } else if (now.raster !== null) {
       const book = await bookOf(from, paper, canceller);
       if (book === null) throw new Error("read");

@@ -19,6 +19,7 @@ export interface Abilities {
   grays: boolean; // 白黒で送れる
   color: boolean; // カラーで印刷できる
   modes: string[];
+  scalings: string[];
   sides: Side[];
   copies: number;
   media: Media[];
@@ -65,6 +66,7 @@ const WANTED = [
   "pwg-raster-document-resolution-supported", "pwg-raster-document-sheet-back", "pwg-raster-document-type-supported", "urf-supported",
   "color-supported", "print-color-mode-supported", "sides-supported", "copies-supported", "page-ranges-supported", "printer-resolution-supported",
   "media-supported", "media-default", "media-left-margin-supported", "media-right-margin-supported", "media-top-margin-supported", "media-bottom-margin-supported",
+  "print-scaling-supported",
 ];
 
 const address = (to: Address): string => `${to.tls ? "ipps" : "ipp"}://${to.host}:${to.port}${to.path}`;
@@ -163,6 +165,7 @@ export async function abilities(to: Address): Promise<Abilities> {
     colors, grays,
     color: got.attributes.get("color-supported")?.[0] === true,
     modes: strings(got, "print-color-mode-supported"),
+    scalings: strings(got, "print-scaling-supported"),
     sides: SIDES.filter((side: Side): boolean => side === "one-sided" || sides.includes(side)),
     copies: Array.isArray(copies) ? copies[1] : 1,
     media: strings(got, "media-supported").map(parseMedia).filter((media: Media | null): media is Media => media !== null),
@@ -191,9 +194,10 @@ function jobOf(got: ipp.Reply): Job {
   return { id: numbers(got, "job-id")[0] ?? 0, state: numbers(got, "job-state")[0] ?? 0, reasons: strings(got, "job-state-reasons"), printer: strings(got, "printer-state-reasons") };
 }
 
-// ranges は、印刷するページ（1 から。[最初, 最後]）。null ならすべて
-export function printPdf(to: Address, able: Abilities, settings: Settings, path: string, ranges: [number, number][] | null, canceller: Canceller): Promise<Job> {
+// ranges は、印刷するページ（1 から。[最初, 最後]）。null ならすべて。actual なら、余白に合わせて縮めないように頼む
+export function printPdf(to: Address, able: Abilities, settings: Settings, path: string, ranges: [number, number][] | null, actual: boolean, canceller: Canceller): Promise<Job> {
   const job = common(settings, able, settings.copies);
+  if (actual && able.scalings.includes("none")) job.push(["print-scaling", ipp.keyword("none")]);
   if (ranges !== null) {
     const [first, ...rest] = ranges.map(([from, last]) => ipp.range(from, last));
     job.push(["page-ranges", first, ...rest]);
