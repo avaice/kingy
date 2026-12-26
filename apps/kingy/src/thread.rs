@@ -3,7 +3,7 @@
 use alloc::{boxed::Box, sync::Arc};
 use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 const SPAWN_THREAD: u64 = 123;
 const EXIT_THREAD: u64 = 124;
@@ -16,21 +16,35 @@ const STACK: usize = 0x10_0000; // 最初のスレッドと同じ
 const PAGE: usize = 4096;
 const FOREVER: u64 = u64::MAX;
 
-static STARTED: AtomicBool = AtomicBool::new(false);
+static FIRST: AtomicUsize = AtomicUsize::new(0); // 最初のスレッドのスタックの中の番地。スレッドを作るまでは 0
 
 // スレッドを作ったことがある
+#[cfg(not(feature = "host"))]
 pub(crate) fn started() -> bool {
-    STARTED.load(Ordering::Relaxed)
+    FIRST.load(Ordering::Relaxed) != 0
+}
+
+fn here() -> usize {
+    let marker = 0u8;
+    &raw const marker as usize
+}
+
+/// 最初のスレッドか
+pub fn is_first() -> bool {
+    let first = FIRST.load(Ordering::Relaxed);
+    first == 0 || first.abs_diff(here()) < STACK // スタックどうしは、これより離れている
 }
 
 /// 同時に動けるスレッドの数（コアの数）
 pub fn cores() -> usize {
-    crate::syscall(CORES, [0; 6]) as usize
+    if crate::HOST { 1 } else { crate::syscall(CORES, [0; 6]) as usize }
 }
 
 /// 最初のスレッドの `wait` を終わらせます。待つ前に呼んでも、次の `wait` がすぐ戻ります。
 pub fn wake() {
-    crate::syscall(WAKE, [0; 6]);
+    if !crate::HOST {
+        crate::syscall(WAKE, [0; 6]);
+    }
 }
 
 struct Start {
@@ -49,8 +63,13 @@ unsafe impl<T: Send> Send for JoinHandle<T> {}
 
 /// `run` を新しいスレッドで動かします。作れなければ None。スレッドのパニックは、アプリ全体を終わらせます。
 pub fn spawn<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> Option<JoinHandle<T>> {
+    if crate::HOST {
+        return None;
+    }
     let stack = crate::ok(crate::syscall(crate::RESERVE, [(PAGE + STACK) as u64, 1, 0, 0, 0, 0]))? as usize; // 下の1ページは、あふれたら止まるようにさわれない
-    STARTED.store(true, Ordering::Relaxed);
+    if FIRST.load(Ordering::Relaxed) == 0 {
+        FIRST.store(here(), Ordering::Relaxed);
+    }
     let result = Arc::new(Mutex::new(None));
     let to = result.clone();
     let start = Box::into_raw(Box::new(Start {
@@ -84,10 +103,15 @@ impl<T> JoinHandle<T> {
         self.result.lock().take().unwrap()
     }
 
+    /// 終わったか
+    pub fn is_finished(&self) -> bool {
+        unsafe { &(*self.start).ended }.load(Ordering::Acquire) != 0
+    }
+
     fn wait(&self) {
         let ended = unsafe { &(*self.start).ended };
         while ended.load(Ordering::Acquire) == 0 {
-            wait_address(ended, 0);
+            wait_address(ended, 0, FOREVER);
         }
     }
 }
@@ -100,9 +124,33 @@ impl<T> Drop for JoinHandle<T> {
     }
 }
 
-// word が value の間、眠る（用がなくても戻ることがある）
-fn wait_address(word: &AtomicU32, value: u32) {
-    crate::syscall(WAIT_ADDRESS, [word.as_ptr() as u64, value as u64, FOREVER, 0, 0, 0]);
+// word が value の間、最大 ms 眠る（用がなくても戻ることがある）
+fn wait_address(word: &AtomicU32, value: u32, ms: u64) {
+    crate::syscall(WAIT_ADDRESS, [word.as_ptr() as u64, value as u64, ms, 0, 0, 0]);
+}
+
+/// スレッドを起こす合図
+pub struct Signal(AtomicU32);
+
+impl Signal {
+    pub const fn new() -> Self {
+        Self(AtomicU32::new(0))
+    }
+
+    /// `wait` を終わらせます。待つ前に呼んでも、次の `wait` がすぐ戻ります。
+    pub fn notify(&self) {
+        if self.0.swap(1, Ordering::Release) == 0 && !crate::HOST {
+            crate::syscall(WAKE_ADDRESS, [self.0.as_ptr() as u64, 1, 0, 0, 0, 0]);
+        }
+    }
+
+    /// `notify` まで、最大 `ms` 待ちます。None なら、いつまでも待ちます。先に戻ることもあります。
+    pub fn wait(&self, ms: Option<u64>) {
+        if self.0.swap(0, Ordering::Acquire) == 0 {
+            wait_address(&self.0, 0, ms.unwrap_or(FOREVER));
+            self.0.swap(0, Ordering::Acquire);
+        }
+    }
 }
 
 // 0: 空き、1: 使っている、2: 使っていて、待っているスレッドがいるかもしれない
@@ -118,7 +166,7 @@ impl Lock {
             return;
         }
         while self.0.swap(2, Ordering::Acquire) != 0 {
-            wait_address(&self.0, 2);
+            wait_address(&self.0, 2, FOREVER);
         }
     }
 
