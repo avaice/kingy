@@ -167,7 +167,7 @@ fn read_track(track: &[u8], events: &mut Vec<Event>) -> Option<u64> {
                     0x8 => Message::NoteOff(channel, a),
                     0x9 if b == 0 => Message::NoteOff(channel, a),
                     0x9 => Message::NoteOn(channel, a, b),
-                    0xb if matches!(a, 1 | 6 | 7 | 10 | 11 | 38 | 64 | 91 | 93 | 98..=101 | 120 | 121 | 123..=127) => {
+                    0xb if matches!(a, 1 | 6 | 7 | 10 | 11 | 38 | 64 | 71 | 74 | 91 | 93 | 98..=101 | 120 | 121 | 123..=127) => {
                         Message::Control(channel, a, b)
                     }
                     0xc => Message::Program(channel, a),

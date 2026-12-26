@@ -14,7 +14,8 @@ import sys
 
 # Creative SoundFont 2.04, section 8.1. These generators describe the GM bank.
 START, END, LOOP_START, LOOP_END = 0, 1, 2, 3
-COARSE_START, MOD_PITCH, VIB_PITCH, FILTER = 4, 5, 6, 8
+COARSE_START, MOD_PITCH, VIB_PITCH, FILTER, RESONANCE, FILTER_DEPTH = 4, 5, 6, 8, 9, 11
+FILTER_ATTACK, FILTER_HOLD, FILTER_DECAY, FILTER_SUSTAIN, FILTER_RELEASE = 26, 27, 28, 29, 30
 COARSE_END, CHORUS, REVERB, PAN = 12, 15, 16, 17
 DELAY, ATTACK, HOLD, DECAY, SUSTAIN, RELEASE = 33, 34, 35, 36, 37, 38
 INSTRUMENT, KEYS, VELOCITIES, COARSE_LOOP_START = 41, 43, 44, 45
@@ -50,6 +51,35 @@ CHORUS_SEND = {48: 800, 49: 800}
 KEY_SPREAD = {48: 350, 49: 350}
 # FluidR3 sets its attenuations for EMU hardware, which applies 0.4 of the SoundFont value.
 ATTENUATION_SCALE = 0.4
+# Drum kits in GM2 and GS numbering.
+KITS = (0, 8, 16, 24, 25, 32, 40, 48)
+# The TR-808 kit is recorded louder than the others (dB).
+KIT_LEVELS = {25: -6}
+# Synth Bass 2 is deep but has almost no overtones for a filter to shape,
+# so layer one of the two detuned saw waves over it: program, level (dB).
+LAYERS = {39: (81, 6)}
+# KingyGM's own filter movement, for the brass and the saw layer that FluidR3 leaves static:
+# cutoff (cents), resonance (0.1 dB), depth (cents), attack, decay, release (ms), sustain.
+SAW_LAYER_FILTER = (6000, 110, 4200, 1, 450, 200, 0.35)
+SYNTH_FILTERS = {
+    61: (9900, 0, 2400, 45, 600, 200, 0.60),
+    62: (7600, 50, 4300, 45, 800, 250, 0.55),
+    63: (7100, 40, 4200, 90, 1200, 300, 0.60),
+}
+# Loudness corrections in dB for programs 0-119, leaving out the sound effects.
+# Each moves the K-weighted level of the loudest 0.4 s of four notes 70% closer to
+# a target: 3 dB above the median for basses, 2 dB for brass and leads, 1 dB below it for
+# plucked, struck and pad sounds, and the median itself for the others.
+LEVELS = dict(enumerate((
+    1.5, 1.5, 1.5, 1.5, -2.5, 1, 1, 1, 1, 2, -1, -1.5, 0, 5, 0, 4.5,
+    0.5, -2.5, 0, 0.5, 0.5, 2, 1.5, 1.5, 0.5, 2.5, 2, -2, 2, -2, 0.5, -2,
+    0, 1, 4.5, 0, 2.5, 2.5, 3, -4.5, 0, 0, 0.5, 1, 0, 0, -1, 4.5,
+    -1.5, -1.5, -4.5, -3, 1, -1, 0.5, 1.5, 1, -3, -4.5, -0.5, 0, 1.5, 2, 2,
+    -1.5, -3, -1, 0, -1, 2.5, -0.5, 0, -1, -1, -1, -1, -2, -4, -5.5, -3.5,
+    -2, -2, 2.5, -5, -4.5, -3.5, 5, -0.5, -2.5, 4.5, -0.5, -1.5, -2, -6, -0.5, -3.5,
+    -4.5, 1, 0.5, 0, -1, 6, 1, -0.5, 0, -0.5, 5, 1, 2, -1, -1, -2,
+    0, 6, 0, 6, 0.5, 3.5, -5, 5,
+)))
 
 
 def spread(program, key_min, key_max):
@@ -173,6 +203,7 @@ class Bank:
         self.samples = []
         self.sample_index = {}
         self.regions = []
+        self.filters = {}
 
     def add_sample(self, start, end, loop_start, loop_end, rate, keep_decay):
         key = (start, end, loop_start, loop_end, rate, keep_decay)
@@ -203,7 +234,22 @@ class Bank:
         self.sample_index[key] = result
         return result
 
-    def add_region(self, preset, instrument, sample, program):
+    def add_filter(self, gen, frames, motion):
+        if motion:
+            cutoff, resonance, depth, attack, decay, release, sustain = motion
+            times = [value * OUTPUT_RATE // 1000 for value in (attack, 0, decay, release)]
+        else:
+            cutoff, resonance = gen(FILTER, 13500), max(0, gen(RESONANCE))
+            depth = max(-12000, min(12000, gen(FILTER_DEPTH)))
+            sustain = 1 - max(0, min(1000, gen(FILTER_SUSTAIN))) / 1000
+            times = [frames(FILTER_ATTACK, 1), frames(FILTER_HOLD, 0), frames(FILTER_DECAY, 1), frames(FILTER_RELEASE, 1)]
+            if not depth:
+                times, sustain = [1, 0, 1, 1], 1
+        cutoff = max(1500, min(13500, cutoff))
+        packed = struct.pack("<3h4If", cutoff, resonance, depth, *times, sustain)
+        return self.filters.setdefault(packed, len(self.filters))
+
+    def add_region(self, preset, instrument, sample, program, level, motion):
         key_min, key_max = compare_ranges(preset, instrument, KEYS)
         vel_min, vel_max = compare_ranges(preset, instrument, VELOCITIES)
         if key_min > key_max or vel_min > vel_max:
@@ -260,39 +306,64 @@ class Bank:
         if program in RELEASE_LIMIT_MS:
             release = min(release, RELEASE_LIMIT_MS[program] * OUTPUT_RATE // 1000)
         self.regions.append(struct.pack(
-            "<H8B3h7I5f2h", index, key_min, key_max, vel_min, vel_max, mode,
+            "<H8B3h7I5f2hH", index, key_min, key_max, vel_min, vel_max, mode,
             instrument.get(EXCLUSIVE, 0), instrument.get(FIXED_KEY, 255),
             instrument.get(FIXED_VELOCITY, 255), pitch, scale,
             max(-500, min(500, gen(PAN) + spread(program, key_min, key_max))), first, last,
             frames(ATTACK, 64), decay, release, frames(DELAY, 0), hold, sustain,
-            10 ** (-ATTENUATION_SCALE * max(0, gen(ATTENUATION)) / 200),
+            min(4, 10 ** ((level - ATTENUATION_SCALE * max(0, gen(ATTENUATION)) / 10) / 20)),
             1 - math.exp(-2 * math.pi * cutoff / OUTPUT_RATE),
             min(1, max(0, gen(REVERB) / 1000)),
             min(1, max(0, (gen(CHORUS) + CHORUS_SEND.get(program, 0)) / 1000)),
-            gen(MOD_PITCH), gen(VIB_PITCH),
+            gen(MOD_PITCH), gen(VIB_PITCH), self.add_filter(gen, frames, motion),
         ))
 
     def build(self, header, presets, instruments, samples):
         programs = {(bank, program): zones for (_, program, bank, *_), zones in zip(header, presets)}
         offsets = [0]
-        for bank, program in [(0, i) for i in range(128)] + [(128, 0)]:
+        for bank, program in [(0, i) for i in range(128)] + [(128, kit) for kit in KITS]:
             start = len(self.regions)
             gm_program = program if bank == 0 else None
-            for preset in programs[bank, program]:
-                for instrument in instruments[preset[INSTRUMENT]]:
-                    self.add_region(preset, instrument, samples[instrument[SAMPLE]], gm_program)
+            level = LEVELS.get(program, 0) if bank == 0 else KIT_LEVELS.get(program, 0)
+
+            def add(pairs, level, motion):
+                for preset, instrument in pairs:
+                    self.add_region(preset, instrument, samples[instrument[SAMPLE]], gm_program, level, motion)
+
+            def zones(program):
+                return [(preset, instrument) for preset in programs[bank, program]
+                        for instrument in instruments[preset[INSTRUMENT]]]
+
+            add(zones(program), level, SYNTH_FILTERS.get(gm_program))
+            if gm_program in LAYERS:
+                source, layer_level = LAYERS[gm_program]
+                layer = {instrument.get(KEYS): (preset | {PAN: 0}, instrument | {PAN: 0})
+                         for preset, instrument in zones(source)}
+                add(layer.values(), level + layer_level, SAW_LAYER_FILTER)
             if len(self.regions) == start:
                 raise ValueError(f"missing preset {bank}:{program}")
             if bank == 0:
                 self.extend_key_ranges(start)
+            elif program != KITS[0]:
+                self.fill_missing_drums(start, offsets[128:130])
             offsets.append(len(self.regions))
 
-        blob = bytearray(struct.pack("<4sII130I", b"KGM1", len(self.regions), len(self.samples), *offsets))
+        blob = bytearray(struct.pack("<4s4I", b"KGM2", len(self.regions), len(self.samples), len(self.filters), len(KITS)))
+        blob.extend(bytes(KITS))
+        blob.extend(struct.pack(f"<{len(offsets)}I", *offsets))
+        blob.extend(b"".join(self.filters))
         blob.extend(b"".join(self.regions))
         for count, encoded in self.samples:
             blob.extend(struct.pack("<I", count))
             blob.extend(encoded)
         return blob
+
+    def fill_missing_drums(self, start, standard):
+        # Borrow the notes that a kit leaves out from the standard kit, which comes first.
+        covered = {key for region in self.regions[start:] for key in range(region[2], region[3] + 1)}
+        for region in self.regions[standard[0]:standard[1]]:
+            for key in set(range(region[2], region[3] + 1)) - covered:
+                self.regions.append(region[:2] + bytes([key, key]) + region[4:])
 
     def extend_key_ranges(self, start):
         # Some instruments in FluidR3Mono leave the extreme MIDI notes unassigned.
