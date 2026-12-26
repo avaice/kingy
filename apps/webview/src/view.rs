@@ -24,6 +24,7 @@ use ui::Point;
 
 const POPUP_APP: &str = "webtraveler"; // ページに頼まれたものを開くアプリ
 const MEMORY_MIN: u64 = 64 << 20; // 新しいウィンドウを開くのに要る空き（byte）
+const OPENING_MS: f64 = 2000.0; // 文書の読み込みが終わらなくても、最初の画面を出すまでの時間
 const WINDOWS: usize = 5; // ページが開けるのは、このウィンドウの数まで（1 つに子のタスクを 3 つまで使い、カーネルが動かせる子は 16 まで。ダウンロードの分は数えない）
 const LEAVING_MAX: usize = 1; // 文書を片付けている子の数
 const PARKED_MAX: usize = 4; // ダウンロードを続けている子も合わせた数
@@ -105,6 +106,7 @@ pub struct View {
     surface: Surface,
     size: (u64, u64), // surface を借りたときの画面の大きさ（論理）
     outer: Option<(u64, u64)>,
+    opening: Option<f64>, // 開き始めた時刻（最初の画面を出すまで）
     app: Frame,
     pages: Vec<Embed>,
     asked: Option<Visiting>,     // ほかのウィンドウのページに頼まれて起動したときの、最初の行き先
@@ -699,6 +701,7 @@ impl View {
         let mut view = View {
             size: if headless.is_some() { logical } else { kingy::screen_size() },
             outer: if headless.is_some() { None } else { kingy::window_size() },
+            opening: None,
             surface,
             app,
             pages: Vec::new(),
@@ -718,6 +721,7 @@ impl View {
             None => modal::Place::Window,
         });
         view.load(url)?;
+        view.opening = view.outer.map(|_| crate::live::now_ms()); // シェルと画面に出さないものには、ウィンドウがない
         Ok(view)
     }
 
@@ -757,6 +761,13 @@ impl View {
         }
     }
 
+    // 最初の画面をまだ出さない。スクリプトが window.resizeTo で大きさを決める前の、大きなウィンドウを見せないように、読み込みが終わるのを待つ
+    // <k-webview> があれば待たない。子のタスクが描くとウィンドウが出るので、アドレス欄などより先にページだけが見えてしまう
+    fn held_back(&self) -> bool {
+        let loading = self.app.live.as_ref().is_some_and(|live| live.stats.loaded_ms.is_none());
+        loading && self.pages.is_empty() && self.opening.is_some_and(|since| crate::live::now_ms() - since < OPENING_MS)
+    }
+
     // JS・画像の読み込みを進め、変わっていれば描く。入力がない間、繰り返し呼ぶ
     pub fn tick(&mut self) {
         self.resize();
@@ -770,11 +781,13 @@ impl View {
             self.tell_page(focused);
         }
         let view = self.viewport();
+        let mut resized = false;
         if let Some(requests) = self.app.tick(&view) {
             let ratio = self.app.ratio();
             if let Some((width, height)) = requests.resize_to.filter(|_| self.headless.is_none()) {
                 let logical = |v: f64| (v.max(0.0) * ratio * 100.0 / self.surface.scale as f64) as u64;
                 self.outer = kingy::resize_window(logical(width), logical(height)).or(self.outer);
+                resized = true;
             }
             let target = match requests.navigate {
                 Some((target, _)) => Url::parse(&target, None).ok(),
@@ -825,7 +838,10 @@ impl View {
             self.overlays = (Vec::new(), u8::MAX); // 伝え直す
         }
         let pages_draw = self.pages.iter_mut().any(|embed| embed.local().is_some_and(|page| page.frame.needs_draw()));
-        if self.app.needs_draw() || pages_draw {
+        // 大きさを変えたばかりなら、次の tick で並べ直してから出す
+        let hold = self.held_back() || self.opening.is_some() && resized;
+        if !hold && (self.app.needs_draw() || pages_draw) {
+            self.opening = None;
             self.sync_overlays(true);
             self.draw();
         }
@@ -835,8 +851,12 @@ impl View {
     // 次に tick が要るまでの時間（ms）
     fn rest(&mut self) -> f64 {
         let pumps = [crate::audio::rest(), crate::ai::rest(), crate::update::rest(), crate::unpack::rest()];
+        let app = match self.opening.filter(|_| self.held_back()) {
+            Some(since) => self.app.rest_unseen().min(since + OPENING_MS - crate::live::now_ms()),
+            None => self.app.rest(),
+        };
         let pages = self.pages.iter_mut().filter_map(Embed::local).map(|page| page.rest());
-        let pages = pages.fold(self.app.rest(), f64::min);
+        let pages = pages.fold(app, f64::min);
         // 子が受け取りきれていない分は、すぐ続きを送る
         let sending = self.pages.iter().any(|embed| matches!(&embed.kind, Kind::Remote(remote) if remote.sending()));
         if api::exiting() {
