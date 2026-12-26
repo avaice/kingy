@@ -9,6 +9,7 @@ use crate::modal;
 use crate::net::{self, Download, Opened, Url};
 use crate::pdf_view::{self, Viewer};
 use crate::pulse;
+use crate::swipe::Swipe;
 use crate::wire::{self, Fields, Reader};
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
@@ -20,7 +21,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use engine::{Document, NodeKind, names};
 use kingy::ui::Key;
-use kingy::{PointerKind, Surface};
+use kingy::{PointerKind, ScrollPhase, Surface};
 use ui::Point;
 use web::location::{HistoryEntry, HistoryStep};
 use web::security::{Client, Space};
@@ -395,6 +396,7 @@ pub struct Page {
     handovers: u64, // 頼んだ数
     dropped: bool, // 別の子に頼んだ移動を、やめた
     vacant: bool, // 移動を引き継いで、まだ文書を出していない
+    swipe: Swipe,
 }
 
 pub(crate) fn title(doc: &Document) -> String {
@@ -601,8 +603,10 @@ pub(crate) fn json_str(text: &str) -> String {
 
 impl Page {
     // 届いているポインタのイベントを渡す（カーネルは、このページに向いたものだけを渡す）。
-    // 続けて届いた動きと、同じ場所で逆を向かないスクロールは、1 つにまとめる。ボタンを押したら、渡す前に pressed を呼ぶ
-    pub fn take_pointers(&mut self, scale: usize, pressed: impl Fn()) {
+    // 続けて届いた動きと、同じ場所で逆を向かないスクロールは、1 つにまとめる。ボタンを押したら、渡す前に pressed を呼ぶ。
+    // 2本指で戻る（左）・進む（右）にしたキーを返す
+    pub fn take_pointers(&mut self, scale: usize, pressed: impl Fn()) -> Vec<Key> {
+        let mut swiped = Vec::new();
         let px = |v: i64| (v * scale as i64 / 100) as i32;
         let mods = || (modal::keyboard().shift_pressed(), modal::keyboard().ctrl_pressed());
         let mut moved: Option<(Point, i32)> = None;
@@ -617,11 +621,12 @@ impl Page {
                 self.frame.pointer_move(Some(at), buttons);
                 self.frame.reclaim();
             }
-            let more = next.and_then(kingy::scroll_event).map(|scroll| pulse::Turn { at: Point { x: px(scroll.x), y: px(scroll.y) }, by: (scroll.dx, scroll.dy), notches: 0 });
+            let more = next.and_then(kingy::scroll_event).map(|scroll| pulse::Turn::fine(Point { x: px(scroll.x), y: px(scroll.y) }, &scroll));
             if let Some(turn) = scrolled.take_if(|turn| !more.is_some_and(|more| turn.joins(&more))) {
                 self.frame.lend();
                 pulse::giving(Some(turn));
-                self.frame.scroll_fine(turn.at, turn.by, mods());
+                swiped.extend(self.swipe.scroll(&mut self.frame, &turn, mods()));
+                pulse::spend(self.swipe.is_done());
                 self.frame.reclaim();
                 // 次のイベントは、動かした後の位置で届く
                 self.frame.settle_scroll();
@@ -653,7 +658,7 @@ impl Page {
                 self.frame.lend();
             }
             if let PointerKind::Wheel(notches) = pointer.kind {
-                pulse::giving(Some(pulse::Turn { at, by: (0, 0), notches: notches.into() }));
+                pulse::giving(Some(pulse::Turn { at, by: (0, 0), notches: notches.into(), phase: ScrollPhase::Inertia }));
             }
             self.frame.pointer(pointer.kind, at, mods());
             self.frame.reclaim();
@@ -661,6 +666,13 @@ impl Page {
         }
         self.frame.catch_up();
         pulse::take_seen();
+        swiped
+    }
+
+    // 次に指を動かし始めるまで、スクロールしない
+    pub fn rest_swipe(&mut self) {
+        self.swipe = Swipe::done();
+        pulse::spend(true);
     }
 
     pub fn new(scale: u32) -> Page {
@@ -683,6 +695,7 @@ impl Page {
             handovers: 0,
             dropped: false,
             vacant: false,
+            swipe: Swipe::default(),
         }
     }
 
@@ -1517,6 +1530,7 @@ pub mod message {
     pub const STATE: u8 = b'S';    // State::encode
     pub const HISTORY: u8 = b'H';  // 履歴の JSON
     pub const KEY: u8 = b'K';      // ページが使わなかったキー
+    pub const SWIPE: u8 = b'w';    // 2本指で横に動かした（0 = 戻る、1 = 進む）
     pub const POPUP: u8 = b'W';    // 新しいウィンドウで開くもの（Visiting::encode）
     pub const HAND_OVER: u8 = b'O'; // このタスクでは開けない移動（番号、Handover::encode）
     pub const DROP: u8 = b'X';      // HAND_OVER の移動をやめた
@@ -1623,6 +1637,12 @@ fn tell_moves(page: &mut Page, synced: &mut Option<u64>) {
     }
 }
 
+fn tell_swipes(keys: &[Key]) {
+    for &key in keys {
+        wire::tell(message::SWIPE, if key == Key::Left { b"0" } else { b"1" });
+    }
+}
+
 // 子のタスクとして、親の <k-webview> の中のページを動かす（親が終われば、カーネルが終わらせる）
 pub fn run() -> ! {
     let Some(mut surface) = kingy::surface() else { kingy::exit(1) };
@@ -1637,6 +1657,7 @@ pub fn run() -> ! {
     let mut asked = false; // 引き継いだ移動のダイアログを、親に頼んである
     files::start_child();
     pulse::start(&raw mut surface);
+    page.rest_swipe(); // 前のページを戻る・進むにした動きの、残りを使わない
     let pressed = || wire::tell(message::PRESSED, &[]);
     let mut leaving = false; // 利用者に頼まれて、ほかのページを読み込んでいる
     loop {
@@ -1648,6 +1669,7 @@ pub fn run() -> ! {
             let view = Viewport { screen: (surface.width as u64, surface.height as u64), outer: None };
             match kind {
                 message::TAKE_OVER => {
+                    page.rest_swipe();
                     surface.pixels().fill(0xFFFFFF);
                     *ARRIVING.get() = true;
                     if let Some(handover) = Handover::decode(&body) {
@@ -1773,7 +1795,8 @@ pub fn run() -> ! {
             }
             page.frame.reclaim();
         }
-        page.take_pointers(surface.scale, pressed);
+        let swiped = page.take_pointers(surface.scale, pressed);
+        tell_swipes(&swiped);
         if size.0 == 0 || size.1 == 0 {
             kingy::wait(kingy::IDLE_MS);
             continue; // 場所が決まるまで待つ
@@ -1805,7 +1828,8 @@ pub fn run() -> ! {
         }
         // 画面に出したスクロールを、描く前にページにも渡す
         if page.frame.ahead {
-            page.take_pointers(surface.scale, pressed);
+            let swiped = page.take_pointers(surface.scale, pressed);
+            tell_swipes(&swiped);
         }
         page.follow();
         if modal::take_shown() {

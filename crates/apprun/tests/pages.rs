@@ -1,18 +1,22 @@
 //! ページの操作（横のスクロール、iframe へのフォーカス、時間がたったら移るページ）
+use std::cell::Cell;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use apprun::host;
 use kingy::ui::Key;
-use kingy::{MouseButton, PointerKind};
+use kingy::{MouseButton, PointerKind, Scroll, ScrollPhase};
 use ui::Point;
-use webview::api::WebviewOp;
+use webview::api::{DialogRequest, WebviewOp};
 use webview::frame::Viewport;
 use webview::guard::Visiting;
 use webview::net::Url;
 use webview::page::Page;
+use webview::pulse::Turn;
+use webview::swipe::Swipe;
 
 const SIZE: (usize, usize) = (400, 300);
 const PAGES: [(&str, &str); 23] = [
@@ -328,7 +332,74 @@ fn focus_returns(b: &mut Browser) {
     assert_eq!(b.eval("a.value + ',' + z.value"), ",k");
 }
 
-// ページを動かす部分は、プロセスに 1 つ
+// 2本指の横の動きは、ページが使わないときだけ、戻る・進むになる
+fn swipes(b: &mut Browser) {
+    use ScrollPhase::{Inertia, Move, Start};
+    let mut swipe = Swipe::default();
+    let mut go = |b: &mut Browser, phase, dx, dy| swipe.scroll(&mut b.page.frame, &Turn::fine(Point { x: 200, y: 100 }, &Scroll { dx, dy, x: 200, y: 100, phase }), (false, false));
+
+    b.open("/wide");
+    // 端まで動いても、同じ動きの続きでは進まない
+    assert_eq!(go(b, Start, 500, 0), None);
+    assert_eq!(go(b, Move, 500, 0), None);
+    assert_eq!(go(b, Move, 500, 0), None);
+    // もう一度動かすと進む。残りの動きと慣性は使わない
+    assert_eq!(go(b, Start, 100, 0), None);
+    assert_eq!(go(b, Move, 100, 0), Some(Key::Right));
+    b.step();
+    b.step();
+    assert_eq!(b.at(), "600,0");
+    assert_eq!(go(b, Move, -300, 0), None);
+    assert_eq!(go(b, Inertia, -300, 0), None);
+    b.step();
+    b.step();
+    assert_eq!(b.at(), "600,0");
+
+    b.open("/narrow");
+    assert_eq!(go(b, Start, -200, 0), Some(Key::Left));
+    // 慣性、縦の動き、短い動きでは戻らない
+    assert_eq!(go(b, Start, -100, 0), None);
+    assert_eq!(go(b, Inertia, -200, 0), None);
+    assert_eq!(go(b, Start, -200, 5), None);
+    assert_eq!(go(b, Move, -200, 0), None);
+    assert_eq!(go(b, Start, -100, 0), None);
+    assert_eq!(go(b, Move, 100, 0), None);
+    // ページが wheel を取り消したら戻らない
+    b.eval("addEventListener('wheel', e => e.preventDefault(), { passive: false })");
+    assert_eq!(go(b, Start, -200, 0), None);
+
+    // 前のページを離れた動きの残りでは、開いたページを動かさない
+    b.open("/wide");
+    let mut left = Swipe::done();
+    let mut rest = |b: &mut Browser, phase| left.scroll(&mut b.page.frame, &Turn::fine(Point { x: 200, y: 100 }, &Scroll { dx: 100, dy: 0, x: 200, y: 100, phase }), (false, false));
+    rest(b, Move);
+    rest(b, Inertia);
+    b.step();
+    b.step();
+    assert_eq!(b.at(), "0,0");
+    rest(b, Start);
+    b.step();
+    b.step();
+    assert_eq!(b.at(), "100,0");
+
+    // ダイアログの選択は変えない
+    b.eval("window.keys = 0; onkeydown = () => keys++");
+    let answer = Rc::new(Cell::new(None));
+    let told = answer.clone();
+    b.page.frame.dialogs(vec![DialogRequest {
+        title: String::new(), text: "?".into(), warning: false, buttons: vec!["a".into(), "b".into()], default: 0, cancel: 0, field: None,
+        callback: Box::new(move |_, button, _| told.set(Some(button))),
+    }]);
+    b.step();
+    b.page.frame.swiped(Key::Right);
+    assert_eq!(b.eval("keys"), "0");
+    b.page.frame.key(Key::Enter, (false, false, false), false);
+    b.step();
+    assert_eq!(answer.get(), Some(0));
+    b.page.frame.swiped(Key::Right);
+    assert_eq!(b.eval("keys"), "1");
+}
+
 // 自動で移るページは履歴に残らず、戻ると、その前のページに出る
 fn passing(b: &mut Browser) {
     for path in ["/meta", "/header", "/submit"] {
@@ -359,6 +430,7 @@ fn passing(b: &mut Browser) {
     assert_eq!(b.eval("location.pathname"), "/later");
 }
 
+// ページを動かす部分は、プロセスに 1 つ
 #[test]
 fn pages() {
     let mut b = Browser::new();
@@ -366,5 +438,6 @@ fn pages() {
     focus(&mut b);
     tab(&mut b);
     focus_returns(&mut b);
+    swipes(&mut b);
     passing(&mut b);
 }

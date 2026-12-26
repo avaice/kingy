@@ -42,6 +42,7 @@ mod socket;
 pub mod style;
 pub mod test;
 pub mod styled;
+pub mod swipe;
 pub mod unpack;
 pub mod update;
 mod video_controls;

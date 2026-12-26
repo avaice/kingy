@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 use core::cell::{RefCell, UnsafeCell};
 use engine::NodeId;
 use i3engine_js::Vm;
-use kingy::{PointerKind, Surface};
+use kingy::{PointerKind, Scroll, ScrollPhase, Surface};
 use ui::Point;
 
 const FRAME_MS: f64 = 12.0;  // 描いてから、次に描くまで
@@ -72,9 +72,15 @@ pub struct Turn {
     pub at: Point,       // 画素
     pub by: (i32, i32),  // トラックパッドのスクロール（論理座標）
     pub notches: i32,    // ホイールの目盛り
+    pub phase: ScrollPhase,
 }
 
 impl Turn {
+    // at（画素）での、トラックパッドのスクロール
+    pub fn fine(at: Point, scroll: &Scroll) -> Turn {
+        Turn { at, by: (scroll.dx, scroll.dy), notches: 0, phase: scroll.phase }
+    }
+
     fn way(&self) -> (i32, i32) {
         (self.by.0.signum(), (self.by.1 + self.notches).signum())
     }
@@ -82,7 +88,9 @@ impl Turn {
     // 続けて届いたトラックパッドのスクロールを、1 つにまとめて渡すか
     pub fn joins(&self, next: &Turn) -> bool {
         let turned = |a: i32, b: i32| a.signum() * b.signum() < 0;
-        self.at == next.at && !turned(self.by.0, next.by.0) && !turned(self.by.1, next.by.1)
+        // 動かし始めと慣性は、前の動きと分ける
+        let same = next.phase == self.phase && next.phase != ScrollPhase::Start || (self.phase, next.phase) == (ScrollPhase::Start, ScrollPhase::Move);
+        same && self.at == next.at && !turned(self.by.0, next.by.0) && !turned(self.by.1, next.by.1)
     }
 
     pub fn join(&mut self, next: &Turn) {
@@ -104,6 +112,7 @@ struct Stage {
     play_at: f64, // 次に動画を進める時刻
     ground: Option<Ground>,
     giving: Option<Turn>, // ページに渡している途中のイベント
+    spent: bool, // 次に指を動かし始めるまで、トラックパッドのスクロールを使わない
     busy: bool,
     drawn: f64,        // 最後に描いた時刻
     shown: (i32, i32), // 画面に出ている位置
@@ -122,6 +131,7 @@ static STAGE: Static<Stage> = Static(UnsafeCell::new(Stage {
     play_at: 0.0,
     ground: None,
     giving: None,
+    spent: false,
     busy: false,
     drawn: 0.0,
     shown: (0, 0),
@@ -186,6 +196,11 @@ pub fn lend(ground: Ground) {
 // ページに渡すところのイベント。渡し終えたら None
 pub fn giving(turn: Option<Turn>) {
     STAGE.get().giving = turn;
+}
+
+// 戻る・進むに使った動きの残りか
+pub fn spend(spent: bool) {
+    STAGE.get().spent = spent;
 }
 
 // lend で貸したものを返す。その間に描いたか
@@ -278,11 +293,11 @@ fn beat() {
 fn turn(event: u64, scale: u32) -> Option<Turn> {
     let px = |v: i64| (v * i64::from(scale) / 100) as i32;
     if let Some(scroll) = kingy::scroll_event(event) {
-        return Some(Turn { at: Point { x: px(scroll.x), y: px(scroll.y) }, by: (scroll.dx, scroll.dy), notches: 0 });
+        return Some(Turn::fine(Point { x: px(scroll.x), y: px(scroll.y) }, &scroll));
     }
     let pointer = kingy::pointer_event(event)?;
     let PointerKind::Wheel(notches) = pointer.kind else { return None };
-    Some(Turn { at: Point { x: px(pointer.x), y: px(pointer.y) }, by: (0, 0), notches: notches.into() })
+    Some(Turn { at: Point { x: px(pointer.x), y: px(pointer.y) }, by: (0, 0), notches: notches.into(), phase: ScrollPhase::Inertia })
 }
 
 // スクロールした位置と、動画の新しいフレームを画面に出す
@@ -301,6 +316,7 @@ fn show(stage: &mut Stage, now: f64) -> bool {
     let mut notches = 0;
     let mut fine: Vec<(i32, i32)> = Vec::new(); // トラックパッドのまとまり
     let mut open: Option<Turn> = None;          // 続きを足せるまとまり
+    let mut spent = stage.spent;
     let mut last = None;                        // ページが動くと分かった場所と向きと位置
     let waiting = modal::waiting_pointers().map(|event| (Some(event), turn(event, ground.scale)));
     for (event, next) in stage.giving.map(|turn| (None, Some(turn))).into_iter().chain(waiting) {
@@ -311,6 +327,12 @@ fn show(stage: &mut Stage, now: f64) -> bool {
             }
             break;
         };
+        if next.notches == 0 {
+            spent &= next.phase != ScrollPhase::Start;
+            if spent {
+                continue;
+            }
+        }
         if modal::keyboard().shift_pressed() || modal::keyboard().ctrl_pressed() {
             break;
         }
