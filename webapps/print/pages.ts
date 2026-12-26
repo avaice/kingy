@@ -42,7 +42,13 @@ function place(paper: Paper, width: number, height: number, grow: boolean): { sc
   return { scale, left: Math.round((paper.width - width * scale) / 2), top: Math.round((paper.height - height * scale) / 2) };
 }
 
-const lies = (width: number, height: number, paper: Paper): boolean => width > height !== paper.width > paper.height && width !== height;
+const lies = (width: number, height: number, paper: Size): boolean => width > height !== paper.width > paper.height && width !== height;
+
+// kingy.pdf で開いた PDF の印刷するページを、縮めも回しもせずに置けるか。用紙の大きさは pt。ranges が null なら、すべてのページ
+export function fits(paper: Size, ranges: [number, number][] | null): boolean {
+  return (kingy.pdf.pages() ?? []).every(({ width, height }, i) =>
+    ranges !== null && !ranges.some(([from, last]) => from <= i + 1 && i + 1 <= last) || width <= paper.width + SAME && height <= paper.height + SAME);
+}
 
 // kingy.pdf で開いた PDF
 export function pdfBook(paper: Paper): Book | null {
