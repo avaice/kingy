@@ -14,6 +14,9 @@ const NEAR_BITS: u32 = 20;
 // キックが鳴った瞬間にベースを下げる量と、元に戻るまでの長さ。
 const DUCK_DEPTH: f32 = 0.40;
 const DUCK_FRAMES: f32 = 0.13 * AUDIO_RATE as f32;
+// ベースの残響に足す量。残響とコーラスには、低音の締まりを保つよう約 150Hz より上だけを送る。
+const BASS_REVERB: f32 = 0.60;
+const BASS_LOW: f32 = 0.0195;
 const DEFAULT_DRUM_ROOM: u8 = 35;
 
 pub struct Playback {
@@ -487,6 +490,8 @@ fn ensemble(program: u8) -> f32 {
         4 | 5 => 0.55,             // エレクトリックピアノ
         16..=20 => 0.30,           // オルガン
         24..=28 => 0.40,           // ギター
+        32 => 0.45,                // ウッドベース
+        33..=39 => 0.90,           // エレキベース・シンセベース
         44 | 50..=54 => 0.40,       // ストリングス・声
         61..=63 => 0.45,           // ブラス
         80..=103 => 0.60,          // シンセ
@@ -510,6 +515,7 @@ struct Voice {
     reverb_scale: f32,
     ensemble: f32,
     bass: bool,
+    low: [f32; 2],
     punch: f32,
     pitch: f32,
     last_tuning: f32,
@@ -547,7 +553,7 @@ impl Voice {
         let velocity = if region.fixed_velocity <= 127 { region.fixed_velocity } else { velocity };
         Self {
             region: index, serial, phase: 0, age: 0, released: None, level: 0.0, amplitude: 0.0, filtered: [0.0; 2], resonator: None, motion: 0.0,
-            velocity: f32::from(velocity) / 127.0, reverb_scale, ensemble, bass,
+            velocity: f32::from(velocity) / 127.0, reverb_scale, ensemble, bass, low: [0.0; 2],
             punch: if channel == 9 && (is_kick(key) || matches!(key, 38 | 40)) { PUNCH } else { 0.0 },
             pitch: f32::from(region.pitch) + f32::from(pitch_key) * f32::from(region.scale),
             last_tuning: f32::INFINITY, step: 0,
@@ -609,7 +615,8 @@ impl Voice {
 
         let pan = (channel.pan + region.pan).clamp(-1.0, 1.0);
         let sides = [(1.0 - pan).min(1.0), (1.0 + pan).min(1.0)];
-        let reverb = (region.reverb + channel.reverb).min(1.0) * self.reverb_scale;
+        let extra = if self.bass { BASS_REVERB } else { 0.0 };
+        let reverb = (region.reverb + channel.reverb + extra).min(1.0) * self.reverb_scale;
         let chorus = (region.chorus + channel.chorus + self.ensemble).min(1.0);
         let room = if self.channel == 9 {
             let weight = match self.key {
@@ -624,6 +631,16 @@ impl Voice {
             0.0
         };
         add(&mut mix.dry, &sound, sides);
+        if self.bass {
+            let [mut first, mut second] = self.low;
+            for value in &mut sound[..size] {
+                first += (*value - first) * BASS_LOW;
+                *value -= first;
+                second += (*value - second) * BASS_LOW;
+                *value -= second;
+            }
+            self.low = [first, second];
+        }
         for (bus, send) in [(&mut mix.reverb, reverb), (&mut mix.chorus, chorus), (&mut mix.drum_room, room)] {
             if send > 0.0 {
                 add(bus, &sound, sides.map(|side| side * send));
