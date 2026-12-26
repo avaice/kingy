@@ -8,7 +8,7 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell, UnsafeCell};
 use web::net::{Credentials, Redirect, Tainting};
-use web::security::{self, Client, Context, Policies, Space, Storage};
+use web::security::{self, Client, Context, Policies, Sandbox, Space, Storage};
 use core::net::Ipv4Addr;
 use fetch::http::{Request, Response as HttpResponse};
 use fetch::url::percent_decode;
@@ -1148,6 +1148,7 @@ struct Ahead {
     csp: Policies,
     space: Space, // ページを取ってきた相手の場所
     storage: Storage, // 利用者がサイトに決めた、cookie の範囲
+    scripting: bool, // スクリプトを動かすページ
     policy: String, // <meta name=referrer> の値
     batch: Batch,
     urls: Vec<String>, // start_sheet に渡した番号の Sheet::key
@@ -1168,8 +1169,9 @@ impl Ahead {
         let mut batch = Batch::new(Initiator::default());
         batch.ahead = true;
         let csp = policies(headers, &base);
-        let storage = sites::of(base.as_str()).storage;
-        let mut ahead = Ahead { base, csp, space, storage, policy: String::new(), batch, urls: Vec::new(), queue: VecDeque::new(), got: Vec::new(), streams: Streams::new(), early: Vec::new() };
+        let site = sites::of(base.as_str());
+        let scripting = site.scripts && !csp.sandbox().blocks(Sandbox::SCRIPTS);
+        let mut ahead = Ahead { base, csp, space, scripting, storage: site.storage, policy: String::new(), batch, urls: Vec::new(), queue: VecDeque::new(), got: Vec::new(), streams: Streams::new(), early: Vec::new() };
         ahead.settle();
         ahead
     }
@@ -1210,17 +1212,19 @@ impl Ahead {
             self.urls.len() < AHEAD_SHEETS
         });
         // ふつうのスクリプト（モジュールでなく、CORS でないもの）と、すぐ出る画像
-        let mut scripts = 0;
-        each_tag(html, b"script", |attrs| {
-            let kind = attr(attrs, "type").unwrap_or("").trim().to_ascii_lowercase();
-            let classic = kind.is_empty() || kind.ends_with("javascript") || kind == "text/ecmascript";
-            if classic && attr(attrs, "nomodule").is_none() && attr(attrs, "crossorigin").is_none()
-                && let Some(src) = attr(attrs, "src")
-            {
-                scripts += usize::from(self.early(src, "script", attrs));
-            }
-            scripts < EARLY_SCRIPTS
-        });
+        if self.scripting {
+            let mut scripts = 0;
+            each_tag(html, b"script", |attrs| {
+                let kind = attr(attrs, "type").unwrap_or("").trim().to_ascii_lowercase();
+                let classic = kind.is_empty() || kind.ends_with("javascript") || kind == "text/ecmascript";
+                if classic && attr(attrs, "nomodule").is_none() && attr(attrs, "crossorigin").is_none()
+                    && let Some(src) = attr(attrs, "src")
+                {
+                    scripts += usize::from(self.early(src, "script", attrs));
+                }
+                scripts < EARLY_SCRIPTS
+            });
+        }
         let mut images = 0;
         each_tag(html, b"img", |attrs| {
             let lazy = attr(attrs, "loading").is_some_and(|loading| loading.eq_ignore_ascii_case("lazy"));

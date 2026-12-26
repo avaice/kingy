@@ -96,7 +96,6 @@ struct Loaded {
     base: Url,
     viewport: Viewport,
     env: Env,
-    script: bool,
     time: f64, // アニメーションの時刻（1/1000 秒）
 }
 
@@ -587,13 +586,13 @@ impl Screen {
     }
 
     // doc を、幅 width・高さ height（画素）の範囲に並べる。並べられなければ doc を返す
-    // scale は倍率（%）。script は JS が動いているページ
-    pub fn layout(&mut self, doc: Doc, base: &Url, width: i32, height: i32, scale: u32, script: bool) -> Result<(), Doc> {
+    // scale は倍率（%）。script は JS のエンジンを使うページ、scripting はページのスクリプトも動かすページ
+    pub fn layout(&mut self, doc: Doc, base: &Url, width: i32, height: i32, scale: u32, script: bool, scripting: bool) -> Result<(), Doc> {
         let scale = 64 * scale / 100; // CSS の 1px が何画素か（1/64 単位）
-        let env = Env { width: width as u32 * 64 / scale, height: height as u32 * 64 / scale, scale, ..Env::default() };
+        let env = Env { width: width as u32 * 64 / scale, height: height as u32 * 64 / scale, scale, scripting, ..Env::default() };
         let mut cache = style::Cache::new();
         let extra = if self.kit { crate::kit::STYLE } else { "" };
-        let mut sheets = Box::new(style::fresh(doc.get(), script, extra));
+        let mut sheets = Box::new(style::fresh(doc.get(), scripting, extra));
         let mut parts = style::Parts::default();
         if !self.inner {
             net::forget_sheets();
@@ -621,7 +620,7 @@ impl Screen {
         let mut layouter = Layouter::new();
         layouter.bars = true;
         self.selection = None;
-        self.page = Some(Loaded { cascade: Some(cascade), sheets, parts, faces, cache, styles, states, layouter, doc, base: base.clone(), viewport, env, script, time: crate::live::now_ms() });
+        self.page = Some(Loaded { cascade: Some(cascade), sheets, parts, faces, cache, styles, states, layouter, doc, base: base.clone(), viewport, env, time: crate::live::now_ms() });
         if let Some(page) = self.page.as_mut() {
             page.doc.get_mut().take_changes(); // 並べる前の変更は、もう入っている
         }
@@ -693,7 +692,7 @@ impl Screen {
             let mut whole = false;
             if style::bloated(&page.sheets) {
                 // 外した分が溜まったので、古いものを先に捨てて作り直す
-                page.sheets = Box::new(style::fresh(page.doc.get(), page.script, extra));
+                page.sheets = Box::new(style::fresh(page.doc.get(), page.env.scripting, extra));
                 let later = page.parts.later.take();
                 page.parts = style::Parts::default();
                 page.parts.later = later;

@@ -15,11 +15,12 @@ pub struct Site {
     pub popups: bool,    // 操作の後に、新しいウィンドウを開いてよい
     pub autoplay: Autoplay, // 音の出る再生
     pub storage: Storage,   // cookie と localStorage
+    pub scripts: bool,      // スクリプトを動かしてよい
 }
 
 impl Default for Site {
     fn default() -> Site {
-        Site { clipboard: true, popups: true, autoplay: Autoplay::AfterActivation, storage: Storage::Allowed }
+        Site { clipboard: true, popups: true, autoplay: Autoplay::AfterActivation, storage: Storage::Allowed, scripts: true }
     }
 }
 
@@ -45,6 +46,7 @@ pub fn parse(text: &str, name: &str) -> Site {
             match field {
                 "clipboard=block" => site.clipboard = false,
                 "popups=block" => site.popups = false,
+                "scripts=block" => site.scripts = false,
                 "storage=block" => site.storage = Storage::Blocked,
                 "storage=first-party" if site.storage != Storage::Blocked => site.storage = Storage::FirstParty,
                 "autoplay=block" => site.autoplay = Autoplay::Blocked,
