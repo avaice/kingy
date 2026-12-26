@@ -890,6 +890,16 @@ impl Live {
         web::Page::cancel_refresh(&mut self.vm);
     }
 
+    // ほかの文書へ移り始めた
+    pub fn hold_refresh(&mut self) {
+        web::Page::hold_refresh(&mut self.vm);
+    }
+
+    // 文書が替わらずに移動が終わった
+    pub fn resume_refresh(&mut self) {
+        web::Page::resume_refresh(&mut self.vm);
+    }
+
     // スクリプトを動かす前に、前からある履歴を渡す
     pub fn set_history(&mut self, history: &History) {
         web::Page::set_history(&mut self.vm, history.before, &history.entries, history.at, history.after);

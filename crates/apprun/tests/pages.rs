@@ -15,7 +15,7 @@ use webview::net::Url;
 use webview::page::Page;
 
 const SIZE: (usize, usize) = (400, 300);
-const PAGES: [(&str, &str); 22] = [
+const PAGES: [(&str, &str); 23] = [
     ("/wide", "<body style='margin:0'><div id=a style='width:1000px;height:900px;background:linear-gradient(90deg, red 500px, blue 500px)'></div>"),
     ("/vertical", "<html style='writing-mode:vertical-rl'><body style='margin:0'><div style='width:400px;background:red'></div><div id=a style='width:600px;background:blue'></div>"),
     ("/rtl", "<html dir=rtl><body style='margin:0'><div id=a style='width:1000px;height:10px'></div>"),
@@ -36,6 +36,7 @@ const PAGES: [(&str, &str); 22] = [
     ("/meta", "<meta http-equiv=refresh content='0; url=/narrow'>"),
     ("/header", "header"),
     ("/later", "<meta http-equiv=refresh content='2; url=/narrow'>"),
+    ("/file", "file"),
     ("/submit", "<form id=f method=post action=/narrow></form><script>f.submit()</script>"),
     ("/two", "<input id=p value=pp><a id=q href=#>q</a>"),
 ];
@@ -63,7 +64,8 @@ impl Browser {
                     }
                     let body = PAGES.iter().find(|page| page.0 == path).map_or("", |page| page.1);
                     let refresh = if path == "/header" { "Refresh: 0; url=/narrow\r\n" } else { "" };
-                    let _ = write!(stream, "HTTP/1.1 200 x\r\n{refresh}Content-Type: text/html\r\nConnection: close\r\nContent-Length: {}\r\n\r\n<!doctype html>{body}", body.len() + 15);
+                    let kind = if path == "/file" { "application/octet-stream" } else { "text/html" };
+                    let _ = write!(stream, "HTTP/1.1 200 x\r\n{refresh}Content-Type: {kind}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n<!doctype html>{body}", body.len() + 15);
                 });
             }
         });
@@ -344,6 +346,11 @@ fn passing(b: &mut Browser) {
     b.open("/slow");
     b.wait();
     assert_eq!(b.eval("location.pathname"), "/slow");
+    // ファイルを保存するだけなら、続きを待って移る
+    b.open("/later");
+    b.eval("location = '/file'");
+    b.until("location.pathname", "/later");
+    b.until("location.pathname + document.readyState", "/narrowcomplete");
     // 中止したら移らない
     b.open("/later");
     b.page.op(WebviewOp::Stop);

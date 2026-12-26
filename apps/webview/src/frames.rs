@@ -335,7 +335,7 @@ impl Frame {
             frames.streams.abort(old.id);
         }
         if let Some(live) = child.frame.as_mut().and_then(|frame| frame.live.as_mut()) {
-            live.cancel_refresh();
+            live.hold_refresh();
         }
         let mut request = net::page_request(if body.is_some() { "POST" } else { "GET" }, url.clone());
         if let Some(body) = body {
@@ -545,6 +545,7 @@ impl Frame {
         let mut go = None;
         if let Some(asked) = asked {
             let from = frame.initiator();
+            let leaving = asked.submit.is_some() || asked.navigate.is_some();
             if let Some(dialog) = asked.link_dialog {
                 requests.link_dialog = Some(dialog);
             }
@@ -564,6 +565,9 @@ impl Frame {
                 go = Url::parse(&url, None).ok().map(|url| Visiting::asked(from, url));
             } else if asked.reload {
                 go = Some(Visiting::asked(from, url));
+            }
+            if let (None, Some(live)) = (&go, frame.live.as_mut().filter(|_| leaving)) {
+                live.resume_refresh();
             }
         }
         // 見えている所か、その近くにあるものだけを描く

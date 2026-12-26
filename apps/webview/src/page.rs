@@ -737,7 +737,7 @@ impl Page {
 
     fn go(&mut self, mut to: Visiting, place: Place, asked: bool) {
         hsts::upgrade(&mut to.url); // 任せる子は、つなぐ URL で決まる
-        self.cancel_refresh();
+        self.hold_refresh();
         self.close_question();
         self.dropped |= matches!(self.load, Some(Load::Elsewhere(..)));
         let active = self.active();
@@ -753,6 +753,7 @@ impl Page {
     fn depart(&mut self, go: Go) {
         self.catch_up();
         self.stop_document();
+        self.hold_refresh();
         self.handovers += 1;
         self.load = Some(Load::Elsewhere(Box::new(Elsewhere { turn: self.handovers, ..Elsewhere::default() }), go));
         self.handover = true;
@@ -776,6 +777,7 @@ impl Page {
             }
             if matches!(self.load, Some(Load::Elsewhere(..))) {
                 self.load = None;
+                self.resume_refresh();
                 let text = kingy::tr("The data to send is too large.", "送るデータが大きすぎます");
                 self.frame.dialogs(vec![notice(text.into())]);
             }
@@ -924,14 +926,20 @@ impl Page {
         }
     }
 
-    fn cancel_refresh(&mut self) {
+    fn hold_refresh(&mut self) {
         if let Some(live) = self.frame.live.as_mut() {
-            live.cancel_refresh();
+            live.hold_refresh();
+        }
+    }
+
+    // 文書を替えずに移動が終わったら、出ている文書の refresh を続ける
+    fn resume_refresh(&mut self) {
+        if let Some(live) = self.frame.live.as_mut() {
+            live.resume_refresh();
         }
     }
 
     fn stop(&mut self) {
-        self.cancel_refresh();
         if let (Some(go), true) = (self.going(), self.entries.is_empty() && !self.vacant) {
             // まだ何も出していない。行き先だけ覚えておく
             let source = Source::of(&go.to);
@@ -952,6 +960,7 @@ impl Page {
             net::forget_ahead();
             self.dropped |= matches!(self.load, Some(Load::Elsewhere(..)));
             self.load = None;
+            self.resume_refresh();
         }
     }
 
@@ -1077,7 +1086,12 @@ impl Page {
             WebviewOp::Back => self.traverse(-1, false),
             WebviewOp::Forward => self.traverse(1, false),
             WebviewOp::Reload => self.reload(false),
-            WebviewOp::Stop => self.stop(),
+            WebviewOp::Stop => {
+                if let Some(live) = self.frame.live.as_mut() {
+                    live.cancel_refresh();
+                }
+                self.stop();
+            }
             WebviewOp::CancelDownload => {
                 self.saving.borrow_mut().take(); // 途中のファイルは消える
             }
@@ -1173,6 +1187,7 @@ impl Page {
     // ページは変えずに、保存するか聞く
     fn ask_to_save(&mut self, view: &Viewport, source: Source, file: Download, head: Vec<u8>) {
         self.stop_document();
+        self.resume_refresh();
         if self.entries.is_empty() && !self.vacant {
             // ダイアログは文書の上に出す
             self.show(view, source, &[], b"", Place::Push);
@@ -1311,6 +1326,14 @@ impl Page {
 
     // ページに頼まれたこと
     pub fn requests(&mut self, requests: Requests) {
+        let leaving = requests.submit.is_some() || requests.navigate.is_some() || requests.reload || !requests.traverse.is_empty();
+        self.follow_requests(requests);
+        if leaving && !self.loading_document() {
+            self.resume_refresh(); // 断ったか、行き先がなかった
+        }
+    }
+
+    fn follow_requests(&mut self, requests: Requests) {
         if let Some(dialog) = requests.link_dialog {
             self.frame.dialogs(vec![dialog]);
         }
