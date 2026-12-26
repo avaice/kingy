@@ -520,12 +520,13 @@ async function watch(printer: Printer, job: Job, mine: { stopping: boolean; stop
   }
 }
 
-async function stop(): Promise<void> {
-  if (working === null || current === null || working.stopping) return;
+// 中止できたら true
+async function stop(): Promise<boolean> {
+  if (working === null || current === null || working.stopping) return true;
   const mine = working;
   if (mine.job === 0) {
     mine.canceller.cancel();
-    return;
+    return true;
   }
   mine.stopping = true;
   render();
@@ -535,8 +536,12 @@ async function stop(): Promise<void> {
   } catch {
     mine.stopping = false;
     render();
-    if (working === mine) await message(t("cancelFailed"));
+    if (working === mine) {
+      await message(t("cancelFailed"));
+      return false;
+    }
   }
+  return true;
 }
 
 let asking = false;
@@ -546,7 +551,8 @@ async function askClose(): Promise<void> {
   asking = true;
   const answer = await kingy.dialog({ text: t("closeText"), icon: "warning", buttons: [{ label: t("stop"), value: "yes" }, { label: t("cancel"), value: "" }] });
   asking = false;
-  if (answer.button === "yes") kingy.exit();
+  // 答える前に、プリンターが受け付けていることがある
+  if (answer.button === "yes" && await stop()) kingy.exit();
 }
 
 // 選んだ設定を残したまま、状態だけを新しくする
