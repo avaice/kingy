@@ -3,6 +3,7 @@
 extern crate alloc;
 
 mod bank;
+mod effects;
 mod midi;
 mod synth;
 

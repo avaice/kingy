@@ -1,7 +1,8 @@
 KingyGM instrument bank
 
 Derived from FluidR3Mono GM 2.315. The waves have been resampled,
-shortened and ADPCM-encoded, and the key ranges have been adapted.
+shortened and ADPCM-encoded, and the key ranges, levels and filters have been
+adapted.
 
 FluidR3Mono_GM.sf2
 ---
