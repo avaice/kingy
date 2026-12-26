@@ -487,7 +487,7 @@ function showPicture(name: string | null): void {
   picture.classList.toggle("app", src !== null);
 }
 
-// USB メモリ・ダウンロード（エクスプローラーで開く）、区切り、設定・タスクマネージャー・システム
+// ユーザースペース・ダウンロード（エクスプローラーで開く）、区切り、設定・タスクマネージャー・システム
 function fillPlaces(): void {
   placesBox.textContent = "";
   const add = (label: string, name: string, argument: string): void => {
@@ -501,7 +501,7 @@ function fillPlaces(): void {
   };
   const hasExplorer = exists("explorer");
   if (hasExplorer) {
-    add(t("usbDrive"), "explorer", "");
+    add(t("userSpace"), "explorer", "");
     add(t("downloads"), "explorer", "downloads");
   }
   const system = ["settings", "taskmgr", "sysinfo"].filter(exists);

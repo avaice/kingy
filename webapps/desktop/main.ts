@@ -25,8 +25,8 @@ declare const kingy: {
 const t = (key: string, vars?: Vars): string => kingy.t(key, vars);
 const DIR = "desktop";
 const ORDER = "system/config/desktop.txt";
-const CELL_W = 76;
-const CELL_H = 72;
+const CELL_W = 84;
+const CELL_H = 80;
 const PAD = 4;
 const NAME_MAX = 255;
 

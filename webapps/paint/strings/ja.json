@@ -15,5 +15,5 @@
   "loadFailed": "読み込めませんでした", "tooLarge": "ファイルが大きすぎます", "saveFailed": "保存できませんでした",
   "noMemory": "メモリが足りません",
   "badName": "この名前は使えません", "noFile": "ファイルが見つかりません",
-  "userSpace": "ユーザー領域"
+  "userSpace": "ユーザースペース"
 }
