@@ -446,7 +446,8 @@ async function start(): Promise<void> {
     let job: Job;
     let flaw: string | null = null;
     if (whole && gray) {
-      job = await printPdf(printer, now, settings, from.path, ranges ? parseRange(range, from.count ?? 0) : null, fits({ width: (media.width * 72) / 2540, height: (media.height * 72) / 2540 }), canceller);
+      const chosen = ranges ? parseRange(range, from.count ?? 0) : null;
+      job = await printPdf(printer, now, settings, from.path, chosen, fits({ width: (media.width * 72) / 2540, height: (media.height * 72) / 2540 }, chosen), canceller);
     } else if (now.raster !== null) {
       const book = await bookOf(from, paper, canceller);
       if (book === null) throw new Error("read");

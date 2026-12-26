@@ -316,9 +316,10 @@ fn pdf_is_sent_as_it_is() {
 }
 
 #[test]
-fn only_larger_pdf_is_scaled_by_the_printer() {
-    let same = print("same", PDF, "a.pdf", &pdf(&[(595, 842), (842, 595)]), &[]);
-    assert!(same.has("print-scaling", b"none"));
-    let larger = print("larger", PDF, "a.pdf", &pdf(&[(595, 842), (842, 1191)]), &[]);
-    assert!(!larger.has("print-scaling", b"none"));
+fn pages_that_fit_the_paper_are_not_scaled() {
+    let scaled = |name, sizes: &[(u32, u32)], steps: &[&str]| !print(name, PDF, "a.pdf", &pdf(sizes), steps).has("print-scaling", b"none");
+    assert!(!scaled("same", &[(595, 842), (420, 595)], &[]));
+    assert!(scaled("larger", &[(595, 842), (842, 1191)], &[]));
+    assert!(scaled("turned", &[(595, 842), (842, 595)], &[]));
+    assert!(!scaled("chosen", &[(595, 842), (842, 1191)], &["click #some", "click #range", "text 1"]));
 }

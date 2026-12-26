@@ -44,12 +44,10 @@ function place(paper: Paper, width: number, height: number, grow: boolean): { sc
 
 const lies = (width: number, height: number, paper: Size): boolean => width > height !== paper.width > paper.height && width !== height;
 
-// kingy.pdf で開いた PDF を、縮めずに置けるか。用紙の大きさは pt
-export function fits(paper: Size): boolean {
-  return (kingy.pdf.pages() ?? []).every(({ width, height }) => {
-    const [w, h] = lies(width, height, paper) ? [height, width] : [width, height];
-    return w <= paper.width + SAME && h <= paper.height + SAME;
-  });
+// kingy.pdf で開いた PDF の印刷するページを、縮めも回しもせずに置けるか。用紙の大きさは pt。ranges が null なら、すべてのページ
+export function fits(paper: Size, ranges: [number, number][] | null): boolean {
+  return (kingy.pdf.pages() ?? []).every(({ width, height }, i) =>
+    ranges !== null && !ranges.some(([from, last]) => from <= i + 1 && i + 1 <= last) || width <= paper.width + SAME && height <= paper.height + SAME);
 }
 
 // kingy.pdf で開いた PDF
