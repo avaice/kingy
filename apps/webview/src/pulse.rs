@@ -72,7 +72,7 @@ struct Stage {
     surface: *mut Surface, // ページのループが持つ面。null なら動かさない
     base: usize,           // start を呼んだときのスタックの位置
     playing: Vec<Playing>,
-    played: f64, // 最後に動画を進めた時刻
+    play_at: f64, // 次に動画を進める時刻
     ground: Option<Ground>,
     giving: Option<Turn>, // ページに渡している途中のイベント
     busy: bool,
@@ -88,7 +88,7 @@ static STAGE: Static<Stage> = Static(UnsafeCell::new(Stage {
     surface: core::ptr::null_mut(),
     base: 0,
     playing: Vec::new(),
-    played: 0.0,
+    play_at: 0.0,
     ground: None,
     giving: None,
     busy: false,
@@ -131,7 +131,7 @@ pub fn play(vm: *const Vm, page: Option<(Rc<RefCell<Screen>>, Rc<RefCell<Vec<i16
     match page {
         Some(_) if !running() => {}
         Some((screen, pcm)) => {
-            stage.played = now_ms();
+            stage.play_at = now_ms() + MEDIA_MS;
             if !stage.playing.iter().any(|playing| playing.vm == vm) {
                 stage.playing.push(Playing { vm, screen, pcm });
             }
@@ -190,17 +190,22 @@ fn beat() {
     }
     let now = now_ms();
     stage.busy = true;
-    if !stage.playing.is_empty() && now - stage.played >= MEDIA_MS {
-        stage.played = now;
+    if !stage.playing.is_empty() && now >= stage.play_at {
         for playing in &stage.playing {
             // SAFETY: Vm は Live の Box の中にあり、Live を捨てるときに forget を呼ぶ
             if let Some(vm) = unsafe { playing.vm.as_ref() } {
                 live::play_on(vm, &playing.screen, &playing.pcm, now);
             }
         }
+        // 復号が遅くても、スクリプトに同じだけの時間を残す
+        let end = now_ms();
+        stage.play_at = end + MEDIA_MS.max(end - now);
+        stage.busy = false;
+        return; // 描くのは、次に呼ばれたとき
     }
     if now - stage.drawn >= FRAME_MS && show(stage, now) {
-        stage.drawn = now_ms();
+        let end = now_ms();
+        stage.drawn = end + (end - now - FRAME_MS).max(0.0);
     }
     stage.busy = false;
 }
