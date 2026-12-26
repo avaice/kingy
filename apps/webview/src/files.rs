@@ -14,6 +14,7 @@ use web::security::Storage;
 use crate::api::{self, Static, allowed};
 use crate::cookie::{self, Scope};
 use crate::download;
+use crate::guard;
 use crate::hsts;
 use crate::net::{self, Url};
 use crate::page::message;
@@ -58,17 +59,19 @@ const SESSION_VISIT: u64 = 16; // 一番上の文書の出どころ
 const SESSION_EMBED: u64 = 17; // 一番上の文書の出どころ、読み込む文書の出どころ、URL
 const SESSION_LOAD: u64 = 18; // 一番上の文書の出どころ、使う文書の出どころ → 名前と値
 const SESSION_SAVE: u64 = 19; // 一番上の文書の出どころ、使う文書の出どころ、名前と値
+const SETTLE: u64 = 20; // 最初に開く URL
 const PATH_MAX: usize = 64 << 10; // 頼みに入れる URL のパスの長さ
 const CHECK_EVERY: usize = 1 << 20; // 書けたかを確かめる間隔（byte）
 const OPENED: usize = 256;
 
 // 誰がファイルを扱うか
-#[derive(Clone, Copy, PartialEq)]
 enum Role {
-    Own,         // このタスクが自分で
-    Fresh,       // 子のタスク。まだ何も開いていない
-    Page(bool), // 子のタスク。権限を手放した。true なら、手元のファイルを見せるために READ だけ残した
+    Own,                  // このタスクが自分で
+    Fresh,                // 子のタスク。まだ何も開いていない
+    Page(Option<String>), // 子のタスク。権限を手放した。開けるのは、owner がこれのページだけ（None なら、まだ決まっていない）
 }
+
+const LOCAL: &str = "file:"; // 手元のファイルの owner。見せる子には READ だけ残す
 
 static ROLE: Static<Role> = Static(UnsafeCell::new(Role::Own));
 
@@ -82,24 +85,42 @@ pub fn start_child() {
     *ROLE.get() = Role::Fresh;
 }
 
-// url を開く前に呼ぶ。子のタスクなら、url に要らない権限を手放す。もう手放していて開けなければ false
+// url のページを任せる子の名前。サイトごとに分ける。どの子で開いてもよいもの（アプリの中身など）は None
+pub fn owner(url: &Url) -> Option<String> {
+    if is_local(url) { Some(LOCAL.into()) } else { session::site(url.as_str()) }
+}
+
+// url を開く前に呼ぶ。子のタスクなら、url に要らない権限を手放し、開けるサイトを決める。もう決まっていて開けなければ false
 pub fn confine(url: &Url) -> bool {
-    let local = is_local(url);
-    match *ROLE.get() {
-        Role::Own => true,
+    let owner = owner(url);
+    let local = owner.as_deref() == Some(LOCAL);
+    match ROLE.get() {
+        Role::Own => return true,
         Role::Fresh => {
             let dropped = Permission::Write as u8 | if local { 0 } else { Permission::Read as u8 };
             api::drop_permissions(kingy::permissions() & !dropped);
-            *ROLE.get() = Role::Page(local);
-            true
         }
-        Role::Page(now) => now == local || !local && !matches!(url.scheme(), "http" | "https"),
+        Role::Page(None) if !local => {}
+        Role::Page(_) => return stays(url),
+    }
+    if owner.is_some() {
+        tell(order(SETTLE).text(url.as_str()));
+    }
+    *ROLE.get() = Role::Page(owner);
+    true
+}
+
+// このタスクで開けるか
+pub fn stays(url: &Url) -> bool {
+    match ROLE.get() {
+        Role::Page(now) => owner(url).is_none_or(|owner| now.as_ref() == Some(&owner)),
+        _ => true,
     }
 }
 
 // このタスクが自分で覚えておくか。子のタスクは、親に頼む
 pub fn own() -> bool {
-    *ROLE.get() == Role::Own
+    matches!(ROLE.get(), Role::Own)
 }
 
 fn order(kind: u64) -> Fields {
@@ -138,26 +159,37 @@ fn read(path: &str) -> Vec<u8> {
     kingy::read_file(path, &mut data).map_or(Vec::new(), |_| data)
 }
 
-// localStorage のファイル（なければ空）。frame は、別のサイトの中の iframe か
-pub fn load_storage(origin: &str, frame: bool) -> Vec<u8> {
+// 別のサイトの中の iframe の分は、一番上の文書のサイトごとに分ける
+fn storage_key(origin: &str, top: Option<&str>) -> String {
+    top.map_or(origin.into(), |top| format!("{origin} {top}"))
+}
+
+// localStorage のファイル（なければ空）。top は、別のサイトの中の iframe のとき、一番上の文書のサイト（子のタスクの分は、親が決める）
+pub fn load_storage(origin: &str, top: Option<&str>) -> Vec<u8> {
     if !own() {
-        return ask(order(LOAD).text(origin).number(frame.into()));
+        return ask(order(LOAD).text(origin));
     }
-    let name = storage_name(origin);
+    let key = storage_key(origin, top);
+    let name = storage_name(&key);
     let data = read(&storage_path(&name));
-    if !frame && !data.is_empty() && allowed(Permission::Write) {
+    // 名前が同じになった、ほかの出どころのものは渡さない
+    let Some(rest) = data.strip_prefix(key.as_bytes()).filter(|rest| rest.starts_with(b"\n")) else { return Vec::new() };
+    if top.is_some() {
+        return [origin.as_bytes(), rest].concat();
+    }
+    if allowed(Permission::Write) {
         touch(&name);
     }
     data
 }
 
 // data が空なら消す。大きすぎて書かなかったら false
-pub fn save_storage(origin: &str, data: &[u8], frame: bool) -> bool {
+pub fn save_storage(origin: &str, data: &[u8], top: Option<&str>) -> bool {
     if !own() {
         // 断られることがあるときだけ、返事を待つ
-        let wait = frame && data.len() > FRAME_MAX;
+        let wait = top.is_some() && data.len() > FRAME_MAX;
         let mut fields = order(SAVE);
-        let order = fields.text(origin).bytes(data).number(frame.into()).number(wait.into());
+        let order = fields.text(origin).bytes(data).number(wait.into());
         if wait {
             return !ask(order).is_empty();
         }
@@ -167,15 +199,21 @@ pub fn save_storage(origin: &str, data: &[u8], frame: bool) -> bool {
     if !allowed(Permission::Read) || !allowed(Permission::Write) {
         return true;
     }
-    let name = storage_name(origin);
-    if !make_room(origin, &name, data.len(), frame) {
+    let key = storage_key(origin, top);
+    let name = storage_name(&key);
+    let path = storage_path(&name);
+    let rest = data.strip_prefix(origin.as_bytes()).filter(|rest| rest.starts_with(b"\n"));
+    if rest.is_none() && !data.is_empty() || written_key(&path).is_some_and(|written| written != key) {
         return false;
     }
-    let path = storage_path(&name);
-    if data.is_empty() {
-        kingy::delete(&path);
-    } else {
-        kingy::write_file(&path, data);
+    let site = session::site(origin).unwrap_or_default();
+    if !make_room(storage_key(&site, top), &name, data.len(), top.is_some()) {
+        return false;
+    }
+    match rest {
+        None => _ = kingy::delete(&path),
+        Some(rest) if top.is_some() => _ = kingy::write_file(&path, &[key.as_bytes(), rest].concat()),
+        Some(_) => _ = kingy::write_file(&path, data),
     }
     true
 }
@@ -190,7 +228,8 @@ pub fn forget(url: &Url, sessions: &RefCell<Sessions>) {
     let Some(site) = session::site(url.as_str()).filter(|_| allowed(Permission::Read) && allowed(Permission::Write)) else { return };
     let mut list = stored();
     let all = list.len();
-    list.retain(|stored| session::host(&stored.site) != session::host(&site) || kingy::delete(&storage_path(&stored.name)).is_none());
+    let host = session::host(&site);
+    list.retain(|stored| stored.site.split(' ').all(|site| session::host(site) != host) || kingy::delete(&storage_path(&stored.name)).is_none());
     if list.len() < all {
         keep_list(&list);
     }
@@ -284,7 +323,7 @@ struct Stored {
     name: String,
     size: usize,
     frame: bool, // 別のサイトの中の iframe だけが使った
-    site: String,
+    site: String, // 使う文書のサイト。iframe なら、空白で区切って、一番上の文書のサイトも
 }
 
 // 使った順に並べた一覧（1 行に「名前 大きさ frame サイト」）。ほかのウィンドウと同時に書くと行が消えるので、一覧にないファイルは、今書かれたものとする
@@ -302,17 +341,20 @@ fn stored() -> Vec<Stored> {
     list.retain(|stored| missing.remove(stored.name.as_str()));
     list.extend(missing.into_iter().map(|name| {
         let path = storage_path(name);
-        Stored { name: name.into(), size: kingy::read_file(&path, &mut []).unwrap_or(0), frame: false, site: written_site(&path) }
+        let key = written_key(&path).unwrap_or_default();
+        let (origin, top) = key.split_once(' ').map_or((&*key, None), |(origin, top)| (origin, Some(top)));
+        let site = storage_key(&session::site(origin).unwrap_or_default(), top);
+        Stored { name: name.into(), size: kingy::read_file(&path, &mut []).unwrap_or(0), frame: top.is_some(), site }
     }));
     list
 }
 
-// localStorage のファイルの 1 行目（出どころ）のサイト
-fn written_site(path: &str) -> String {
-    let mut head = [0u8; 512];
-    let len = kingy::read_file_at(path, 0, &mut head).unwrap_or(0).min(head.len());
-    let line = head[..len].split(|&b| b == b'\n').next().unwrap_or(&[]);
-    core::str::from_utf8(line).ok().and_then(session::site).unwrap_or_default()
+// localStorage のファイルの 1 行目（storage_key）。ファイルがなければ None
+fn written_key(path: &str) -> Option<String> {
+    let mut head = [0u8; 1024];
+    let len = kingy::read_file_at(path, 0, &mut head)?.min(head.len());
+    let line = head[..len].split(|&b| b == b'\n').next()?;
+    Some(String::from_utf8_lossy(line).into_owned())
 }
 
 fn keep_list(list: &[Stored]) {
@@ -336,8 +378,7 @@ fn touch(name: &str) {
 
 // name に size byte を書く前に、一覧に入れて、上限を超える分を古いものから消す。書けなければ false。
 // iframe が書いたものは、数と 1 つの大きさを別に決めておき、開いたページのものを消さないようにする
-fn make_room(origin: &str, name: &str, size: usize, frame: bool) -> bool {
-    let site = session::site(origin).unwrap_or_default();
+fn make_room(site: String, name: &str, size: usize, frame: bool) -> bool {
     let mut list = stored();
     let old = list.iter().position(|stored| stored.name == name);
     let frame = frame && old.is_none_or(|at| list[at].frame);
@@ -514,12 +555,12 @@ impl Opened {
         local || !is_local(url) || self.0.contains(&document(url))
     }
 
-    // 子が、to への移動と履歴を引き継いでよいか。引き継ぐのは、種類の違う子へだけ
-    pub fn hands_over(&mut self, local: Option<bool>, to: &Url, history: &[&Url]) -> bool {
-        if local != Some(!is_local(to)) {
+    // from の子が、to への移動と履歴を引き継いでよいか。引き継ぐのは、別の子で開くものだけ
+    pub fn hands_over(&mut self, from: Option<&str>, to: &Url, history: &[&Url]) -> bool {
+        if owner(to).is_none_or(|to| Some(&*to) == from) {
             return false;
         }
-        if local == Some(true) {
+        if from == Some(LOCAL) {
             self.add_all(history);
         }
         let known: BTreeSet<&String> = self.0.iter().collect();
@@ -531,40 +572,118 @@ fn address(order: &mut Reader) -> Option<Url> {
     Url::parse(&order.text()?, None).ok()
 }
 
+// 出どころとして正しい形か
+fn proper(origin: &str) -> bool {
+    match Url::parse(origin, None) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") => guard::origin_of(&url) == origin,
+        _ => !origin.contains([' ', '\n']),
+    }
+}
+
 // 親の側。子のタスク 1 つの頼みを受ける
 pub struct Desk {
     outputs: Vec<(u64, Output)>,
     saved: VecDeque<String>, // 書き終えたファイル
     forgetting: VecDeque<Url>, // 子が前の文書を止めたら、データを消すサイト
     sessions: Rc<RefCell<Sessions>>, // ウィンドウで 1 つ
+    owner: Option<String>, // この子で開くページ（owner）。ほかのサイトのデータは渡さない
+    stage: Stage,
+    entered: Option<String>, // 出す前に sessions で開いたサイト
+}
+
+#[derive(PartialEq)]
+enum Stage {
+    Arriving, // 引き継いだ移動を読み込んでいる
+    Shown,
+    Left,
 }
 
 // 子が消すように頼まずに終わっても、消す
 impl Drop for Desk {
     fn drop(&mut self) {
+        self.leave();
         self.forgetting.iter().for_each(|url| forget(url, &self.sessions));
     }
 }
 
 impl Desk {
     pub fn new(sessions: Rc<RefCell<Sessions>>) -> Desk {
-        Desk { outputs: Vec::new(), saved: VecDeque::new(), forgetting: VecDeque::new(), sessions }
+        Desk { outputs: Vec::new(), saved: VecDeque::new(), forgetting: VecDeque::new(), sessions, owner: None, stage: Stage::Shown, entered: None }
     }
 
     pub fn forget(&mut self, url: Url) {
         self.forgetting.push_back(url);
     }
 
-    // local は、子に手元のファイルを見せているか。返事があれば返す
-    pub fn serve(&mut self, order: &[u8], local: bool) -> Option<Vec<u8>> {
+    // 子が開くページを決める。変えられない
+    pub fn settle(&mut self, url: &Url) {
+        if self.owner.is_none() {
+            self.owner = owner(url);
+        }
+    }
+
+    // 引き継いだ移動を、url から始める
+    pub fn arrive(&mut self, url: &Url) {
+        self.settle(url);
+        self.stage = Stage::Arriving;
+    }
+
+    // 画面に出した。前のページのサイトから離れる。手元のファイルなら、前のサイトへ戻ることがあるので、離れたことにしない
+    pub fn show(&mut self) {
+        (self.stage, self.entered) = (Stage::Shown, None);
+        if let Some(owner) = self.owner.as_deref().filter(|&owner| owner != LOCAL) {
+            let mut sessions = self.sessions.borrow_mut();
+            sessions.enter(owner);
+            sessions.stay(Some(owner));
+        }
+    }
+
+    // 画面に出さなくなったか、出さずに終わった
+    pub fn leave(&mut self) {
+        self.stage = Stage::Left;
+        if let Some(entered) = self.entered.take() {
+            self.sessions.borrow_mut().leave(&entered);
+        }
+    }
+
+    // ファイルを受け取っている途中か
+    pub fn saving(&self) -> bool {
+        !self.outputs.is_empty()
+    }
+
+    pub fn owner(&self) -> Option<&str> {
+        self.owner.as_deref()
+    }
+
+    pub fn local(&self) -> bool {
+        self.owner() == Some(LOCAL)
+    }
+
+    // 子のサイトか（手元のファイルなどは、どのサイトでもない）
+    fn owns(&self, url: &str) -> bool {
+        session::site(url).as_deref() == self.owner().filter(|_| !self.local())
+    }
+
+    // origin の localStorage を、どのサイトの中の iframe の分として渡すか
+    fn top(&self, origin: &str) -> Option<&str> {
+        if self.owns(origin) { None } else { Some(self.owner().unwrap_or(LOCAL)) }
+    }
+
+    // url の cookie を渡してよい範囲
+    fn scope(&self, url: &Url, asked: Scope) -> Scope {
+        if self.owns(url.as_str()) { asked } else { Scope::CROSS }
+    }
+
+    // 返事があれば返す
+    pub fn serve(&mut self, order: &[u8]) -> Option<Vec<u8>> {
         let mut order = Reader(order);
         let kind = order.number()?;
-        // 手元のファイルから見ると、どのサイトも別のサイト
-        let scope = |bits: u64| if local { Scope::CROSS } else { Scope::from_bits(bits) };
         match kind {
-            LOAD => return Some(order.text().zip(order.number()).map_or(Vec::new(), |(origin, frame)| load_storage(&origin, frame != 0))),
+            SETTLE => self.settle(&address(&mut order)?),
+            LOAD => return Some(order.text().filter(|origin| proper(origin)).map_or(Vec::new(), |origin| load_storage(&origin, self.top(&origin)))),
             SAVE => {
-                let saved = save_storage(&order.text()?, order.bytes()?, order.number()? != 0);
+                let (origin, data) = (order.text()?, order.bytes()?);
+                let saved = proper(&origin) && save_storage(&origin, data, self.top(&origin));
                 return (order.number()? != 0).then(|| if saved { vec![1] } else { Vec::new() });
             }
             LOG => save_console(&order.text()?),
@@ -590,7 +709,7 @@ impl Desk {
                 self.outputs.retain(|(other, _)| *other != id);
             }
             PLAY => {
-                let path = order.text().filter(|path| local || self.saved.contains(path));
+                let path = order.text().filter(|path| self.local() || self.saved.contains(path));
                 return Some(path.and_then(|path| play(&path)).map_or(Vec::new(), |()| vec![1]));
             }
             SITE => {
@@ -609,23 +728,38 @@ impl Desk {
             }
             FORGET => forget(&self.forgetting.pop_front()?, &self.sessions),
             COOKIE => {
-                let cookies = address(&mut order).and_then(|url| Some(cookie::get(&url, order.number()? != 0, scope(order.number()?))));
+                let cookies = address(&mut order).and_then(|url| {
+                    let (http, asked) = (order.number()? != 0, Scope::from_bits(order.number()?));
+                    Some(cookie::get(&url, http, self.scope(&url, asked)))
+                });
                 return Some(cookies.unwrap_or_default().into_bytes());
             }
-            SET_COOKIE => cookie::set(&address(&mut order)?, &order.text()?, order.number()? != 0, scope(order.number()?)),
+            SET_COOKIE => {
+                let (url, value, http, asked) = (address(&mut order)?, order.text()?, order.number()? != 0, Scope::from_bits(order.number()?));
+                cookie::set(&url, &value, http, self.scope(&url, asked));
+            }
             SECURE => return Some(if order.text().is_some_and(|host| hsts::known(&host)) { vec![1] } else { Vec::new() }),
             SET_SECURE => hsts::keep(&address(&mut order)?, &order.text()?),
-            // 手元のファイルは sessionStorage を持たない。前のサイトへ戻ることがあるので、離れたことにもしない
-            SESSION_VISIT | SESSION_EMBED | SESSION_SAVE if local => {}
-            SESSION_LOAD if local => return Some(Vec::new()),
-            SESSION_VISIT => self.sessions.borrow_mut().visit(&order.text()?),
-            SESSION_EMBED => self.sessions.borrow_mut().embed(&order.text()?, &order.text()?, &order.text()?),
+            SESSION_VISIT if self.local() || self.stage == Stage::Left => {}
+            SESSION_VISIT => {
+                let top = order.text().filter(|top| self.owns(top) || session::site(top).is_none())?;
+                let mut sessions = self.sessions.borrow_mut();
+                if self.stage == Stage::Shown {
+                    sessions.visit(&top);
+                } else if sessions.enter(&top) {
+                    self.entered = session::site(&top);
+                }
+            }
+            SESSION_EMBED => {
+                let top = order.text().filter(|top| self.owns(top))?;
+                self.sessions.borrow_mut().embed(&top, &order.text()?, &order.text()?);
+            }
             SESSION_LOAD => {
-                let items = order.text().zip(order.text()).map(|(top, origin)| self.sessions.borrow().load(&top, &origin)).unwrap_or_default();
+                let items = order.text().filter(|top| self.owns(top)).zip(order.text()).map(|(top, origin)| self.sessions.borrow().load(&top, &origin)).unwrap_or_default();
                 return Some(core::mem::take(&mut write_items(&mut Fields::default(), &items).0));
             }
             SESSION_SAVE => {
-                let (top, origin) = (order.text()?, order.text()?);
+                let (top, origin) = (order.text().filter(|top| self.owns(top))?, order.text()?);
                 self.sessions.borrow_mut().save(&top, &origin, &read_items(&mut order).unwrap_or_default());
             }
             _ => {}
