@@ -192,6 +192,22 @@ pub fn policies(headers: &[(String, String)], url: &Url) -> Policies {
     policies
 }
 
+// 転送された移動の続き。別の子のタスクが途中まで進めた
+#[derive(Clone)]
+pub struct Onward {
+    pub last: Url,  // 転送したサーバーの URL
+    pub count: u32, // 転送された数
+    relation: Relation,
+    forgotten: bool,
+}
+
+impl Onward {
+    pub fn new(last: Url, count: u32, guard: Option<&Guard>) -> Onward {
+        let (relation, forgotten) = guard.map_or((Relation::SameOrigin, false), |guard| (guard.relation, guard.forgotten));
+        Onward { last, count, relation, forgotten }
+    }
+}
+
 // ページの移動の頼み。from はページが頼んだときの文書で、利用者が開いたときは None
 #[derive(Clone)]
 pub struct Visiting {
@@ -199,7 +215,8 @@ pub struct Visiting {
     pub body: Option<String>, // POST の中身
     pub form: bool,
     pub from: Option<Initiator>,
-    pub limit: Option<Client>, // 前にページが移した所へ戻るとき、つなぐ相手を制限する文書
+    pub limit: Option<Client>, // 前にページが移した所へ戻るときと、転送された続きで、つなぐ相手を制限する文書
+    pub onward: Option<Onward>,
 }
 
 impl Visiting {
@@ -212,7 +229,8 @@ impl Visiting {
 
     // つなぐ相手を制限する文書
     pub fn limit(&self) -> Option<Client> {
-        self.from.as_ref().map(|from| from.client.clone()).or_else(|| self.limit.clone())
+        let from = self.from.as_ref().filter(|_| self.onward.is_none());
+        from.map(|from| from.client.clone()).or_else(|| self.limit.clone())
     }
 
     pub fn user(url: Url) -> Visiting {
@@ -221,7 +239,7 @@ impl Visiting {
 
     // 履歴の url をもう一度開く
     pub fn again(url: Url, limit: Option<Client>) -> Visiting {
-        Visiting { url, body: None, form: false, from: None, limit }
+        Visiting { url, body: None, form: false, from: None, limit, onward: None }
     }
 
     pub fn asked(from: Initiator, url: Url) -> Visiting {
@@ -248,7 +266,10 @@ impl Visiting {
         if let Some(from) = &self.from {
             out.text(&from.client.url).text(&encode_limit(Some(&from.client))).text(&from.policy);
         }
-        out.text(&encode_limit(self.limit.as_ref()));
+        out.text(&encode_limit(self.limit.as_ref())).number(self.onward.is_some().into());
+        if let Some(Onward { last, count, relation, forgotten }) = &self.onward {
+            out.text(last.as_str()).number((*count).into()).number(*relation as u64).number((*forgotten).into());
+        }
     }
 
     pub fn unpack(from: &mut Reader) -> Option<Visiting> {
@@ -262,7 +283,19 @@ impl Visiting {
         } else {
             None
         };
-        Some(Visiting { url, form, body: body.0.then_some(body.1), from: initiator, limit: decode_limit(&from.text()?) })
+        let limit = decode_limit(&from.text()?);
+        let onward = if from.number()? != 0 {
+            let (last, count) = (Url::parse(&from.text()?, None).ok()?, from.number()? as u32);
+            let relation = match from.number()? {
+                0 => Relation::SameOrigin,
+                1 => Relation::SameSite,
+                _ => Relation::CrossSite,
+            };
+            Some(Onward { last, count, relation, forgotten: from.number()? != 0 })
+        } else {
+            None
+        };
+        Some(Visiting { url, form, body: body.0.then_some(body.1), from: initiator, limit, onward })
     }
 
     pub fn decode(text: &str) -> Option<Visiting> {
@@ -333,6 +366,7 @@ fn far(client: &Client, url: &Url) -> bool {
 
 pub struct Guard {
     from: Initiator,
+    limit: Option<Client>,    // 転送された続きで、つなぐ相手を制限する文書
     embedder: Option<Client>, // iframe の中に出すとき、その iframe のある文書
     kind: Kind,
     dest: &'static str,
@@ -353,7 +387,7 @@ pub struct Guard {
 impl Guard {
     pub fn new(from: Initiator, dest: &'static str, mode: &'static str, credentials: Credentials) -> Guard {
         Guard {
-            from, embedder: None, kind: Kind::of(dest), dest, mode, script: None, form: false, credentials, redirect: Redirect::Follow,
+            from, limit: None, embedder: None, kind: Kind::of(dest), dest, mode, script: None, form: false, credentials, redirect: Redirect::Follow,
             named: Vec::new(), tainting: Tainting::Basic, at: None, forgotten: false, relation: Relation::SameOrigin, engine: false, cookieless: false,
         }
     }
@@ -361,6 +395,16 @@ impl Guard {
     // ページの移動
     pub fn page(from: Initiator, form: bool) -> Guard {
         Guard { form, ..Guard::new(from, "document", "navigate", Credentials::Include) }
+    }
+
+    // 転送された続きから始める
+    pub fn resume(&mut self, onward: &Onward, limit: Option<Client>) {
+        (self.at, self.relation, self.forgotten, self.limit) = (Some(onward.last.clone()), onward.relation, onward.forgotten, limit);
+    }
+
+    // ここまでに転送された移動を、別の子のタスクへ渡す形にする
+    pub fn onward(&self, last: Url, count: u32, to: Visiting) -> Visiting {
+        Visiting { form: self.form, from: Some(self.from.clone()), onward: Some(Onward::new(last, count, Some(self))), ..to }
     }
 
     // iframe の中の移動
@@ -402,7 +446,7 @@ impl Guard {
 
     // つなぐ相手を制限する文書（Local Network Access）。トップのページの移動では、断る代わりに利用者へ確認する
     pub fn connector(&self) -> Client {
-        self.embedder.iter().fold(self.from.client.clone(), outer)
+        self.limit.clone().unwrap_or_else(|| self.embedder.iter().fold(self.from.client.clone(), outer))
     }
 
     pub fn cors(&self) -> bool {

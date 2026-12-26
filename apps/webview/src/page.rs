@@ -1,6 +1,6 @@
 // <k-webview> の中のページ。アプリと同じプロセスで動かすか（view.rs）、子のタスクとして動かす（run）
 use crate::api::{DialogCallback, DialogRequest, Find, Static, WebviewOp};
-use crate::{download, files};
+use crate::{download, files, hsts};
 use crate::form;
 use crate::frame::{Frame, Viewport};
 use crate::guard::{Visiting, decode_limit, encode_limit, outer};
@@ -241,9 +241,9 @@ pub struct Asked {
 }
 
 impl Asked {
-    fn encode(turn: u64, request: &DialogRequest) -> Vec<u8> {
+    fn encode(request: &DialogRequest) -> Vec<u8> {
         let mut out = Fields::default();
-        out.number(turn).text(&request.title).text(&request.text).number(request.warning.into());
+        out.text(&request.title).text(&request.text).number(request.warning.into());
         out.number(request.default as u64).number(request.cancel as u64);
         for button in &request.buttons {
             out.text(button);
@@ -251,7 +251,8 @@ impl Asked {
         out.0
     }
 
-    pub fn decode(from: &mut Reader) -> Option<Asked> {
+    pub fn decode(body: &[u8]) -> Option<Asked> {
+        let from = &mut Reader(body);
         let (title, text, warning) = (from.text()?, from.text()?, from.number()? != 0);
         let (default, cancel) = (from.number()? as usize, from.number()? as usize);
         let mut buttons = Vec::new();
@@ -730,7 +731,8 @@ impl Page {
         }
     }
 
-    fn go(&mut self, to: Visiting, place: Place, asked: bool) {
+    fn go(&mut self, mut to: Visiting, place: Place, asked: bool) {
+        hsts::upgrade(&mut to.url); // 任せる子は、つなぐ URL で決まる
         self.close_question();
         self.dropped |= matches!(self.load, Some(Load::Elsewhere(..)));
         let active = self.active();
@@ -739,6 +741,11 @@ impl Page {
             self.load = Some(Load::Waiting(go));
             return;
         }
+        self.depart(go);
+    }
+
+    // 別の子に頼む
+    fn depart(&mut self, go: Go) {
         self.catch_up();
         self.stop_document();
         self.handovers += 1;
@@ -1235,6 +1242,7 @@ impl Page {
                     return self.open_pdf(view, Source { url, ..source }, &name, pdf, None, place);
                 }
                 Ok(Opened::Blocked(blocked)) => return self.ask_to_open(view, go, blocked),
+                Ok(Opened::Elsewhere(to)) => return self.depart(Go { to: *to, ..go }),
                 Err(message) => return self.show_error(view, source, &message, place),
             }
         };
@@ -1383,15 +1391,15 @@ pub mod message {
     }
     pub const FOCUS: u8 = b'F';
     pub const BLUR: u8 = b'B';
-    pub const TAKE_OVER: u8 = b't'; // ほかの子から引き継ぐ移動（番号、Handover::encode）。文書ができるまで画面には出ない
-    pub const LEAVE: u8 = b'l';     // 画面に出さなくなった。文書を片付けて、ダウンロードだけを続ける。片付けたら LEFT を返す
+    pub const TAKE_OVER: u8 = b't'; // ほかの子から引き継ぐ移動（Handover::encode）。最初に 1 回だけ届く。文書ができるまで画面には出ない
+    pub const LEAVE: u8 = b'l';     // 画面に出さなくなった。文書を片付けて、ダウンロードだけを続ける
     pub const SYNC: u8 = b'y';      // ここまでの操作を終えたら、同じ番号で SYNCED を返す
     pub const ABANDONED: u8 = b'u'; // HAND_OVER の移動は、文書を出さずに終わった（HAND_OVER の番号、Page::declined、開けなかったか）
-    pub const ASKING: u8 = b'q';    // HAND_OVER の移動で、利用者に聞いているか（番号、1 か 0）
-    pub const ANSWER: u8 = b'a';    // ASK の答え（番号、ボタンの番号）
+    pub const ASKING: u8 = b'q';    // HAND_OVER の移動で、利用者に聞いているか（番号、1 か 0）。履歴を伝え直す
+    pub const ANSWER: u8 = b'a';    // ASK の答え（ボタンの番号）
     pub const CLOSE: u8 = b'c';     // ウィンドウを閉じる。書き終えたら CLOSED を返す
     // 両方
-    pub const AMEND: u8 = b'm';    // HAND_OVER の後で、履歴が変わった（Handover::encode。子へは、番号も）
+    pub const AMEND: u8 = b'm';    // HAND_OVER の後で、履歴が変わった（Handover::encode）
     pub const SAVE_FAILED: u8 = b'!'; // 出していない方の子のダウンロードの失敗。出している方の子がダイアログにする
     pub const FILE: u8 = b'D';     // ファイルや cookie の頼みと返事（files.rs）
     // 子から親へ
@@ -1401,11 +1409,11 @@ pub mod message {
     pub const POPUP: u8 = b'W';    // 新しいウィンドウで開くもの（Visiting::encode）
     pub const HAND_OVER: u8 = b'O'; // このタスクでは開けない移動（番号、Handover::encode）
     pub const DROP: u8 = b'X';      // HAND_OVER の移動をやめた
-    pub const ARRIVED: u8 = b'A';   // 引き継いだ移動の文書を描いた（番号）
-    pub const LEFT: u8 = b'L';
+    pub const ARRIVED: u8 = b'A';   // 引き継いだ移動の文書を描いた
+    pub const LEFT: u8 = b'L';      // LEAVE の文書を片付けた（ダウンロードを続けているか）
     pub const SYNCED: u8 = b'Y';
-    pub const HAND_BACK: u8 = b'R'; // 引き継いだ移動は、文書を出さずに終わった（番号、Page::declined）
-    pub const ASK: u8 = b'Q';       // 引き継いだ移動で、利用者に聞く（番号、Asked::encode）
+    pub const HAND_BACK: u8 = b'R'; // 引き継いだ移動は、文書を出さずに終わった（Page::declined）
+    pub const ASK: u8 = b'Q';       // 引き継いだ移動で、利用者に聞く（Asked::encode）
     pub const CLOSED: u8 = b'C';
     pub const PRESSED: u8 = b'P';  // ページの中でボタンを押した（フォーカスを移す）
 }
@@ -1485,12 +1493,12 @@ pub(crate) fn decode_size(body: &[u8]) -> Option<(usize, usize, usize)> {
     Some((width, height, scale))
 }
 
-static ARRIVING: Static<Option<u64>> = Static(UnsafeCell::new(None)); // 引き継いで、まだ終わらせていない移動の番号
+static ARRIVING: Static<bool> = Static(UnsafeCell::new(false)); // 引き継いだ移動を、まだ終わらせていない
 
 // 引き継いだ移動の文書を、画面に出してもらう
 pub fn arrive() {
-    if let Some(turn) = ARRIVING.get().take() {
-        wire::tell(message::ARRIVED, &wire::numbered(turn, &[]));
+    if core::mem::take(ARRIVING.get()) {
+        wire::tell(message::ARRIVED, &[]);
     }
 }
 
@@ -1516,33 +1524,21 @@ pub fn run() -> ! {
             let text = core::str::from_utf8(&body).unwrap_or("");
             leaving |= message::leaves(kind);
             let view = Viewport { screen: (surface.width as u64, surface.height as u64), outer: None };
-            // 出しているページのタスクが落ちて、開き直すときも、出す方になる
-            if kind == message::TAKE_OVER || away && matches!(kind, message::NAVIGATE | message::VISIT | message::REOPEN) {
-                page.clear(&view);
-                (away, told, told_history) = (false, None, None);
-            }
             match kind {
                 message::TAKE_OVER => {
-                    surface.pixels().fill(0xFFFFFF); // 前に出した絵を、また見せない
-                    let mut from = Reader(&body);
-                    *ARRIVING.get() = from.number();
-                    asked = false;
-                    if let Some(handover) = Handover::decode(from.0) {
+                    surface.pixels().fill(0xFFFFFF);
+                    *ARRIVING.get() = true;
+                    if let Some(handover) = Handover::decode(&body) {
                         page.take_over(handover);
                     }
                 }
                 message::AMEND => {
-                    let mut from = Reader(&body);
-                    if from.number() == *ARRIVING.get()
-                        && let Some(handover) = Handover::decode(from.0)
-                    {
+                    if let Some(handover) = Handover::decode(&body) {
                         page.amend(handover);
                     }
                 }
                 message::ANSWER => {
-                    let mut from = Reader(&body);
-                    if from.number() == *ARRIVING.get()
-                        && let (Some(button), Some(request)) = (from.number(), page.frame.relayed.as_mut().and_then(VecDeque::pop_front))
+                    if let (Some(button), Some(request)) = (Reader(&body).number(), page.frame.relayed.as_mut().and_then(VecDeque::pop_front))
                     {
                         asked = false;
                         (request.callback)(&mut page.frame, button as usize, "");
@@ -1551,7 +1547,7 @@ pub fn run() -> ! {
                 message::ASKING => {
                     let mut from = Reader(&body);
                     if let Some(elsewhere) = page.elsewhere(from.number()) {
-                        elsewhere.asking = from.number() == Some(1);
+                        (elsewhere.asking, elsewhere.stale) = (from.number() == Some(1), true);
                     }
                 }
                 message::ABANDONED => {
@@ -1562,14 +1558,14 @@ pub fn run() -> ! {
                 }
                 message::LEAVE => {
                     page.clear(&view);
-                    (away, *ARRIVING.get(), told) = (true, None, None);
-                    wire::tell(message::LEFT, &[]);
+                    (away, *ARRIVING.get(), told) = (true, false, None);
+                    wire::tell(message::LEFT, &Fields::default().number(page.saving.borrow().is_some().into()).0);
                 }
                 message::SYNC => synced = Reader(&body).number(),
                 message::CLOSE => {
                     page = Page::new(surface.scale as u32);
                     wire::tell(message::CLOSED, &[]);
-                    (away, *ARRIVING.get()) = (true, None);
+                    (away, *ARRIVING.get()) = (true, false);
                 }
                 message::CLEAR_DATA if away => {
                     if let Some(url) = net::parse(text) {
@@ -1714,16 +1710,15 @@ pub fn run() -> ! {
         if let Some(number) = synced.take() {
             wire::tell(message::SYNCED, &wire::numbered(number, &[]));
         }
-        if let Some(turn) = ARRIVING.get().filter(|_| page.vacant) {
-            let mut out = Fields::default();
+        if *ARRIVING.get() && page.vacant {
             if let Some(request) = page.frame.relayed.as_ref().and_then(|relayed| relayed.front()) {
                 if !asked {
-                    wire::tell(message::ASK, &Asked::encode(turn, request));
+                    wire::tell(message::ASK, &Asked::encode(request));
                     asked = true;
                 }
             } else if page.load.is_none() {
-                wire::tell(message::HAND_BACK, &out.number(turn).number(page.declined.into()).0);
-                *ARRIVING.get() = None;
+                wire::tell(message::HAND_BACK, &Fields::default().number(page.declined.into()).0);
+                *ARRIVING.get() = false;
             }
             let state = page.download_state();
             if told.as_ref() != Some(&state) {

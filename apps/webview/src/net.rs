@@ -15,8 +15,8 @@ use fetch::url::percent_decode;
 use fetch::{BodyMode, Event, LoadError, Loader, Step};
 use tls::TlsStream;
 
-use crate::guard::{self, FAILED, Guard, Initiator, Sheet, Visiting, policies};
-use crate::{cookie, download, hsts, sites};
+use crate::guard::{self, FAILED, Guard, Initiator, Onward, Sheet, Visiting, policies};
+use crate::{cookie, download, files, hsts, sites};
 
 pub use fetch::Url;
 
@@ -198,6 +198,7 @@ pub enum Opened {
     File(Download),
     Pdf(Url, pdf::Source), // USB メモリの PDF
     Blocked(Blocked),      // LAN などへ移されそうになった
+    Elsewhere(Box<Visiting>), // このタスクでは開けないサイトへ転送された
 }
 
 // つなぐ前に止めた、LAN や自分の機器への移動。allow で続ける
@@ -517,6 +518,9 @@ struct Job {
     file: Option<(String, Option<u64>)>, // ファイルとして受け取る（名前、大きさ）
     client: Option<Client>, // つなぐ相手を制限する文書
     visits: bool,           // ページの移動
+    top: bool,              // <k-webview> のページの移動。別のサイトへ転送されたら、elsewhere に入れて止まる
+    elsewhere: Option<Box<Visiting>>,
+    hops: u32,              // 転送された数
     asker: Option<Client>,  // 頼んだ文書（guard がないとき、その文書の cookie の範囲に従う）
     granted: Option<Ip>,    // 制限があっても、利用者が移ってよいとした相手
     mover: Option<String>, // 最後に転送したサーバーの URL
@@ -563,7 +567,7 @@ impl Job {
         if bytes {
             loader.body_mode = BodyMode::Bytes;
         }
-        let mut job = Job { loader, bytes, limited: !bytes, preview: None, body: Vec::new(), head: None, hold: false, stream: false, guard: None, scope: Cell::new(scope), preflight: None, stopped: false, at, file: None, client, visits: false, asker: None, granted: None, mover: None, conn: Conn::None, ip: None, to: None, reused: false, untouched: true, sent: None, recv_deadline: None, shaking: None, start: kingy::ticks(), timing: Timing::default() };
+        let mut job = Job { loader, bytes, limited: !bytes, preview: None, body: Vec::new(), head: None, hold: false, stream: false, guard: None, scope: Cell::new(scope), preflight: None, stopped: false, at, file: None, client, visits: false, top: false, elsewhere: None, hops: 0, asker: None, granted: None, mover: None, conn: Conn::None, ip: None, to: None, reused: false, untouched: true, sent: None, recv_deadline: None, shaking: None, start: kingy::ticks(), timing: Timing::default() };
         job.take_idle();
         job
     }
@@ -616,6 +620,10 @@ impl Job {
     // リダイレクトされた。次の行き先を確かめて、リクエストを直す
     fn redirected(&mut self) -> Result<(), String> {
         let space = self.space();
+        self.hops += 1;
+        if self.top && self.hand_over(space) {
+            return Ok(());
+        }
         let request = self.loader.request_mut();
         if let Some(guard) = &self.guard {
             let mut guard = guard.borrow_mut();
@@ -645,6 +653,28 @@ impl Job {
         Ok(())
     }
 
+    // 別のサイトへ転送されたら、続きを elsewhere に入れる
+    fn hand_over(&mut self, space: Option<Space>) -> bool {
+        let request = self.loader.request_mut();
+        let mut url = request.url.clone();
+        hsts::upgrade(&mut url);
+        if files::stays(&url) {
+            return false;
+        }
+        let body = (request.method == "POST").then(|| String::from_utf8_lossy(&request.body).into_owned());
+        let limit = match space {
+            Some(space) => Some(guard::moved(self.client.take(), &self.at, space)),
+            None => self.client.take(),
+        };
+        let to = Visiting { body, ..Visiting::again(url, limit) };
+        let last = self.at.clone();
+        self.elsewhere = Some(Box::new(match &self.guard {
+            Some(guard) => guard.borrow().onward(last, self.hops, to),
+            None => Visiting { onward: Some(Onward::new(last, self.hops, None)), ..to },
+        }));
+        true
+    }
+
     // 進められるだけ進める。wait なら届くのを待って最後まで。読み終えたら結果を返す
     fn advance(&mut self, wait: bool, buf: &mut [u8], progress: &mut dyn FnMut(&str)) -> Option<Result<(), String>> {
         loop {
@@ -658,7 +688,7 @@ impl Job {
             if let Err(message) = self.redirected() {
                 return Some(Err(message));
             }
-            if self.stopped {
+            if self.stopped || self.elsewhere.is_some() {
                 return Some(Ok(()));
             }
         }
@@ -890,7 +920,7 @@ pub fn fetch(mut url: Url, progress: impl FnMut(&str)) -> Result<Response, Strin
     }
     match load(Job::new(page_request("GET", url), false, None), false, progress)? {
         Opened::Page(response) => Ok(response),
-        Opened::File(_) | Opened::Pdf(..) | Opened::Blocked(_) => Err("cannot show this kind of file".into()),
+        Opened::File(_) | Opened::Pdf(..) | Opened::Blocked(_) | Opened::Elsewhere(_) => Err("cannot show this kind of file".into()),
     }
 }
 
@@ -950,6 +980,9 @@ fn visit_job(mut to: Visiting) -> Result<Result<Job, Opened>, String> {
     }
     let mut guard = to.from.map(|from| Guard::page(from, to.form));
     if let Some(guard) = &mut guard {
+        if let Some(onward) = &to.onward {
+            guard.resume(onward, limit.clone());
+        }
         guard.admit(&mut request)?;
     }
     if request.url.scheme() == "file" {
@@ -963,7 +996,11 @@ fn visit_job(mut to: Visiting) -> Result<Result<Job, Opened>, String> {
             Job::build(request, false, scope, limit)
         }
     };
-    job.visits = true;
+    (job.visits, job.top) = (true, true);
+    if let Some(Onward { last, count, .. }) = to.onward {
+        (job.hops, job.mover) = (count, Some(last.as_str().into()));
+        job.loader.max_redirects = job.loader.max_redirects.saturating_sub(count);
+    }
     Ok(Ok(job))
 }
 
@@ -973,7 +1010,10 @@ fn load(mut job: Job, hold: bool, mut progress: impl FnMut(&str)) -> Result<Open
     opened(job, result)
 }
 
-fn opened(job: Job, result: Result<(), String>) -> Result<Opened, String> {
+fn opened(mut job: Job, result: Result<(), String>) -> Result<Opened, String> {
+    if let Some(to) = job.elsewhere.take() {
+        return Ok(Opened::Elsewhere(to));
+    }
     if let (Ok(()), true, Some((name, size))) = (&result, job.hold, job.file.clone()) {
         return Ok(Opened::File(Download { job, name, size }));
     }
