@@ -1736,7 +1736,7 @@ pub fn run() -> ! {
         if modal::take_shown() {
             page.frame.invalidate();
         }
-        // 引き継いだ移動の文書がすぐに別のサイトへ移るときは、ARRIVED を先に伝える。この文書が頼んだ移動として扱わせる
+        // 引き継いだ移動の文書がすぐに別のサイトへ移るときは、ARRIVED と STATE を先に伝える。この文書が頼んだ移動として扱わせ、大きなデータを送る間も、この文書の URL を出させる
         let showing = *ARRIVING.get() && !page.vacant;
         if !showing {
             tell_moves(&mut page, &mut synced);
@@ -1767,9 +1767,6 @@ pub fn run() -> ! {
             }
         }
         arrive();
-        if showing {
-            tell_moves(&mut page, &mut synced);
-        }
         for popup in page.popups.drain(..) {
             wire::tell(message::POPUP, popup.as_bytes());
         }
@@ -1782,6 +1779,9 @@ pub fn run() -> ! {
         if told_history.as_ref() != Some(&history) {
             wire::tell(message::HISTORY, history.as_bytes());
             told_history = Some(history);
+        }
+        if showing {
+            tell_moves(&mut page, &mut synced);
         }
         live::sleep(page.rest());
     }
