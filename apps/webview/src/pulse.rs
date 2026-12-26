@@ -35,6 +35,19 @@ impl Gliding {
         let step = |from: i32, to: i32| to - (f64::from(to - from) * rest) as i32;
         (step(self.from.0, self.to.0), step(self.from.1, self.to.1))
     }
+
+    // 画面では lead まで進んでいるとき、戻らずに続ける
+    pub fn lead(self, lead: (i32, i32), now: f64) -> Gliding {
+        let at = self.at(now);
+        let from = further(lead, at, self.to);
+        if from == at { self } else { Gliding { from, to: self.to, start: now, ms: crate::glide::USER_MS } }
+    }
+}
+
+// at から to へ動くときに、lead まで進んだ位置。行き過ぎず、戻らない
+fn further(lead: (i32, i32), at: (i32, i32), to: (i32, i32)) -> (i32, i32) {
+    let axis = |lead: i32, at: i32, to: i32| lead.clamp(at.min(to), at.max(to));
+    (axis(lead.0, at.0, to.0), axis(lead.1, at.1, to.1))
 }
 
 // スクリプトを動かす前のページの様子
@@ -78,9 +91,10 @@ struct Stage {
     busy: bool,
     drawn: f64,        // 最後に描いた時刻
     shown: (i32, i32), // 画面に出ている位置
-    rest: (i32, i32),  // 渡していない目盛りを除いた、glide の行き先
+    glide: Option<Gliding>, // 画面でのなめらかなスクロール。渡していない目盛りの分も進める
     notches: i32,      // glide の行き先に足してある、渡していないホイールの目盛り
-    moved: bool,       // ここで描いた
+    moved: bool,       // lend の後で描いた
+    lead: Option<(i32, i32)>, // ページのループより先に描いた、glide の位置
     bar: Option<(u32, Kit)>,
 }
 
@@ -94,9 +108,10 @@ static STAGE: Static<Stage> = Static(UnsafeCell::new(Stage {
     busy: false,
     drawn: 0.0,
     shown: (0, 0),
-    rest: (0, 0),
+    glide: None,
     notches: 0,
     moved: false,
+    lead: None,
     bar: None,
 }));
 
@@ -143,8 +158,10 @@ pub fn play(vm: *const Vm, page: Option<(Rc<RefCell<Screen>>, Rc<RefCell<Vec<i16
 // reclaim まで、ground のページを、スクリプトの間も動かす
 pub fn lend(ground: Ground) {
     let stage = STAGE.get();
-    stage.shown = ground.at;
-    stage.rest = ground.glide.map_or(ground.at, |glide| glide.to);
+    if stage.lead.is_none() {
+        stage.shown = ground.at;
+    }
+    stage.glide = ground.glide.map(|glide| stage.lead.map_or(glide, |lead| glide.lead(lead, now_ms())));
     (stage.ground, stage.notches) = (Some(ground), 0);
 }
 
@@ -153,11 +170,16 @@ pub fn giving(turn: Option<Turn>) {
     STAGE.get().giving = turn;
 }
 
-// lend で貸したものを返す。ここで描いていたら、進めた glide と、まだ渡していない目盛りを除いた行き先を返す
-pub fn reclaim() -> Option<Option<(Gliding, (i32, i32))>> {
+// lend で貸したものを返す。その間に描いたか
+pub fn reclaim() -> bool {
     let stage = STAGE.get();
-    let ground = stage.ground.take();
-    core::mem::take(&mut stage.moved).then(|| ground.and_then(|ground| ground.glide).map(|glide| (glide, stage.rest)))
+    stage.ground = None;
+    core::mem::take(&mut stage.moved)
+}
+
+// 待っているイベントを渡し終えた。先に描いていれば、その位置
+pub fn take_lead() -> Option<(i32, i32)> {
+    STAGE.get().lead.take()
 }
 
 // ページのループが描いた
@@ -229,7 +251,7 @@ fn show(stage: &mut Stage, now: f64) -> bool {
     // SAFETY: ページのループの面。スクリプトの間、ループは使わない
     let Some(surface) = (unsafe { stage.surface.as_mut() }) else { return false };
     modal::gather_pointers();
-    let base = ground.glide.map_or(ground.at, |glide| glide.at(now));
+    // どこに届くかは、渡すときと同じ、ページの今の位置で調べる
     let (mut by, mut notches) = ((0i32, 0i32), 0);
     let waiting = modal::waiting_pointers().filter(|&event| !matches!(kingy::pointer_event(event).map(|pointer| pointer.kind), Some(PointerKind::Move | PointerKind::Leave)));
     let mut last: Option<(Point, (i32, i32))> = None; // ページが動くと分かった場所と向き
@@ -237,7 +259,7 @@ fn show(stage: &mut Stage, now: f64) -> bool {
         let Some(next) = next else { break };
         let way = (next.by.0.signum(), (next.by.1 + next.notches).signum());
         if last != Some((next.at, way)) {
-            let (x, y) = (next.at.x - ground.area[0] + base.0, next.at.y - ground.area[1] + base.1);
+            let (x, y) = (next.at.x - ground.area[0] + ground.at.0, next.at.y - ground.area[1] + ground.at.1);
             if !crate::frame::inside(ground.area, next.at) || !screen.element_at(x, y).is_some_and(|node| moves_page(ground, node, &screen, way)) {
                 break;
             }
@@ -254,11 +276,14 @@ fn show(stage: &mut Stage, now: f64) -> bool {
         (x, if ground.locked.1 { ground.at.1 } else { y.clamp(ground.min.1, ground.max.1) })
     };
     if notches != stage.notches {
-        let to = clamp((stage.rest.0, stage.rest.1.saturating_add(notch(ground.scale) * notches)));
-        ground.glide = Some(Gliding { from: base, to, start: now, ms: crate::glide::USER_MS });
+        let rest = ground.glide.map_or(ground.at, |glide| glide.to);
+        let to = clamp((rest.0, rest.1.saturating_add(notch(ground.scale) * notches)));
+        let at = stage.glide.map_or(ground.at, |glide| glide.at(now));
+        let from = further(stage.lead.unwrap_or(at), at, to);
+        stage.glide = Some(Gliding { from, to, start: now, ms: crate::glide::USER_MS });
         stage.notches = notches;
     }
-    let base = ground.glide.map_or(ground.at, |glide| glide.at(now));
+    let base = stage.glide.map_or(ground.at, |glide| glide.at(now));
     let device = |v: i32, fine: f64| (f64::from(v) * f64::from(ground.scale) / 100.0 + fine) as i32;
     let to = clamp((base.0.saturating_add(device(by.0, ground.fine.0)), base.1.saturating_add(device(by.1, ground.fine.1))));
     let still = to == stage.shown;
@@ -273,7 +298,9 @@ fn show(stage: &mut Stage, now: f64) -> bool {
     let over = if still { Vec::new() } else { core::mem::take(&mut ground.over) };
     let mut changed = screen.draw_moved(surface.pixels(), stride, ground.area, to, &over);
     drop(screen);
-    stage.shown = to;
+    if !still {
+        (stage.shown, stage.lead) = (to, Some(base));
+    }
     // 上に重ねた部品を消したら、ページのループに描き直してもらう
     stage.moved |= !still || changed.is_some_and(|rect| ground.over.iter().any(|&over| intersect(over, rect).is_some()));
     if let Some(bar) = ground.bar.filter(|_| !still) {

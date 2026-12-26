@@ -52,26 +52,28 @@ impl Frame {
         });
     }
 
-    // 貸したものを返してもらい、スクリプトの間に pulse が進めた分を受け取る。スクロールを変える前に呼ぶ
+    // 貸したものを返してもらう
     pub(crate) fn reclaim(&mut self) {
-        if self.frames.outside.is_some() {
-            return; // 貸したのは、いちばん外の文書
+        // 貸したのは、いちばん外の文書
+        if self.frames.outside.is_none() && pulse::reclaim() {
+            // スクロールバーも、上に重ねた部品も描き直す
+            self.drawn_scroll = (i32::MIN, i32::MIN);
+            self.ahead = true;
         }
-        let Some(glide) = pulse::reclaim() else { return };
-        if let Some((glide, to)) = glide {
-            let now = live::now_ms();
-            let at = glide.at(now);
-            self.scroll_across(at.0);
-            self.scroll_to(at.1.max(0) as u32);
-            let at = self.at();
-            self.glides.retain(|glide| glide.node.is_some());
-            if at != to {
-                self.glides.push(Glide { node: None, from: at, to, at, start: now, ms: (glide.start + glide.ms - now).max(1.0) });
-            }
-        }
-        // スクロールバーも、上に重ねた部品も描き直す
-        self.drawn_scroll = (i32::MIN, i32::MIN);
-        self.ahead = true;
+    }
+
+    // イベントを渡し終えたら、画面に出ている位置からなめらかなスクロールを続ける
+    pub(crate) fn catch_up(&mut self) {
+        let Some(lead) = pulse::take_lead() else { return };
+        let (now, at) = (live::now_ms(), self.at());
+        let Some(i) = self.glides.iter().position(|glide| glide.node.is_none() && glide.at == at) else { return };
+        let Glide { from, to, start, ms, .. } = self.glides[i];
+        let glide = pulse::Gliding { from, to, start, ms }.lead(lead, now);
+        let (x, y) = glide.at(now);
+        self.scroll_across(x);
+        self.scroll_to(y.max(0) as u32);
+        let at = self.at();
+        self.glides[i] = Glide { node: None, from: glide.from, to, at, start: glide.start, ms: glide.ms };
     }
 
     // 今の位置と、動ける範囲（画素）
@@ -96,7 +98,6 @@ impl Frame {
 
     // 利用者が by（画素）だけ動かした。続けて動かしていれば、行き先に足す。行き先が変われば true
     pub(crate) fn glide_by(&mut self, node: Option<NodeId>, by: (i32, i32)) -> bool {
-        self.reclaim();
         let Some([at, min, max]) = self.scroll_range(node) else { return false };
         let last = self.glides.iter().find(|glide| glide.node == node && glide.at == at).map_or(at, |glide| glide.to);
         let to = (last.0.saturating_add(by.0).clamp(min.0, max.0), last.1.saturating_add(by.1).clamp(min.1, max.1));
@@ -117,7 +118,6 @@ impl Frame {
 
     // 今の時刻の位置へ動かす。ほかで動かされていたら、やめる
     pub(crate) fn glide_tick(&mut self) {
-        self.reclaim();
         let asked = self.live.as_mut().map(live::Live::take_smooth).unwrap_or_default();
         for (node, x, y) in asked {
             self.glide_to(node, (x, y), SMOOTH_MS);

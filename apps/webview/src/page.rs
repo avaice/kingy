@@ -651,6 +651,7 @@ impl Page {
             self.frame.reclaim();
             pulse::giving(None);
         }
+        self.frame.catch_up();
     }
 
     pub fn new(scale: u32) -> Page {
@@ -1730,6 +1731,7 @@ pub fn run() -> ! {
             if reserved(key, mods) || !page.frame.key(key, mods, numpad) {
                 send_key(key, mods, numpad);
             }
+            page.frame.reclaim();
         }
         page.take_pointers(surface.scale, pressed);
         if size.0 == 0 || size.1 == 0 {
