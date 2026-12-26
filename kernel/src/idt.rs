@@ -68,6 +68,11 @@ pub fn init() {
     unsafe {
         let idt = &raw mut IDT;
         (*idt)[0] = Entry::new(crate::exception::divide_error as *const ());
+        #[cfg(target_arch = "x86_64")]
+        {
+            (*idt)[2] = Entry::new(crate::cores::nmi_entry as *const ());
+            (*idt)[crate::timer::CORE_VECTOR] = Entry::new(crate::timer::core_entry as *const ());
+        }
         #[cfg(feature = "lab")]
         {
             (*idt)[2] = Entry::new(crate::lab::nmi_entry as *const ());
@@ -83,10 +88,16 @@ pub fn init() {
         (*idt)[47] = Entry::new(crate::pic::spurious_slave as *const ());
         (*idt)[0xFF] = Entry::new(crate::pic::spurious_master as *const ()); // ローカル APIC の偽の割り込みも EOI 不要
         (*idt)[0x80] = Entry::new(crate::syscall::syscall_entry as *const ()).user_callable();
+    }
+    load();
+}
 
+// 今のコアで使う
+pub fn load() {
+    unsafe {
         let pointer = IdtPointer {
             limit: (core::mem::size_of::<[Entry; 256]>() - 1) as u16,
-            base: idt as usize,
+            base: &raw const IDT as usize,
         };
         core::arch::asm!("lidt [{}]", in(reg) &pointer, options(readonly, nostack, preserves_flags));
     }

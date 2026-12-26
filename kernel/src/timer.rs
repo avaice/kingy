@@ -84,6 +84,42 @@ pub extern "C" fn timer_entry() {
     )
 }
 
+// 起動したコアが、アプリを動かしているほかのコアに 1ms ごとに送る割り込み
+#[cfg(target_arch = "x86_64")]
+pub const CORE_VECTOR: usize = 0xF0;
+
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+pub extern "C" fn core_entry() {
+    core::arch::naked_asm!(
+        "push rax", "push rcx", "push rdx", "push rsi", "push rdi",
+        "push r8", "push r9", "push r10", "push r11",
+        "cld",
+        "mov rdi, rsp",
+        "call {handler}",
+        "pop r11", "pop r10", "pop r9", "pop r8",
+        "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rax",
+        "iretq",
+        handler = sym core_handler,
+    )
+}
+
+// ほとんどの回は、することがないので、ロックを取らずに戻る
+#[cfg(target_arch = "x86_64")]
+extern "C" fn core_handler(frame: &Frame) {
+    crate::cores::end_of_interrupt();
+    profile::sample(process::current(), frame.rip as u64);
+    if !process::slice_over() {
+        return;
+    }
+    lock::enter();
+    if frame.cs & 3 == 3 {
+        process::finish_close_request();
+    }
+    process::schedule();
+    lock::release();
+}
+
 extern "C" fn timer_handler(frame: &Frame) {
     lock::enter();
     let ticks = unsafe {
