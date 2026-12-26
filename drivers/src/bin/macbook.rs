@@ -73,9 +73,12 @@ fn log_screen(text: &[u8], pwm: Pwm) {
 
 fn change_screen(change: isize) {
     let before = pwm();
-    let Some(value) = before.stepped(change) else {
-        return;
-    };
+    if let Some(value) = before.stepped(change) {
+        set_screen(before, value);
+    }
+}
+
+fn set_screen(before: Pwm, value: u32) {
     write(PCH_DATA, before.with(value));
     if !before.overridden() {
         // 明るさを PCH のレジスタから取るようにして、CPU 側は止める
@@ -89,11 +92,30 @@ fn change_keys(change: isize) {
         return;
     };
     let next = step(value, KEY_LIGHT_MAX, change, 0);
-    let done = smc::write(&mut Ports, KEY_LIGHT, &[next as u8, 0]);
+    let done = set_keys(next);
     if done.is_none() {
         api::log(&[LogPart::Text(b"macbook: key light failed")]);
     }
     unsafe { KEYS = done.map(|_| next) };
+}
+
+fn set_keys(value: u32) -> Option<()> {
+    smc::write(&mut Ports, KEY_LIGHT, &[value as u8, 0])
+}
+
+// 画面とキーボードのバックライトを消す。復帰したら元の明るさに戻す
+fn change_sleep(asleep: bool) {
+    static mut SCREEN: u32 = 0;
+    let before = pwm();
+    if let Some((value, _)) = before.brightness() {
+        if asleep {
+            unsafe { SCREEN = value };
+        }
+        set_screen(before, if asleep { 0 } else { unsafe { SCREEN } });
+    }
+    if let Some(value) = unsafe { KEYS }.filter(|&value| value != 0) {
+        set_keys(if asleep { 0 } else { value });
+    }
 }
 
 struct Keys(Option<Keyboard>);
@@ -170,8 +192,12 @@ fn probe(pci: Pci) -> bool {
     if pwm.brightness().is_some() {
         api::register_light(Light::Screen, change_screen);
     }
+    if kaby_lake && pwm.brightness().is_none() {
+        return false;
+    }
+    api::register_sleep(change_sleep);
     if kaby_lake {
-        return pwm.brightness().is_some();
+        return true;
     }
     let keys = smc::size(&mut Ports, KEY_LIGHT);
     api::log(&[LogPart::Text(if keys == Some(2) { b"macbook: key light ready" } else { b"macbook: no key light" })]);

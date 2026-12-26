@@ -71,7 +71,7 @@ fn moved(actions: &[Action]) -> (i32, i32) {
 }
 
 fn scrolled(actions: &[Action]) -> (i32, i32) {
-    actions.iter().fold((0, 0), |sum, a| if let Action::Scroll { dx, dy } = a { (sum.0 + dx, sum.1 + dy) } else { sum })
+    actions.iter().fold((0, 0), |sum, a| if let Action::Scroll { dx, dy, .. } = a { (sum.0 + dx, sum.1 + dy) } else { sum })
 }
 
 fn buttons(actions: &[Action]) -> Vec<u8> {
@@ -340,7 +340,29 @@ fn the_page_follows_two_fingers() {
         assert!((x + y).abs() > 70, "{x} {y}");
         assert_eq!((moved(&pad.out), buttons(&pad.out)), ((0, 0), vec![]));
         // なめらかに動く
-        assert!(pad.out.iter().all(|a| matches!(a, Action::Scroll { dx, dy } if dx.abs() + dy.abs() < 12)));
+        assert!(pad.out.iter().all(|a| matches!(a, Action::Scroll { dx, dy, .. } if dx.abs() + dy.abs() < 12)));
+    }
+}
+
+#[test]
+fn every_scroll_starts_once_and_inertia_is_told_apart() {
+    let phases = |out: &[Action]| {
+        let mut phases: Vec<Phase> = out.iter().filter_map(|a| if let Action::Scroll { phase, .. } = a { Some(*phase) } else { None }).collect();
+        phases.dedup();
+        phases
+    };
+    let mut pad = Pad::new();
+    for _ in 0..2 {
+        pad.put(false, &TWO);
+        pad.take();
+        pad.drag(false, &TWO, (-30.0, 0.0), 160);
+        let out = pad.take();
+        assert_eq!(phases(&out), [Phase::Start, Phase::Move]);
+        assert_eq!(out.iter().filter(|a| matches!(a, Action::Scroll { phase: Phase::Start, .. })).count(), 1);
+        pad.lift();
+        pad.take();
+        pad.wait(200);
+        assert_eq!(phases(&pad.take()), [Phase::Inertia]); // 止まる前に、もう一度動かす
     }
 }
 

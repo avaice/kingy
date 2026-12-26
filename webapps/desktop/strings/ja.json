@@ -26,6 +26,7 @@
   "downloads": "ダウンロード",
   "shutdown": "シャットダウン",
   "restart": "再起動",
+  "sleep": "スリープ",
   "pin": "固定する",
   "unpin": "固定を外す",
   "batteryHours": "残り {h} 時間 {m} 分",

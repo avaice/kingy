@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use apprun::host;
 use kingy::Surface;
+use kingy::ui::Key;
 use webview::frame::Viewport;
 use webview::guard::Visiting;
 use webview::net::Url;
@@ -140,6 +141,22 @@ fn moves_ahead(b: &mut Browser) {
     b.settle();
     assert_eq!(b.eval("String(log)"), "start 0,end 0,wheel 250,scroll 250");
     assert!(shown == b.pixels, "先に描いたものと、後で描いたものが違う");
+}
+
+// 戻る・進むにした動きの残りは、スクリプトの間も後も使わない
+fn swipes(b: &mut Browser) {
+    let phase = |event: u64, phase: u64| event | phase << 32;
+    b.settle();
+    host::point([phase(scroll(200, 150, 0) | (-200i64 as u64 & 0xFFF) << 36, 1)]);
+    assert!(b.page.take_pointers(100, || ()) == [Key::Left]);
+    assert!(!b.during("", &[phase(scroll(200, 150, 100), 2), scroll(200, 150, 100)]).0);
+    b.settle();
+    assert_eq!(b.eval("scrollY"), "0");
+    // 次に動かし始めた分だけ動く
+    assert!(b.during("", &[scroll(200, 150, 100), phase(scroll(200, 150, 100), 1), phase(scroll(200, 150, 150), 2)]).0);
+    assert_eq!([165, 175].map(|y| b.color(y)), [0xFF0000, 0x00FF00]);
+    b.settle();
+    assert_eq!(b.eval("scrollY"), "250");
 }
 
 // 文書を書き換えている途中でも、前に描いたものを動かす
@@ -401,6 +418,7 @@ fn deep_stack(b: &mut Browser) {
 fn scrolls_while_scripts_run() {
     let mut b = Browser::new();
     moves_ahead(&mut b);
+    swipes(&mut b);
     old_picture(&mut b);
     wheel(&mut b);
     child_scripts(&mut b);

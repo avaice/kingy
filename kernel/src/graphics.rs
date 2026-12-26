@@ -276,6 +276,19 @@ pub fn restore(area: Rect) -> bool {
     true
 }
 
+// スリープする前に、画面を真っ黒にする
+pub fn hide() {
+    paint_cursor(false);
+    on_screen(|| fill_pixels(Rect::new(0, 0, pixel_width(), pixel_height()), 0));
+}
+
+// hide の前の画面に戻す。合成のメモリがなければ false
+pub fn show() -> bool {
+    let done = restore(Rect::new(0, 0, pixel_width(), pixel_height()));
+    paint_cursor(true);
+    done
+}
+
 // VRAMのアドレスを返す
 pub fn vram() -> usize {
     #[cfg(target_arch = "x86")]

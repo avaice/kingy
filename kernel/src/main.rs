@@ -221,9 +221,14 @@ fn desktop() -> ! {
         lock::enter();
         #[cfg(feature = "lab")]
         lab::poll();
-        net::wifi::poll();
         acpi::poll();
         usb_input::poll();
+        if power::poll() {
+            lock::leave();
+            unsafe { core::arch::asm!("nop") }; // sti の次の命令までは割り込まれない
+            continue;
+        }
+        net::wifi::poll();
         let was_home = process::at_home();
         if let Some((app, argument)) = (!system_ui::booting()).then(qemu::take_autorun).flatten() {
             launcher::autorun(app, argument);

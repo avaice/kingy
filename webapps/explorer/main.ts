@@ -1354,12 +1354,14 @@ $("rows").addEventListener("contextmenu", (e: MouseEvent) => {
 });
 
 rowsBox.addEventListener("wheel", (e: WheelEvent) => {
+  if (e.deltaY === 0) return;
   e.preventDefault();
   scrollTo(top + e.deltaY);
   updateBand();
   updateCarry();
 });
 treeBox.addEventListener("wheel", (e: WheelEvent) => {
+  if (e.deltaY === 0) return;
   e.preventDefault();
   treeTop += e.deltaY;
   renderTree();

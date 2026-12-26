@@ -24,6 +24,7 @@ const SET_DIGITAL_HIGH: u32 = 0x70E << 8;
 const SET_CHANNELS: u32 = 0x72D << 8;  // チャネルの数 - 1
 const SET_VENDOR: u32 = 0x7F0 << 8;    // CS4208 独自の設定
 const GET_FORMAT: u32 = 0xA << 16;
+const GET_AMP: u32 = 0xB << 16;
 const GET_DIGITAL: u32 = 0xF0D << 8;
 const GET_PIN: u32 = 0xF07 << 8;
 const DIGITAL_ON: u32 = 1 << 0;
@@ -134,6 +135,7 @@ impl Hda {
             Text(b" stream "), Hex(self.command(converter, GET_STREAM)? as u64),
             Text(b" format "), Hex(self.command(converter, GET_FORMAT)? as u64),
             Text(b" digital "), Hex(self.command(converter, GET_DIGITAL)? as u64),
+            Text(b" amp "), Hex(self.command(converter, GET_AMP | AMP_OUT)? as u64),
             Text(b" gpio "), Hex(self.command(speaker.group, GET_GPIO_DATA)? as u64),
         ]);
         Some(())
@@ -144,7 +146,7 @@ impl Hda {
         if let Some((pin, dac)) = speaker.headphone {
             self.command(dac, SET_STREAM)?;
             self.power(dac, D3)?;
-            self.command(pin, SET_PIN)?;
+            self.command(pin, SET_PIN | PIN_OUTPUT | PIN_HEADPHONE)?; // 端子は、鳴らさない間も切らない（挿し込みを調べるため）
         }
         let converter = speaker.converter;
         let stream = SET_STREAM | STREAM_TAG << 4;
@@ -165,12 +167,16 @@ impl Hda {
         self.command(converter, SET_CHANNELS | 3)?;
         self.command(speaker.pin, SET_CONNECTION)?;
         self.command(speaker.pin, SET_PIN | PIN_OUTPUT)?;
-        self.set_gpio(speaker, GPIO_AMP)
+        self.set_gpio(speaker, GPIOS, GPIO_OUTPUTS, GPIO_AMP)
     }
 
     fn play_headphone(&self, speaker: &Speaker, pin: u32, dac: u32) -> Option<()> {
-        self.set_gpio(speaker, 0)?;
+        self.set_gpio(speaker, GPIO_AMP, GPIO_AMP, 0)?;
         self.command(speaker.pin, SET_PIN)?;
+        // スピーカーへ送る部品が同じストリームを受け取っていると、ヘッドホンが鳴らない
+        self.command(speaker.converter, SET_STREAM)?;
+        self.command(speaker.converter, SET_DIGITAL)?;
+        self.power(speaker.converter, D3)?;
         self.power(dac, 0)?;
         self.command(dac, SET_FORMAT | FORMAT as u32)?;
         self.command(dac, SET_STREAM | STREAM_TAG << 4)?; // 4ch のうち、先の2つ（左と右）を受け取る
@@ -180,10 +186,11 @@ impl Hda {
         Some(())
     }
 
-    fn set_gpio(&self, speaker: &Speaker, data: u32) -> Option<()> {
-        self.command(speaker.group, SET_GPIO_DIRECTION | GPIO_OUTPUTS)?;
+    // mask の GPIO を使い、そのうち outputs を出力にして、data を出す
+    fn set_gpio(&self, speaker: &Speaker, mask: u32, outputs: u32, data: u32) -> Option<()> {
+        self.command(speaker.group, SET_GPIO_DIRECTION | outputs)?;
         self.command(speaker.group, SET_GPIO_DATA | data)?;
-        self.command(speaker.group, SET_GPIO_MASK | GPIOS)?;
+        self.command(speaker.group, SET_GPIO_MASK | mask)?;
         Some(())
     }
 

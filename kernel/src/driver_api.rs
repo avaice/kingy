@@ -1,5 +1,5 @@
 // ドライバに渡す関数表。ドライバはここ以外からカーネルを触らない（それぞれの意味は crates/driver の api.rs を参照）
-use crate::{acpi, audio, disk, display, entropy, hid, launcher, light, lock, log, memory, mouse, net, paging, process, timer, touchpad, usb_keyboard::{self, Keys}, usb_touchpad};
+use crate::{acpi, audio, disk, display, entropy, hid, launcher, light, lock, log, memory, mouse, net, paging, power, process, timer, touchpad, usb_keyboard::{self, Keys}, usb_touchpad};
 use ::touchpad::{Frame, Size};
 use driver::abi::{AcpiNode, AcpiOps, Api, AudioOps, Bytes, NetOps, UsbKeyboardOps, UsbTouchpadOps, WifiOps};
 use driver::{Light, Network, Volume};
@@ -26,6 +26,7 @@ pub static API: Api = Api {
     register_audio,
     register_volume,
     register_light,
+    register_sleep,
     register_usb_keyboard,
     register_usb_touchpad,
     register_acpi,
@@ -137,6 +138,10 @@ extern "C" fn register_volume(read: extern "C" fn(&mut Volume) -> bool) {
 
 extern "C" fn register_light(light: Light, change: extern "C" fn(light: Light, change: isize)) {
     light::register(light, change);
+}
+
+extern "C" fn register_sleep(change: extern "C" fn(asleep: bool)) {
+    power::register(change);
 }
 
 extern "C" fn register_usb_keyboard(ops: &'static UsbKeyboardOps) {

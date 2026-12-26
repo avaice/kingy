@@ -1,4 +1,4 @@
-use crate::{io, lock, pic, process, screenshot};
+use crate::{io, lock, pic, power, process, screenshot};
 use driver::Light;
 
 #[path = "../../shared/keyboard.rs"]
@@ -224,6 +224,31 @@ fn hotkey(extended: bool, code: u8) -> Option<Hotkey> {
     }
 }
 
+// スリープ中のキーと、復帰させたキーの押しっぱなしは、どこにも渡さない
+fn ignored(extended: bool, code: u8) -> bool {
+    static mut WAKER: Option<(bool, u8)> = None; // 復帰させてから、まだ離していないキー
+    let key = Some((extended, code & 0x7F));
+    let pressed = code & 0x80 == 0;
+    unsafe {
+        if power::sleeping() {
+            // PS/2 キーボードが PrintScreen や矢印などの前に付ける Shift。本来のキーは次に届く
+            let prefix = extended && matches!(code, 0x2A | 0x36);
+            if pressed && !prefix && power::wake_by_input() {
+                WAKER = key;
+            }
+            return true;
+        }
+        if WAKER != key {
+            return false;
+        }
+        if !pressed {
+            WAKER = None;
+            resync(); // 復帰したときに、Shift などを押していると伝えてある
+        }
+        true
+    }
+}
+
 #[unsafe(naked)]
 pub extern "C" fn keyboard_entry() {
     #[cfg(target_arch = "x86")]
@@ -270,6 +295,9 @@ pub fn receive(code: u8) {
         return push(code);
     }
     let hotkey = hotkey(extended, code);
+    if ignored(extended, code) {
+        return;
+    }
     let fresh_y = if !extended && matches!(code, 0x15 | 0x95) {
         let pressed = code == 0x15;
         let was_down = unsafe { Y_DOWN };

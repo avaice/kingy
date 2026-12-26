@@ -327,9 +327,17 @@ body.closed { background: #f2f2f2 }
       update();
     });
     addEventListener('wheel', event => {
-      if (!event.ctrlKey) return;
+      if (event.ctrlKey) {
+        event.preventDefault();
+        event.deltaY < 0 ? larger() : smaller();
+        return;
+      }
+      if (!event.deltaX) return;
+      const x = across.scrollLeft;
+      across.scrollLeft += event.deltaX;
+      if (across.scrollLeft === x) return;
       event.preventDefault();
-      event.deltaY < 0 ? larger() : smaller();
+      if (event.deltaY) scroll(scrollY + event.deltaY);
     }, { passive: false });
     addEventListener('keydown', event => {
       const page = seen() - 40, x = view.scrollLeft, y = scrollY;

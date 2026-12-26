@@ -244,6 +244,7 @@ int 0x80
     <tr><td>52〜63</td><td>縦の量（符号つき 12 ビット）</td></tr>
     <tr><td>48〜51</td><td>6</td></tr>
     <tr><td>36〜47</td><td>横の量（符号つき 12 ビット）</td></tr>
+    <tr><td>32〜35</td><td>0 = 指が離れた後の慣性、1 = 2本指で動かし始めた、2 = 続けて動かしている</td></tr>
     <tr><td>16〜31</td><td>x（符号つき 16 ビット）</td></tr>
     <tr><td>0〜15</td><td>y（符号つき 16 ビット）</td></tr>
   </tbody>
@@ -804,8 +805,8 @@ int 0x80
     <tr>
       <td>59</td><td>POWER</td><td>SYSTEM</td>
       <td>kind</td>
-      <td>戻らない。知らない kind は <code>ERROR</code></td>
-      <td>ディスクに書き出してから、kind が 0 なら電源を切り、1 なら再起動する</td>
+      <td>kind が 0・1 なら戻らない。2 なら 0。知らない kind は <code>ERROR</code></td>
+      <td>ディスクに書き出してから、kind が 0 なら電源を切り、1 なら再起動し、2 ならスリープする</td>
     </tr>
     <tr>
       <td>60</td><td>PERMISSIONS</td><td>-</td>

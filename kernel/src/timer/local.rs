@@ -19,15 +19,18 @@ const PERIODIC: u32 = 1 << 17;
 const VECTOR: u32 = 32;
 const PM_HZ: u64 = 3_579_545;
 
-pub struct Local(usize);
+pub struct Local {
+    base: usize,
+    interval: u32, // 1ms の間に数える数
+}
 
 impl Local {
     fn read(&self, reg: usize) -> u32 {
-        unsafe { read_volatile((self.0 + reg) as *const u32) }
+        unsafe { read_volatile((self.base + reg) as *const u32) }
     }
 
     fn write(&self, reg: usize, value: u32) {
-        unsafe { write_volatile((self.0 + reg) as *mut u32, value) }
+        unsafe { write_volatile((self.base + reg) as *mut u32, value) }
     }
 
     // 起動時、割り込みを許可する前に呼ぶ。TSC の周波数も一緒に求める。
@@ -41,7 +44,7 @@ impl Local {
         if high != 0 || base & 0xC00 != 0x800 {
             return None; // 無効か x2APIC
         }
-        let apic = Local(paging::map_mmio((base & 0xFFFF_F000) as usize, 4096)?);
+        let mut apic = Local { base: paging::map_mmio((base & 0xFFFF_F000) as usize, 4096)?, interval: 0 };
         let svr = apic.read(SPURIOUS);
         apic.write(TIMER, MASKED | VECTOR);
         if svr & 0x100 == 0 {
@@ -61,8 +64,14 @@ impl Local {
         pic::mask_timer();
         apic.write(PRIORITY, 0);
         apic.write(TIMER, PERIODIC | VECTOR);
-        apic.write(INITIAL, interval);
+        apic.interval = interval;
+        apic.set_period(1);
         Some((apic, tsc))
+    }
+
+    // ms ミリ秒ごとに鳴らす
+    pub fn set_period(&self, ms: u32) {
+        self.write(INITIAL, self.interval.saturating_mul(ms));
     }
 
     fn measure(&self, port: u16, hz: u32) -> Option<(u32, u64)> {

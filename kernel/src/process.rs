@@ -90,7 +90,8 @@ impl Task {
 
     // 順番を渡してよい
     fn ready(&self) -> bool {
-        self.used && !self.waiting && (self.sleep_until <= crate::timer::ticks() || if self.address != 0 { self.leaving() } else { self.woken })
+        let frozen = crate::power::frozen() && !matches!(self.kind, Kind::Home | Kind::Worker);
+        self.used && !frozen && !self.waiting && (self.sleep_until <= crate::timer::ticks() || if self.address != 0 { self.leaving() } else { self.woken })
     }
 
     // ユーザー空間との境界で終わる
@@ -744,7 +745,13 @@ pub fn run_core() -> ! {
         lock::enter();
         unsafe { CALLED[cores::index()] = false };
         schedule();
-        lock::leave_and_halt();
+        if crate::power::sleeping() {
+            crate::power::rest();
+            lock::leave();
+            unsafe { core::arch::asm!("nop") }; // sti の次の命令までは割り込まれない
+        } else {
+            lock::leave_and_halt();
+        }
     }
 }
 
@@ -875,9 +882,27 @@ pub fn tick(ticks: u64) {
     }
 }
 
+// ホームのほかに、起動したコアで動かすタスクがある
+pub fn others_ready() -> bool {
+    (1..tasks().len()).any(|task| can_run(task, 0))
+}
+
+// ほかのコアで動いているアプリが、止まるのを待つ。power::frozen の間に、起動したコアから呼ぶ
+pub fn empty_cores() {
+    let busy = || (1..cores::count()).filter(|&core| unsafe { CURRENT[core] != IDLE[core] });
+    while busy().next().is_some() {
+        for core in busy() {
+            SLICE_OVER[core].store(true, Ordering::Relaxed);
+            cores::interrupt(core);
+        }
+        lock::leave_and_halt();
+        lock::enter();
+    }
+}
+
 // ホームにやることがないとき：動けるタスクがあれば順番を譲り、なければ割り込みが来るまで止まる（割り込みを止めた状態で呼ぶ）
 pub fn idle() {
-    if (1..tasks().len()).any(|task| can_run(task, 0)) {
+    if others_ready() {
         schedule();
     } else {
         call_cores();
@@ -1092,7 +1117,8 @@ pub fn confirming() -> bool {
     unsafe { CONFIRMATION != Confirmation::Closed }
 }
 
-fn holding() -> bool {
+// 許された更新を書き込んでいる
+pub fn holding() -> bool {
     unsafe { CONFIRMATION == Confirmation::Holding }
 }
 

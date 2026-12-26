@@ -122,6 +122,7 @@ const AMP_OUT: u32 = 1 << 15;       // SET_AMP: 出口側
 const AMP_IN: u32 = 1 << 14;        // SET_AMP: 入口側（bit8〜11 = 何番目の入力か）
 const AMP_BOTH: u32 = 0b11 << 12;   // SET_AMP: 左右とも
 const AMP_MUTE: u32 = 1 << 7;       // SET_AMP: 消音
+const AMP_STEPS: u32 = 0x7F << 8;   // OUT_AMP_CAPS: 目盛りの数 - 1（0 なら、大きさは変えられない）
 const MAX_DEPTH: usize = 5;         // 端子から DAC まで、部品をいくつまでたどるか
 const MAX_AMPS: usize = 8;
 const MAX_NODES: usize = 16;        // 音の通り道の部品（ログに書く）
@@ -600,7 +601,11 @@ impl Hda {
             }
             (dac, used)
         };
-        if let Some(steps) = self.set_amp(group, nid, caps, AMP_OUT, false) {
+        if let Some(mut steps) = self.set_amp(group, nid, caps, AMP_OUT, false) {
+            // DAC で音量を変えられるなら、端子は消音にだけ使う（両方で下げると、小さくなりすぎる）
+            if kind == KIND_PIN && self.amps[..self.amp_count].iter().any(|&(amp, steps)| amp == dac && steps & AMP_STEPS != 0) {
+                steps &= !AMP_STEPS;
+            }
             let known = self.amps[..self.amp_count].iter().any(|&(amp, _)| amp == nid);
             if (kind == KIND_DAC || kind == KIND_PIN) && !known && self.amp_count < MAX_AMPS {
                 self.amps[self.amp_count] = (nid, steps);
@@ -676,10 +681,10 @@ impl Hda {
     }
 
     // 1段につき 3dB 下げる。目盛りは、下位 7bit が 0dB の位置、bit16〜22 + 1 が1目盛りの大きさ（0.25dB 単位）。
-    // 0dB より上げられないアンプ（端子の消音だけのアンプなど）は、無音のとき以外そのまま
+    // 大きさを変えられないアンプ（端子の消音だけのアンプなど）は、無音のとき以外そのまま
     fn set_amps(&self, level: usize, max: usize) {
         for &(nid, steps) in &self.amps[..self.amp_count] {
-            let down = (max - level.min(max)) as u32 * 12 / ((steps >> 16 & 0x7F) + 1);
+            let down = if steps & AMP_STEPS == 0 { 0 } else { (max - level.min(max)) as u32 * 12 / ((steps >> 16 & 0x7F) + 1) };
             let gain = if level == 0 { AMP_MUTE } else { (steps & 0x7F).saturating_sub(down) };
             self.command(nid, SET_AMP | AMP_OUT | AMP_BOTH | gain);
         }

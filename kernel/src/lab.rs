@@ -128,7 +128,10 @@ pub fn tick(ticks: u64) {
     if ticks % 250 == 0 {
         show_counts(ticks);
     }
-    if ticks % 1000 == 0 {
+    // スリープ中は、ticks が 1 ずつ進まない
+    static mut RELOADED: u64 = 0;
+    if ticks >= unsafe { RELOADED } + 1000 {
+        unsafe { RELOADED = ticks };
         if let Some(watchdog) = unsafe { (*(&raw const WATCHDOG)).as_ref() } {
             watchdog.reload();
         }
