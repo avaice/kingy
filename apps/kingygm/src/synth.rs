@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 
 use crate::bank::{Filter, Region};
-use crate::effects::{BLOCK, Effects, Line, Mix, Stereo, ramp, triangle};
+use crate::effects::{BLOCK, Effects, Line, Mix, Stereo, audible, ramp, triangle};
 use crate::midi::Message;
 use crate::{AUDIO_RATE, Bank, Song};
 
@@ -378,7 +378,10 @@ impl State {
         let program = self.channels[channel as usize].program;
         let drums = channel == 9;
         if drums && is_kick(key) {
-            self.duck = self.duck.max(DUCK_DEPTH * f32::from(velocity) / 127.0);
+            // 小さく鳴らしているキックでは、ベースもあまり下げない。
+            let Channel { volume, expression, .. } = self.channels[channel as usize];
+            let loudness = (volume * expression / CHANNEL.volume).min(1.0);
+            self.duck = self.duck.max(DUCK_DEPTH * loudness * f32::from(velocity) / 127.0);
         }
         // Keep the Brass Section's room out of the gap between short notes.
         let reverb_scale = if !drums && program == 61 { 0.5 } else { 1.0 };
@@ -508,6 +511,7 @@ struct Voice {
     released: Option<Release>,
     level: f32,
     amplitude: f32,
+    tone: f32,
     filtered: [f32; 2],
     resonator: Option<Resonator>,
     motion: f32,
@@ -552,7 +556,7 @@ impl Voice {
         let pitch_key = if region.fixed_key <= 127 { region.fixed_key } else { key };
         let velocity = if region.fixed_velocity <= 127 { region.fixed_velocity } else { velocity };
         Self {
-            region: index, serial, phase: 0, age: 0, released: None, level: 0.0, amplitude: 0.0, filtered: [0.0; 2], resonator: None, motion: 0.0,
+            region: index, serial, phase: 0, age: 0, released: None, level: 0.0, amplitude: 0.0, tone: 0.0, filtered: [0.0; 2], resonator: None, motion: 0.0,
             velocity: f32::from(velocity) / 127.0, reverb_scale, ensemble, bass, low: [0.0; 2],
             punch: if channel == 9 && (is_kick(key) || matches!(key, 38 | 40)) { PUNCH } else { 0.0 },
             pitch: f32::from(region.pitch) + f32::from(pitch_key) * f32::from(region.scale),
@@ -639,7 +643,7 @@ impl Voice {
                 second += (*value - second) * BASS_LOW;
                 *value -= second;
             }
-            self.low = [first, second];
+            self.low = [audible(first), audible(second)];
         }
         for (bus, send) in [(&mut mix.reverb, reverb), (&mut mix.chorus, chorus), (&mut mix.drum_room, room)] {
             if send > 0.0 {
@@ -707,9 +711,17 @@ impl Voice {
 
     fn filter(&mut self, filter: &Filter, region: &Region, channel: &Channel, sound: &mut [f32]) {
         let frames = sound.len() as f32;
-        if !filter.moving && channel.cutoff == 64 && channel.resonance == 64 && self.resonator.is_none() {
-            soften(region.brightness * (0.70 + 0.30 * self.velocity), &mut self.filtered[0], sound);
-            return;
+        let turn = |value: u8| f32::from(value) - 64.0;
+        if !filter.moving {
+            let brightness = if channel.cutoff == 64 {
+                region.brightness
+            } else {
+                brightness(f32::from(filter.cutoff) + 75.0 * turn(channel.cutoff))
+            };
+            soften(brightness * (0.70 + 0.30 * self.velocity), &mut self.tone, sound);
+            if channel.resonance <= 64 && self.resonator.is_none() {
+                return;
+            }
         }
         self.motion = if self.released.is_some() {
             (self.motion - frames * filter.release).max(0.0)
@@ -722,23 +734,14 @@ impl Voice {
                 (1.0 - (age - filter.peak).max(0.0) * filter.decay).max(filter.sustain)
             }
         };
-        let turn = |value: u8| f32::from(value) - 64.0;
-        // 弱く弾いた音は暗くする。
+        // 弱く弾いた音は暗くする。カットオフが変化しない音色では、上の soften と同じくらいにする。
+        let softness = if filter.moving { 2400.0 } else { 600.0 };
         let cutoff = f32::from(filter.cutoff) + f32::from(filter.depth) * self.motion
-            - 2400.0 * (1.0 - self.velocity) + 75.0 * turn(channel.cutoff);
+            - softness * (1.0 - self.velocity) + 75.0 * turn(channel.cutoff);
         let resonance = f32::from(filter.resonance) + 3.0 * turn(channel.resonance);
         let resonator = match self.resonator {
             Some(resonator) if resonator.cutoff == cutoff && resonator.resonance == resonance => resonator,
-            previous => {
-                let resonator = Resonator::new(cutoff, resonance);
-                if previous.is_none() {
-                    // 途中で切り替わっても、音がつながるようにする。
-                    let value = self.filtered[0];
-                    self.filtered = [(1.0 - resonator.input) * value, (resonator.input - resonator.b) * value];
-                }
-                self.resonator = Some(resonator);
-                resonator
-            }
+            _ => *self.resonator.insert(Resonator::new(cutoff, resonance, filter.moving)),
         };
         resonator.process(&mut self.filtered, sound);
     }
@@ -760,6 +763,13 @@ fn blend(part: u32, near: i16, next: i16) -> f32 {
     ((i32::from(near) << 14) + (i32::from(next) - i32::from(near)) * part as i32) as f32
 }
 
+/// `soften` の係数。`cutoff` はセント。
+fn brightness(cutoff: f32) -> f32 {
+    // e の累乗を、セントで表した2の累乗に直す。
+    let angle = pitch_ratio(cutoff.min(13_500.0)) * (8.1758 * 2.0 * core::f32::consts::PI / AUDIO_RATE as f32);
+    1.0 - pitch_ratio(-angle * (1200.0 / core::f32::consts::LN_2))
+}
+
 fn soften(coefficient: f32, state: &mut f32, sound: &mut [f32]) {
     let mut filtered = *state;
     for value in sound {
@@ -769,19 +779,20 @@ fn soften(coefficient: f32, state: &mut f32, sound: &mut [f32]) {
     *state = filtered;
 }
 
-/// レゾナンスのあるローパスフィルター（双二次）の係数と、その元になった値。
+/// レゾナンスのあるフィルター（双二次）の係数と、その元になった値。
 #[derive(Clone, Copy)]
 struct Resonator {
     cutoff: f32,
     resonance: f32,
-    input: f32,
+    lowpass: bool,
+    input: [f32; 3],
     a: f32,
     b: f32,
 }
 
 impl Resonator {
-    /// `cutoff` はセント、`resonance` は 0.1dB 単位。
-    fn new(cutoff: f32, resonance: f32) -> Self {
+    /// `cutoff` はセント、`resonance` は 0.1dB 単位。`lowpass` でなければ、`cutoff` の近くを強めるだけにする。
+    fn new(cutoff: f32, resonance: f32, lowpass: bool) -> Self {
         // 20dB は 10 倍、つまり 3986 セントの比にあたる。
         let boost = resonance.clamp(0.0, 240.0) * (3986.314 / 200.0);
         let damping = core::f32::consts::SQRT_2 / pitch_ratio(boost);
@@ -791,21 +802,38 @@ impl Resonator {
         let warp = tangent(pitch_ratio(cutoff.clamp(1500.0, 13_300.0)) * angle);
         let square = warp * warp;
         let scale = 1.0 / (1.0 + warp * damping + square);
+        let input = if lowpass {
+            [square, 2.0 * square, square]
+        } else {
+            // 強める量が 0 なら、分母と同じになって音を変えない。
+            let width = core::f32::consts::SQRT_2 * warp;
+            [1.0 + width + square, 2.0 * (square - 1.0), 1.0 - width + square]
+        };
         Self {
-            cutoff, resonance, input: square * scale * gain,
+            cutoff, resonance, lowpass, input: input.map(|value| value * scale * gain),
             a: 2.0 * (square - 1.0) * scale, b: (1.0 - warp * damping + square) * scale,
         }
     }
 
     fn process(&self, state: &mut [f32; 2], sound: &mut [f32]) {
-        let Self { input, a, b, .. } = *self;
+        let Self { input: [near, middle, far], a, b, .. } = *self;
         let [mut first, mut second] = *state;
-        for value in sound {
-            let scaled = *value * input;
-            let output = scaled + first;
-            first = scaled + scaled - a * output + second;
-            second = scaled - b * output;
-            *value = output;
+        if self.lowpass {
+            // 入力の係数が 1:2:1 なので、掛け算を減らせる。
+            for value in sound {
+                let scaled = *value * near;
+                let output = scaled + first;
+                first = scaled + scaled - a * output + second;
+                second = scaled - b * output;
+                *value = output;
+            }
+        } else {
+            for value in sound {
+                let output = near * *value + first;
+                first = middle * *value - a * output + second;
+                second = far * *value - b * output;
+                *value = output;
+            }
         }
         *state = [first, second];
     }
@@ -940,31 +968,47 @@ mod tests {
         (playback, sound)
     }
 
+    /// 音の明るさ。隣り合う値の差は、高い音ほど大きい。
+    fn measure(program: u8, velocity: u8, control: u8, value: u8) -> f64 {
+        let (_, sound) = play(vec![
+            Message::Program(0, program), Message::Control(0, control, value), Message::NoteOn(0, 60, velocity),
+        ], AUDIO_RATE / 2);
+        let power = |value: i32| f64::from(value) * f64::from(value);
+        let change: f64 = sound.windows(2).map(|pair| power(i32::from(pair[1][0]) - i32::from(pair[0][0]))).sum();
+        change / sound.iter().map(|frame| power(frame[0].into())).sum::<f64>()
+    }
+
     #[test]
     fn cutoff_controller_darkens_and_brightens() {
-        // 隣り合う値の差は、高い音ほど大きい。
-        let brightness = |cutoff| {
-            let (_, sound) = play(vec![
-                Message::Program(0, 81), Message::Control(0, 74, cutoff), Message::NoteOn(0, 60, 100),
-            ], AUDIO_RATE / 2);
-            let power = |value: i32| f64::from(value) * f64::from(value);
-            let change: f64 = sound.windows(2).map(|pair| power(i32::from(pair[1][0]) - i32::from(pair[0][0]))).sum();
-            change / sound.iter().map(|frame| power(frame[0].into())).sum::<f64>()
-        };
-        let (dark, normal, bright) = (brightness(20), brightness(64), brightness(100));
+        let [dark, normal, bright] = [20, 64, 100].map(|cutoff| measure(81, 100, 74, cutoff));
         assert!(dark * 2.0 < normal && normal < bright, "{dark} {normal} {bright}");
     }
 
     #[test]
+    fn filter_controllers_change_soft_notes_smoothly() {
+        for program in [2, 6, 11, 33, 56, 59, 82] {
+            let normal = measure(program, 40, 74, 64);
+            for control in [71, 74] {
+                let ratio = measure(program, 40, control, 65) / normal;
+                assert!((0.95..1.08).contains(&ratio), "{program} CC{control} {ratio}");
+            }
+            let raised = measure(program, 40, 74, 80);
+            assert!(raised > normal * 0.98, "{program} {raised} {normal}");
+        }
+    }
+
+    #[test]
     fn kick_makes_room_in_the_bass() {
-        let bass = |drum| {
+        let bass = |drum, volume| {
             let (playback, _) = play(vec![
-                Message::Program(0, 33), Message::NoteOn(0, 36, 100), Message::NoteOn(9, drum, 127),
+                Message::Program(0, 33), Message::NoteOn(0, 36, 100),
+                Message::Control(9, 7, volume), Message::NoteOn(9, drum, 127),
             ], 960);
             playback.state.voices.iter().flatten().find(|voice| voice.channel == 0).unwrap().amplitude
         };
-        let (kick, hat) = (bass(36), bass(42));
+        let (kick, muted, hat) = (bass(36, 100), bass(36, 0), bass(42, 100));
         assert!(kick < hat * 0.75, "{kick} {hat}");
+        assert_eq!(muted, hat);
     }
 
     #[test]

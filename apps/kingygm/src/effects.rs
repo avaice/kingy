@@ -371,7 +371,7 @@ pub(crate) fn ramp(from: f32, to: f32, size: usize) -> Line {
 }
 
 /// 聴こえない音を打ち切り、極小の浮動小数点がフィードバックし続けないようにする。
-fn audible(value: f32) -> f32 {
+pub(crate) fn audible(value: f32) -> f32 {
     if value.abs() >= 1e-8 { value } else { 0.0 }
 }
 
