@@ -84,6 +84,14 @@ impl FatCache {
     }
 }
 
+// 新しいエントリを置く場所と、添える 8.3 形式の名前
+struct Place {
+    start: u32,
+    short: [u8; 11],
+    case: u8,
+    long_slots: u32,
+}
+
 // each_slot に渡す関数の返事
 #[derive(PartialEq)]
 enum Step {
@@ -769,6 +777,12 @@ impl Fat32 {
             return None;
         }
 
+        // エントリを置けないときに、確保したクラスタが残らないように、先に場所を探す
+        let place = match old {
+            Some(_) => None,
+            None => Some(self.entry_place(&dir, name)?),
+        };
+
         // 新しいクラスタに書いてから、エントリを付け替える（途中で抜かれても、古い中身は残る）
         let mut cache = FatCache::new();
         let first = self.alloc_chain(data.len().div_ceil(self.cluster_bytes()), &mut cache)?;
@@ -779,8 +793,8 @@ impl Fat32 {
             }
             return None;
         }
-        match old {
-            Some(old) => {
+        match (old, place) {
+            (Some(old), _) => {
                 self.update_entry(&old, first, size)?;
                 if durable {
                     disk::sync_on(self.dev)?;
@@ -788,7 +802,7 @@ impl Fat32 {
                 self.free_chain(old.cluster, &mut cache)?;
                 self.flush(&mut cache)?;
             }
-            None => self.add_entry(&dir, name, ATTR_ARCHIVE, first, size)?,
+            (None, place) => self.add_entry(&dir, name, &place?, ATTR_ARCHIVE, first, size)?,
         }
         if durable { disk::sync_on(self.dev) } else { Some(()) }
     }
@@ -830,7 +844,8 @@ impl Fat32 {
                 self.flush(&mut cache)
             }
             None => {
-                self.add_entry(&dir, name, ATTR_ARCHIVE, entry.cluster, entry.size)?;
+                let place = self.entry_place(&dir, name)?;
+                self.add_entry(&dir, name, &place, ATTR_ARCHIVE, entry.cluster, entry.size)?;
                 self.remove_entry(&entry)
             }
         }
@@ -854,6 +869,7 @@ impl Fat32 {
         if self.lookup(&dir, name)?.is_some() {
             return None;
         }
+        let place = self.entry_place(&dir, name)?;
         let mut cache = FatCache::new();
         let cluster = self.alloc_chain(1, &mut cache)?;
         self.flush(&mut cache)?;
@@ -867,7 +883,7 @@ impl Fat32 {
             fill_entry(slot, ATTR_DIRECTORY, cluster, 0, true);
         }
         self.write_data(cluster, &dots, &mut |_| {})?;
-        self.add_entry(&dir, name, ATTR_DIRECTORY, cluster, 0)
+        self.add_entry(&dir, name, &place, ATTR_DIRECTORY, cluster, 0)
     }
 
     // 空いているクラスタを1つ探して、つながりの終わりにする
@@ -996,16 +1012,9 @@ impl Fat32 {
         .then_some(())
     }
 
-    // dir に name のエントリを作る。8.3形式で書けない名前なら、長い名前のエントリも前に置く
-    fn add_entry(&self, dir: &Entry, name: &[u8], attributes: u8, cluster: u32, size: u32) -> Option<()> {
-        // 長い名前は UTF-16 で書く
-        let mut long_name = [0u16; NAME_LEN];
-        let mut long_len = 0usize;
-        for (slot, c) in long_name.iter_mut().zip(core::str::from_utf8(name).ok()?.encode_utf16()) {
-            *slot = c;
-            long_len += 1;
-        }
-
+    // dir に name のエントリを置く場所を探す。8.3形式で書けない名前なら、長い名前のエントリも置けるだけ空ける
+    fn entry_place(&self, dir: &Entry, name: &[u8]) -> Option<Place> {
+        let long_len = core::str::from_utf8(name).ok()?.encode_utf16().count();
         let (short, case, long_slots) = match short_name(name) {
             Some((short, case)) => (short, case, 0),
             None => {
@@ -1023,8 +1032,20 @@ impl Fat32 {
         if long_slots == 0 && self.short_taken(dir.cluster, &short)? {
             return None; // 別のファイルの長い名前に添えた 8.3 形式の名前と同じ
         }
+        Some(Place { start: self.free_slots(dir, long_slots + 1)?, short, case, long_slots })
+    }
 
-        let start = self.free_slots(dir, long_slots + 1)?;
+    // entry_place で探した場所に、name のエントリを作る
+    fn add_entry(&self, dir: &Entry, name: &[u8], place: &Place, attributes: u8, cluster: u32, size: u32) -> Option<()> {
+        // 長い名前は UTF-16 で書く
+        let mut long_name = [0u16; NAME_LEN];
+        let mut long_len = 0usize;
+        for (slot, c) in long_name.iter_mut().zip(core::str::from_utf8(name).ok()?.encode_utf16()) {
+            *slot = c;
+            long_len += 1;
+        }
+
+        let &Place { start, short, case, long_slots } = place;
         let checksum = short_name_checksum(&short);
         self.each_slot(dir.cluster, |index, slot| {
             if index < start {
