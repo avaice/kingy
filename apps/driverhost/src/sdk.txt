@@ -5,3 +5,5 @@ Pass a synchronous JS function body in source. It runs in a fresh process on tes
 - wifi.scan(device,120,15000,3) sets passive dwell ms (20..300), firmware scan timeout ms (1000..20000), auth/association attempts (1..4). Radio channel restrictions still apply.
 Example: const d=devices.find(d=>d.class===0x040300); if(!d) throw Error('no HD audio'); return audio.gain(d,x=>x*x);
 For diagnostics only, wifi.beacon(Uint8Array), display.timings(Uint8Array) and replay([['read',4,2]],r=>r.read32(4)) parse captures.
+Use list_hid to inspect observed interfaces. For a live decoder use hid.pointer(vendor,product,interfaceNumber,reportId,decode). The function receives one Uint8Array per matching report. Return {buttons,dx,dy,wheel} or null to ignore. Buttons 0..7, signed 16-bit deltas, wheel -127..127. State persists until unplug. To test a sample, call hid.pointer(...) then return hid.decode([1,10,0,0]). To install, return hid.pointer(...) itself. A timeout disables this version and releases pressed buttons.
+Use driver_source to read a slot. manage_driver can disable, enable, remove, or roll back a slot. Changes take effect on reboot.

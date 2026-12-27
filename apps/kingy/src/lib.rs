@@ -2289,3 +2289,9 @@ pub fn driver_trial(buf: &mut [[u8; 8]; 256]) -> Option<&[[u8; 8]]> {
 pub fn driver_setup(args: [u64; 6]) -> Option<u64> {
     ok(syscall(DRIVER_SETUP, args))
 }
+
+// USB の接続時に記録した機器情報と HID レポートディスクリプタ。キー入力などのデータは含まない。
+pub fn hid_info(buf:&mut [[u8;268];32])->Option<&[[u8;268]]>{
+    let n=ok(syscall(132,[buf.as_mut_ptr() as u64,core::mem::size_of_val(buf) as u64,0,0,0,0]))?;
+    buf.get(..n as usize)
+}

@@ -188,6 +188,7 @@ const WAKE: u64 = 128;
 const FIND_SERVICES: u64 = 129;
 const DRIVER_TRIAL: u64 = 130;
 const DRIVER_SETUP: u64 = 131;
+const HID_INFO: u64 = 132;
 const EXIT: u64 = u64::MAX - 1;
 const ERROR: u64 = u64::MAX;
 
@@ -241,7 +242,7 @@ pub fn name(number: u64) -> &'static [u8] {
         POLL_POINTER => b"POLL_POINTER", APP_NAME => b"APP_NAME", READ_SELF => b"READ_SELF", POWER => b"POWER",
         PERMISSIONS => b"PERMISSIONS", FONT => b"FONT",
         WINDOWS => b"WINDOWS", WINDOW => b"WINDOW", APPS => b"APPS", RESERVE_AREA => b"RESERVE_AREA", NET_LIGHTS => b"NET_LIGHTS", CONNECTIONS => b"CONNECTIONS", BATTERY => b"BATTERY", USER_DICTIONARY => b"USER_DICTIONARY", FRAME => b"FRAME", FRAME_STYLE => b"FRAME_STYLE", SCREENSHOT => b"SCREENSHOT", APPEARANCE => b"APPEARANCE",
-        FULLSCREEN => b"FULLSCREEN", WINDOW_SIZE => b"WINDOW_SIZE", RESIZE_WINDOW => b"RESIZE_WINDOW", KILL => b"KILL", SYSTEM_INFO => b"SYSTEM_INFO", DRIVER_TRIAL => b"DRIVER_TRIAL",
+        FULLSCREEN => b"FULLSCREEN", WINDOW_SIZE => b"WINDOW_SIZE", RESIZE_WINDOW => b"RESIZE_WINDOW", KILL => b"KILL", SYSTEM_INFO => b"SYSTEM_INFO", DRIVER_TRIAL => b"DRIVER_TRIAL", DRIVER_SETUP => b"DRIVER_SETUP", HID_INFO => b"HID_INFO",
         CLIPBOARD_WRITE => b"CLIPBOARD_WRITE", CLIPBOARD_READ => b"CLIPBOARD_READ", DRIVES => b"DRIVES", APPLY_WALLPAPER => b"APPLY_WALLPAPER", REVISION => b"REVISION", LAUNCH => b"LAUNCH", OVERLAY => b"OVERLAY", FOCUSED => b"FOCUSED",
         LOCK_POINTER => b"LOCK_POINTER", POLL_MOTION => b"POLL_MOTION",
         RESERVE => b"RESERVE", RELEASE => b"RELEASE", DISCARD => b"DISCARD", RESIDENT => b"RESIDENT",
@@ -417,6 +418,7 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         SET_DISPLAY => display::set(args[0] as usize, args[1] as usize, args[2] as usize, args[3] != 0).map_or(ERROR, |()| 0),
         PROCESSES => processes(args[0], args[1]),
         KILL => if process::kill(args[0] as usize) { 0 } else { ERROR },
+        HID_INFO => user_slice_mut(args[0],args[1]).map_or(ERROR,crate::hid::inventory),
         DRIVER_TRIAL => {
             let Some(buf) = user_slice_mut(args[0], args[1]) else { return ERROR };
             if !process::begin_trial() { return ERROR; }
@@ -1242,7 +1244,7 @@ fn app_file(addr: u64, len: u64) -> Option<Text> {
     let name = user_text(addr, len).filter(|name| {
         !name.is_empty() && name.len() <= APP_NAME_MAX && name.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
     })?;
-    (!name.eq_ignore_ascii_case(user::WEB_RUNTIME) && !name.eq_ignore_ascii_case(crate::remote_update::UPDATER)).then_some(name)
+    (!name.eq_ignore_ascii_case(user::WEB_RUNTIME) && !name.eq_ignore_ascii_case(b"driverhost") && !name.eq_ignore_ascii_case(crate::remote_update::UPDATER)).then_some(name)
 }
 
 // apps/<name> を f に渡す

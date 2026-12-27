@@ -17,6 +17,8 @@ kingy::app! {
     name: { en: "Drivers", ja: "ドライバ" },
     connectors: [
         configure, validate, activate, stream,
+        list_hid: { permissions: [], description: "List observed USB HID interfaces and descriptor prefixes in hex. Protocol 1 is keyboard and 2 is mouse. No input data.", parameters: r#"{"type":"object","properties":{}}"# },
+        driver_source: { permissions: [Read], description: "Read saved JavaScript source by slot, for debugging a driver.", parameters: r#"{"type":"object","properties":{"slot":{"type":"integer","minimum":0,"maximum":7},"version":{"enum":["active","pending","previous"]}},"required":["slot","version"]}"# },
         driver_sdk: { permissions: [], description: "Get JS driver APIs, field formats and examples before authoring a driver.", parameters: r#"{"type":"object","properties":{}}"# },
         list_drivers: { permissions: [Read], description: "List installed user drivers, pending changes and rollback status by slot.", parameters: r#"{"type":"object","properties":{}}"# },
         install_driver: { permissions: [Read, Write], description: "Validate and stage a JS driver for next boot. Use driver_sdk for supported return values.", parameters: r#"{"type":"object","properties":{"slot":{"type":"integer","minimum":0,"maximum":7},"source":{"type":"string","maxLength":32768}},"required":["slot","source"]}"# },
@@ -50,6 +52,27 @@ fn inventory() -> Option<String> {
     Some(out)
 }
 
+fn driver_source(request: &[u8]) -> String {
+    store::source(request).unwrap_or_else(|| String::from(r#"{"error":"version unavailable"}"#))
+}
+fn list_hid(_: &[u8]) -> String {
+    let mut buf = [[0; 268]; 32];
+    let records = kingy::hid_info(&mut buf).unwrap_or_default();
+    let mut out = String::from("[");
+    for (i, r) in records.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let word = |at: usize| u16::from_le_bytes([r[at], r[at + 1]]);
+        write!(out,r#"{{"vendor":{},"product":{},"interface":{},"protocol":{},"endpoint":{},"interval":{},"maxPacket":{},"descriptorHex":""#,word(0),word(2),r[4],r[5],r[6],r[7],word(8)).unwrap();
+        for b in r[12..].iter().take(word(10) as usize) {
+            write!(out, "{b:02x}").unwrap();
+        }
+        out.push_str("\"}");
+    }
+    out.push(']');
+    out
+}
 fn list_devices(_: &[u8]) -> String {
     inventory().unwrap_or_else(|| String::from(r#"{"error":"inventory unavailable"}"#))
 }
@@ -158,7 +181,9 @@ fn configure(request: &[u8]) -> &'static str {
     if kingy::driver_setup([99, 0, 0, 0, 0, 0]) != Some(request[0] as u64) {
         return "denied";
     }
-    let library = if matches!(request[0], 50 | 55) {
+    let library = if matches!(request[0], 30 | 40) {
+        include_str!("../../../drivers/js/ethernet.js")
+    } else if matches!(request[0], 50 | 55) {
         include_str!("../../../drivers/js/hid.js")
     } else if request[0] >= 70 {
         include_str!("../../../drivers/js/radio.js")

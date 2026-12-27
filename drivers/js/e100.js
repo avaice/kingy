@@ -5,6 +5,13 @@ function e100(device, io) {
           0x1031,0x1032,0x1033,0x1034,0x1035,0x1036,0x1037,0x1038,
           0x1039,0x103a,0x103b,0x103c,0x103d,0x103e].includes(device.device)) return false;
     if (io(40,device.index)!==0) return false;
+    linkedFrames(io,{
+        control:[0x10,0x20,0x70,1], // CU 開始、再開、統計リセット、RU 開始
+        status:[0x8000,0x2000,4,4], // 完了、成功、受信可能、リンク
+        transmit:[0x8000,0xe0,4,0x4000], // 1 ブロック、しきい値、送信、停止
+        receive:[0x8000,0x3fff,1,0], // 末尾、長さ、PHY の状態レジスタ
+        counters:[0,9,16,0xa007] // TX、RX、完了印の検索開始、完了印
+    });
     const read = reg => io(41,reg);
     const write = (reg,value,width=1) => io(42,reg,value,width);
     for (const reset of [2,0]) {

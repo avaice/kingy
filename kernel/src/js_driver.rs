@@ -185,6 +185,9 @@ extern "C" fn enable() -> bool {
 }
 
 fn setup(kind: u8, [op, index, a, b, c, d]: [u64; 6]) -> Option<u64> {
+    if kind == 40 && op == 80 {
+        return linked::setup([op, index, a, b, c, d]);
+    }
     let allowed = match kind {
         1 => 1..=2,
         3 => 3..=9,
@@ -228,7 +231,9 @@ fn setup(kind: u8, [op, index, a, b, c, d]: [u64; 6]) -> Option<u64> {
     let a = usize::try_from(a).ok()?;
     let p = unsafe { &mut *(&raw mut PANEL) };
     match op {
-        0 if a <= 0xfc && a % 4 == 0 => return Some(pci::function(index)?.read(a as u8) as u64),
+        0 if matches!(a, 0x0c | 0x2c | 0x40) => {
+            return Some(pci::function(index)?.read(a as u8) as u64);
+        }
         1 if index < 256 && a <= b as usize && (1..=255).contains(&b) => unsafe {
             VOLUMES[index] = Some(Volume {
                 level: a,

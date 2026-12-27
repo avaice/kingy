@@ -77,6 +77,9 @@ pub fn setup([op, i, a, b, c, d]: [u64; 6]) -> Option<u64> {
     }
     match op {
         21 | 22 => {
+            if i == 1 && a < 0x2c && (a % 16) < 4 {
+                return None;
+            } // DMA のアドレスは 23 だけが設定する
             let p = port(r, i as usize, a as usize, b as usize)?;
             unsafe {
                 match (op, b) {
@@ -90,7 +93,7 @@ pub fn setup([op, i, a, b, c, d]: [u64; 6]) -> Option<u64> {
                 }
             }
         }
-        23 if r.buffer == 0 => {
+        23 if r.buffer == 0 && i == 0x10 => {
             let base = memory::alloc_contiguous(ROWS + 1)?;
             if base.checked_add((ROWS + 1) * PAGE - 1)? > u32::MAX as usize {
                 crate::process::free_pages(base, ROWS + 1);
@@ -103,7 +106,10 @@ pub fn setup([op, i, a, b, c, d]: [u64; 6]) -> Option<u64> {
                     ((base + n * 8 + 4) as *mut u32).write_volatile((PAGE / 2) as u32);
                 }
             }
-            return Some(base as u64);
+            unsafe {
+                outl(port(r, 1, i as usize, 4)?, base as u32);
+            }
+            return Some(ROWS as u64);
         }
         24 => {
             r.current = port(r, 1, i as usize, 1)?;

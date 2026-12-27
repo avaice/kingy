@@ -38,10 +38,9 @@ function ac97(device, io) {
     write(0x1b,1,0);
     write(0x1b,1,2);
     if (!wait(() => !(read(0x1b,1) & 2))) return false;
-    const table = io(23);
-    if (table < 0) return false;
-    write(0x10,4,table);
-    write(0x15,1,31);
+    const count = io(23,0x10);
+    if (count <= 0) return false;
+    write(0x15,1,count-1);
     write(0x16,2,0x1c);
     write(0x1b,1,1);
     if (!wait(() => read(0x18,2) > 0)) {

@@ -38,11 +38,27 @@ fn exhaust(_: &[u8]) -> &'static str {
 #[unsafe(no_mangle)]
 fn main() {
     let mut tools = [0; kingy::TOOL_SIZE * 64];
-    for name in ["list_devices", "test_driver"] {
+    for name in [
+        "list_devices",
+        "list_hid",
+        "driver_sdk",
+        "list_drivers",
+        "driver_source",
+        "install_driver",
+        "manage_driver",
+        "test_driver",
+    ] {
         if !kingy::tools(&mut tools).any(|t| {
             t.app == "driverhost"
                 && t.name == name
-                && t.permissions == 0
+                && t.permissions
+                    == match name {
+                        "list_drivers" | "driver_source" => kingy::Permission::Read as u8,
+                        "install_driver" | "manage_driver" => {
+                            kingy::Permission::Read as u8 | kingy::Permission::Write as u8
+                        }
+                        _ => 0,
+                    }
                 && t.parameters.ends_with('}')
         }) {
             kingy::log("test fail: missing driver tool");
@@ -64,6 +80,12 @@ fn main() {
     if kingy::call("driverhost.list_devices", b"{}", &mut buf).is_none() || !buf.starts_with(b"[{")
     {
         kingy::log("test fail: inventory");
+        kingy::pause();
+    }
+    if kingy::call("driverhost.list_hid", b"{}", &mut buf).is_none()
+        || !buf.starts_with(br#"[{"vendor":"#)
+    {
+        kingy::log("test fail: missing USB devices");
         kingy::pause();
     }
     for source in [
@@ -99,10 +121,14 @@ fn main() {
             r#"{"source":"const e=new Uint8Array(128);e.fill(255,1,7);e.set([2,58,128,24,113,56,45,64],54);e[127]=-e.reduce((a,b)=>a+b);return display.timings(e)[0].frameHz"}"#,
             r#"{"result":60}"#,
         ),
+        (
+            r#"{"source":"hid.pointer(1,2,0,0,b=>({buttons:b[0],dx:b[1],dy:-b[2]}));return hid.decode([1,9,4])"}"#,
+            r#"{"result":[1,9,-4,0]}"#,
+        ),
         (r#"{"source":"while(true){}"}"#, r#"{"error":"timeout"}"#),
         (
-            r#"{"source":"return typeof kingy + typeof fetch;"}"#,
-            r#"{"result":"undefinedundefined"}"#,
+            r#"{"source":"return typeof kingy + typeof fetch + typeof setup;"}"#,
+            r#"{"result":"undefinedundefinedundefined"}"#,
         ),
     ] {
         let n = kingy::call("driverhost.test_driver", request.as_bytes(), &mut buf).unwrap_or(0);
@@ -134,6 +160,11 @@ fn main() {
         ),
         (install, mouse, "pending reboot"),
         (
+            "driverhost.driver_source",
+            br#"{"slot":0,"version":"pending"}"#,
+            "return hid.mouse(",
+        ),
+        (
             manage,
             br#"{"slot":0,"action":"disable"}"#,
             "saved for next boot",
@@ -155,6 +186,11 @@ fn main() {
             "saved for next boot",
         ),
         (install, mouse, "pending reboot"),
+        (
+            "driverhost.driver_source",
+            br#"{"slot":0,"version":"pending"}"#,
+            "return hid.mouse(",
+        ),
     ] {
         let n = kingy::call(name, request, &mut buf).unwrap_or(0);
         let response = core::str::from_utf8(&buf[..n.min(buf.len())]).unwrap_or("");

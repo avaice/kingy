@@ -60,6 +60,8 @@ jobs:
           done
           [ -z "$failed" ] || { echo "::error::failed:$failed"; exit 1; }
 
+      - run: node drivers/js/test.mjs
+
       - name: Commit messages
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
@@ -117,6 +119,9 @@ jobs:
 
       # HTML アプリは両方で同じものなので、x86 は代表の memo だけ。threads と workers はスレッドのテスト
       - run: ./dev.sh check ${{ matrix.arch == 'x86_64' && '--all' || 'memo threads workers' }} --arch ${{ matrix.arch }}
+
+      - run: ./dev.sh check drivertest --arch ${{ matrix.arch }} --expect "js: configured"
+      - run: ./tools/check_drivers.sh ${{ matrix.arch }}
 
       - run: './dev.sh check memo --cores 4 --expect "cores: 4"'
         if: matrix.arch == 'x86_64'

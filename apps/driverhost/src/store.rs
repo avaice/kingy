@@ -147,3 +147,25 @@ pub fn manage(request: &[u8]) -> String {
         r#"{"error":"invalid transition or storage failure"}"#
     })
 }
+
+pub fn source(request: &[u8]) -> Option<String> {
+    let args = checked(request)?;
+    let i = slot(&args)?;
+    let version = match args.get("version")?.as_str()? {
+        "active" => 0,
+        "previous" => 1,
+        "pending" => 2,
+        _ => return None,
+    };
+    let part = read(i)?[version];
+    if part == EMPTY {
+        return None;
+    }
+    let mut buf = vec![0; LIMIT];
+    let n = kingy::read_file(&file(i, part), &mut buf)?;
+    let saved = checked(buf.get(..n)?)?;
+    let mut out = String::from(r#"{"source":"#);
+    json::quote(&mut out, saved.get("source")?.as_str()?);
+    out.push('}');
+    Some(out)
+}

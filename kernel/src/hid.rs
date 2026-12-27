@@ -2,6 +2,36 @@
 use crate::{log, memory, mouse, usb::{self, Endpoint, Host, GET_DESCRIPTOR}, usb_keyboard::{self, Keys}, usb_touchpad::{self, Received}};
 use driver::abi::{UsbKeyboardOps, UsbTouchpadOps};
 
+// 接続時の記述子だけを保存する。入力レポートを列挙用の領域に写さない。
+const INFO:usize=268;
+static mut SEEN:[[u8;INFO];32]=[[0;INFO];32];
+fn remember(id:(u16,u16),iface:&Interface,descriptor:&[u8]){
+    let Some(ep)=iface.endpoint else{return};
+    let mut row=[0;INFO];
+    row[0..2].copy_from_slice(&id.0.to_le_bytes());
+    row[2..4].copy_from_slice(&id.1.to_le_bytes());
+    row[4..8].copy_from_slice(&[iface.number,iface.protocol,ep.address,ep.interval]);
+    row[8..10].copy_from_slice(&ep.max_packet.to_le_bytes());
+    let n=descriptor.len().min(INFO-12);
+    row[10..12].copy_from_slice(&(n as u16).to_le_bytes());
+    row[12..12+n].copy_from_slice(&descriptor[..n]);
+    crate::lock::with(||{
+        let seen=unsafe{&mut *(&raw mut SEEN)};
+        if let Some(i)=seen.iter().position(|r|r[..5]==row[..5] || r[6]==0){
+            if n>0 || seen[i][6]==0{seen[i]=row;}
+        }
+    });
+}
+pub fn inventory(buf:&mut [u8])->u64{
+    let mut n=0;
+    for (out,row) in buf.chunks_exact_mut(INFO).zip(unsafe{&*(&raw const SEEN)}){
+        if row[6]==0{break;}
+        out.copy_from_slice(row);
+        n+=1;
+    }
+    n
+}
+
 const SET_IDLE: u8 = 10;
 const SET_PROTOCOL: u8 = 11;
 
@@ -389,6 +419,9 @@ fn open<H: Host>(host: &mut H, device: &mut H::Device, id: Option<(u16, u16)>) -
     }
 
     let interfaces = &interfaces[..count];
+    if let Some(id)=id{
+        for iface in interfaces.iter().flatten(){remember(id,iface,&[]);}
+    }
     let mut inputs: Inputs = [None; MAX_INPUTS];
     let mut boot = [None::<&Interface>; MAX_INPUTS]; // プロトコルを選ぶインターフェース
     let mut found = 0;
@@ -405,16 +438,17 @@ fn open<H: Host>(host: &mut H, device: &mut H::Device, id: Option<(u16, u16)>) -
         if layout.is_none() && (1..=memory::PAGE_SIZE).contains(&interface.report)
             && host.control(device, 0x81, GET_DESCRIPTOR, (REPORT as u16) << 8, interface.number as u16, interface.report as u16).is_some()
         {
-            layout = parse(unsafe { core::slice::from_raw_parts(H::buffer(device) as *const u8, interface.report) });
+            let descriptor=unsafe{core::slice::from_raw_parts(H::buffer(device) as *const u8,interface.report)};
+            if let Some(id)=id{remember(id,interface,descriptor);}
+            layout=parse(descriptor);
         }
         if layout.is_none() && interface.boot && interface.protocol == PROTOCOL_MOUSE {
             layout = Some(Layout::boot());
             boot[found] = Some(interface);
         }
-        let Some(mut layout) = layout else { continue };
-        if pad.is_none() {
-            layout.stream=id.and_then(|id|crate::js_driver::profiles::pointer::find(id,interface.number));
-        }
+        let stream=id.filter(|_|pad.is_none()).and_then(|id|crate::js_driver::profiles::pointer::find(id,interface.number));
+        let Some(mut layout)=layout.or_else(||stream.map(|_|Layout::new(0))) else {continue};
+        layout.stream=stream;
         inputs[found] = Some(Input { endpoint, kind: Kind::Mouse { layout, source: 0, pad: None } });
         found += 1;
         break;

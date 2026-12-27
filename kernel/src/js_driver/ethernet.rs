@@ -13,9 +13,6 @@ const TX_COUNT: usize = 32;
 const BUF_SIZE: usize = 2048;
 const DESC_SIZE: usize = 16;
 
-const DD: u8 = 1 << 0; // status: 処理済み
-const EOP: u8 = 1 << 1; // 受信の status: フレームの最後
-
 #[repr(C)]
 struct RxDesc {
     addr: u64,
@@ -38,6 +35,9 @@ struct TxDesc {
 }
 
 struct Queue {
+    done: u8,
+    end: u8,
+    transmit: u8,
     rx_tail: usize,
     tx_tail: usize,
     status: usize,
@@ -55,6 +55,9 @@ struct Queue {
 }
 
 static mut DEVICE: Queue = Queue {
+    done: 0,
+    end: 0,
+    transmit: 0,
     rx_tail: 0,
     tx_tail: 0,
     status: 0,
@@ -135,21 +138,18 @@ impl Queue {
         let i = self.tx_next;
         let desc = self.tx_desc(i);
         // 割り込みが止まっている終了処理からも呼ばれるので、空きがなければ失敗を返す
-        if unsafe { read_volatile(&raw const (*desc).status) } & DD == 0 {
+        if unsafe { read_volatile(&raw const (*desc).status) } & self.done == 0 {
             return false;
         }
         unsafe {
             core::ptr::copy_nonoverlapping(frame.as_ptr(), self.tx_bufs[i] as *mut u8, frame.len());
-            const TX_EOP: u8 = 1 << 0; // フレームの最後
-            const IFCS: u8 = 1 << 1; // CRCを付ける
-            const RS: u8 = 1 << 3; // 終わったら status を書いてもらう
             write_volatile(
                 desc,
                 TxDesc {
                     addr: self.tx_bufs[i] as u64,
                     length: frame.len() as u16,
                     cso: 0,
-                    cmd: TX_EOP | IFCS | RS,
+                    cmd: self.transmit,
                     status: 0,
                     css: 0,
                     special: 0,
@@ -167,7 +167,7 @@ impl Queue {
             let i = self.rx_next;
             let desc = self.rx_desc(i);
             let status = unsafe { read_volatile(&raw const (*desc).status) };
-            if status & DD == 0 {
+            if status & self.done == 0 {
                 return None; // まだ何も届いていない
             }
             compiler_fence(Ordering::Acquire); // DD を確認してから DMA の結果を読む
@@ -177,7 +177,8 @@ impl Queue {
                     read_volatile(&raw const (*desc).errors),
                 )
             };
-            let ok = status & EOP != 0 && errors == 0 && length <= buf.len();
+            let ok =
+                status & self.end != 0 && errors == 0 && length <= BUF_SIZE && length <= buf.len();
             if ok {
                 unsafe {
                     core::ptr::copy_nonoverlapping(
@@ -227,6 +228,10 @@ pub fn setup([op, i, a, b, c, d]: [u64; 6]) -> Option<u64> {
     if unsafe { READY } {
         return None;
     }
+    // ベースと長さは割り当てたページに固定する。
+    if matches!(op, 31..=33) && matches!(i,0x2800..=0x2808|0x3800..=0x3808) {
+        return None;
+    }
     match op {
         31 => return Some(q.read(reg(i)?) as u64),
         32 => q.write(reg(i)?, a as u32),
@@ -247,29 +252,38 @@ pub fn setup([op, i, a, b, c, d]: [u64; 6]) -> Option<u64> {
                 q.write(reg(i)?, a as u32);
             }
         }
-        34 if q.rx == 0 => {
+        34 if q.rx == 0 && (i, a, b) == (0x2800, 0x2804, 0x2808) => {
             q.rx = memory::alloc()?;
             alloc_buffers(&mut q.rx_bufs)?;
             for n in 0..RX_COUNT {
                 unsafe { write_volatile(&raw mut (*q.rx_desc(n)).addr, q.rx_bufs[n] as u64) };
             }
-            return Some(q.rx as u64);
+            q.write(reg(i)?, q.rx as u32);
+            q.write(reg(a)?, ((q.rx as u64) >> 32) as u32);
+            q.write(reg(b)?, (RX_COUNT * DESC_SIZE) as u32);
+            return Some(RX_COUNT as u64);
         }
-        35 if q.tx == 0 => {
+        35 if q.tx == 0 && (i, a, b) == (0x3800, 0x3804, 0x3808) => {
             q.tx = memory::alloc()?;
             alloc_buffers(&mut q.tx_bufs)?;
-            for n in 0..TX_COUNT {
-                unsafe { write_volatile(&raw mut (*q.tx_desc(n)).status, DD) };
-            }
-            return Some(q.tx as u64);
+            q.write(reg(i)?, q.tx as u32);
+            q.write(reg(a)?, ((q.tx as u64) >> 32) as u32);
+            q.write(reg(b)?, (TX_COUNT * DESC_SIZE) as u32);
+            return Some(TX_COUNT as u64);
         }
         36 if q.rx != 0 && q.tx != 0 => {
             q.rx_tail = reg(i)?;
             q.tx_tail = reg(a)?;
             q.status = reg(b)?;
             q.mask = c as u32;
-            if d != 0 {
+            q.done = d as u8;
+            q.end = (d >> 8) as u8;
+            q.transmit = (d >> 16) as u8;
+            if q.done == 0 || q.end == 0 || q.transmit == 0 || (i, a) != (0x2818, 0x3818) {
                 return None;
+            }
+            for n in 0..TX_COUNT {
+                unsafe { write_volatile(&raw mut (*q.tx_desc(n)).status, q.done) };
             }
             card.enable();
         }

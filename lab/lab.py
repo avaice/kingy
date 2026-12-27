@@ -319,7 +319,7 @@ def push(arch):
     if arch is None:
         arch = "x86" if remote("grep -qw lm /proc/cpuinfo").returncode else "x86_64"
     kingy = build_kingy(arch)
-    # 変わったファイルだけを送る。前に送ったドライバは、残っていると読み込まれるので消す
+    # 旧バージョンが残したドライバを消す
     (kingy / "area/system/drivers").mkdir(parents=True, exist_ok=True)
     for source, target, options in (
         ("area", "/kingy", ["--checksum", "--inplace"]),

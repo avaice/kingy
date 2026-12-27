@@ -169,15 +169,13 @@ function e1000(device, io) {
     const lo=read(RAL), hi=read(RAH);
     if (!(hi&0x80000000) || (lo&1) || (!lo && !(hi&65535))) return false;
     for (let i=0;i<(ich?32:128);i++) write(MTA+4*i,0);
-    const rx=io(34), tx=io(35);
-    if (rx<0 || tx<0) return false;
-    write(RDBAL,rx); write(RDBAH,Math.floor(rx/4294967296));
-    write(RDLEN,256*16); write(RDH,0); write(RDT,0);
-    write(TDBAL,tx); write(TDBAH,Math.floor(tx/4294967296));
-    write(TDLEN,32*16); write(TDH,0); write(TDT,0);
+    const rxCount=dmaRing(io,34,RDBAL,RDBAH,RDLEN,RDH,RDT);
+    dmaRing(io,35,TDBAL,TDBAH,TDLEN,TDH,TDT);
     write(TIPG,(ich?8:10) | (8<<10) | (6<<20)); read(STATUS);
-    if (io(36,RDT,TDT,STATUS,2)!==0) return false;
-    write(RCTL,0x04008002); write(RDT,255);
+    // RX の完了・終端、TX の EOP・IFCS・RS
+    const format = 1 | (2<<8) | ((1|2|8)<<16);
+    if (io(36,RDT,TDT,STATUS,2,format)!==0) return false;
+    write(RCTL,0x04008002); write(RDT,rxCount-1);
     write(TCTL,ich ? (read(TCTL)&~0x3ffff0) | 0x103f0fa : 0x400fa);
     read(STATUS);
     for (let i=0;i<name.length;i++) io(37,i,name.charCodeAt(i));
