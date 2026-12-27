@@ -297,9 +297,6 @@ fn handle(number: u64, args: [u64; 6]) -> u64 {
             return ERROR;
         }
     }
-    if matches!(number, WRITE_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE) {
-        changed();
-    }
     let needed = needs(number);
     if process::permissions() & needed != needed {
         record(number, &args, ERROR, true);
@@ -309,6 +306,9 @@ fn handle(number: u64, args: [u64; 6]) -> u64 {
         record(number, &args, args[0], false); // 返ってこないので、先に残す
     }
     let result = dispatch(number, &args);
+    if matches!(number, WRITE_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE) {
+        changed(); // 書き終わってから知らせる。先に知らせると、読み直したアプリが古い中身を読むことがある
+    }
     record(number, &args, result, false);
     process::finish_close_request();
     process::exit_if_doomed();
