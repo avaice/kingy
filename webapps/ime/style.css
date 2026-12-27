@@ -1,0 +1,14 @@
+/* 見た目は webapps/settings と同じ */
+html, body { margin: 0; height: 100%; overflow: hidden; }
+body { font: 12px/16px sans-serif; color: #222222; background: #f2f2f2; cursor: default; user-select: none; }
+* { box-sizing: border-box; }
+
+#body { position: absolute; left: 8px; top: 8px; right: 8px; bottom: 8px; display: flex; flex-direction: column; gap: 8px; padding: 12px; background: #ffffff; border: 1px solid #aaaaaa; border-radius: 3px; }
+.row { display: flex; align-items: center; gap: 8px; flex: none; }
+.row.end { justify-content: flex-end; }
+.row label { flex: none; width: 112px; white-space: nowrap; }
+.row k-field { flex: 1; width: auto; }
+#toggle { flex: 1; width: auto; }
+.group { display: flex; align-items: center; gap: 8px; flex: none; margin-top: 4px; color: #303030; }
+.group .line { flex: 1; height: 0; border-top: 1px solid #d4d4d4; }
+#words { display: block; flex: 1; min-height: 0; width: 100%; }

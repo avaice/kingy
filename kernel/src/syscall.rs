@@ -1,4 +1,4 @@
-use crate::{audio, disk, display, drives, entropy, fat32::Fat32, font, graphics, kbmp, keyboard, language, launcher, lock, log, memory, net, paging, process, profile, rtc, system_ui, timer, timezone, user};
+use crate::{audio, disk, display, drives, entropy, fat32::Fat32, font, graphics, keyboard, language, launcher, lock, log, memory, net, paging, process, profile, rtc, system_ui, timer, timezone, user};
 
 // アプリからの「int 0x80」の入口
 #[cfg(target_arch = "x86")]
@@ -55,13 +55,7 @@ struct Frame {
     rax: u64,
 }
 
-const WRITE: u64 = 1;
-const PRINT: u64 = 2;
-const RECT: u64 = 3;
-const CLEAR: u64 = 4;
-const DRAW_KBMP: u64 = 5;
 const GET_KEY_CODE: u64 = 6;
-const PRINT_SMALL: u64 = 7;
 const DNS_RESOLVE: u64 = 8;
 const TCP_CONNECT: u64 = 9;
 const TCP_SEND: u64 = 10;
@@ -71,9 +65,6 @@ const SCREEN_SIZE: u64 = 13;
 const TIME: u64 = 14;
 const ENTROPY: u64 = 15;
 const GROW: u64 = 16;
-const FIT_TEXT: u64 = 17;
-const BEGIN_FRAME: u64 = 18;
-const PRESENT_FRAME: u64 = 19;
 const READ_FILE: u64 = 21;
 const WRITE_FILE: u64 = 22;
 const DELETE_FILE: u64 = 23;
@@ -96,6 +87,7 @@ const PRESENT: u64 = 39;
 const AUDIO_WRITE: u64 = 40;
 const AUDIO_QUEUED: u64 = 41;
 const AUDIO_STOP: u64 = 42;
+// 1〜5・7・17〜19・55・69・106・111 は使わない（描画は SURFACE と PRESENT に、ほかは同じ働きのものにまとめた）
 // 43 は使わない（前の OPEN。関連付けはアプリの側で引く）
 const VOLUME: u64 = 44;
 const SET_VOLUME: u64 = 45;
@@ -108,7 +100,6 @@ const READ_SYSTEM_LOG: u64 = 51;
 const READ_SYSCALL_LOG: u64 = 52;
 const APPLY_UPDATE: u64 = 53;
 const POLL_CLOSE_REQUEST: u64 = 54;
-const POLL_CLICK: u64 = 55;
 const POLL_POINTER: u64 = 56;
 const APP_NAME: u64 = 57;
 const READ_SELF: u64 = 58;
@@ -122,7 +113,6 @@ const SYSTEM_INFO: u64 = 65;
 const CLIPBOARD_WRITE: u64 = 66;
 const CLIPBOARD_READ: u64 = 67;
 const DRIVES: u64 = 68;
-const APPLY_WALLPAPER: u64 = 69;
 const REVISION: u64 = 86;
 const LAUNCH: u64 = 87;
 const OVERLAY: u64 = 88;
@@ -141,12 +131,10 @@ const USER_DICTIONARY: u64 = 99;
 const FRAME: u64 = 100;
 const FRAME_STYLE: u64 = 101;
 const APPEARANCE: u64 = 105;
-const APPEND_FILE: u64 = 106;
 const RUN_FOLDER: u64 = 107;
 const DROP_PERMISSIONS: u64 = 108;
 const LOG: u64 = 109;
 const SCREENSHOT: u64 = 110;
-const OPENERS: u64 = 111;
 const FORMAT_DRIVE: u64 = 112;
 const RENAME_FILE: u64 = 113;
 const LOG_TEXT: u64 = 200; // LOG の1行の長さの上限（バイト）
@@ -158,7 +146,7 @@ const RESERVE: u64 = 70;
 const RELEASE: u64 = 71;
 const DISCARD: u64 = 72;
 const RESIDENT: u64 = 73;
-const READ_FILE_AT: u64 = 74;
+const READ_FILE_AT: u64 = 74; // READ_FILE で足りる。公開中の VARM 1.2 が使うので残す
 const SPAWN_CHILD: u64 = 75;
 const PLACE_CHILD: u64 = 76;
 const SEND: u64 = 77;
@@ -190,11 +178,6 @@ const PROTECT: u64 = 130;
 const EXIT: u64 = u64::MAX - 1;
 const ERROR: u64 = u64::MAX;
 
-const APP_DISPLAY_AREA_START_X: usize = 0;
-const APP_DISPLAY_AREA_START_Y: usize = graphics::TOP_ROWS;
-
-pub const TEXT_TOP: usize = 10;
-const MAX_TEXT: u64 = 256; // 1回で描ける文字数（2560 幅の画面の1行が入る）
 const MAX_PATH: u64 = 1024;
 const IMAGE_MAX: u64 = 8 << 20; // シェルが渡す枠の絵の大きさの上限（バイト）
 
@@ -202,8 +185,8 @@ const IMAGE_MAX: u64 = 8 << 20; // シェルが渡す枠の絵の大きさの上
 fn needs(number: u64) -> u8 {
     match number {
         READ_FILE | READ_FILE_AT | READ_DIR | DISK_USAGE | READ_SYSTEM_LOG | READ_SYSCALL_LOG | DRIVES | WIFI_STATUS | WIFI_SCAN => user::READ,
-        WRITE_FILE | APPEND_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE | SET_VOLUME => user::WRITE,
-        SET_DISPLAY | SET_LANGUAGE | SET_IME | SET_TOUCHPAD | SET_KEYBOARD | APPLY_WALLPAPER | SET_TIME | SET_TIMEZONE | SET_WIFI | RESTART_SHELL => user::SETTINGS,
+        WRITE_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE | SET_VOLUME => user::WRITE,
+        SET_DISPLAY | SET_LANGUAGE | SET_IME | SET_TOUCHPAD | SET_KEYBOARD | SET_TIME | SET_TIMEZONE | SET_WIFI | RESTART_SHELL => user::SETTINGS,
         DNS_RESOLVE | TCP_CONNECT | TCP_SEND | TCP_RECV | TCP_CLOSE | NETWORK_TIME | FIND_SERVICES => user::EXTERNAL,
         APPLY_UPDATE | RESTART_INSTALLER => user::UPDATE,
         PROFILE_STOP => user::WRITE,
@@ -221,12 +204,10 @@ fn any_thread(number: u64) -> bool {
 // システムコールの名前（ログに出す）
 pub fn name(number: u64) -> &'static [u8] {
     match number {
-        WRITE => b"WRITE", PRINT => b"PRINT", RECT => b"RECT", CLEAR => b"CLEAR", DRAW_KBMP => b"DRAW_KBMP",
-        GET_KEY_CODE => b"GET_KEY_CODE", PRINT_SMALL => b"PRINT_SMALL", DNS_RESOLVE => b"DNS_RESOLVE",
+        GET_KEY_CODE => b"GET_KEY_CODE", DNS_RESOLVE => b"DNS_RESOLVE",
         TCP_CONNECT => b"TCP_CONNECT", TCP_SEND => b"TCP_SEND", TCP_RECV => b"TCP_RECV", TCP_CLOSE => b"TCP_CLOSE",
-        SCREEN_SIZE => b"SCREEN_SIZE", TIME => b"TIME", ENTROPY => b"ENTROPY", GROW => b"GROW", FIT_TEXT => b"FIT_TEXT",
-        BEGIN_FRAME => b"BEGIN_FRAME", PRESENT_FRAME => b"PRESENT_FRAME", READ_FILE => b"READ_FILE", READ_FILE_AT => b"READ_FILE_AT",
-        WRITE_FILE => b"WRITE_FILE", APPEND_FILE => b"APPEND_FILE", DELETE_FILE => b"DELETE_FILE", READ_DIR => b"READ_DIR", CREATE_DIR => b"CREATE_DIR",
+        SCREEN_SIZE => b"SCREEN_SIZE", TIME => b"TIME", ENTROPY => b"ENTROPY", GROW => b"GROW", READ_FILE => b"READ_FILE", READ_FILE_AT => b"READ_FILE_AT",
+        WRITE_FILE => b"WRITE_FILE", DELETE_FILE => b"DELETE_FILE", READ_DIR => b"READ_DIR", CREATE_DIR => b"CREATE_DIR",
         CALL => b"CALL", REPLY => b"REPLY", DISPLAY => b"DISPLAY", RESOLUTIONS => b"RESOLUTIONS",
         SET_DISPLAY => b"SET_DISPLAY", PROCESSES => b"PROCESSES", MEMORY => b"MEMORY", LANGUAGE => b"LANGUAGE",
         SET_LANGUAGE => b"SET_LANGUAGE", TICKS_PER_SECOND => b"TICKS_PER_SECOND", PROFILE_START => b"PROFILE_START",
@@ -237,18 +218,18 @@ pub fn name(number: u64) -> &'static [u8] {
         SET_TIME => b"SET_TIME", NETWORK_TIME => b"NETWORK_TIME", FIND_SERVICES => b"FIND_SERVICES",
         PANIC => b"PANIC", CONNECTORS => b"CONNECTORS", READ_SYSTEM_LOG => b"READ_SYSTEM_LOG",
         READ_SYSCALL_LOG => b"READ_SYSCALL_LOG", APPLY_UPDATE => b"APPLY_UPDATE",
-        POLL_CLOSE_REQUEST => b"POLL_CLOSE_REQUEST", POLL_CLICK => b"POLL_CLICK",
+        POLL_CLOSE_REQUEST => b"POLL_CLOSE_REQUEST",
         POLL_POINTER => b"POLL_POINTER", APP_NAME => b"APP_NAME", READ_SELF => b"READ_SELF", POWER => b"POWER",
         PERMISSIONS => b"PERMISSIONS", FONT => b"FONT",
         WINDOWS => b"WINDOWS", WINDOW => b"WINDOW", APPS => b"APPS", RESERVE_AREA => b"RESERVE_AREA", NET_LIGHTS => b"NET_LIGHTS", CONNECTIONS => b"CONNECTIONS", BATTERY => b"BATTERY", USER_DICTIONARY => b"USER_DICTIONARY", FRAME => b"FRAME", FRAME_STYLE => b"FRAME_STYLE", SCREENSHOT => b"SCREENSHOT", APPEARANCE => b"APPEARANCE",
         FULLSCREEN => b"FULLSCREEN", WINDOW_SIZE => b"WINDOW_SIZE", RESIZE_WINDOW => b"RESIZE_WINDOW", KILL => b"KILL", SYSTEM_INFO => b"SYSTEM_INFO",
-        CLIPBOARD_WRITE => b"CLIPBOARD_WRITE", CLIPBOARD_READ => b"CLIPBOARD_READ", DRIVES => b"DRIVES", APPLY_WALLPAPER => b"APPLY_WALLPAPER", REVISION => b"REVISION", LAUNCH => b"LAUNCH", OVERLAY => b"OVERLAY", FOCUSED => b"FOCUSED",
+        CLIPBOARD_WRITE => b"CLIPBOARD_WRITE", CLIPBOARD_READ => b"CLIPBOARD_READ", DRIVES => b"DRIVES", REVISION => b"REVISION", LAUNCH => b"LAUNCH", OVERLAY => b"OVERLAY", FOCUSED => b"FOCUSED",
         LOCK_POINTER => b"LOCK_POINTER", POLL_MOTION => b"POLL_MOTION",
         RESERVE => b"RESERVE", RELEASE => b"RELEASE", DISCARD => b"DISCARD", PROTECT => b"PROTECT", RESIDENT => b"RESIDENT",
         SPAWN_CHILD => b"SPAWN_CHILD", PLACE_CHILD => b"PLACE_CHILD", SEND => b"SEND", RECEIVE => b"RECEIVE",
         CHILD_FOCUS => b"CHILD_FOCUS", PARENT => b"PARENT", TIMEZONE => b"TIMEZONE", SET_TIMEZONE => b"SET_TIMEZONE",
         WIFI_STATUS => b"WIFI_STATUS", WIFI_SCAN => b"WIFI_SCAN", SET_WIFI => b"SET_WIFI", RESTART_INSTALLER => b"RESTART_INSTALLER",
-        INSTALL_APP => b"INSTALL_APP", REMOVE_APP => b"REMOVE_APP", RESTART_SHELL => b"RESTART_SHELL", RUN_FOLDER => b"RUN_FOLDER", DROP_PERMISSIONS => b"DROP_PERMISSIONS", LOG => b"LOG", OPENERS => b"OPENERS", FORMAT_DRIVE => b"FORMAT_DRIVE", RENAME_FILE => b"RENAME_FILE",
+        INSTALL_APP => b"INSTALL_APP", REMOVE_APP => b"REMOVE_APP", RESTART_SHELL => b"RESTART_SHELL", RUN_FOLDER => b"RUN_FOLDER", DROP_PERMISSIONS => b"DROP_PERMISSIONS", LOG => b"LOG", FORMAT_DRIVE => b"FORMAT_DRIVE", RENAME_FILE => b"RENAME_FILE",
         SPAWN_THREAD => b"SPAWN_THREAD", EXIT_THREAD => b"EXIT_THREAD", WAIT_ADDRESS => b"WAIT_ADDRESS", WAKE_ADDRESS => b"WAKE_ADDRESS", CORES => b"CORES", WAKE => b"WAKE",
         EXIT => b"EXIT",
         _ => b"?",
@@ -262,7 +243,7 @@ pub fn logged_name(number: u8) -> &'static [u8] {
 
 // 描画・入力・時刻取得のように繰り返し呼ばれるものは、ログでは続けて届いた分をまとめる
 fn noisy(number: u64) -> bool {
-    matches!(number, WRITE | PRINT | RECT | CLEAR | DRAW_KBMP | PRINT_SMALL | FIT_TEXT | BEGIN_FRAME | PRESENT_FRAME | SURFACE | PRESENT | SCREEN_SIZE | DISPLAY | LANGUAGE | REVISION | FOCUSED | GET_KEY_CODE | TIME | POLL_CLOSE_REQUEST | POLL_CLICK | POLL_POINTER | POLL_MOTION | SEND | RECEIVE | PLACE_CHILD | WIFI_STATUS | WINDOWS | NET_LIGHTS | CONNECTIONS | SCREENSHOT | WAIT | WAIT_ADDRESS | WAKE_ADDRESS | WAKE | NETWORK_TIME | FIND_SERVICES)
+    matches!(number, SURFACE | PRESENT | SCREEN_SIZE | DISPLAY | LANGUAGE | REVISION | FOCUSED | GET_KEY_CODE | TIME | POLL_CLOSE_REQUEST | POLL_POINTER | POLL_MOTION | SEND | RECEIVE | PLACE_CHILD | WIFI_STATUS | WINDOWS | NET_LIGHTS | CONNECTIONS | SCREENSHOT | WAIT | WAIT_ADDRESS | WAKE_ADDRESS | WAKE | NETWORK_TIME | FIND_SERVICES)
 }
 
 // ログに残す。戻り値が ERROR なら（GET_KEY_CODE は、キーがないときの普通の返事）、イベントのログにも書く
@@ -318,9 +299,6 @@ fn handle(number: u64, args: [u64; 6]) -> u64 {
             return ERROR;
         }
     }
-    if matches!(number, WRITE_FILE | APPEND_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE | APPLY_WALLPAPER) {
-        changed();
-    }
     let needed = needs(number);
     if process::permissions() & needed != needed {
         record(number, &args, ERROR, true);
@@ -330,6 +308,9 @@ fn handle(number: u64, args: [u64; 6]) -> u64 {
         record(number, &args, args[0], false); // 返ってこないので、先に残す
     }
     let result = dispatch(number, &args);
+    if matches!(number, WRITE_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE) {
+        changed(); // 書き終わってから知らせる。先に知らせると、読み直したアプリが古い中身を読むことがある
+    }
     record(number, &args, result, false);
     process::finish_close_request();
     process::exit_if_doomed();
@@ -338,17 +319,11 @@ fn handle(number: u64, args: [u64; 6]) -> u64 {
 
 fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
     match number {
-        WRITE => on_canvas(|| write(args[0], args[1])),
-        PRINT => on_canvas(|| print(args[0], args[1], args[2], args[3], args[4])),
-        RECT => on_canvas(|| rect(args[0], args[1], args[2], args[3], args[4])),
-        CLEAR => on_canvas(clear),
-        DRAW_KBMP => on_canvas(|| draw_kbmp(args[0], args[1], args[2], args[3], args[4], args[5])),
         GET_KEY_CODE => get_key_code(),
         WAIT => {
             process::sleep(args[0]);
             0
         }
-        PRINT_SMALL => on_canvas(|| print_small(args[0], args[1], args[2], args[3], args[4])),
         DNS_RESOLVE => dns_resolve(args[0], args[1], args[2], args[3] == 1, args[4] != 0),
         TCP_CONNECT => tcp_connect(args[0], args[1], args[2] != 0),
         TCP_SEND => tcp_send(args[0], args[1], args[2], args[3] != 0),
@@ -384,13 +359,9 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         PROTECT => if args[2] <= 1 && !process::doomed() && crate::reserve::protect(args[0] as usize, args[1] as usize, args[2] == 1) { 0 } else { ERROR },
         DISCARD => if !process::doomed() && crate::reserve::discard(args[0] as usize, args[1] as usize) { 0 } else { ERROR },
         RESIDENT => process::resident_pages() as u64,
-        FIT_TEXT => fit_text(args[0], args[1], args[2], args[3] != 0),
-        BEGIN_FRAME => if process::begin_frame() { 0 } else { ERROR },
-        PRESENT_FRAME => if process::present_frame() { 0 } else { ERROR },
-        READ_FILE => read_file(args[0], args[1], args[2], args[3]),
+        READ_FILE => read_file(args[0], args[1], args[2], args[3], args[4]),
         READ_FILE_AT => read_file_at(args[0], args[1], args[2], args[3], args[4]),
-        WRITE_FILE => write_file(args[0], args[1], args[2], args[3]),
-        APPEND_FILE => append_file(args[0], args[1], args[2], args[3]),
+        WRITE_FILE => write_file(args[0], args[1], args[2], args[3], args[4] != 0),
         DELETE_FILE => with_path(args[0], args[1], |fs, path| {
             writable(fs, path)?;
             launcher::written(fs, path);
@@ -414,7 +385,6 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         CLIPBOARD_READ => clipboard_read(args[0], args[1], args[2]),
         DRIVES => drives(args[0], args[1], args[2] != 0),
         FORMAT_DRIVE => format_drive(args[0], args[1], args[2], args[3]),
-        APPLY_WALLPAPER => 0, // 背景はデスクトップのアプリが描く。REVISION で知る
         REVISION => unsafe { CHANGES },
         LAUNCH => launch_app(args[0], args[1], args[2], args[3]),
         RUN_FOLDER => run_folder(args[0], args[1], args[2]),
@@ -447,8 +417,7 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
                 .unwrap_or(ERROR)
         }
         SCREENSHOT if process::is_desktop(process::current()) => user_slice_mut(args[0], args[1]).map_or(ERROR, |buf| crate::screenshot::read(buf) as u64),
-        APPS => apps(args[0], args[1], launcher::visible),
-        OPENERS => openers(args[0], args[1], args[2], args[3]),
+        APPS => apps(args[0], args[1], args[2], args[3]),
         RESERVE_AREA if process::is_desktop(process::current()) => {
             crate::desktop::reserve(args[0] as usize);
             0
@@ -557,11 +526,9 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
                 None => 0,
             }
         }
-        POLL_CLICK | POLL_POINTER => {
+        POLL_POINTER => {
             if process::current() != process::foreground() || process::at_home() || process::confirming() {
                 0
-            } else if number == POLL_CLICK {
-                crate::desktop::pop_click().map_or(0, |click| click + 1)
             } else {
                 crate::desktop::pop_event().unwrap_or(0)
             }
@@ -619,20 +586,6 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
 
 fn pack_size((width, height): (usize, usize)) -> u64 {
     ((width as u64) << 32) | height as u64
-}
-
-// アプリは自分のバッファに描く。完成した内容をウィンドウに反映する。
-fn on_canvas(draw: impl FnOnce() -> u64) -> u64 {
-    if !process::has_screen() {
-        return ERROR;
-    }
-    graphics::set_canvas(process::canvas());
-    let result = draw();
-    graphics::set_canvas(None);
-    if result != ERROR {
-        process::canvas_changed();
-    }
-    result
 }
 
 fn user_slice(addr: u64, len: u64) -> Option<&'static [u8]> {
@@ -712,104 +665,6 @@ fn word(addr: u64) -> Option<&'static mut u32> {
     Some(unsafe { &mut *bytes.as_mut_ptr().cast() })
 }
 
-// アプリが描ける範囲の大きさ（ウィンドウの中）
-fn app_width() -> usize {
-    crate::desktop::client(process::current()).0
-}
-
-fn app_height() -> usize {
-    crate::desktop::client(process::current()).1
-}
-
-fn screen_pos(x: u64, y: u64) -> Option<(usize, usize)> {
-    if x >= app_width() as u64 || y >= app_height() as u64 {
-        return None;
-    }
-    Some((x as usize + APP_DISPLAY_AREA_START_X, y as usize + APP_DISPLAY_AREA_START_Y))
-}
-
-fn write(addr: u64, len: u64) -> u64 {
-    let y = process::text_y();
-    let result = print(addr, len, 10, *y as u64, graphics::color::WHITE as u64);
-    if result != ERROR {
-        *y += font::LINE;
-    }
-    result
-}
-
-fn print(addr: u64, len: u64, x: u64, y: u64, color: u64) -> u64 {
-    if len > MAX_TEXT {
-        return ERROR;
-    }
-    let Some(text) = user_text(addr, len) else {
-        return ERROR;
-    };
-    let Some((x, y)) = screen_pos(x, y) else {
-        return ERROR;
-    };
-    font::draw_text(x, y, &text, color as u8);
-    0
-}
-
-fn print_small(addr: u64, len: u64, x: u64, y: u64, color: u64) -> u64 {
-    if len > MAX_TEXT {
-        return ERROR;
-    }
-    let Some(text) = user_text(addr, len) else {
-        return ERROR;
-    };
-    let Some((x, y)) = screen_pos(x, y) else {
-        return ERROR;
-    };
-    font::draw_small_text(x, y, &text, color as u8);
-    0
-}
-
-fn fit_text(addr: u64, len: u64, width: u64, small: bool) -> u64 {
-    if len > MAX_TEXT + 3 {
-        return ERROR;
-    }
-    let Some(text) = user_text(addr, len) else {
-        return ERROR;
-    };
-    let (bytes, pixels) = font::fit(&text, MAX_TEXT as usize, width as usize, small);
-    ((bytes as u64) << 32) | pixels as u64
-}
-
-fn rect(x: u64, y: u64, width: u64, height: u64, color: u64) -> u64 {
-    let Some((x, y)) = screen_pos(x, y) else {
-        return ERROR;
-    };
-    graphics::rect(x, y, width as usize, height as usize, color as u8);
-    0
-}
-
-
-const KBMP_HEADER: u64 = 8;
-const KBMP_MAX_SCALE: u64 = 16;
-
-
-
-fn draw_kbmp(addr: u64, len: u64, x: u64, y: u64, scale: u64, transparent: u64) -> u64 {
-    let Some(bytes) = user_slice(addr, len) else {
-        return ERROR;
-    };
-    if len < KBMP_HEADER || scale == 0 || scale > KBMP_MAX_SCALE {
-        return ERROR;
-    }
-    let Some((x, y)) = screen_pos(x, y) else {
-        return ERROR;
-    };
-    let kbmp = kbmp::read_kbmp(bytes);
-    // ヘッダに書かれた大きさの分だけ画素が揃っているか
-    let stride = (kbmp.width as usize + 1) / 2;
-    if kbmp.pixels.len() < stride * kbmp.height as usize {
-        return ERROR;
-    }
-    kbmp::draw_kbmp(kbmp, x, y, scale as usize, transparent != 0);
-    0
-}
-
 fn get_key_code() -> u64 {
     if let Some(code) = process::pop_key() {
         let layout = if keyboard::settings().jis { keyboard::JIS } else { 0 };
@@ -817,13 +672,6 @@ fn get_key_code() -> u64 {
     }
     process::schedule(); // キーが無ければ、他のタスクに順番を譲る
     ERROR
-}
-
-// アプリの画面を消して、文字を書く位置を一番上に戻す
-fn clear() -> u64 {
-    graphics::rect(APP_DISPLAY_AREA_START_X, APP_DISPLAY_AREA_START_Y, app_width(), app_height(), graphics::color::BLACK);
-    *process::text_y() = TEXT_TOP;
-    0
 }
 
 // ネットワーク。IPアドレスは 4byte を1つの数にして受け渡す（1.2.3.4 → 0x01020304）
@@ -1149,18 +997,22 @@ fn format_drive(path: u64, path_len: u64, label: u64, label_len: u64) -> u64 {
     }
 }
 
-// buf に入るだけ読んで、ファイルの大きさを返す
-fn read_file(path: u64, path_len: u64, addr: u64, len: u64) -> u64 {
+// ファイルの offset から buf に入るだけ読んで、ファイルの大きさを返す
+fn read_file(path: u64, path_len: u64, addr: u64, len: u64, offset: u64) -> u64 {
     let Some(buf) = user_slice_mut(addr, len) else {
         return ERROR;
     };
     with_path(path, path_len, |fs, path| {
         let entry = fs.open(path).filter(|entry| !entry.dir)?;
-        fs.read_into(&entry, buf).map(|size| size as u64)
+        if offset == 0 {
+            fs.read_into(&entry, buf)?;
+        } else {
+            fs.read_at(&entry, usize::try_from(offset).ok()?, buf)?;
+        }
+        Some(u64::from(entry.size))
     })
 }
 
-// ファイルの offset から、buf に入るだけ読んで、読んだ長さを返す
 fn read_file_at(path: u64, path_len: u64, addr: u64, len: u64, offset: u64) -> u64 {
     let Some(buf) = user_slice_mut(addr, len) else {
         return ERROR;
@@ -1171,26 +1023,16 @@ fn read_file_at(path: u64, path_len: u64, addr: u64, len: u64, offset: u64) -> u
     })
 }
 
-fn write_file(path: u64, path_len: u64, addr: u64, len: u64) -> u64 {
+// ファイルの中身を data にする。なければ作る。append なら後ろに書き足す（ファイルはあること）
+fn write_file(path: u64, path_len: u64, addr: u64, len: u64, append: bool) -> u64 {
     let Some(data) = user_slice(addr, len) else {
         return ERROR;
     };
     with_path(path, path_len, |fs, path| {
         writable(fs, path)?;
         launcher::written(fs, path);
-        fs.write_file(path, data).map(|()| 0)
-    })
-}
-
-// ファイルの後ろに書き足す。ファイルはあること
-fn append_file(path: u64, path_len: u64, addr: u64, len: u64) -> u64 {
-    let Some(data) = user_slice(addr, len) else {
-        return ERROR;
-    };
-    with_path(path, path_len, |fs, path| {
-        writable(fs, path)?;
-        launcher::written(fs, path);
-        fs.append_file(path, data).map(|()| 0)
+        let done = if append { fs.append_file(path, data) } else { fs.write_file(path, data) };
+        done.map(|()| 0)
     })
 }
 
@@ -1904,19 +1746,12 @@ fn window(task: usize, op: u64) -> u64 {
     0
 }
 
-// 拡張子（小文字）のファイルを開けるアプリを、apps と同じ形で書く
-fn openers(extension: u64, extension_len: u64, addr: u64, len: u64) -> u64 {
-    match user_text(extension, extension_len) {
-        Some(extension) => apps(addr, len, |app| launcher::opens(app, &extension)),
-        None => ERROR,
-    }
-}
-
-// listed のアプリを、1 行に「apps/ の名前 TAB 今の言語の名前」で書く。書いた長さを返す
-fn apps(addr: u64, len: u64, listed: impl Fn(usize) -> bool) -> u64 {
-    let Some(buf) = user_slice_mut(addr, len) else {
+// 一覧に出すアプリか、extension（小文字の拡張子）があれば、その種類を開けるアプリを、1 行に「apps/ の名前 TAB 今の言語の名前」で書く。書いた長さを返す
+fn apps(addr: u64, len: u64, extension: u64, extension_len: u64) -> u64 {
+    let (Some(buf), Some(extension)) = (user_slice_mut(addr, len), user_text(extension, extension_len)) else {
         return ERROR;
     };
+    let listed = |app: usize| if extension.is_empty() { launcher::visible(app) } else { launcher::opens(app, &extension) };
     launcher::refresh();
     let mut used = 0;
     for app in (0..launcher::len()).filter(|&app| listed(app)) {
@@ -1996,7 +1831,7 @@ fn surface(info: u64) -> u64 {
     if !process::surface() {
         return ERROR;
     }
-    let top = graphics::px(APP_DISPLAY_AREA_START_Y);
+    let top = graphics::px(graphics::TOP_ROWS);
     let (width, height) = crate::desktop::client_size(process::current());
     let values = [
         user::SURFACE_BASE + top * graphics::pixel_width() * graphics::BYTES_PER_PIXEL,

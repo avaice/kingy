@@ -18,7 +18,7 @@ use engine::{Document, NodeId, NodeKind, names};
 use fetch::http::Request;
 use i3engine_js::Vm;
 use kingy::thread::{self, Mutex};
-use kingy::ui::Key;
+use kingy::keyboard::Key;
 use web::Abort;
 use web::agent::{Opener, Window};
 use web::frames::Packet;

@@ -19,7 +19,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use engine::{Atom, Document, NodeId, NodeKind, names};
 use font::Fonts;
-use kingy::ui::Key;
+use kingy::keyboard::Key;
 use ui::{Button, Canvas, Checkbox, Choice, Dialog, Edit, Event, Icon, Id, Item, Label, List, Look, Message, Mods, Panel, Point, Progress, Radio, Rect, Row, Scrollbar, Select, Slider, TextArea, TextField, Widget};
 
 // 部品の大きさと、中の字を描かないための決まり（ページのスタイルシートより先に入れる）
@@ -212,7 +212,7 @@ fn convert(key: Key, shift: bool, ctrl: bool) -> Option<(ui::Key, Mods)> {
         Key::F10 => (ui::Key::F(10), mods(shift)),
         Key::F11 => (ui::Key::F(11), mods(shift)),
         Key::F12 => (ui::Key::F(12), mods(shift)),
-        Key::Click { .. } | Key::Kana(_) | Key::Meta => return None,
+        Key::Kana(_) | Key::Meta => return None,
     })
 }
 
@@ -485,9 +485,15 @@ impl Kit {
         const FAR: i32 = 1 << 20;
         let clip = Rect::new(clip[0], clip[1], clip[2], clip[3]);
         let margin = 2 * self.panel.look.line(); // フォーカスの枠が出る分
-        let mut seen = alloc::vec![false; self.slots.len()];
-        for node in doc.flat_descendants(doc.root()) {
-            let Some(kind) = kind_of(doc, node) else { continue };
+        let nodes: Vec<_> = doc.flat_descendants(doc.root()).into_iter().filter_map(|node| Some((node, kind_of(doc, node)?))).collect();
+        // なくなった要素の部品を先に空ける。入れ替わった要素が同じ場所に入り、Tab の順番が変わらない
+        for slot in self.slots.iter_mut().filter(|slot| slot.used) {
+            if !nodes.iter().any(|&(node, _)| node == slot.node) {
+                slot.used = false;
+                self.panel.hide(&self.fonts, slot.id, true);
+            }
+        }
+        for (node, kind) in nodes {
             let rect = rect_of(node).map(|[x, y, w, h]| Rect::new(x, y, w, h)).filter(|rect| rect.w > 0 && rect.h > 0);
             let index = match self.slots.iter().position(|slot| slot.used && slot.node == node) {
                 Some(index) if self.slots[index].kind == kind => index,
@@ -496,10 +502,6 @@ impl Kit {
                     self.create(index, node, kind)
                 }
             };
-            if index >= seen.len() {
-                seen.resize(index + 1, false);
-            }
-            seen[index] = true;
             let mut changed = self.update(index, doc);
             if let Some(field) = self.panel.get_mut::<PageField>(self.slots[index].id) {
                 let place = places.iter().position(|place| place.0 == node).map(|at| places.swap_remove(at).1).unwrap_or_default();
@@ -538,12 +540,6 @@ impl Kit {
             }
             if rect.is_none() {
                 slot.rect = Rect::default();
-            }
-        }
-        for (index, slot) in self.slots.iter_mut().enumerate() {
-            if slot.used && !seen[index] {
-                slot.used = false;
-                self.panel.hide(&self.fonts, slot.id, true);
             }
         }
     }

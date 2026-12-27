@@ -1,0 +1,20 @@
+{
+  "title": "日本語入力",
+  "toggle": "切り替えキー:",
+  "alt+grave": "Alt+`（Alt+半角/全角）",
+  "grave": "`（半角/全角）",
+  "ctrl+space": "Ctrl+Space",
+  "shift+space": "Shift+Space",
+  "capslock": "Caps Lock",
+  "dictionary": "ユーザー辞書",
+  "reading": "よみ:",
+  "word": "単語:",
+  "add": "登録",
+  "delete": "削除",
+  "ok": "OK",
+  "badReading": "よみはひらがなで入力してください",
+  "noWord": "単語を入力してください",
+  "tooLong": "よみか単語が長すぎます",
+  "full": "ユーザー辞書がいっぱいです",
+  "saveFailed": "保存できませんでした"
+}

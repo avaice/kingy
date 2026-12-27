@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use kingy::ui::Key;
+use kingy::keyboard::Key;
 use ui::Point;
 use web::net::Credentials;
 use fetch::http::Request;

@@ -1,5 +1,5 @@
 // スキャンコードを文字にする（shared/keyboard.rs・keymap.rs）
-use kingy::ui::{JIS, Key, Keyboard};
+use kingy::keyboard::{JIS, Key, Keyboard};
 
 // code を、そのままと Shift を押しながらで打った文字
 fn typed(code: u8, layout: u16) -> [Option<Key>; 2] {

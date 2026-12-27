@@ -7,7 +7,7 @@ use web::host::{self, Point as DocPoint};
 use crate::caret::Step;
 use crate::frame::Frame;
 use crate::live::{self, Live};
-use kingy::ui::Key;
+use kingy::keyboard::Key;
 
 const BLINK_MS: f64 = 500.0; // カーソルが点いている間・消えている間
 

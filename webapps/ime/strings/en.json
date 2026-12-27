@@ -1,0 +1,20 @@
+{
+  "title": "Japanese Input",
+  "toggle": "On/off key:",
+  "alt+grave": "Alt+` (Alt+Hankaku/Zenkaku)",
+  "grave": "` (Hankaku/Zenkaku)",
+  "ctrl+space": "Ctrl+Space",
+  "shift+space": "Shift+Space",
+  "capslock": "Caps Lock",
+  "dictionary": "User dictionary",
+  "reading": "Reading:",
+  "word": "Word:",
+  "add": "Add",
+  "delete": "Delete",
+  "ok": "OK",
+  "badReading": "Enter the reading in hiragana",
+  "noWord": "Enter a word",
+  "tooLong": "The reading or the word is too long",
+  "full": "The user dictionary is full",
+  "saveFailed": "Could not save"
+}

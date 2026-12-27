@@ -1,7 +1,9 @@
 #![no_std]
 #![no_main]
 
-use kingy::{write, exit, rect, get_key_code, draw_kbmp, print, pause, poll_click, screen_size, wait, IDLE_MS};
+use font::Fonts;
+use kingy::{IDLE_MS, MouseButton, PointerKind, Surface, exit, get_key_code, pause, poll_pointer, screen_size, wait};
+use ui::{Align, Canvas, Look, Point, Rect, skin};
 
 kingy::app! {
     type: app,
@@ -11,25 +13,115 @@ kingy::app! {
     small_icon: "assets/small_icon.png",
 }
 
-static MARU_BMP: &[u8] = include_bytes!("../assets/maru.kbmp");
-static BATSU_BMP: &[u8] = include_bytes!("../assets/batsu.kbmp");
+const CELL: i32 = 100;
+const MARGIN: i32 = 8;
+const STATUS: i32 = 16; // 盤の上の、結果を出す行
+const BOARD: Point = Point { x: MARGIN, y: 2 * MARGIN + STATUS };
+const SIZE: (u64, u64) = ((BOARD.x + 3 * CELL + MARGIN) as u64, (BOARD.y + 3 * CELL + MARGIN) as u64); // ウィンドウの中身の大きさ
+
+struct Screen {
+    surface: Surface,
+    fonts: Fonts,
+    look: Look,
+}
+
+impl Screen {
+    fn new() -> Option<Screen> {
+        // 枠の分を足して、中身を SIZE にする
+        let (width, height) = screen_size();
+        if let Some((outer_width, outer_height)) = kingy::window_size() {
+            kingy::resize_window(SIZE.0 + outer_width - width, SIZE.1 + outer_height - height);
+        }
+        let surface = kingy::surface()?;
+        let mut fonts = Fonts::new();
+        loop {
+            match Look::new(&mut fonts, surface.scale as i32) {
+                Ok(look) => return Some(Screen { surface, fonts, look }),
+                Err(missing) => fonts.add(kingy::font(&missing.file())?).ok()?,
+            }
+        }
+    }
+
+    fn draw(&mut self, x: usize, y: usize, board: [usize; 9], status: &str) {
+        loop {
+            self.paint(x, y, board, status);
+            if self.surface.present(0, 0, self.surface.width, self.surface.height) {
+                return;
+            }
+            // 画面の大きさが変わった
+            let Some(surface) = kingy::surface() else { return };
+            self.surface = surface;
+        }
+    }
+
+    fn paint(&mut self, x: usize, y: usize, board: [usize; 9], status: &str) {
+        let (width, height, stride) = (self.surface.width, self.surface.height, self.surface.stride);
+        let look = self.look;
+        let mut canvas = Canvas::with_stride(self.surface.pixels(), width, height, stride, &mut self.fonts, look);
+        canvas.fill(canvas.bounds(), skin::FACE);
+
+        let line = Rect::new(look.px(MARGIN), look.px(MARGIN), look.px(3 * CELL), look.px(STATUS));
+        canvas.text(line, Align::Left, skin::INK, status);
+        if !status.is_empty() {
+            canvas.text(line, Align::Right, skin::INK, "[ESC] to continue..");
+        }
+
+        for (index, &mark) in board.iter().enumerate() {
+            let (column, row) = (index / 3, index % 3);
+            // 隣のマスと枠の線を重ねる
+            let left = look.px(BOARD.x + column as i32 * CELL);
+            let top = look.px(BOARD.y + row as i32 * CELL);
+            let cell = Rect::new(left, top, look.px(CELL) + look.line(), look.px(CELL) + look.line());
+            let face = if (x, y) == (column, row) { skin::SELECT } else { skin::CONTENT };
+            canvas.fill(cell, skin::LINE);
+            canvas.fill(cell.inset(look.line()), face);
+            let inner = cell.inset(look.px(22));
+            match mark {
+                1 => {
+                    canvas.round(inner, inner.w / 2, skin::ACCENT);
+                    let hole = inner.inset(look.px(8));
+                    canvas.round(hole, hole.w / 2, face);
+                }
+                2 => {
+                    let clip = canvas.clip(inner);
+                    let at = Point { x: left, y: top };
+                    canvas.stroke(at, &[(44, 44), (156, 156)], 8, skin::CLOSE);
+                    canvas.stroke(at, &[(156, 44), (44, 156)], 8, skin::CLOSE);
+                    canvas.set_clip(clip);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+// 左のボタンを押したマス
+fn clicked() -> Option<(usize, usize)> {
+    while let Some(pointer) = poll_pointer() {
+        if pointer.kind == PointerKind::Down(MouseButton::Left) {
+            let cell = |v: i64, origin: i32| usize::try_from((v - i64::from(origin)).div_euclid(i64::from(CELL))).ok().filter(|&v| v < 3);
+            if let (Some(x), Some(y)) = (cell(pointer.x, BOARD.x), cell(pointer.y, BOARD.y)) {
+                return Some((x, y));
+            }
+        }
+    }
+    None
+}
 
 #[unsafe(no_mangle)]
 fn main() {
-
+    let Some(mut screen) = Screen::new() else { exit(1) };
     let mut x = 0;
     let mut y = 0;
     let mut turn = 0;
     let mut board = [0; 9];
 
-    write(b"Tic Tac Toe");
-
-    draw_board(x, y, board);
+    screen.draw(x, y, board, "");
 
     loop {
         // マスのクリックは、そのマスに動かして Enter を押したのと同じ
         let key = get_key_code().or_else(|| {
-            (x, y) = poll_click().and_then(cell_at)?;
+            (x, y) = clicked()?;
             Some(0x1C)
         });
         if let Some(key) = key {
@@ -48,14 +140,12 @@ fn main() {
 
                     let winner = judge(board);
                     if winner == 0 {
-
                         if turn == 9 {
-                            print(b"Draw!", 10, 100, 15);
-                            draw_board(x, y, board);
+                            screen.draw(x, y, board, "Draw!");
                             pause();
                         }
 
-                        loop{
+                        loop {
                             let mut seed = rdtsc() | 1;
                             let cpu_x = xorshift(&mut seed) % 3;
                             let cpu_y = xorshift(&mut seed) % 3;
@@ -67,32 +157,22 @@ fn main() {
                         }
                     }
 
-                    let winner = judge(board);
-                    if winner != 0 {
-                        if winner == 1 {
-                            print(b"You win!", 10, 100, 15);
-                        } else {
-                            print(b"You lose!", 10, 100, 15);
-                        }
-                    }
-
                     turn += 1;
                 }
                 0x01 => exit(0),
                 _ => continue,
             }
-            
-            draw_board(x, y, board);
-            
 
-            let winner = judge(board);
-            if winner != 0 {
-                pause();
+            match judge(board) {
+                0 => screen.draw(x, y, board, ""),
+                winner => {
+                    screen.draw(x, y, board, if winner == 1 { "You win!" } else { "You lose!" });
+                    pause();
+                }
             }
         }
         wait(IDLE_MS);
     }
-
 }
 
 fn judge(board: [usize; 9]) -> usize {
@@ -115,54 +195,13 @@ fn judge(board: [usize; 9]) -> usize {
     return 0;
 }
 
-fn draw_board(x: usize, y: usize,  board: [usize; 9]) {
-    for i in 0..3 {
-        for j in 0..3 {
-            let cursor = x == i && y == j;
-            let board_type = board[i * 3 + j];
-            draw_cell(i, j, board_type, cursor);
-        }
-    }
-}
-
-const CELL: u64 = 100;
-
-// 盤の左上。画面の真ん中に置く
-fn board_origin() -> (u64, u64) {
-    let (width, height) = screen_size();
-    ((width - CELL * 3) / 2, (height - CELL * 3) / 2 + 10)
-}
-
-fn cell_at((x, y): (u64, u64)) -> Option<(usize, usize)> {
-    let (left, top) = board_origin();
-    let (column, row) = (x.checked_sub(left)? / CELL, y.checked_sub(top)? / CELL);
-    (column < 3 && row < 3).then_some((column as usize, row as usize))
-}
-
-fn draw_cell(x: usize, y: usize, board_type: usize, cursor: bool) {
-    let (left, top) = board_origin();
-    let cell_x = left + x as u64 * CELL;
-    let cell_y = top + y as u64 * CELL;
-    let color = if cursor { 7 } else { 15 };
-    rect(cell_x, cell_y, CELL, CELL, color);
-    if board_type == 0 {
-        return;
-    }
-    let kbmp = if board_type == 1 {
-        MARU_BMP
-    } else {
-        BATSU_BMP
-    };
-    draw_kbmp(kbmp, cell_x, cell_y, 6, true);
-}
-
-
 fn rdtsc() -> u64 {
     let lo: u32;
     let hi: u32;
     unsafe { core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi) };
     ((hi as u64) << 32) | lo as u64
 }
+
 fn xorshift(state: &mut u64) -> u64 {
     *state ^= *state << 13;
     *state ^= *state >> 7;

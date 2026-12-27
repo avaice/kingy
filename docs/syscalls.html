@@ -64,8 +64,7 @@ int 0x80
   <li>書けないページに書いたアプリと、実行できないページを実行したアプリは止まる。ヒープ、スタック、<code>.data</code> は実行できない。CPU に実行を禁じる機能がなければ、書き込みだけを禁じる。</li>
   <li>「addr, len」の組は、バッファの先頭の番地と長さ（バイト）。</li>
   <li>パス（path）は USB メモリのルートからの道すじ（<code>memo/a.txt</code>）。1024 バイトまで。1 つの名前は UTF-16 で 255 文字まで。</li>
-  <li>描画系は、ウィンドウの中の座標（左上が 0, 0）で指定する。範囲外は <code>ERROR</code>。</li>
-  <li>画面を持たないタスク（コネクタ経由のサービス）は、描画系が <code>ERROR</code> になる。</li>
+  <li>画面を持たないタスク（コネクタ経由のサービス）は、SURFACE と PRESENT が <code>ERROR</code> になる。</li>
 </ul>
 
 <p>以降の表の「権限」は、<code>-</code> なら不要。</p>
@@ -78,64 +77,22 @@ int 0x80
   </thead>
   <tbody>
     <tr>
-      <td>1</td><td>WRITE</td>
-      <td>addr, len</td>
-      <td>0</td>
-      <td>白で 1 行書く。次の行へ進む。256 バイトまで</td>
-    </tr>
-    <tr>
-      <td>2</td><td>PRINT</td>
-      <td>addr, len, x, y, color</td>
-      <td>0</td>
-      <td>文字を描く。256 バイトまで</td>
-    </tr>
-    <tr>
-      <td>7</td><td>PRINT_SMALL</td>
-      <td>addr, len, x, y, color</td>
-      <td>0</td>
-      <td>小さい文字を描く。256 バイトまで</td>
-    </tr>
-    <tr>
-      <td>3</td><td>RECT</td>
-      <td>x, y, width, height, color</td>
-      <td>0</td>
-      <td>四角を塗る</td>
-    </tr>
-    <tr>
-      <td>4</td><td>CLEAR</td>
-      <td>-</td>
-      <td>0</td>
-      <td>画面を消して、WRITE の位置を先頭に戻す</td>
-    </tr>
-    <tr>
-      <td>5</td><td>DRAW_KBMP</td>
-      <td>addr, len, x, y, scale, transparent</td>
-      <td>0</td>
-      <td>kbmp の画像を描く。scale は 1〜16。transparent が 0 以外なら透明色を抜く</td>
-    </tr>
-    <tr>
-      <td>17</td><td>FIT_TEXT</td>
-      <td>addr, len, width, small</td>
-      <td>(バイト数 &lt;&lt; 32) | 幅の画素数</td>
-      <td>width に収まる文字数を調べる。len は 259 まで</td>
-    </tr>
-    <tr>
       <td>13</td><td>SCREEN_SIZE</td>
       <td>-</td>
       <td>(幅 &lt;&lt; 32) | 高さ</td>
       <td>ウィンドウの中の大きさ</td>
     </tr>
     <tr>
-      <td>18</td><td>BEGIN_FRAME</td>
+      <td>62</td><td>WINDOW_SIZE</td>
       <td>-</td>
-      <td>0</td>
-      <td>画面に出さずに描き始める。バッファは真っ黒から始まり、WRITE の位置は先頭に戻る</td>
+      <td>(幅 &lt;&lt; 32) | 高さ</td>
+      <td>ウィンドウの大きさ（枠を含む、論理座標）。ウィンドウがなければ <code>ERROR</code></td>
     </tr>
     <tr>
-      <td>19</td><td>PRESENT_FRAME</td>
-      <td>-</td>
-      <td>0</td>
-      <td>BEGIN_FRAME 以降に描いた内容を画面に出す。BEGIN_FRAME していなければ <code>ERROR</code></td>
+      <td>63</td><td>RESIZE_WINDOW</td>
+      <td>width, height</td>
+      <td>(幅 &lt;&lt; 32) | 高さ</td>
+      <td>ウィンドウの大きさ（枠を含む、論理座標）を変える。画面に収めた、変えた後の大きさを返す。ウィンドウがなければ <code>ERROR</code></td>
     </tr>
     <tr>
       <td>38</td><td>SURFACE</td>
@@ -143,7 +100,7 @@ int 0x80
       <td>0</td>
       <td>
         画面のバッファをアプリの領域に写す。info に u64 を 5 つ（リトルエンディアン）書く:
-        番地、幅、高さ、倍率（%）、1 行の画素数。画素は 4 バイト。以降の描画もこのバッファに描かれる
+        番地、幅、高さ、倍率（%）、1 行の画素数。画素は 4 バイト（0x00RRGGBB のリトルエンディアン）
       </td>
     </tr>
     <tr>
@@ -161,8 +118,6 @@ int 0x80
   </tbody>
 </table>
 
-<p>color は 0〜255 のパレット番号。</p>
-
 <h2 id="input">4. 入力</h2>
 
 <table border="1">
@@ -175,12 +130,6 @@ int 0x80
       <td>-</td>
       <td>スキャンコード（JIS 配列なら 0x100 を足す）。キーがなければ <code>ERROR</code></td>
       <td>キーが届くのは前面のタスクだけ。<code>ERROR</code> のとき、他のタスクに順番を譲る</td>
-    </tr>
-    <tr>
-      <td>55</td><td>POLL_CLICK</td>
-      <td>-</td>
-      <td>0 = なし、それ以外は ((x &lt;&lt; 32) | y) + 1</td>
-      <td>クリック位置を古い順に 1 つ返す</td>
     </tr>
     <tr>
       <td>56</td><td>POLL_POINTER</td>
@@ -216,7 +165,7 @@ int 0x80
 </table>
 
 <p>
-  POLL_CLICK と POLL_POINTER は、前面のウィンドウで、ホーム画面でも確認ダイアログでもないときだけ値を返す。
+  POLL_POINTER は、前面のウィンドウで、ホーム画面でも確認ダイアログでもないときだけ値を返す。
   それ以外は 0。座標はウィンドウの中の論理座標。
 </p>
 
@@ -274,15 +223,21 @@ int 0x80
   <tbody>
     <tr>
       <td>21</td><td>READ_FILE</td><td>READ</td>
-      <td>path, path_len, buf, buf_len</td>
+      <td>path, path_len, buf, buf_len, offset</td>
       <td>ファイルの大きさ</td>
-      <td>buf に入るだけ読む。buf が空なら大きさだけ分かる。ディレクトリは <code>ERROR</code></td>
+      <td>offset（バイト）から buf に入るだけ読む。buf が空なら大きさだけ分かる。ディレクトリは <code>ERROR</code></td>
+    </tr>
+    <tr>
+      <td>74</td><td>READ_FILE_AT</td><td>READ</td>
+      <td>path, path_len, buf, buf_len, offset</td>
+      <td>読んだ長さ</td>
+      <td>READ_FILE と同じ。公開中の VARM 1.2 のために残している。新しいアプリでは使わない</td>
     </tr>
     <tr>
       <td>22</td><td>WRITE_FILE</td><td>WRITE</td>
-      <td>path, path_len, data, data_len</td>
+      <td>path, path_len, data, data_len, append</td>
       <td>0</td>
-      <td>作る。あれば置き換える。更新で管理されるファイルと <code>apps/</code> の中は <code>ERROR</code></td>
+      <td>作る。あれば置き換える。append が 0 以外なら、すでにあるファイルの後ろに書き足す（なければ <code>ERROR</code>）。更新で管理されるファイルと <code>apps/</code> の中は <code>ERROR</code></td>
     </tr>
     <tr>
       <td>23</td><td>DELETE_FILE</td><td>WRITE</td>
@@ -521,6 +476,18 @@ int 0x80
       <td>時計（RTC）を合わせる。1970 年 1 月 1 日 0 時からの秒数で、2000 年から 2099 年（UTC）まで</td>
     </tr>
     <tr>
+      <td>81</td><td>TIMEZONE</td><td>-</td>
+      <td>buf, buf_len</td>
+      <td>全体の長さ</td>
+      <td>タイムゾーンの IANA 識別子を、buf に入るだけ書く。UTC なら空</td>
+    </tr>
+    <tr>
+      <td>82</td><td>SET_TIMEZONE</td><td>SETTINGS</td>
+      <td>name, name_len</td>
+      <td>0</td>
+      <td>タイムゾーンを変える。使えない文字があれば UTC。保存はしない</td>
+    </tr>
+    <tr>
       <td>35</td><td>TICKS_PER_SECOND</td><td>-</td>
       <td>-</td>
       <td>1 秒のカウント数</td>
@@ -549,6 +516,24 @@ int 0x80
       <td>addr, bytes, code</td>
       <td>0、<code>ERROR</code></td>
       <td>予約した範囲を、code が 1 なら実行だけ、0 なら読み書きだけできるようにする。はじめは読み書き。1 にする前に、すべてのページにさわっておく</td>
+    </tr>
+    <tr>
+      <td>71</td><td>RELEASE</td><td>-</td>
+      <td>addr, len</td>
+      <td>0</td>
+      <td>RESERVE の予約を手放す。予約の一部でもよい。予約の外にかかれば <code>ERROR</code></td>
+    </tr>
+    <tr>
+      <td>72</td><td>DISCARD</td><td>-</td>
+      <td>addr, len</td>
+      <td>0</td>
+      <td>メモリだけを返して、予約は残す。次にさわると 0 で埋まっている。予約の外にかかれば <code>ERROR</code></td>
+    </tr>
+    <tr>
+      <td>73</td><td>RESIDENT</td><td>-</td>
+      <td>-</td>
+      <td>ページ数</td>
+      <td>予約のうち、メモリを使っているページの数</td>
     </tr>
     <tr>
       <td>32</td><td>MEMORY</td><td>-</td>
@@ -629,6 +614,12 @@ int 0x80
       <td><code>apps/</code> の name を、引数を渡して起動する。呼んだタスクの持たない権限を持つアプリなら 2。ただし SETTINGS は、断らずに外して起動する</td>
     </tr>
     <tr>
+      <td>107</td><td>RUN_FOLDER</td><td>INTERACTIVE</td>
+      <td>path, path_len, permissions</td>
+      <td>0</td>
+      <td>フォルダのままの HTML アプリ（path は .html）を、permissions の権限で起動する。READ は必ず付く。初めての組み合わせなら、ユーザーに確認する。拒否されたら <code>ERROR</code></td>
+    </tr>
+    <tr>
       <td>88</td><td>OVERLAY</td><td>-</td>
       <td>ptr, count, glass</td>
       <td>0 / エラー</td>
@@ -645,6 +636,18 @@ int 0x80
       <td>buf, buf_len</td>
       <td>書いた個数</td>
       <td>動いているアプリとサービスを 1 件 40 バイトで書く（下の表）</td>
+    </tr>
+    <tr>
+      <td>64</td><td>KILL</td><td>INTERACTIVE</td>
+      <td>task</td>
+      <td>0</td>
+      <td>タスクを終わらせる。返事を待っているサービスも終わる</td>
+    </tr>
+    <tr>
+      <td>65</td><td>SYSTEM_INFO</td><td>-</td>
+      <td>buf, buf_len</td>
+      <td>全体の長さ</td>
+      <td>CPU、USB のコントローラー、音源、LAN の機器、IP アドレス、ビルド番号、バージョンを 1 行ずつ、buf に入るだけ書く。分からないものは空の行</td>
     </tr>
     <tr>
       <td>115</td><td>TOUCHPAD</td><td>-</td>
@@ -917,9 +920,57 @@ int 0x80
 
 <p>この 2 つで終わったときは、ログに <code>crash</code> を 1 行書いて、ホームで知らせる。</p>
 
+<h3>子のタスク</h3>
+
+<p>アプリが、自分と同じものをもう 1 つ動かしたもの。ウィンドウを持たず、親のウィンドウの一部に描く。権限は親と同じ。親が終わると、子も終わる。</p>
+
+<table border="1">
+  <thead>
+    <tr><th>番号</th><th>名前</th><th>権限</th><th>引数</th><th>戻り値</th><th>説明</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>75</td><td>SPAWN_CHILD</td><td>-</td>
+      <td>arg, arg_len</td>
+      <td>子の番号</td>
+      <td>子のタスクを、引数を渡して起動する。1024 バイトより後は捨てる</td>
+    </tr>
+    <tr>
+      <td>80</td><td>PARENT</td><td>-</td>
+      <td>-</td>
+      <td>親の番号</td>
+      <td>子のタスクでなければ <code>ERROR</code></td>
+    </tr>
+    <tr>
+      <td>76</td><td>PLACE_CHILD</td><td>-</td>
+      <td>child, rects, count</td>
+      <td>0</td>
+      <td>子の場所を決める。rects は x・y・幅・高さ（u32、画素）を count 個並べたもの。最初が子の場所、後ろは親が子の手前に出すもの（8 個まで）。count が 0 なら出さない</td>
+    </tr>
+    <tr>
+      <td>79</td><td>CHILD_FOCUS</td><td>-</td>
+      <td>child</td>
+      <td>0</td>
+      <td>キーを渡す先を子にする。0 なら親に戻す</td>
+    </tr>
+    <tr>
+      <td>77</td><td>SEND</td><td>-</td>
+      <td>to, addr, len</td>
+      <td>0</td>
+      <td>知らせを送る。to は子の番号、子から親へは 0。受け取られていない知らせが 32 KB を超えるなら <code>ERROR</code></td>
+    </tr>
+    <tr>
+      <td>78</td><td>RECEIVE</td><td>-</td>
+      <td>from, buf, buf_len</td>
+      <td>知らせの長さ</td>
+      <td>届いた知らせを古い順に 1 つ、buf に入るだけ写す。届いていなければ <code>u64::MAX - 1</code>、子が終わっていれば <code>u64::MAX - 2</code></td>
+    </tr>
+  </tbody>
+</table>
+
 <h2 id="shell">13. シェル</h2>
 
-<p>シェルは、カーネルがデスクトップとして起動するアプリ（apps/desktop）。バー・スタートメニューを描き、窓を切り替える。ほかのアプリが呼ぶと <code>ERROR</code>（APPS・OPENERS・NET_LIGHTS・BATTERY はだれでも呼べる）。</p>
+<p>シェルは、カーネルがデスクトップとして起動するアプリ（apps/desktop）。バー・スタートメニューを描き、窓を切り替える。ほかのアプリが呼ぶと <code>ERROR</code>（APPS・NET_LIGHTS・BATTERY・APPEARANCE・RESTART_SHELL はだれでも呼べる）。</p>
 
 <table border="1">
   <thead>
@@ -940,15 +991,9 @@ int 0x80
     </tr>
     <tr>
       <td>95</td><td>APPS</td><td>-</td>
-      <td>buf, buf_len</td>
+      <td>buf, buf_len, ext, ext_len</td>
       <td>書いた長さ</td>
-      <td>一覧に出すアプリ。1 行に「apps/ の名前 TAB 今の言語の名前」</td>
-    </tr>
-    <tr>
-      <td>111</td><td>OPENERS</td><td>-</td>
-      <td>ext, ext_len, buf, buf_len</td>
-      <td>書いた長さ</td>
-      <td>拡張子 ext（小文字）のファイルを開けるとヘッダに書いたアプリ。形は APPS と同じ</td>
+      <td>1 行に「apps/ の名前 TAB 今の言語の名前」。ext が空なら、一覧に出すアプリ。空でなければ、拡張子 ext（小文字）のファイルを開けるとヘッダに書いたアプリ</td>
     </tr>
     <tr>
       <td>96</td><td>RESERVE_AREA</td><td>-</td>
@@ -992,10 +1037,22 @@ int 0x80
       <td>0、<code>ERROR</code></td>
       <td>枠の寸法とタイトルバーのボタンの絵。layout は下位から 1 バイトずつ、上の枠の高さ・左右と下の枠の太さ・ボタンの幅・高さ・ボタンの間・右端からボタンまで・上端からボタンまで・閉じるボタンの幅（0 なら等幅、すべて論理座標）。絵は行が閉じる・最大化・最小化、列が前面・背面・乗った（前面）・乗った（背面）・押した・使えない（前面）・使えない（背面）。radius はタイトルバーの上の角の丸の半径（論理座標、16 まで）で、影とぼかしを角丸に合わせる。これを渡した後は、枠の絵が届くまで窓を出さない</td>
     </tr>
+    <tr>
+      <td>105</td><td>APPEARANCE</td><td>-</td>
+      <td>-</td>
+      <td>effects</td>
+      <td>FRAME_STYLE の effects の今の値</td>
+    </tr>
+    <tr>
+      <td>104</td><td>RESTART_SHELL</td><td>SETTINGS</td>
+      <td>-</td>
+      <td>戻らない</td>
+      <td>アプリをすべて終わらせて、シェルを起動し直す</td>
+    </tr>
   </tbody>
 </table>
 
-<p>effects は 1 バイト。下位 2 ビットは品質（0 自動、1 Basic、2 Standard、3 Full）、ビット 2 は影、3 はアニメーション、4〜5 は選択色（青、緑、紫、灰色）、6 はフラットボタン、7 はガラス合成。従来のシェルは 0 を渡す。全アプリから <code>APPEARANCE</code>（105、引数なし）で現在の値を取得できる。</p>
+<p>effects は 1 バイト。下位 2 ビットは品質（0 自動、1 Basic、2 Standard、3 Full）、ビット 2 は影、3 はアニメーション、4〜5 は選択色（青、緑、紫、灰色）、6 はフラットボタン、7 はガラス合成。従来のシェルは 0 を渡す。</p>
 
 <p>窓を動かす・大きさを変える・タイトルバーのボタンを押すのはカーネルが受け持ち、動かしている間は行き先の枠線だけを描く。</p>
 

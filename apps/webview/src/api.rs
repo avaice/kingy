@@ -11,6 +11,7 @@
 //! apps/ に書けるのは copy・remove だけで、カーネルがユーザーに確かめる（画面のあるときだけ）
 //! display() → { width, height, scale } / resolutions() → [{ width, height }] / applyDisplay() → system/config/display.ini のとおりの画面にする。真偽
 //! applyLanguage() → system/config/language.ini の言語にする。真偽（applyDisplay・applyLanguage は Settings がなければ例外）
+//! applyIme() → system/config/ime.ini と userdict.txt を読み直す（Settings がなければ例外）
 //! restartShell() → アプリをすべて終わらせて、シェルを起動し直す（Settings がなければ例外）
 //! timeZone（今のタイムゾーンの識別子） / timeZones() → [{ id, offset }]（IANA の識別子と、今の UTC からのオフセット（分）） / setTimeZone(id) → system/config/timezone.ini に書いてそのタイムゾーンにする。真偽（Write・Settings がなければ例外）
 //! setTime(ms) → 時計を合わせる（1970 年からのミリ秒。秒に丸める。2000〜2099 年）。真偽（Settings がなければ例外）
@@ -187,6 +188,7 @@ const PRELUDE: &str = r#"(() => {
             sync();
             return done;
         },
+        applyIme: n.applyIme,
         get timeZone() {
             return n.timeZone();
         },
@@ -856,6 +858,12 @@ fn apply_language(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     Ok(Value::bool(kingy::apply_language().is_some()))
 }
 
+fn apply_ime(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
+    require(vm, kingy::Permission::Settings)?;
+    kingy::apply_ime();
+    Ok(Value::UNDEFINED)
+}
+
 fn restart_shell(vm: &mut Vm, _this: Value, _args: &[Value]) -> R<Value> {
     require(vm, kingy::Permission::Settings)?;
     kingy::restart_shell();
@@ -1018,7 +1026,7 @@ fn apply_wallpaper(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
     let done = path.as_deref().is_none_or(is_image);
     let ini = alloc::format!("path={}\n", path.as_deref().unwrap_or(""));
     let done = done && kingy::write_file(WALLPAPER_INI, ini.as_bytes()).is_some();
-    Ok(Value::bool(done && kingy::apply_wallpaper().is_some()))
+    Ok(Value::bool(done))
 }
 
 fn is_image(path: &str) -> bool {
@@ -1584,6 +1592,7 @@ pub fn install(vm: &mut Vm, base: &str, page: bool) {
     builtins::method(vm, natives, "resolutions", 0, resolutions);
     builtins::method(vm, natives, "applyDisplay", 0, apply_display);
     builtins::method(vm, natives, "applyLanguage", 0, apply_language);
+    builtins::method(vm, natives, "applyIme", 0, apply_ime);
     builtins::method(vm, natives, "restartShell", 0, restart_shell);
     builtins::method(vm, natives, "timeZone", 0, time_zone);
     builtins::method(vm, natives, "timeZones", 0, time_zones);

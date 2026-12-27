@@ -13,7 +13,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
-use kingy::ui::{Key, Keyboard};
+use kingy::keyboard::{Key, Keyboard};
 use kingy::{PointerKind, Surface};
 use ui::{Event, Mods, Mouse, Point};
 use web::Abort;

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use apprun::host;
 use kingy::Surface;
-use kingy::ui::Key;
+use kingy::keyboard::Key;
 use webview::frame::Viewport;
 use webview::guard::Visiting;
 use webview::net::Url;
