@@ -1,5 +1,5 @@
 use crate::table::Table;
-use crate::{cores, exception::Fault, desktop, embed, reserve, gdt, graphics, keyboard, launcher, lock, memory, net, paging, profile, syscall, system_ui, user};
+use crate::{cores, exception::Fault, desktop, embed, reserve, gdt, graphics, keyboard, launcher, lock, memory, net, paging, profile, system_ui, user};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 // アプリの数は決めない。空きメモリが LOW_MEMORY を切っていたら起動しない
@@ -44,10 +44,8 @@ struct Task {
     app: usize,    // launcher の何番目か
     space: usize,  // アドレス空間
     rsp: usize,    // 止めたときのカーネルスタックの位置
-    text_y: usize, // write で次に書く行
     heap_end: usize, // アプリのヒープの終わり（ここから先はまだページがない）
     frame_buffer: usize,
-    drawing_frame: bool,
     surface: usize,       // アプリに写してあるバッファ（0 = なし）。frame_buffer と同じなら、アプリが直接描いている
     surface_pages: usize, // その大きさ。写したページはアドレス空間のものなので、アプリが終わるときに一緒に返される
     opener: usize,       // このアプリを起動したタスク。終わったら、そこが前に戻る
@@ -110,10 +108,8 @@ impl Task {
         app: 0,
         space: 0,
         rsp: 0,
-        text_y: 0,
         heap_end: 0,
         frame_buffer: 0,
-        drawing_frame: false,
         surface: 0,
         surface_pages: 0,
         opener: HOME,
@@ -240,15 +236,10 @@ pub fn screens_fit(bytes: usize) -> bool {
     (total - used + apps * frame_pages()) * memory::PAGE_SIZE >= apps * bytes.div_ceil(memory::PAGE_SIZE) * memory::PAGE_SIZE
 }
 
-// 画面の大きさを変える前に呼ぶ。描きかけのフレームは今の大きさで借りているので、返す。
-// アプリに写してあるバッファは、アプリが surface で借り直すまで残す（古い大きさのまま描かれても、他を壊さない）
+// 画面の大きさを変える前に呼ぶ。アプリに写してあるバッファは、アプリが surface で借り直すまで残す（古い大きさのまま描かれても、他を壊さない）
 pub fn drop_frames() {
     for task in tasks().iter_mut() {
-        if task.frame_buffer != 0 && !task.direct() {
-            free_pages(task.frame_buffer, frame_pages());
-        }
         task.frame_buffer = 0;
-        task.drawing_frame = false;
     }
 }
 
@@ -263,7 +254,7 @@ pub fn reset_screens(old_pages: usize) {
             Some(screen) => tasks()[task].screen = screen,
             None => {
                 desktop::remove(task);
-                tasks()[task].killed = true; // 控えがない間は描かない（canvas が None）
+                tasks()[task].killed = true; // 控えがない間は描かない
             }
         }
     }
@@ -298,7 +289,6 @@ fn start_at(task: usize, app: usize, space: usize, entry: usize, args: [usize; 2
         app,
         space,
         rsp,
-        text_y: syscall::TEXT_TOP,
         heap_end: user::HEAP_BASE,
         ..Task::EMPTY
     };
@@ -630,10 +620,6 @@ pub fn exit(code: u64, fault: Option<Fault>) -> ! {
     profile::release(current);
     paging::switch(paging::kernel_space()); // 解放するアドレス空間を使ったままにしない
     release(tasks()[current].space, tasks()[current].shared);
-    let buffer = tasks()[current].frame_buffer;
-    if buffer != 0 && !tasks()[current].direct() {
-        free_pages(buffer, frame_pages());
-    }
     free_pages(core::mem::take(&mut tasks()[current].screen), frame_pages());
     let kind = tasks()[current].kind;
     tasks()[current].used = false;
@@ -1182,61 +1168,8 @@ pub fn pop_key() -> Option<u8> {
     if current() == reader { keyboard::pop() } else { None }
 }
 
-// サービスは画面を持たない
-pub fn has_screen() -> bool {
-    matches!(tasks()[current()].kind, Kind::Home | Kind::App)
-}
-
-// 完成前のフレームは、切り替え時に保存する画面とは別のバッファに描く。
-pub fn canvas() -> Option<usize> {
-    let current = current();
-    let task = &tasks()[current];
-    if task.drawing_frame {
-        Some(task.frame_buffer)
-    } else {
-        screen(current)
-    }
-}
-
-pub fn canvas_changed() {
-    let task = current();
-    if task != HOME && !tasks()[task].drawing_frame {
-        desktop::invalidate(task, desktop::app_pixels());
-    }
-}
-
-pub fn begin_frame() -> bool {
-    let task = &mut tasks()[current()];
-    if (task.drawing_frame && !task.direct()) || !is_app(current()) {
-        return false;
-    }
-    if task.frame_buffer == 0 {
-        let Some(buffer) = memory::alloc_contiguous(frame_pages()) else {
-            return false;
-        };
-        task.frame_buffer = buffer;
-    }
-    graphics::clear_buffer(task.frame_buffer, graphics::TOP_ROWS);
-    task.text_y = syscall::TEXT_TOP;
-    task.drawing_frame = true;
-    true
-}
-
-pub fn present_frame() -> bool {
-    let current = current();
-    let task = &mut tasks()[current];
-    if !task.drawing_frame {
-        return false;
-    }
-    let Some(screen) = screen(current) else { return false };
-    graphics::copy_buffer(task.frame_buffer, screen, graphics::TOP_ROWS);
-    desktop::invalidate(current, desktop::app_pixels());
-    task.drawing_frame = task.direct();
-    true
-}
-
 // フレームのバッファをアプリの番地 user::SURFACE_BASE に写して、アプリが画素を直接書けるようにする。
-// これ以降は描画のシステムコールもこのバッファに描き、present するまで画面には出ない
+// present するまで画面には出ない
 pub fn surface() -> bool {
     if !is_app(current()) && parent_of(current()).is_none() {
         return false;
@@ -1255,11 +1188,10 @@ pub fn surface() -> bool {
         };
         task.frame_buffer = buffer;
     }
-    graphics::clear_buffer(task.frame_buffer, 0);
+    graphics::clear_buffer(task.frame_buffer);
     user::map_surface(task.space, task.frame_buffer, frame_pages());
     task.surface = task.frame_buffer;
     task.surface_pages = frame_pages();
-    task.drawing_frame = true;
     true
 }
 
@@ -1392,10 +1324,6 @@ pub fn exit_if_doomed() {
 // メモリが足りなくなって、終わるところ
 pub fn doomed() -> bool {
     tasks()[current()].doomed
-}
-
-pub fn text_y() -> &'static mut usize {
-    &mut tasks()[current()].text_y
 }
 
 // タスクマネージャーに見せる、動いているタスクの様子

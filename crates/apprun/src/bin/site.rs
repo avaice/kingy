@@ -106,12 +106,12 @@ impl Site {
             }
             "text" => {
                 for c in rest.bytes() {
-                    self.page.frame.key(kingy::ui::Key::Character(c), (c.is_ascii_uppercase(), false, false), false);
+                    self.page.frame.key(kingy::keyboard::Key::Character(c), (c.is_ascii_uppercase(), false, false), false);
                     self.step();
                 }
             }
             "key" => {
-                use kingy::ui::Key;
+                use kingy::keyboard::Key;
                 let (spec, count) = rest.split_once(' ').unwrap_or((rest, "1"));
                 let count: usize = count.parse().map_err(|_| "key <name> [count]")?;
                 let (ctrl, spec) = spec.strip_prefix("Ctrl+").map_or((false, spec), |spec| (true, spec));

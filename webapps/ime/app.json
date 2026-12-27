@@ -1,0 +1,7 @@
+{
+  "name": { "en": "Japanese Input", "ja": "日本語入力" },
+  "icon": "icon.png",
+  "small_icon": "small_icon.png",
+  "permissions": ["Read", "Write", "Settings"],
+  "resizable": false
+}

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use apprun::host;
-use kingy::ui::Key;
+use kingy::keyboard::Key;
 use kingy::{MouseButton, PointerKind, Scroll, ScrollPhase};
 use ui::Point;
 use webview::api::{DialogRequest, WebviewOp};

@@ -150,7 +150,6 @@ pub mod gfx;
 use gfx::{PALETTE, font_bit};
 
 static mut CANVAS: usize = 0; // 描く先。0 なら画面
-static mut CANVAS_IS_APP: bool = false; // 描く先が、アプリの画面のバッファ
 
 // 窓は画面の左にもはみ出せるよう、横の座標を ORIGIN だけずらして持つ。倍率を掛けても割り切れる値
 pub const ORIGIN: usize = 10000;
@@ -180,7 +179,7 @@ fn clip(left: usize, top: usize, right: usize, bottom: usize) -> Option<Rect> {
     if let Some(clip) = unsafe { CLIP } {
         area = area.intersect(clip)?;
     }
-    area.intersect(Rect::new(0, 0, pixel_width(), if unsafe { CANVAS_IS_APP } { app_rows() } else { pixel_height() }))
+    area.intersect(Rect::new(0, 0, pixel_width(), pixel_height()))
 }
 static mut COMPOSITION: Option<(usize, usize)> = None; // 番地とページ数
 
@@ -205,9 +204,9 @@ fn composition_buffer() -> Option<usize> {
 // draw は写す範囲の全画素を描き、その範囲を画素座標で返す。
 pub fn compose(draw: impl FnOnce() -> Rect) {
     let buffer = composition_buffer();
-    unsafe { (CANVAS, CANVAS_IS_APP) = (buffer.unwrap_or(0), false) };
+    unsafe { CANVAS = buffer.unwrap_or(0) };
     let area = draw();
-    set_canvas(None);
+    unsafe { CANVAS = 0 };
     if let Some(buffer) = buffer.filter(|_| !fading()) {
         copy_rect(buffer, None, area.x, area.y, area.w, area.h);
     }
@@ -325,20 +324,8 @@ fn app_bytes() -> usize {
     app_size(pixel_width(), pixel_height(), scale())
 }
 
-pub fn clear_buffer(buffer: usize, top: usize) {
-    let start = px(top) * pixel_width() * BYTES_PER_PIXEL;
-    unsafe { core::ptr::write_bytes((buffer + start) as *mut u8, 0, app_bytes() - start) };
-}
-
-pub fn copy_buffer(from: usize, to: usize, top: usize) {
-    let start = px(top) * pixel_width() * BYTES_PER_PIXEL;
-    unsafe {
-        core::ptr::copy_nonoverlapping(
-            (from + start) as *const u8,
-            (to + start) as *mut u8,
-            app_bytes() - start,
-        );
-    }
+pub fn clear_buffer(buffer: usize) {
+    unsafe { core::ptr::write_bytes(buffer as *mut u8, 0, app_bytes()) };
 }
 
 // 描く先の先頭と、1行のバイト数
@@ -372,15 +359,10 @@ pub fn draw_bits(x: usize, y: usize, w: usize, h: usize, bits: &[u8], zoom: usiz
     }
 }
 
-// 描く先を、アプリの画面のバッファに切り替える（None で画面に戻す）
-pub fn set_canvas(canvas: Option<usize>) {
-    unsafe { (CANVAS, CANVAS_IS_APP) = (canvas.unwrap_or(0), canvas.is_some()) };
-}
-
 // 描く先を画面の全体に戻す。描いている途中で止まっても、エラーの画面が見えるように
 pub fn reset_target() {
     unsafe {
-        (CANVAS, CANVAS_IS_APP) = (0, false);
+        CANVAS = 0;
         (SHIFT, CLIP) = (0, None);
         CURSOR.visible = false;
     }
@@ -388,10 +370,10 @@ pub fn reset_target() {
 
 // draw の間だけ、描く先を画面にする（割り込みの中から画面に描くとき用）
 pub fn on_screen(draw: impl FnOnce()) {
-    let saved = unsafe { (CANVAS, CANVAS_IS_APP) };
-    unsafe { (CANVAS, CANVAS_IS_APP) = (0, false) };
+    let saved = unsafe { CANVAS };
+    unsafe { CANVAS = 0 };
     draw();
-    unsafe { (CANVAS, CANVAS_IS_APP) = saved };
+    unsafe { CANVAS = saved };
 }
 
 // from の (x, y) から w × h 画素を、画面（to が None）か別のアプリの画面の同じ位置に写す。数は画素数（倍率を掛けない）
@@ -493,8 +475,7 @@ pub fn rect_rgb(x: usize, y: usize, w: usize, h: usize, rgb: u32) {
     let edge = |end: usize, size: usize, pixels: usize| if end >= size { pixels } else { px(end) };
     let (origin, shift) = if unsafe { SHIFT } == 0 { (0, 0) } else { (ORIGIN, px(ORIGIN)) };
     let right = edge(x.saturating_add(w), origin + width(), shift + pixel_width()); // saturating_addはその型が表現できる最大値を超えた場合に最大値を返す
-    let (rows, pixels) = if unsafe { CANVAS_IS_APP } { (height() + TOP_ROWS, app_rows()) } else { (height(), pixel_height()) };
-    let bottom = edge(y.saturating_add(h), rows, pixels);
+    let bottom = edge(y.saturating_add(h), height(), pixel_height());
     fill(px(x), px(y), right, bottom, rgb);
 }
 

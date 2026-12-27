@@ -7,7 +7,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use font::Fonts;
-use kingy::ui::{Key, Keyboard};
+use kingy::keyboard::{Key, Keyboard};
 use kingy::{Language, MouseButton, Permission, PointerKind, Process, Surface, disk_usage, kill, language, memory, processes, read_syscall_log, read_system_log, tr};
 use ui::{Align, Button, Canvas, Column, Event, Id, Label, List, Look, Message, Mods, Mouse, Panel, Point, Progress, Rect, Row, Tabs, TextArea, Widget, skin};
 
@@ -102,7 +102,7 @@ fn convert(key: Key, shift: bool, ctrl: bool) -> Option<(ui::Key, Mods)> {
         Key::F10 => (ui::Key::F(10), mods(shift)),
         Key::F11 => (ui::Key::F(11), mods(shift)),
         Key::F12 => (ui::Key::F(12), mods(shift)),
-        Key::Click { .. } | Key::Kana(_) | Key::Meta => return None,
+        Key::Kana(_) | Key::Meta => return None,
     })
 }
 

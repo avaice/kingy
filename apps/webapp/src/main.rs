@@ -5,6 +5,8 @@ extern crate alloc;
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use font::Fonts;
+use ui::{Align, Canvas, Look, Rect, skin};
 use webview::view::View;
 
 // HTML アプリ（apps/ のパッケージ）を動かす。カーネルはパッケージを開くときに、代わりにこれを起動する
@@ -64,6 +66,25 @@ fn open() -> Result<View, String> {
     View::open(&alloc::format!("apps/{name}/index.html"))
 }
 
+// 開けなかった理由を画面に出す
+fn show(message: &str) -> Option<()> {
+    let mut surface = kingy::surface()?;
+    let mut fonts = Fonts::new();
+    let look = loop {
+        match Look::new(&mut fonts, surface.scale as i32) {
+            Ok(look) => break look,
+            Err(missing) => fonts.add(kingy::font(&missing.file())?).ok()?,
+        }
+    };
+    let (width, height, stride) = (surface.width, surface.height, surface.stride);
+    let mut canvas = Canvas::with_stride(surface.pixels(), width, height, stride, &mut fonts, look);
+    canvas.fill(canvas.bounds(), skin::CONTENT);
+    let margin = look.px(12);
+    canvas.text(Rect::new(margin, margin, width as i32 - 2 * margin, look.px(16)), Align::Left, skin::INK, message);
+    surface.present(0, 0, width, height);
+    Some(())
+}
+
 #[unsafe(no_mangle)]
 fn main() {
     // アプリの <k-webview> の中のページを動かす子のタスク
@@ -86,14 +107,13 @@ fn main() {
     match open() {
         Ok(view) => view.run(),
         Err(message) => {
-            let surface = kingy::surface();
-            kingy::clear();
-            kingy::print_small(message.as_bytes(), 20, 20, 0);
-            if let Some(surface) = surface {
-                surface.present(0, 0, surface.width, surface.height);
+            kingy::log(&message);
+            if show(&message).is_none() {
+                kingy::exit(1);
             }
             loop {
-                if kingy::poll_close_request() || kingy::get_key_code().is_some() {
+                // 開いた直後に届く、キーを離した知らせ（0x80 以上）では閉じない
+                if kingy::poll_close_request() || kingy::get_key_code().is_some_and(|code| code as u8 & 0x80 == 0) {
                     kingy::exit(1);
                 }
                 kingy::wait(kingy::IDLE_MS);

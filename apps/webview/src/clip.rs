@@ -1,7 +1,7 @@
 // コピー・貼り付けなどの編集の操作。Ctrl のキーと、アプリのメニュー（<k-webview> の edit）から使う
 use alloc::vec::Vec;
 use engine::{Document, NodeId, NodeKind};
-use kingy::ui::Key;
+use kingy::keyboard::Key;
 use web::host::{self, Point};
 
 use crate::frame::Frame;

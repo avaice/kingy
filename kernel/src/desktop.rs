@@ -93,7 +93,6 @@ impl Image {
 
 const MIN_WIDTH: usize = 200;
 const MIN_HEIGHT: usize = 144;
-const CLICK_QUEUE_SIZE: usize = 32;
 const EVENT_QUEUE_SIZE: usize = 64;
 pub const OVERLAYS: usize = 8; // シェル（デスクトップ）が最前面に表示できる矩形の数
 const GLASS_ALPHA: u32 = 0xC0; // 透かす矩形で、シェルの絵を重ねる濃さ
@@ -185,9 +184,6 @@ struct Desktop {
     drag: Option<Drag>,
     outline: Option<Rect>, // 動かしている間、画面に描いている行き先の枠
     click_start: Option<(usize, usize)>,
-    clicks: [u64; CLICK_QUEUE_SIZE],
-    click_read: usize,
-    click_write: usize,
     events: [u64; EVENT_QUEUE_SIZE],
     event_read: usize,
     event_write: usize,
@@ -218,9 +214,6 @@ static mut DESKTOP: Desktop = Desktop {
     drag: None,
     outline: None,
     click_start: None,
-    clicks: [0; CLICK_QUEUE_SIZE],
-    click_read: 0,
-    click_write: 0,
     events: [0; EVENT_QUEUE_SIZE],
     event_read: 0,
     event_write: 0,
@@ -345,14 +338,6 @@ fn client_of(window: Window) -> (usize, usize) {
 fn commit(task: usize) {
     let window = &mut desktop().windows[task];
     window.client = client_of(*window);
-}
-
-// アプリの画面の大きさ（論理）。アプリに伝えたことにはしない
-pub fn client(task: usize) -> (usize, usize) {
-    match desktop().windows.get(task).filter(|_| process::is_app(task)) {
-        Some(window) => window.client,
-        None => (graphics::width(), graphics::height()),
-    }
 }
 
 // アプリに画面の大きさを伝える（論理）。これ以降、アプリはこの大きさで描いているものとして写す
@@ -1100,22 +1085,11 @@ pub fn clear_clicks() {
     crate::mouse::unlock();
     let desktop = desktop();
     desktop.click_start = None;
-    desktop.click_read = desktop.click_write;
     desktop.event_read = desktop.event_write;
     desktop.capture = 0;
     desktop.hover = false;
     desktop.button_hot = None;
     desktop.button_down = None;
-}
-
-pub fn pop_click() -> Option<u64> {
-    let desktop = desktop();
-    let index = desktop.click_read;
-    if index == desktop.click_write {
-        return None;
-    }
-    desktop.click_read = (index + 1) % CLICK_QUEUE_SIZE;
-    Some(desktop.clicks[index])
 }
 
 // blit がこの画素に写した、アプリ側の論理座標を求める。窓の外では負や画面より大きい値になる。
@@ -1383,19 +1357,6 @@ fn title_buttons(x: usize, y: usize, held: bool) {
     }
 }
 
-fn app_click(window: Window, px: usize, py: usize) {
-    if !content(window).contains(px, py) {
-        return;
-    }
-    let (x, y) = app_point(window, px, py);
-    let desktop = desktop();
-    let next = (desktop.click_write + 1) % CLICK_QUEUE_SIZE;
-    if next != desktop.click_read {
-        desktop.clicks[desktop.click_write] = ((x as u64) << 32) | y as u64;
-        desktop.click_write = next;
-    }
-}
-
 #[cfg(not(feature = "installer"))]
 pub fn pointer(px: usize, py: usize, buttons: u8, before: u8, wheel: i8) {
     handle_pointer(px, py, buttons, before, wheel);
@@ -1506,16 +1467,6 @@ fn handle_pointer(px: usize, py: usize, buttons: u8, before: u8, wheel: i8) {
     title_buttons(x, y, held);
     if down == 0 {
         move_drag(x, y);
-        if let Some((start_x, start_y)) = desktop().click_start {
-            let slop = graphics::px(8);
-            if px.abs_diff(start_x) > slop || py.abs_diff(start_y) > slop {
-                desktop().click_start = None;
-            } else if !held {
-                desktop().click_start = None;
-                let window = desktop().windows[process::foreground()];
-                app_click(window, px, py);
-            }
-        }
         if !held {
             finish_drag();
         }
@@ -1570,9 +1521,6 @@ fn handle_pointer(px: usize, py: usize, buttons: u8, before: u8, wheel: i8) {
         return;
     }
     if content(window).contains(px, py) {
-        if pressed {
-            desktop().click_start = Some((px, py));
-        }
         desktop().hover = true;
         for button in [LEFT, RIGHT] {
             if down & button != 0 {

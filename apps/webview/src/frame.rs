@@ -24,7 +24,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use engine::NodeId;
-use kingy::ui::Key;
+use kingy::keyboard::Key;
 use kingy::PointerKind;
 use ui::{Event, Mods, Mouse, Point};
 use web::host::Point as DocPoint;

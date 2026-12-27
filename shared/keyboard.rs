@@ -4,7 +4,6 @@ mod keymap;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Key {
     Character(u8),
-    Click { x: u64, y: u64 }, // アプリの描画領域内の論理座標
     Enter,
     Backspace,
     Delete,

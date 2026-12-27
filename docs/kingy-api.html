@@ -97,6 +97,7 @@
 <tr><td><code>applyWallpaper(path?)</code></td><td>PNG・JPEG・GIF・WebP の画像を背景に設定。省略または <code>null</code> で画像なし。成功なら <code>true</code>。</td><td>Write + Settings</td></tr>
 <tr><td><code>language</code></td><td>現在のアプリの言語。<code>ja</code> または <code>en</code>。</td><td>—</td></tr>
 <tr><td><code>applyLanguage()</code></td><td><code>system/config/language.ini</code> を反映し、呼び出し元の翻訳も読み直す。成功なら <code>true</code>。</td><td>Settings</td></tr>
+<tr><td><code>applyIme()</code></td><td><code>system/config/ime.ini</code>（日本語入力を切り替えるキー）と <code>userdict.txt</code>（ユーザー辞書）を反映。</td><td>Settings</td></tr>
 <tr><td><code>t(key, vars?)</code></td><td>同梱された <code>strings/&lt;language&gt;.json</code> の値。現在の言語→英語→キー自体の順でフォールバック。対応するプロパティがあれば <code>{name}</code> を <code>vars.name</code> で置換。</td><td>—</td></tr>
 <tr><td><code>timeZone</code></td><td>現在の IANA タイムゾーン識別子。</td><td>—</td></tr>
 <tr><td><code>timeZones()</code></td><td><code>[{id, offset}]</code>。現在時刻での UTC からのオフセット（分）。</td><td>—</td></tr>

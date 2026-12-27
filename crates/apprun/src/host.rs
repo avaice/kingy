@@ -66,7 +66,6 @@ struct Host {
     epoch: u64,
     rng: u64,
     entropy: Option<std::fs::File>,
-    log: String,
     clipboard: [Vec<u8>; 2], // 形式（文字、PNG）ごとの中身
     view: Option<crate::window::View>,
     started: Instant,
@@ -163,7 +162,6 @@ pub fn start(mut setup: Setup) {
             epoch,
             rng: 0x9E37_79B9_7F4A_7C15,
             entropy,
-            log: String::new(),
             clipboard: Default::default(),
             view,
             started: Instant::now(),
@@ -477,13 +475,14 @@ impl Host {
         std::fs::read(source).ok()
     }
 
-    fn read_at(&self, path: &str, offset: u64, buf: &mut [u8]) -> Option<usize> {
+    // offset から buf に入るだけ読んで、ファイルの大きさを返す
+    fn read_at(&self, path: &str, offset: u64, buf: &mut [u8]) -> Option<u64> {
         let source = self.source(path).filter(|source| source.is_file());
         let Some(source) = source else {
             // パッケージ
             let data = self.read(path)?;
-            let data = data.get(offset as usize..).unwrap_or(&[]);
-            return Some(copy_out(data, buf).min(buf.len() as u64) as usize);
+            copy_out(data.get(offset as usize..).unwrap_or(&[]), buf);
+            return Some(data.len() as u64);
         };
         let mut file = std::fs::File::open(source).ok()?;
         file.seek(std::io::SeekFrom::Start(offset)).ok()?;
@@ -494,7 +493,7 @@ impl Host {
                 n => done += n,
             }
         }
-        Some(done)
+        file.metadata().ok().map(|m| m.len())
     }
 
     fn list(&self, path: &str) -> Option<Vec<String>> {
@@ -646,15 +645,15 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 }
                 0
             }
-            95 | 111 => {
-                // APPS・OPENERS: webapps/ のアプリ
-                let (extension, addr, len) = if number == 111 { (bytes(a[0], a[1]), a[2], a[3]) } else { (&[][..], a[0], a[1]) };
+            95 => {
+                // APPS: webapps/ のアプリ。拡張子があれば、それを開けるもの
+                let extension = bytes(a[2], a[3]);
                 let mut text = String::new();
                 let mut names: Vec<_> = std::fs::read_dir(h.setup.root.join("webapps")).into_iter().flatten().flatten().map(|e| e.path()).collect();
                 names.sort();
                 for dir in names {
                     let Ok(json) = std::fs::read_to_string(dir.join("app.json")) else { continue };
-                    let listed = if number == 111 {
+                    let listed = if !extension.is_empty() {
                         let types = package::json::parse(&json).ok();
                         let types = types.as_ref().and_then(|json| json.get("file_types"));
                         matches!(types, Some(package::json::Json::Arr(list)) if list.iter().any(|v| v.as_str().is_some_and(|v| v.as_bytes() == extension)))
@@ -669,7 +668,7 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                     let name = dir.file_name().unwrap().to_string_lossy().to_string();
                     text.push_str(&format!("{name}\t{title}\n"));
                 }
-                copy_out(text.as_bytes(), bytes_mut(addr, len))
+                copy_out(text.as_bytes(), bytes_mut(a[0], a[1]))
             }
             96 | 110 => 0, // RESERVE_AREA, SCREENSHOT
             97 if h.setup.connections => 1 | 2 << 2 | 1 << 4, // NET_LIGHTS（3 本。1 本は送受信中）
@@ -681,12 +680,6 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             59 => unsupported(format!("power {}", a[0])),
             105 => 0,                                   // APPEARANCE: default theme without a running desktop
             104 => unsupported("restart shell".into()), // RESTART_SHELL
-            1 => {
-                if !h.setup.browser {
-                    h.log.push_str(&String::from_utf8_lossy(bytes(a[0], a[1])));
-                }
-                0
-            }
             6 => match h.keys.pop_front() {
                 Some(code) => code as u64,
                 None => {
@@ -808,30 +801,19 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 }
                 0
             }
-            18 | 19 | 39 => 0, // BEGIN_FRAME, PRESENT_FRAME, PRESENT
+            39 => 0, // PRESENT
             21..=25 | 38 if h.bare() => ERROR,
-            // 大きさだけを聞かれたら、中身は読まない
-            21 if a[3] == 0 && let Some(size) = path(a[0], a[1]).and_then(|p| h.source(p)).and_then(|p| p.metadata().ok()).filter(|m| m.is_file()) => size.len(),
-            21 => match path(a[0], a[1]).and_then(|p| h.read(p)) {
-                Some(data) => copy_out(&data, bytes_mut(a[2], a[3])),
-                None => ERROR,
-            },
-            74 => path(a[0], a[1]).and_then(|p| h.read_at(p, a[4], bytes_mut(a[2], a[3]))).map_or(ERROR, |size| size as u64),
+            21 => path(a[0], a[1]).and_then(|p| h.read_at(p, a[4], bytes_mut(a[2], a[3]))).unwrap_or(ERROR),
             22 => {
                 let Some(target) = path(a[0], a[1]).and_then(|p| h.writable(p)) else { return ERROR };
                 if !target.parent().is_some_and(Path::is_dir) || target.is_dir() {
                     return ERROR;
                 }
-                std::fs::write(target, bytes(a[2], a[3])).map_or(ERROR, |()| 0)
-            }
-            // ファイルの後ろに書き足す。ファイルはあること
-            106 if h.bare() => ERROR,
-            106 => {
-                let Some(target) = path(a[0], a[1]).and_then(|p| h.writable(p)) else { return ERROR };
-                if !target.is_file() {
-                    return ERROR;
+                // ファイルの後ろに書き足す。ファイルはあること
+                if a[4] != 0 {
+                    return std::fs::OpenOptions::new().append(true).open(target).and_then(|mut f| std::io::Write::write_all(&mut f, bytes(a[2], a[3]))).map_or(ERROR, |()| 0);
                 }
-                std::fs::OpenOptions::new().append(true).open(target).and_then(|mut f| std::io::Write::write_all(&mut f, bytes(a[2], a[3]))).map_or(ERROR, |()| 0)
+                std::fs::write(target, bytes(a[2], a[3])).map_or(ERROR, |()| 0)
             }
             // ファイルか、空のディレクトリを消す
             23 => path(a[0], a[1]).and_then(|p| h.writable(p)).and_then(|p| std::fs::remove_file(&p).or_else(|_| std::fs::remove_dir(&p)).ok()).map_or(ERROR, |()| 0),
@@ -942,7 +924,7 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                 h.setup.lang = a[0]; // SET_LANGUAGE
                 0
             }
-            30 | 48 | 69 => 0, // SET_DISPLAY, SET_IME, APPLY_WALLPAPER（画面と背景は変えない）
+            30 | 48 => 0, // SET_DISPLAY, SET_IME（画面と背景は変えない）
             44 => VOLUME.load(Relaxed) | 16 << 8,
             45 => {
                 VOLUME.store(a[0].min(16), Relaxed);
@@ -962,7 +944,6 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
             }
             46 => (used(&h.setup.disk) / 512) << 32 | h.setup.disk_size / 512, // DISK_USAGE
             54 => h.view.as_ref().is_some_and(|v| !v.is_open()) as u64, // POLL_CLOSE_REQUEST
-            55 => 0, // POLL_CLICK
             56 => h.pointers.pop_front().unwrap_or(0),
             57 => copy_out(h.setup.name.as_bytes(), bytes_mut(a[0], a[1])),
             65 => {
