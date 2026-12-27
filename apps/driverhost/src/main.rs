@@ -102,9 +102,10 @@ fn configure(_: &[u8]) -> &'static str {
         Ok(vm.number(kingy::driver_setup(words).map_or(-1., |n| n as f64)))
     });
     let script = format!(
-        "'use strict'; const devices = {devices};\n{}\n{}\nfor(const probe of [thinkpad,intelPanel]) devices.some((d,index)=>probe({{...d,index}},setup));",
+        "'use strict'; const devices = {devices};\n{}\n{}\n{}\nfor(const probe of [thinkpad,intelPanel,ac97]) devices.some((d,index)=>probe({{...d,index}},setup));",
         include_str!("../../../drivers/js/thinkpad.js"),
-        include_str!("../../../drivers/js/intel_panel.js")
+        include_str!("../../../drivers/js/intel_panel.js"),
+        include_str!("../../../drivers/js/ac97.js")
     );
     if vm.eval_script(&script, "configure.js").is_ok() {
         "ok"

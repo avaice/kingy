@@ -1,5 +1,6 @@
 // 署名を確かめた JS ホストに、機種ごとの処理を組み立ててもらう。
 // ホストの終了後に使う値はカーネルに写す。ユーザー空間のポインタを持ち越さない。
+mod pcm;
 use crate::{audio, display, launcher, lock, log, paging, pci, power, process, update, user};
 use driver::{
     Volume,
@@ -7,7 +8,9 @@ use driver::{
 };
 
 pub fn boot() {
-    if lock::with(start).is_none() {
+    let success = lock::with(start).is_some();
+    lock::with(|| pcm::finish(success));
+    if !success {
         log::text(b"js: setup failed");
     }
 }
@@ -124,7 +127,10 @@ extern "C" fn enable() -> bool {
     true
 }
 
-pub fn setup([op, index, a, b, c, _]: [u64; 6]) -> Option<u64> {
+pub fn setup([op, index, a, b, c, d]: [u64; 6]) -> Option<u64> {
+    if (20..=28).contains(&op) {
+        return pcm::setup([op, index, a, b, c, d]);
+    }
     let index = usize::try_from(index).ok()?;
     let a = usize::try_from(a).ok()?;
     let p = unsafe { &mut *(&raw mut PANEL) };

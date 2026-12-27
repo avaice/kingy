@@ -303,6 +303,10 @@ impl WifiResult {
 }
 
 impl AudioOps {
+    pub const fn new(buffer: extern "C" fn(&mut usize) -> *mut u8, position: extern "C" fn() -> usize, set_volume: extern "C" fn(usize, usize)) -> Self {
+        Self { buffer, position, set_volume }
+    }
+
     pub fn buffer(&self) -> &'static mut [u8] {
         let mut len = 0;
         let buffer = (self.buffer)(&mut len);

@@ -7,6 +7,7 @@ cd "$(dirname "$0")"
 mode=
 arch=x86_64
 profile=fast
+ac97=
 check_apps=()
 check_all=
 expects=()
@@ -28,6 +29,7 @@ while [ "$#" -gt 0 ]; do
         --uefi) uefi=1 ;;
         --ahci) ahci=1 ;;
         --nvme) nvme=1 ;;
+        --ac97) ac97=1 ;;
         --no-pit) no_pit=1 ;;
         --arat) arat=1 ;;
         --gpt) gpt=1 ;;
@@ -61,7 +63,7 @@ case "$arch" in
         [ -z "$arat" ] || qemu=(qemu-system-i386 -cpu max,+arat)
         stage2_options=(-D KINGY_X86=1)
         ;;
-    *) echo "usage: ./dev.sh [build|artifacts|ehci|check [アプリ名... | --all] [--expect 行]] [--arch x86|x86_64] [--release] [--uefi [--gpt]] [--ahci | --nvme] [--no-pit] [--arat] [--cores 数] [--installer [--dual | --replace]]" >&2; exit 1 ;;
+    *) echo "usage: ./dev.sh [build|artifacts|ehci|check [アプリ名... | --all] [--expect 行]] [--arch x86|x86_64] [--release] [--uefi [--gpt]] [--ahci | --nvme] [--ac97] [--no-pit] [--arat] [--cores 数] [--installer [--dual | --replace]]" >&2; exit 1 ;;
 esac
 if [ -n "$uefi" ] && [ "$arch" != x86_64 ]; then
     echo "error: --uefi は x86_64 だけです" >&2
@@ -342,10 +344,12 @@ check_app() {
     local app="$1" disk="$2" result=0 fat="$2@@$((BOOT_SECTORS * 512))" test=
     local check=(--timeout "$CHECK_TIMEOUT" --hold "$CHECK_HOLD") autorun=() usb=()
     # QEMU につなぐ、ディスク以外のもの
+    local sound=(-device intel-hda -device hda-output,audiodev=snd)
+    if [ -n "$ac97" ]; then sound=(-device AC97,audiodev=snd); fi
     local devices=(
         -device usb-hub,bus=usb.0,port=2 -device usb-kbd,bus=usb.0,port=2.1
         -netdev user,id=net0 -device e1000,netdev=net0
-        -audiodev none,id=snd -device intel-hda -device hda-output,audiodev=snd
+        -audiodev none,id=snd "${sound[@]}"
         -vga none -device VGA,vgamem_mb=128
         -display none -monitor none -rtc base=2026-01-01T00:00:00
         -fw_cfg name=opt/kingy/serial,string=1
