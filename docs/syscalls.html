@@ -227,6 +227,12 @@ int 0x80
       <td>offset（バイト）から buf に入るだけ読む。buf が空なら大きさだけ分かる。ディレクトリは <code>ERROR</code></td>
     </tr>
     <tr>
+      <td>74</td><td>READ_FILE_AT</td><td>READ</td>
+      <td>path, path_len, buf, buf_len, offset</td>
+      <td>読んだ長さ</td>
+      <td>READ_FILE と同じ。公開中の VARM 1.2 のために残している。新しいアプリでは使わない</td>
+    </tr>
+    <tr>
       <td>22</td><td>WRITE_FILE</td><td>WRITE</td>
       <td>path, path_len, data, data_len, append</td>
       <td>0</td>

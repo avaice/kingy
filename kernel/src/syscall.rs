@@ -87,7 +87,7 @@ const PRESENT: u64 = 39;
 const AUDIO_WRITE: u64 = 40;
 const AUDIO_QUEUED: u64 = 41;
 const AUDIO_STOP: u64 = 42;
-// 1〜5・7・17〜19・55・69・74・106・111 は使わない（描画は SURFACE と PRESENT に、ほかは同じ働きのものにまとめた）
+// 1〜5・7・17〜19・55・69・106・111 は使わない（描画は SURFACE と PRESENT に、ほかは同じ働きのものにまとめた）
 // 43 は使わない（前の OPEN。関連付けはアプリの側で引く）
 const VOLUME: u64 = 44;
 const SET_VOLUME: u64 = 45;
@@ -146,6 +146,7 @@ const RESERVE: u64 = 70;
 const RELEASE: u64 = 71;
 const DISCARD: u64 = 72;
 const RESIDENT: u64 = 73;
+const READ_FILE_AT: u64 = 74; // READ_FILE で足りる。公開中の VARM 1.2 が使うので残す
 const SPAWN_CHILD: u64 = 75;
 const PLACE_CHILD: u64 = 76;
 const SEND: u64 = 77;
@@ -182,7 +183,7 @@ const IMAGE_MAX: u64 = 8 << 20; // シェルが渡す枠の絵の大きさの上
 // システムコールを呼ぶのに要る権限（user::READ など）。要らないものは 0
 fn needs(number: u64) -> u8 {
     match number {
-        READ_FILE | READ_DIR | DISK_USAGE | READ_SYSTEM_LOG | READ_SYSCALL_LOG | DRIVES | WIFI_STATUS | WIFI_SCAN => user::READ,
+        READ_FILE | READ_FILE_AT | READ_DIR | DISK_USAGE | READ_SYSTEM_LOG | READ_SYSCALL_LOG | DRIVES | WIFI_STATUS | WIFI_SCAN => user::READ,
         WRITE_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE | SET_VOLUME => user::WRITE,
         SET_DISPLAY | SET_LANGUAGE | SET_IME | SET_TOUCHPAD | SET_KEYBOARD | SET_TIME | SET_TIMEZONE | SET_WIFI | RESTART_SHELL => user::SETTINGS,
         DNS_RESOLVE | TCP_CONNECT | TCP_SEND | TCP_RECV | TCP_CLOSE | NETWORK_TIME | FIND_SERVICES => user::EXTERNAL,
@@ -204,7 +205,7 @@ pub fn name(number: u64) -> &'static [u8] {
     match number {
         GET_KEY_CODE => b"GET_KEY_CODE", DNS_RESOLVE => b"DNS_RESOLVE",
         TCP_CONNECT => b"TCP_CONNECT", TCP_SEND => b"TCP_SEND", TCP_RECV => b"TCP_RECV", TCP_CLOSE => b"TCP_CLOSE",
-        SCREEN_SIZE => b"SCREEN_SIZE", TIME => b"TIME", ENTROPY => b"ENTROPY", GROW => b"GROW", READ_FILE => b"READ_FILE",
+        SCREEN_SIZE => b"SCREEN_SIZE", TIME => b"TIME", ENTROPY => b"ENTROPY", GROW => b"GROW", READ_FILE => b"READ_FILE", READ_FILE_AT => b"READ_FILE_AT",
         WRITE_FILE => b"WRITE_FILE", DELETE_FILE => b"DELETE_FILE", READ_DIR => b"READ_DIR", CREATE_DIR => b"CREATE_DIR",
         CALL => b"CALL", REPLY => b"REPLY", DISPLAY => b"DISPLAY", RESOLUTIONS => b"RESOLUTIONS",
         SET_DISPLAY => b"SET_DISPLAY", PROCESSES => b"PROCESSES", MEMORY => b"MEMORY", LANGUAGE => b"LANGUAGE",
@@ -357,6 +358,7 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         DISCARD => if !process::doomed() && crate::reserve::discard(args[0] as usize, args[1] as usize) { 0 } else { ERROR },
         RESIDENT => process::resident_pages() as u64,
         READ_FILE => read_file(args[0], args[1], args[2], args[3], args[4]),
+        READ_FILE_AT => read_file_at(args[0], args[1], args[2], args[3], args[4]),
         WRITE_FILE => write_file(args[0], args[1], args[2], args[3], args[4] != 0),
         DELETE_FILE => with_path(args[0], args[1], |fs, path| {
             writable(fs, path)?;
@@ -1008,6 +1010,16 @@ fn read_file(path: u64, path_len: u64, addr: u64, len: u64, offset: u64) -> u64 
             fs.read_at(&entry, usize::try_from(offset).ok()?, buf)?;
         }
         Some(u64::from(entry.size))
+    })
+}
+
+fn read_file_at(path: u64, path_len: u64, addr: u64, len: u64, offset: u64) -> u64 {
+    let Some(buf) = user_slice_mut(addr, len) else {
+        return ERROR;
+    };
+    with_path(path, path_len, |fs, path| {
+        let entry = fs.open(path).filter(|entry| !entry.dir)?;
+        fs.read_at(&entry, usize::try_from(offset).ok()?, buf).map(|size| size as u64)
     })
 }
 
