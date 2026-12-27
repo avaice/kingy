@@ -4,7 +4,7 @@
     "shot start", "click #toggle", "key Down 2", "key Enter",
     "click #reading", "key Convert", "text kingi", "key Enter", "key NonConvert", "key Enter", "text Kingy", "key Enter",
     "key Convert", "text tesuto", "key Enter", "key NonConvert", "key Enter", "text Test word", "click #add", "wait 200", "shot added",
-    "click 60 150", "key Delete",
+    "click 60 170", "key Delete",
     "click #add", "wait 200", "shot error", "key Enter", "wait 200"
   ],
   "expect": [

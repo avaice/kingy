@@ -26,9 +26,9 @@ const bytes = (text: string): number => new TextEncoder().encode(text).length;
 const toggle = $("toggle") as HTMLElement & { value: string };
 const reading = $("reading") as Field;
 const word = $("word") as Field;
-const list = $("words") as List;
+let list = $("words") as List;
 const remove = $("delete") as Button;
-let entries: string[] = [];
+let entries: string[] = []; // 新しい順。ファイルには古い順に書く
 let busy = false;
 
 async function warn(key: string, focus: HTMLElement): Promise<void> {
@@ -64,7 +64,7 @@ function show(selected: number): void {
 
 // 書けなかったら、今の中身のままにする
 function change(next: string[], selected: number): boolean {
-  if (!save(WORDS, next.map(entry => entry + "\n").join(""))) return false;
+  if (!save(WORDS, next.map(entry => entry + "\n").reverse().join(""))) return false;
   entries = next;
   show(selected);
   return true;
@@ -73,13 +73,18 @@ function change(next: string[], selected: number): boolean {
 function add(): void {
   if (busy) return;
   const [from, to] = [reading.value.trim(), word.value.trim()];
-  const next = [...entries, `${from} ${to}`];
+  const next = [`${from} ${to}`, ...entries];
   if (!/^[ぁ-ゖー]+$/.test(from)) void warn("badReading", reading);
   else if (to === "") void warn("noWord", word);
   else if (Math.max(bytes(from), bytes(to)) > MAX_FIELD) void warn("tooLong", bytes(from) > MAX_FIELD ? reading : word);
   else if (next.length > MAX_WORDS || bytes(next.join("\n")) + 1 > MAX_BYTES) void warn("full", word);
-  else if (!change(next, next.length - 1)) void warn("saveFailed", word);
+  else if (!change(next, 0)) void warn("saveFailed", word);
   else {
+    // k-list は選んだ行までスクロールしないので、作り直して先頭に戻す
+    const fresh = list.cloneNode(true) as List;
+    list.replaceWith(fresh);
+    list = fresh;
+    listen();
     reading.value = word.value = "";
     reading.focus();
   }
@@ -90,6 +95,15 @@ function erase(): void {
   if (busy || at < 0) return;
   if (change(entries.filter((_, i) => i !== at), at)) list.focus();
   else void warn("saveFailed", list);
+}
+
+function listen(): void {
+  list.addEventListener("change", () => {
+    remove.disabled = list.selected < 0; // 空いている所を押すと、選択が外れる
+  });
+  list.addEventListener("keydown", (e: KeyboardEvent) => {
+    if (e.key === "Delete") erase();
+  });
 }
 
 document.title = t("title");
@@ -107,8 +121,9 @@ for (const key of KEYS) {
   toggle.append(option);
 }
 toggle.value = savedKey();
-entries = (kingy.readFile(WORDS) ?? "").split("\n").map(line => line.trim()).filter(line => line !== "");
+entries = (kingy.readFile(WORDS) ?? "").split("\n").map(line => line.trim()).filter(line => line !== "").reverse();
 show(0);
+listen();
 
 toggle.addEventListener("change", () => {
   if (save(CONFIG, `toggle=${toggle.value}\n`)) return;
@@ -119,12 +134,6 @@ reading.addEventListener("submit", () => word.focus());
 word.addEventListener("submit", add);
 $("add").addEventListener("click", add);
 remove.addEventListener("click", erase);
-list.addEventListener("change", () => {
-  remove.disabled = list.selected < 0; // 空いている所を押すと、選択が外れる
-});
-list.addEventListener("keydown", (e: KeyboardEvent) => {
-  if (e.key === "Delete") erase();
-});
 document.addEventListener("keydown", (e: KeyboardEvent) => {
   if (!busy && e.key === "Escape") kingy.exit();
 });

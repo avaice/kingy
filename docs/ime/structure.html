@@ -70,7 +70,7 @@ pre { overflow-x: auto; }
     <tr><td><code>system/sentdict.bin</code></td><td>16.2MB</td><td>文変換用の辞書。Mozcの公開辞書のうち、Kingyのフォントで表示できる約108万語と連接コストを収録</td><td><code>tools/bake_sentence_dict.py</code></td></tr>
     <tr><td><code>system/lm.bin</code></td><td>8.5MB</td><td>言語モデル。<code>assets/ime/lm.bin</code>（5.7MB）の重みを16ビットに変換したもの</td><td><code>tools/bake_lm.py</code></td></tr>
     <tr><td><code>system/dict.txt</code></td><td>4.5MB</td><td>語の辞書（SKK-JISYO.L）</td><td><code>tools/bake_dict.py</code></td></tr>
-    <tr><td><code>system/config/userdict.txt</code></td><td>8KBまで</td><td>ユーザー辞書。1行あたり「よみ 語」の形式</td><td>「日本語入力」アプリ（<code>apps/ime</code>）</td></tr>
+    <tr><td><code>system/config/userdict.txt</code></td><td>8KBまで</td><td>ユーザー辞書。1行あたり「よみ 語」の形式</td><td>「日本語入力」アプリ（<code>webapps/ime</code>）</td></tr>
   </tbody>
 </table>
 <p>上の3つは <code>./dev.sh</code> でビルドします。カーネルが一度だけ読み込み、<a href="../syscalls.html">DICTIONARY</a> で各アプリに読み取り専用としてマップするため、メモリ上には各1つしか置かれません。</p>
