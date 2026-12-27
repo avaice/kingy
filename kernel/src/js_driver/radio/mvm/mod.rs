@@ -383,15 +383,15 @@ impl Wifi {
     }
 
     // ssid を探す。空なら、まわりのネットワークを全部探す
-    fn search(&mut self, ssid: &[u8]) -> Result<(), &'static [u8]> {
+    fn search(&mut self, ssid: &[u8], packet: &mut [u8]) -> Result<(), &'static [u8]> {
         self.ssid[..ssid.len()].copy_from_slice(ssid);
         self.ssid_len = ssid.len();
         self.found = None;
         self.scan_done = false;
-        self.command(
-            cmd::SCAN_REQ_UMAC,
-            &cmd::scan(&self.mac, ssid, &self.channels[..self.channel_count]).0,
-        )?;
+        packet[626..632].copy_from_slice(&self.mac);
+        packet[1133] = ssid.len() as u8;
+        packet[1134..1134+ssid.len()].copy_from_slice(ssid);
+        self.command(cmd::SCAN_REQ_UMAC, packet)?;
         let done = self.wait(super::super::profiles::timeout(), |w| w.scan_done);
         self.scan_done = true;
         if done { Ok(()) } else { Err(b"scan did not finish") }
@@ -674,11 +674,25 @@ impl WifiDevice for Wifi {
     fn shutdown(&mut self) {
         self.close();
     }
-    fn discover(&mut self, _index: usize, ssid: &[u8], secured: bool) -> Result<bool, &'static [u8]> {
+    fn scan_channels(&self, index: usize) -> Option<u32> {
+        let mut word = [0;4];
+        for (dst,src) in word.iter_mut().zip(self.channels[..self.channel_count].iter().skip(index)) {
+            *dst = *src;
+        }
+        Some(u32::from_le_bytes(word))
+    }
+    fn discover(&mut self, size: usize, packet: &mut [u8], ssid: &[u8], secured: bool) -> Result<bool, &'static [u8]> {
+        if size != 1940 || packet.len() < size || ssid.len()>32 || self.channel_count == 0
+            || packet[45] as usize != self.channel_count
+            || self.channels[..self.channel_count].iter().enumerate().any(|(i,&ch)| {
+                packet[52+i*8] != ch || packet[53+i*8] != u8::from(ch<=14)
+            }) {
+            return Err(b"invalid scan request");
+        }
         if !ssid.is_empty() {
             self.security = if secured { Security::Wpa2Psk } else { Security::Open };
         }
-        self.search(ssid)?;
+        self.search(ssid, &mut packet[..size])?;
         Ok(self.found.is_some())
     }
     fn prepare(&mut self, ssid: &[u8], password: &[u8]) -> Result<(), WifiError> {

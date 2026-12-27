@@ -11,30 +11,44 @@ use touchpad::Frame;
 pub const PACKET: usize = 256;
 pub type Packet = [u8; PACKET];
 
-pub const ACCEPTED: [u8; 4] = [0xAC, 0x27, 0x68, 0xD5]; // 命令を受け取った
-
 const READ: u8 = 0x20; // 機器から届いたもの
 const WRITE: u8 = 0x40; // 命令と、その返事
 const KEYBOARD: u8 = 1;
 const TRACKPAD: u8 = 2;
-const INFO: u8 = 0xD0;
 
 const DATA: usize = 8; // パケットの中身の始まり
 const DATA_SIZE: usize = PACKET - DATA - 2;
 const HEADER: usize = 8; // メッセージの本文の始まり
 const MESSAGE_SIZE: usize = 2 * PACKET;
 
-const GET_INFO: u16 = 0x1020;
-const SET_FINGERS: u16 = 0x0252;
-const SET_LIGHT: u16 = 0xB051;
+// ホストから受け取る送信テンプレート。CRC と通し番号は転送時に補う。
+#[derive(Clone, Copy)]
+pub struct Protocol {
+    pub requests: [[u8; 16]; 4],
+    pub timeout: u64,
+    pub tries: usize,
+    pub idle: u64,
+    pub active: u64,
+    pub active_ms: u64,
+    pub model: usize,
+    pub level: usize,
+}
 
-const TIMEOUT: u64 = 1000; // 命令の返事を待つ時間（ms）
-const IDLE: u64 = 10; // 通知が来ない機器を待機中に確認する間隔（ms）
-const ACTIVE: u64 = 2; // 入力中と命令の返事を待つ間の間隔（ms）
-const ACTIVE_MS: u64 = 100;
-const TRIES: usize = 5;
+impl Protocol {
+    pub const EMPTY: Self = Self {
+        requests: [[0; 16]; 4], timeout: 0, tries: 0, idle: 0, active: 0, active_ms: 0,
+        model: 0, level: 0,
+    };
 
-// 指の位置の範囲（y は奥が大きい）と、パッドの大きさ（実測ではなく、ほかの MacBook の 1mm あたりの数から求めた）
+    pub fn valid(&self) -> bool {
+        (1..=10).contains(&self.tries) && (1..=2000).contains(&self.timeout)
+            && (1..=100).contains(&self.idle) && (1..=self.idle).contains(&self.active)
+            && self.active_ms <= 1000 && self.model < MESSAGE_SIZE
+            && self.requests.iter().all(|r| r[0] != 0 && r[1] as usize <= 6)
+            && self.level < self.requests[3][1] as usize
+    }
+}
+
 pub trait Bus {
     fn pending(&mut self) -> bool; // 機器に用がある
     fn read(&mut self) -> Option<Packet>;
@@ -58,6 +72,7 @@ enum Command {
 }
 
 pub struct TopCase {
+    protocol: Protocol,
     pub reports: Reports,
     keyboard: Keyboard,
     message: [u8; MESSAGE_SIZE],
@@ -78,10 +93,19 @@ impl TopCase {
         r.0[0] = [48, 30, 1, 30];
         r.0[2] = [(-5087i32) as u32, 5579, 11170, 0];
         r.0[3] = [(-182i32) as u32, 6089, 6570, 0];
-        Self::with_reports(r)
+        Self::with_reports(r,Protocol {
+            requests: [
+                [0xd0,0,0x20,0x10,2,0,0,2,0,0,0,0,0,0,0,0],
+                [2,2,0x52,2,0,0,2,0,2,0,2,1,0,0,0,0],
+                [1,6,0x51,0xb0,0,0,6,0,6,0,0xb0,1,0,0,1,0],
+                [1,6,0x51,0xb0,0,0,6,0,6,0,0xb0,1,0,0,0xf4,1],
+            ],
+            timeout:1000, tries:5, idle:10, active:2, active_ms:100, model:106, level:2,
+        })
     }
-    pub const fn with_reports(reports: Reports) -> TopCase {
+    pub const fn with_reports(reports: Reports, protocol: Protocol) -> TopCase {
         TopCase {
+            protocol,
             reports,
             keyboard: Keyboard::spi(reports),
             message: [0; MESSAGE_SIZE],
@@ -106,14 +130,14 @@ impl TopCase {
         // GPE が最初の一度しか届かない機器もある。入力中はキューに溜まる前に読む。
         if bus.pending() || now >= self.read_at {
             if let Some(packet) = bus.read().filter(|packet| crc(packet) == 0) {
-                self.active_until = now + ACTIVE_MS;
-                self.read_at = now + ACTIVE;
+                self.active_until = now + self.protocol.active_ms;
+                self.read_at = now + self.protocol.active;
                 return self.receive(&packet, event);
             }
-            self.read_at = now + if now < self.active_until { ACTIVE } else { IDLE };
+            self.read_at = now + if now < self.active_until { self.protocol.active } else { self.protocol.idle };
         }
         if let Some((command, at)) = self.sent {
-            if now - at >= TIMEOUT {
+            if now - at >= self.protocol.timeout {
                 self.finish(command, false, event);
             }
             return;
@@ -127,14 +151,14 @@ impl TopCase {
         let packet = self.command(command);
         self.sent = Some((command, now));
         bus.write(&packet);
-        self.read_at = now + ACTIVE;
+        self.read_at = now + self.protocol.active;
     }
 
     // 命令が終わった。始めるときの命令は、だめなら試し直す
     fn finish(&mut self, command: Command, done: bool, event: &mut impl FnMut(Event)) {
         self.sent = None;
         self.tries += 1;
-        if !done && self.tries < TRIES && self.started.is_some() {
+        if !done && self.tries < self.protocol.tries && self.started.is_some() {
             return;
         }
         self.tries = 0;
@@ -153,23 +177,28 @@ impl TopCase {
         };
     }
 
+    fn template(&self, command: Command) -> &[u8;16] {
+        &self.protocol.requests[match command {
+            Command::Info => 0,
+            Command::Fingers => 1,
+            Command::Light(0) => 2,
+            Command::Light(_) => 3,
+        }]
+    }
+
     fn command(&mut self, command: Command) -> Packet {
-        let (device, kind, body, length): (u8, u16, [u8; 6], usize) = match command {
-            Command::Info => (INFO, GET_INFO, [0; 6], 0),
-            Command::Fingers => (TRACKPAD, SET_FINGERS, [0x02, 0x01, 0, 0, 0, 0], 2),
-            Command::Light(0) => (KEYBOARD, SET_LIGHT, [0xB0, 0x01, 0, 0, 0x01, 0x00], 6),
-            Command::Light(level) => (KEYBOARD, SET_LIGHT, [0xB0, 0x01, level, 0, 0xF4, 0x01], 6),
-        };
         let mut packet = [0; PACKET];
-        let end = HEADER + length;
+        if !self.protocol.valid() { return packet; }
+        let request = *self.template(command);
+        let device = request[0];
+        let end = HEADER + request[1] as usize;
         let message = &mut packet[DATA..DATA + end + 2];
-        message[..2].copy_from_slice(&kind.to_le_bytes());
-        message[2] = if command == Command::Info { 2 } else { 0 };
+        message[..end].copy_from_slice(&request[2..2+end]);
+        if let Command::Light(level @ 1..) = command {
+            message[HEADER + self.protocol.level] = level;
+        }
         message[3] = self.counter;
         self.counter = self.counter.wrapping_add(1);
-        message[4..6].copy_from_slice(&(if command == Command::Info { 0x200 } else { length as u16 }).to_le_bytes());
-        message[6..8].copy_from_slice(&(length as u16).to_le_bytes());
-        message[HEADER..end].copy_from_slice(&body[..length]);
         let sum = crc(&message[..end]);
         message[end..].copy_from_slice(&sum.to_le_bytes());
 
@@ -223,15 +252,11 @@ impl TopCase {
             }
             (WRITE, _) => {
                 let Some((command, _)) = self.sent else { return };
-                let expected = match command {
-                    Command::Info => GET_INFO,
-                    Command::Fingers => SET_FINGERS,
-                    Command::Light(_) => SET_LIGHT,
-                };
+                let expected = word(self.template(command), 2) as u16;
                 if kind != expected {
                     return;
                 }
-                if let Some(&model) = body.get(106).filter(|_| command == Command::Info) {
+                if let Some(&model) = body.get(self.protocol.model).filter(|_| command == Command::Info) {
                     event(Event::Model(model));
                 }
                 self.finish(command, true, event);
@@ -321,7 +346,7 @@ mod tests {
             let kind = word(packet, DATA) as u16;
             let mut info = [0; 110];
             info[106] = 4;
-            let body: &[u8] = if kind == GET_INFO { &info } else { &[] };
+            let body: &[u8] = if kind == 0x1020 { &info } else { &[] };
             self.queue.extend(packets(WRITE, packet[1], kind, body));
         }
     }
@@ -414,7 +439,7 @@ mod tests {
             },
         );
         assert_eq!(run(&mut case, &mut device, 0..11_000), [Event::Failed, Event::Failed]);
-        assert_eq!(device.written.len(), 2 * TRIES);
+        assert_eq!(device.written.len(), 2 * 5);
         // そのあともキーは届く
         device
             .queue

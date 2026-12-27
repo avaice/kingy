@@ -40,7 +40,7 @@ const intelStation = {
         step(49, offset | stride << 8 | regulatory << 16 | cap(48) << 17);
         step(50, (versions >>> 16) & 255);
     },
-    search(step) { return step(3); },
+    search: intelScan,
     prepare(step) {
         const c=linkCommands(step);
         c.mac(true);
@@ -85,12 +85,7 @@ function linkCommands(step) {
                 for(let j=0;j<4;j++) data[at+j]=value>>>(8*j);
             } else data.set(value,at);
         }
-        const word=i=>data[i]|data[i+1]<<8|data[i+2]<<16|data[i+3]<<24;
-        for(let i=0;i<size;i+=16) {
-            const a=word(i),b=word(i+4),c=word(i+8),d=word(i+12);
-            if(a||b||c||d) step(52,i,a,b,c,d);
-        }
-        step(op,size);
+        return submitCommand(step,op,size,data);
     }
     function mac(add) {
         send(add?20:31,52,[4,add?1:2],[8,5],[12,local],[20,add?12:4],
@@ -132,4 +127,51 @@ function linkCommands(step) {
         send(add?22:!mask?25:mask===16?32:26,208,...fields);
     }
     return {mac,sta,phy,link,send,aid,bssid,channel,chains};
+}
+
+function submitCommand(step,op,size,data) {
+    const word=i=>data[i]|data[i+1]<<8|data[i+2]<<16|data[i+3]<<24;
+    for(let i=0;i<size;i+=16) {
+        const a=word(i),b=word(i+4),c=word(i+8),d=word(i+12);
+        if(a||b||c||d) step(52,i,a,b,c,d);
+    }
+    return step(op,size);
+}
+
+// SCAN_REQ_UMAC v15。許可されたチャンネルだけを順に使う。
+// MAC アドレスと非公開 SSID は送信直前にホスト側で補う。
+function intelScan(step) {
+    const channels=[];
+    for(let i=0;i<51;i+=4) {
+        const word=step(53,i);
+        for(let j=0;j<4;j++) {
+            const ch=(word>>>(j*8))&255;
+            if(!ch) break;
+            channels.push(ch);
+        }
+        if(channels.length<i+4) break;
+    }
+    const data=new Uint8Array(1952);
+    data[0]=1;
+    data[4]=6;
+    data[8]=0x82;
+    data.set([10,10,2,8,10,0,44,1],12);
+    data[36]=6;
+    data.set([110,110],40);
+    data.set([0x20,channels.length,10,2],44);
+    for(let i=0;i<channels.length;i++) {
+        const at=48+i*8;
+        data[at]=1;
+        data.set([channels[i],+(channels[i]<=14),1],at+4);
+    }
+    data[586]=1;
+    const rates2=[1,8,0x82,0x84,0x8b,0x96,12,18,24,36,50,4,48,72,96,108];
+    const rates5=[1,8,0x8c,18,0x98,36,0xb0,72,96,108];
+    const start=616;
+    data.set([0,0,26,0,26,0,16,0,42,0,10,0,52,0,0,0,52],596);
+    data[start]=0x40;
+    for(let i=0;i<6;i++) data[start+4+i]=data[start+16+i]=255;
+    data.set(rates2,start+26);
+    data.set(rates5,start+42);
+    return submitCommand(step,3,1940,data);
 }

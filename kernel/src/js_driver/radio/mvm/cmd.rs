@@ -1,5 +1,4 @@
 // ファームウェアへの命令の中身。数値はすべてリトルエンディアン
-use wifi::Mac;
 
 // 命令の (グループ, 番号)
 pub const INIT_EXTENDED_CFG: (u8, u8) = (2, 0x03);
@@ -110,62 +109,4 @@ pub fn sec_key(key: Option<&[u8; 16]>, key_id: u8, group: bool) -> Cmd<80> {
     let flags = 0x02 | if group { 0x40 } else { 0 }; // CCMP
     let action = if key.is_some() { ADD } else { REMOVE };
     Cmd::new().u32(0, action).u32(4, 1 << STA_ID).u32(8, key_id as u32).u32(12, flags).bytes(16, key.map_or(&[], |key| key))
-}
-
-pub fn band(channel: u8) -> u8 {
-    if channel <= 14 { 1 } else { 0 }
-}
-
-// アクセスポイントを探す（SCAN_REQ_UMAC 15 版）
-pub fn scan(mac: &Mac, ssid: &[u8], channels: &[u8]) -> Cmd<1940> {
-    const GENERAL: usize = 8;
-    const CHANNELS: usize = 44;
-    const PERIODIC: usize = 584;
-    const PROBE: usize = 596;
-    let mut cmd = Cmd::new()
-        .u32(0, 1) // uid
-        .u32(4, 6)
-        .u16(GENERAL, 0x02 | 0x80) // 全部知らせる・アクセスポイントが少なければ早めに切り上げる
-        .u8(GENERAL + 3, MAC_ID as u8)
-        .bytes(GENERAL + 4, &[10, 10, 2, 8, 10])
-        .u16(GENERAL + 10, 300)
-        .u32(GENERAL + 28, 6)
-        .bytes(GENERAL + 32, &[110, 110])
-        .bytes(CHANNELS, &[0x20, channels.len() as u8, 10, 2]);
-    for (i, &channel) in channels.iter().enumerate() {
-        let at = CHANNELS + 4 + i * 8;
-        cmd = cmd.u32(at, 1).bytes(at + 4, &[channel, band(channel), 1, 0]); // SSID 0 番を探す
-    }
-    cmd = cmd.u8(PERIODIC + 2, 1); // 1回だけ
-
-    // プローブ要求: ヘッダと空の SSID、2.4GHz のレート、5GHz のレート
-    let header: [u8; 26] = {
-        let mut h = [0u8; 26];
-        h[0] = 0x40;
-        h[4..10].fill(0xFF);
-        h[10..16].copy_from_slice(mac);
-        h[16..22].fill(0xFF);
-        h
-    };
-    let rates_2g = [1, 8, 0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24, 50, 4, 0x30, 0x48, 0x60, 0x6C];
-    let rates_5g = [1, 8, 0x8C, 0x12, 0x98, 0x24, 0xB0, 0x48, 0x60, 0x6C];
-    let buf = PROBE + 20;
-    let at_2g = header.len();
-    let at_5g = at_2g + rates_2g.len();
-    let end = at_5g + rates_5g.len();
-    cmd = cmd
-        .u16(PROBE, 0)
-        .u16(PROBE + 2, header.len() as u16)
-        .u16(PROBE + 4, at_2g as u16)
-        .u16(PROBE + 6, rates_2g.len() as u16)
-        .u16(PROBE + 8, at_5g as u16)
-        .u16(PROBE + 10, rates_5g.len() as u16)
-        .u16(PROBE + 12, end as u16)
-        .u16(PROBE + 16, end as u16)
-        .bytes(buf, &header)
-        .bytes(buf + at_2g, &rates_2g)
-        .bytes(buf + at_5g, &rates_5g);
-    // 探す SSID（隠れたネットワークも見つける）
-    let direct = PROBE + 532 + 4;
-    cmd.u8(direct, 0).u8(direct + 1, ssid.len() as u8).bytes(direct + 2, ssid)
 }

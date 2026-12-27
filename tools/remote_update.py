@@ -284,7 +284,7 @@ def main():
     elif args.action == "prepare":
         binary, public_key = write_public_key()
         host = (BUILD / "driverhost.bin").read_bytes()
-        (BUILD / "driverhost.signed").write_bytes(host + sign(binary, b"KNGYJSH5" + sha256(host).digest()))
+        (BUILD / "driverhost.signed").write_bytes(host + sign(binary, b"KNGYJSH6" + sha256(host).digest()))
         # 更新アプリ（システム）のパッケージと、それを動かすランタイムの組に署名する（変わらなければそのまま）
         message = b"KNGYAPP2" + b"".join(
             sha256((BUILD / name).read_bytes()).digest() for name in ("sysinfo", "webapp.bin")

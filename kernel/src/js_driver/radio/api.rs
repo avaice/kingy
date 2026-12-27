@@ -18,7 +18,9 @@ pub fn unmasked<T>(f: impl FnOnce() -> T) -> T {
 pub fn read_file(path: &[u8], buf: &mut [u8]) -> Option<usize> {
     let fs = launcher::fs()?;
     disk::locked(|| {
-        let entry = fs.open(path).filter(|entry| !entry.dir && entry.size as usize <= buf.len())?;
+        let entry = fs
+            .open(path)
+            .filter(|entry| !entry.dir && entry.size as usize <= buf.len())?;
         fs.read_into(&entry, buf)
     })
 }
@@ -78,10 +80,21 @@ pub trait WifiDevice: NetDevice {
         Err(b"no firmware")
     }
     fn power(&mut self) -> Result<(), WifiError>;
-    fn discover(&mut self, index: usize, ssid: &[u8], secured: bool) -> Result<bool, &'static [u8]>;
+    fn scan_channels(&self, _index: usize) -> Option<u32> {
+        None
+    }
+    fn discover(
+        &mut self,
+        index: usize,
+        _packet: &mut [u8],
+        ssid: &[u8],
+        secured: bool,
+    ) -> Result<bool, &'static [u8]>;
     fn prepare(&mut self, ssid: &[u8], password: &[u8]) -> Result<(), WifiError>;
-    fn link_info(&self, _field:u64) -> Option<u32> {None}
-    fn link_step(&mut self, step: u8, data:&[u8]) -> Result<(), &'static [u8]>;
+    fn link_info(&self, _field: u64) -> Option<u32> {
+        None
+    }
+    fn link_step(&mut self, step: u8, data: &[u8]) -> Result<(), &'static [u8]>;
     fn request(&mut self, assoc: bool, ms: u64) -> Result<u64, &'static [u8]>;
     fn handshake(&mut self, ms: u64) -> Result<(), WifiError>;
     fn online(&mut self) -> Result<(), &'static [u8]>;
@@ -100,7 +113,12 @@ pub fn register_wifi(kind: u8, device: &'static mut dyn WifiDevice, name: &'stat
 fn wifi() -> &'static mut dyn WifiDevice {
     unsafe { (*(&raw mut WIFI)).as_deref_mut().unwrap() }
 }
-static WIFI_OPS: WifiOps = WifiOps::new(NetOps::new(mac, link_up, take_frame_counts, send, recv), scan, connect, disconnect);
+static WIFI_OPS: WifiOps = WifiOps::new(
+    NetOps::new(mac, link_up, take_frame_counts, send, recv),
+    scan,
+    connect,
+    disconnect,
+);
 extern "C" fn mac(out: &mut [u8; 6]) {
     *out = wifi().mac();
 }
@@ -140,12 +158,16 @@ fn control(action: u8, ssid: &[u8], password: &[u8]) -> Result<(), WifiError> {
     use crate::process;
     let error = WifiError::Device(b"radio controller unavailable");
     let (app, binary, entry) = super::super::host(b"configure").ok_or(error)?;
-    let request = [unsafe { KIND }, action, super::super::profiles::attempts() as u8];
+    let request = [
+        unsafe { KIND },
+        action,
+        super::super::profiles::attempts() as u8,
+    ];
     let mut failed = None;
     let mut count = 0;
     let mut finished = false;
-    let mut packet = [0u8;208];
-    let success = process::drive(app, binary, entry, &request, |[op, arg, a,b,c,d]| {
+    let mut packet = [0u8; 1952];
+    let success = process::drive(app, binary, entry, &request, |[op, arg, a, b, c, d]| {
         count += 1;
         if count > 256 || failed.is_some() {
             return None;
@@ -155,9 +177,18 @@ fn control(action: u8, ssid: &[u8], password: &[u8]) -> Result<(), WifiError> {
         }
         // 署名済みホストが組み立てた命令を 16 バイトずつ受け取る。
         let result = match op {
+            3 => {
+                let found = wifi().discover(arg as usize, &mut packet, ssid, !password.is_empty());
+                packet.fill(0);
+                found.map(u64::from).map_err(WifiError::Device)
+            }
+            53 if arg < 51 => wifi()
+                .scan_channels(arg as usize)
+                .map(u64::from)
+                .ok_or(error),
             51 => wifi().link_info(arg).map(u64::from).ok_or(error),
-            52 if arg <= 192 && arg % 16 == 0 => {
-                for (dst,value) in packet[arg as usize..].chunks_exact_mut(4).zip([a,b,c,d]) {
+            52 if arg <= 1936 && arg % 16 == 0 => {
+                for (dst, value) in packet[arg as usize..].chunks_exact_mut(4).zip([a, b, c, d]) {
                     dst.copy_from_slice(&(value as u32).to_le_bytes());
                 }
                 Ok(0)
@@ -165,13 +196,15 @@ fn control(action: u8, ssid: &[u8], password: &[u8]) -> Result<(), WifiError> {
             20..=35 if arg <= packet.len() as u64 => {
                 let result = wifi().link_step(op as u8, &packet[..arg as usize]);
                 packet.fill(0);
-                result.map(|_|0).map_err(WifiError::Device)
+                result.map(|_| 0).map_err(WifiError::Device)
             }
             _ => operation(op, arg, ssid, password),
         };
         match result {
             Ok(value) => {
-                if matches!((action, op), (1, 13) | (2, 5) | (0, 3) | (0, 4)) || (action == 0 && op == 1 && value == 1) {
+                if matches!((action, op), (1, 13) | (2, 5) | (0, 3) | (0, 4))
+                    || (action == 0 && op == 1 && value == 1)
+                {
                     finished = true;
                 }
                 Some(value)
@@ -197,7 +230,6 @@ fn operation(op: u64, arg: u64, ssid: &[u8], password: &[u8]) -> Result<u64, Wif
     match op {
         1 => return Ok(w.joined() as u64),
         2 => w.power()?,
-        3 => return w.discover(arg as usize, ssid, !password.is_empty()).map(u64::from).map_err(Device),
         4 => w.shutdown(),
         5 => w.disconnect(),
         6 => return Err(WifiError::NotFound),

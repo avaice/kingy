@@ -225,7 +225,7 @@ fn setup(kind: u8, [op, index, a, b, c, d]: [u64; 6]) -> Option<u64> {
         30 => 30..=39,
         40 => 40..=49,
         50 => 50..=54,
-        55 => 55..=58,
+        55 => 55..=59,
         60 => 60..=69,
         70 | 71 => 70..=79,
         _ => return None,
@@ -245,7 +245,7 @@ fn setup(kind: u8, [op, index, a, b, c, d]: [u64; 6]) -> Option<u64> {
     if (50..=54).contains(&op) {
         return input::setup([op, index, a, b, c, d]);
     }
-    if (55..=58).contains(&op) {
+    if (55..=59).contains(&op) {
         return spi::setup([op, index, a, b, c, d]);
     }
     if (40..=49).contains(&op) {

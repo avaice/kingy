@@ -596,7 +596,7 @@ impl WifiDevice for Wifi {
     fn shutdown(&mut self) {
         self.close();
     }
-    fn discover(&mut self, index: usize, ssid: &[u8], secured: bool) -> Result<bool, &'static [u8]> {
+    fn discover(&mut self, index: usize, _packet:&mut [u8], ssid: &[u8], secured: bool) -> Result<bool, &'static [u8]> {
         if !ssid.is_empty() {
             self.security = if secured { Security::Wpa2Psk } else { Security::Open };
         }

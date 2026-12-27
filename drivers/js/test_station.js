@@ -3,8 +3,15 @@ function checkStation(channel, wide) {
     const info=[channel|3<<8|wide<<16|3<<17,42,0x44332211,0x6655,0x11223344,0x5566,
         100|3<<16,0x3024180b,0,0];
     const messages=[];
-    let packet=new Uint8Array(208);
+    let packet=new Uint8Array(1952);
     function io(op,arg,...words) {
+        if(op===53) return arg===0?0x240e0601:arg===4?149:0;
+        if(op===3) {
+            if(arg!==1940 || packet[45]!==5 || packet[52]!==1 || packet[53]!==1 ||
+               packet[76]!==36 || packet[77]!==0 || packet[84]!==149 || packet[616]!==64 ||
+               packet[642]!==1 || packet[644]!==130 || packet[660]!==140) throw Error("scan");
+            packet.fill(0);
+        }
         if(op===51) return info[arg];
         if(op===52) {
             for(let i=0;i<16;i++) packet[arg+i]=words[i>>>2]>>>((i&3)*8);

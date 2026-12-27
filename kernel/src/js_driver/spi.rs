@@ -14,6 +14,10 @@ use macbook::{
 #[derive(Clone, Copy)]
 struct Plan {
     reports: macbook::trackpad::Reports,
+    protocol: topcase::Protocol,
+    accepted: [u8; 4],
+    setup_us: u64,
+    pulse_us: u64,
     vendor: u16,
     ids: [u16; 2],
     hid: [u8; 7],
@@ -26,6 +30,10 @@ struct Plan {
 }
 static mut PLAN: Plan = Plan {
     reports: macbook::trackpad::Reports::EMPTY,
+    protocol: topcase::Protocol::EMPTY,
+    accepted: [0; 4],
+    setup_us: 0,
+    pulse_us: 0,
     vendor: 0,
     ids: [0; 2],
     hid: [0; 7],
@@ -56,15 +64,41 @@ pub fn setup([op, i, a, b, c, d]: [u64; 6]) -> Option<u64> {
             p.delay = d;
         }
         58 if i < 9 => p.reports.0[i as usize] = [a, b, c, d].map(|n| n as u32),
+        59 if i < 4 => {
+            let row = &mut p.protocol.requests[i as usize];
+            for (bytes, n) in row.chunks_exact_mut(4).zip([a, b, c, d]) {
+                bytes.copy_from_slice(&(n as u32).to_le_bytes());
+            }
+        }
+        59 if i == 4 => {
+            p.protocol.timeout = a;
+            p.protocol.tries = b as usize;
+            p.protocol.idle = c;
+            p.protocol.active = d;
+        }
+        59 if i == 5 => {
+            p.protocol.active_ms = a;
+            p.protocol.model = b as usize;
+            p.protocol.level = c as usize;
+            p.accepted = (d as u32).to_be_bytes();
+        }
+        59 if i == 6 && (1..=1000).contains(&a) && (1..=1000).contains(&b) => {
+            p.setup_us = a;
+            p.pulse_us = b;
+        }
         57 if i < 256 => p.levels[i as usize] = a as u8,
         _ => return None,
     }
     Some(0)
 }
 pub fn finish() {
-    if plan().vendor != 0 && plan().reports.valid() {
+    if plan().vendor != 0
+        && plan().reports.valid()
+        && plan().protocol.valid()
+        && plan().setup_us > 0
+    {
         unsafe {
-            DEVICE.case = TopCase::with_reports(plan().reports);
+            DEVICE.case = TopCase::with_reports(plan().reports, plan().protocol);
         }
         acpi::register(&plan().hid, &AcpiOps { found, tick });
     }
@@ -94,7 +128,7 @@ impl Bus for Spi {
     fn read(&mut self) -> Option<Packet> {
         let mut packet = [0; topcase::PACKET];
         lpss::select(&mut self.registers, true);
-        timer::delay_us(10);
+        timer::delay_us(plan().setup_us);
         let done = lpss::transfer(&mut self.registers, &[], &mut packet);
         lpss::select(&mut self.registers, false);
         acpi::clear_event(self.event);
@@ -102,14 +136,14 @@ impl Bus for Spi {
     }
 
     fn write(&mut self, packet: &Packet) {
-        let mut answer = [0; topcase::ACCEPTED.len()];
+        let mut answer = [0; 4];
         // 命令の前に、クロックを送らずに CS を一度下げて戻す。
         lpss::select(&mut self.registers, true);
         timer::delay_us(plan().turnaround);
         lpss::select(&mut self.registers, false);
-        timer::delay_us(20);
+        timer::delay_us(plan().pulse_us);
         lpss::select(&mut self.registers, true);
-        timer::delay_us(10);
+        timer::delay_us(plan().setup_us);
         let done =
             lpss::transfer(&mut self.registers, packet, &mut [0; topcase::PACKET]).and_then(|()| {
                 timer::delay_us(plan().turnaround);
@@ -117,7 +151,7 @@ impl Bus for Spi {
             });
         lpss::select(&mut self.registers, false);
         timer::delay_us(plan().turnaround);
-        if done.is_none() || answer != topcase::ACCEPTED {
+        if done.is_none() || answer != plan().accepted {
             log::line(&[
                 LogPart::Text(b"macbook_spi: command refused "),
                 LogPart::Hex(u32::from_be_bytes(answer) as u64),
@@ -134,7 +168,7 @@ struct Device {
 
 static mut DEVICE: Device = Device {
     spi: None,
-    case: TopCase::with_reports(macbook::trackpad::Reports::EMPTY),
+    case: TopCase::with_reports(macbook::trackpad::Reports::EMPTY, topcase::Protocol::EMPTY),
     light: 0,
 };
 
