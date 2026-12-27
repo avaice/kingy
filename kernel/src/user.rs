@@ -37,7 +37,6 @@ pub const SHARED_BASE: usize = paging::USER_BASE + 0x1000_0000;
 pub const SHARED_BASE: usize = paging::USER_BASE + 0x6000_0000;
 pub const SHARED_SLOT: usize = 0x200_0000; // 32MB（辞書は 24MB まで。remote_update::DICTIONARY_LIMIT）
 pub const SHARED_SLOTS: usize = 8;
-pub const SHARED_END: usize = SHARED_BASE + SHARED_SLOTS * SHARED_SLOT;
 
 // アプリの先頭にあるヘッダ（apps/kingy/src/lib.rs の Header と同じ並び）
 //   0: "KNGY"   4: 版   5: type（0 = app, 1 = service, 2 = web）   6: コネクタの数
@@ -222,19 +221,25 @@ pub fn load(app: &[u8], shared: usize) -> usize {
         panic!(); // アプリ用の領域に入りきらない
     }
 
+    let code = shared_size(app); // 機械語と読み取り専用のデータの大きさ
     let space = paging::new_address_space();
     // ページはアプリの大きさの分だけ渡す（.bss もファイルに入っている）
     for (i, chunk) in app.chunks(memory::PAGE_SIZE).enumerate() {
         if i * memory::PAGE_SIZE < shared {
-            paging::map_shared_page(space, paging::USER_BASE + i * memory::PAGE_SIZE, chunk.as_ptr() as usize); // カーネルからはページの物理番地がそのまま見える
+            paging::map_shared_page(space, paging::USER_BASE + i * memory::PAGE_SIZE, chunk.as_ptr() as usize, true); // カーネルからはページの物理番地がそのまま見える
             continue;
         }
         let page = memory::alloc_user().unwrap();
         unsafe { core::ptr::copy_nonoverlapping(chunk.as_ptr(), page as *mut u8, chunk.len()) }; // カーネルからはページの物理番地がそのまま見える
-        paging::map_user_page(space, paging::USER_BASE + i * memory::PAGE_SIZE, page);
+        let access = match code {
+            0 => paging::Access::All,
+            code if i * memory::PAGE_SIZE < code => paging::Access::Code,
+            _ => paging::Access::Data,
+        };
+        paging::map_user_page(space, paging::USER_BASE + i * memory::PAGE_SIZE, page, access);
     }
     for offset in (0..STACK_SIZE).step_by(memory::PAGE_SIZE) {
-        paging::map_user_page(space, STACK_BOTTOM + offset, memory::alloc_user().unwrap());
+        paging::map_user_page(space, STACK_BOTTOM + offset, memory::alloc_user().unwrap(), paging::Access::Data);
     }
     space
 }
@@ -252,7 +257,7 @@ pub fn map_request(space: usize, parts: &[&[u8]]) -> bool {
         for (d, b) in dst.iter_mut().zip(&mut bytes) {
             *d = b;
         }
-        paging::map_user_page(space, REQUEST_BASE + i * memory::PAGE_SIZE, page);
+        paging::map_user_page(space, REQUEST_BASE + i * memory::PAGE_SIZE, page, paging::Access::Data);
     }
     true
 }
@@ -260,7 +265,7 @@ pub fn map_request(space: usize, parts: &[&[u8]]) -> bool {
 // buffer から pages ページを、space の SURFACE_BASE に写す
 pub fn map_surface(space: usize, buffer: usize, pages: usize) {
     for i in 0..pages {
-        paging::map_user_page(space, SURFACE_BASE + i * memory::PAGE_SIZE, buffer + i * memory::PAGE_SIZE);
+        paging::map_user_page(space, SURFACE_BASE + i * memory::PAGE_SIZE, buffer + i * memory::PAGE_SIZE, paging::Access::Data);
     }
 }
 
@@ -277,7 +282,7 @@ pub fn grow_heap(space: usize, end: &mut usize, bytes: usize, reserved: usize) -
         let Some(page) = memory::alloc_user() else {
             return false;
         };
-        paging::map_user_page(space, *end, page);
+        paging::map_user_page(space, *end, page, paging::Access::Data);
         *end += memory::PAGE_SIZE;
     }
     true

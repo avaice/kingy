@@ -116,13 +116,13 @@ jobs:
 
       - run: python3 tools/source_times.py restore build/sources.json
 
-      # HTML アプリは両方で同じものなので、x86 は代表の memo だけ。permissions は権限、threads と workers はスレッドのテスト
-      - run: ./dev.sh check ${{ matrix.arch == 'x86_64' && '--all' || 'memo permissions threads workers' }} --arch ${{ matrix.arch }}
+      # HTML アプリは両方で同じものなので、x86 は代表の memo だけ。permissions は権限、protect はメモリの保護、threads と workers はスレッドのテスト
+      - run: ./dev.sh check ${{ matrix.arch == 'x86_64' && '--all' || 'memo permissions protect protect:code protect:shared threads workers' }} --arch ${{ matrix.arch }}
 
       - run: './dev.sh check memo --cores 4 --expect "cores: 4"'
         if: matrix.arch == 'x86_64'
 
-      - run: './dev.sh check threads --cores 4 --expect "cores: 4"'
+      - run: './dev.sh check protect protect:shared threads --cores 4 --expect "cores: 4"'
         if: matrix.arch == 'x86_64'
 
       - run: './dev.sh check workers --cores 4 --expect "cores: 4"'
