@@ -592,7 +592,14 @@ impl Frame {
                 frame.screen.borrow_mut().set_ground(0xFF_FFFF);
                 frame.draw(&mut child.pixels, w, h, w);
             }
-            let mut shown = if clear { blend(&child.white, &child.pixels) } else { child.pixels.clone() };
+            let mut shown = if clear {
+                blend(&child.white, &child.pixels)
+            } else {
+                let mut shown = self.screen.borrow_mut().take_live(node);
+                shown.clear();
+                shown.extend_from_slice(&child.pixels);
+                shown
+            };
             frame.paint_thumb(&mut shown, w, clear);
             self.screen.borrow_mut().set_live(node, w, h, shown, !clear);
         } else if !near && !child.pixels.is_empty() {
