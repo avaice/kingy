@@ -6,15 +6,14 @@ mod cmd;
 mod trans;
 
 use crate::js_driver::radio::api::{self, LogPart};
-use driver::{FrameCounts, Network, Pci, WifiError};
-use api::{NetDevice,WifiDevice};
+use api::{NetDevice, WifiDevice};
 use core::marker::PhantomPinned;
+use driver::{FrameCounts, Network, Pci, WifiError};
 use trans::{Packet, Trans};
 use wifi::Mac;
 use wifi::frame::{self, Bss, Security};
 use wifi::ucode::Ucode;
 use wifi::wpa::{self, Supplicant};
-
 
 use super::plan;
 const FIRMWARE_PAGES: usize = 512; // 2MB まで
@@ -44,20 +43,20 @@ static mut DEVICE: Wifi = Wifi::new();
 static mut RX_FRAME: [u8; FRAME_SIZE] = [0; FRAME_SIZE];
 static mut TX_FRAME: [u8; FRAME_SIZE] = [0; FRAME_SIZE];
 
-pub(super) fn bind(pci:Pci,name:&'static [u8])->Option<()> {
+pub(super) fn bind(pci: Pci, name: &'static [u8]) -> Option<()> {
     let regs = api::map_mmio(pci.bar0(), trans::REGS_SIZE)?;
     let device = unsafe { &mut *(&raw mut DEVICE) };
     (device.pci, device.regs) = (Some(pci), regs);
-    api::register_wifi(device,name);
+    api::register_wifi(71, device, name);
     Some(())
 }
 
 struct Wifi {
     pci: Option<Pci>,
     regs: usize,
-    open: bool,   // ファームウェアが動いている
+    open: bool,    // ファームウェアが動いている
     checked: bool, // 命令の版の違いをログに書いた
-    joined: bool, // ネットワークにつなぎ始めた。別のネットワークに移るには、ファームウェアから動かし直す
+    joined: bool,  // ネットワークにつなぎ始めた。別のネットワークに移るには、ファームウェアから動かし直す
     trans: Trans,
     mac: Mac,
     chains: u8,
@@ -65,8 +64,11 @@ struct Wifi {
     channels: [u8; CHANNELS],
     channel_count: usize,
     wide_channels: bool, // PHY_CONTEXT のチャンネルの番号が 32bit
-    sequence: u16,   // 送るフレームの通し番号
+    sequence: u16,       // 送るフレームの通し番号
     waiting: Option<u16>,
+    caps: [u32; 4],
+    versions: u32,
+    nvm: [u8; 256],
     response: [u8; 256],
     responded: Option<bool>, // 断られたら false
     alive: Option<u16>,
@@ -78,8 +80,8 @@ struct Wifi {
     session: bool,
     session_until: u64, // この時刻までに始めれば、チャンネルに留まっている間に返事が届く
     ssid: [u8; 32],
-    ssid_len: usize,     // 0 なら、まわりのネットワークを全部探している
-    security: Security,  // 探しているネットワークの暗号
+    ssid_len: usize,    // 0 なら、まわりのネットワークを全部探している
+    security: Security, // 探しているネットワークの暗号
     found: Option<(Bss, i32)>,
     bss: Option<Bss>,
     auth: Option<bool>,
@@ -114,6 +116,9 @@ impl Wifi {
             wide_channels: false,
             sequence: 0,
             waiting: None,
+            caps: [0; 4],
+            versions: 0,
+            nvm: [0; 256],
             response: [0; 256],
             responded: None,
             alive: None,
@@ -177,7 +182,10 @@ impl Wifi {
             return;
         }
         let (group, id) = self.last_command;
-        api::log(&[LogPart::Text(b"wifi: firmware error after command "), LogPart::Hex((group as u64) << 8 | id as u64)]);
+        api::log(&[
+            LogPart::Text(b"wifi: firmware error after command "),
+            LogPart::Hex((group as u64) << 8 | id as u64),
+        ]);
         let write = |name: &[u8], error: u32, data: &[u32], command: u32| {
             api::log(&[
                 LogPart::Text(name),
@@ -217,7 +225,7 @@ impl Wifi {
             None => Err(WifiError::NoFirmware),
         };
         api::free_dma_pages(file, FIRMWARE_PAGES);
-        self.open = result.is_ok();
+
         if result.is_err() {
             self.close();
         }
@@ -281,14 +289,27 @@ impl Wifi {
         if !self.checked {
             let [a, b, c, d] = ucode.capa().map(|word| LogPart::Hex(word as u64));
             let space = || LogPart::Text(b" ");
-            api::log(&[LogPart::Text(b"wifi: firmware capabilities "), a, space(), b, space(), c, space(), d]);
+            api::log(&[
+                LogPart::Text(b"wifi: firmware capabilities "),
+                a,
+                space(),
+                b,
+                space(),
+                c,
+                space(),
+                d,
+            ]);
         }
         self.checked = true;
         if !ucode.has_capa(110) {
             return Err(b"unsupported firmware"); // MAC_CONFIG や LINK_CONFIG がない
         }
-        // アンテナ A で 1Mbps と 6Mbps。TX_CMD の 8 版までは書き方が違う
-        self.rates = if ucode.cmd_version(0, cmd::TX_CMD.1).is_some_and(|v| v > 8) { [0x4000, 0x4100] } else { [0x420A, 0x400D] };
+        self.caps = ucode.capa();
+        self.versions = ucode.cmd_version(0, cmd::TX_CMD.1).unwrap_or(0) as u32
+            | (ucode.notif_version(cmd::MCC_UPDATE.0, cmd::MCC_UPDATE.1).unwrap_or(0) as u32) << 8
+            | (ucode.cmd_version(cmd::SCAN_CFG.0, cmd::SCAN_CFG.1).unwrap_or(0) as u32) << 16
+            | (ucode.has_api(48) as u32) << 24
+            | (ucode.has_api(9) as u32) << 25;
         self.trans.start(self.regs, ucode)?;
         if !self.wait(1000, |w| w.alive.is_some()) || self.alive != Some(0xCAFE) {
             return Err(b"firmware did not report alive");
@@ -300,42 +321,65 @@ impl Wifi {
             self.chains = 3;
         }
 
-        self.command(cmd::INIT_EXTENDED_CFG, &cmd::init_extended().0)?;
-        self.command(cmd::NVM_ACCESS_COMPLETE, &[0; 4])?;
-        if !self.wait(2000, |w| w.init_done) {
-            return Err(b"firmware init did not complete");
-        }
-        // 使えるチャンネルの表の位置と、1つの大きさ
-        self.command(cmd::NVM_GET_INFO, &[0; 4])?;
-        let mut usable = if ucode.has_api(48) { (28, 4) } else { (24, 2) };
-        let regulatory = self.response[20] != 0 && ucode.has_capa(1); // 国ごとの決まりをファームウェアが調べる
-        let nvm = self.response;
-        for command in plan().commands() {
-            if command.requires.iter().all(|&bit| bit == 0 || ucode.has_capa(bit as usize)) {
-                let mut bytes = command.bytes;
-                if command.antenna {bytes[0] = self.chains;}
-                self.command(command.id, &bytes[..command.len])?;
-            }
-        }
-        if regulatory {
-            self.command(cmd::MCC_UPDATE, &cmd::mcc_update(ucode.has_api(9) || ucode.has_capa(29)).0)?;
-            let version = ucode.notif_version(cmd::MCC_UPDATE.0, cmd::MCC_UPDATE.1).unwrap_or(0);
-            usable = (if version >= 8 { 24 } else if ucode.has_capa(89) { 20 } else { 16 }, 4);
-        }
-        let table = if regulatory { self.response } else { nvm };
-        self.wide_channels = ucode.has_capa(48);
-        self.channel_count = 0;
-        for i in 0..CHANNELS {
-            if table[usable.0 + i * usable.1] & 1 != 0 {
-                self.channels[self.channel_count] = plan().channels()[i].0;
-                self.channel_count += 1;
-            }
-        }
-        if self.channel_count == 0 {
-            return Err(b"no usable channels");
-        }
-        self.command(cmd::SCAN_CFG, &cmd::scan_cfg(self.chains, ucode.cmd_version(cmd::SCAN_CFG.0, cmd::SCAN_CFG.1).unwrap_or(0)).0)?;
         Ok(())
+    }
+    fn firmware_step(&mut self, op: u64, arg: u64) -> Result<u64, &'static [u8]> {
+        match op {
+            40 => return Ok((self.open && !self.trans.crashed()) as u64),
+            41 => return Ok(self.versions as u64),
+            42 if arg < 4 => return Ok(self.caps[arg as usize] as u64),
+            43 => self.rates = [arg as u16 as u32, (arg >> 16) as u16 as u32],
+            44 => self.command(cmd::INIT_EXTENDED_CFG, &cmd::init_extended().0)?,
+            45 => {
+                self.command(cmd::NVM_ACCESS_COMPLETE, &[0; 4])?;
+                if !self.wait(2000, |w| w.init_done) {
+                    return Err(b"firmware init did not complete");
+                }
+            }
+            46 => {
+                self.command(cmd::NVM_GET_INFO, &[0; 4])?;
+                self.nvm = self.response;
+                return Ok(self.nvm[20] as u64);
+            }
+            47 => {
+                for command in plan().commands() {
+                    if command
+                        .requires
+                        .iter()
+                        .all(|&bit| bit == 0 || self.caps.get(bit as usize / 32).is_some_and(|v| v & (1 << (bit % 32)) != 0))
+                    {
+                        let mut bytes = command.bytes;
+                        if command.antenna {
+                            bytes[0] = self.chains;
+                        }
+                        self.command(command.id, &bytes[..command.len])?;
+                    }
+                }
+            }
+            48 => self.command(cmd::MCC_UPDATE, &cmd::mcc_update(arg != 0).0)?,
+            49 => {
+                let table = if arg & 65536 != 0 { &self.response } else { &self.nvm };
+                let offset = arg as u8 as usize;
+                let stride = (arg >> 8) as u8 as usize;
+                self.wide_channels = arg & 131072 != 0;
+                self.channel_count = 0;
+                for i in 0..CHANNELS {
+                    if table.get(offset + i * stride).ok_or(b"invalid channel table".as_slice())? & 1 != 0 {
+                        self.channels[self.channel_count] = plan().channels()[i].0;
+                        self.channel_count += 1;
+                    }
+                }
+                if self.channel_count == 0 {
+                    return Err(b"no usable channels");
+                }
+            }
+            50 => {
+                self.command(cmd::SCAN_CFG, &cmd::scan_cfg(self.chains, arg as u8).0)?;
+                self.open = true;
+            }
+            _ => return Err(b"bad firmware operation"),
+        }
+        Ok(0)
     }
 
     // ssid を探す。空なら、まわりのネットワークを全部探す
@@ -344,84 +388,17 @@ impl Wifi {
         self.ssid_len = ssid.len();
         self.found = None;
         self.scan_done = false;
-        self.command(cmd::SCAN_REQ_UMAC, &cmd::scan(&self.mac, ssid, &self.channels[..self.channel_count]).0)?;
+        self.command(
+            cmd::SCAN_REQ_UMAC,
+            &cmd::scan(&self.mac, ssid, &self.channels[..self.channel_count]).0,
+        )?;
         let done = self.wait(super::super::profiles::timeout(), |w| w.scan_done);
         self.scan_done = true;
         if done { Ok(()) } else { Err(b"scan did not finish") }
     }
 
     // 見つけたネットワークにつなぐ
-    fn join(&mut self, bss: Bss) -> Result<(), &'static [u8]> {
-        self.joined = true;
-        self.bss = Some(bss);
-        (self.last_pn, self.group_pn, self.missed, self.left, self.session_until) = (0, [0; 4], false, None, 0);
-
-        // チャンネルとリンクを用意する
-        let mac = self.mac;
-        self.command(cmd::MAC_CONFIG, &cmd::mac_config(true, &mac, None).0)?;
-        self.command(cmd::BEACON_FILTER, &cmd::beacon_filter().0)?;
-        self.command(cmd::LINK_CONFIG, &cmd::link_config(true, &mac, None, false, 0, false).0)?;
-        self.command(cmd::PHY_CONTEXT, &cmd::phy_context(bss.channel, self.wide_channels).0)?;
-        self.command(cmd::RLC_CONFIG, &cmd::rlc_config().0)?;
-        self.command(cmd::LINK_CONFIG, &cmd::link_config(false, &mac, None, true, 0, false).0)?;
-        let mask = cmd::LINK_ACTIVE | cmd::LINK_RATES | cmd::LINK_QOS;
-        self.command(cmd::LINK_CONFIG, &cmd::link_config(false, &mac, Some(&bss), true, mask, true).0)?;
-        self.command(cmd::STA_CONFIG, &cmd::sta_config(&bss.bssid, 0).0)?;
-        self.trans.mgmt = self.add_queue(cmd::MGMT_TID, MGMT_QUEUE_SIZE)?;
-        self.trans.data = self.add_queue(0, DATA_QUEUE_SIZE)?;
-
-        // 認証とアソシエーション
-        let frame = unsafe { &mut *(&raw mut TX_FRAME) };
-        let mut authed = false;
-        for _ in 0..super::super::profiles::attempts() {
-            self.protect()?;
-            self.auth = None;
-            let len = frame::auth(frame, &bss.bssid, &mac);
-            self.send_80211(&frame[..len], true, false);
-            if self.wait(500, |w| w.auth.is_some()) {
-                authed = self.auth == Some(true);
-                break;
-            }
-        }
-        if !authed {
-            return Err(b"authentication failed");
-        }
-        let mut aid = None;
-        for _ in 0..super::super::profiles::attempts() {
-            self.protect()?;
-            self.assoc = None;
-            let len = frame::assoc_request(frame, &bss, &mac);
-            self.send_80211(&frame[..len], true, false);
-            if self.wait(500, |w| w.assoc.is_some()) {
-                aid = self.assoc.and_then(|a| a.ok());
-                break;
-            }
-        }
-        let Some(aid) = aid else {
-            return Err(b"association refused");
-        };
-        self.command(cmd::STA_CONFIG, &cmd::sta_config(&bss.bssid, aid).0)?;
-        self.command(cmd::MAC_CONFIG, &cmd::mac_config(false, &mac, Some(aid)).0)?;
-        self.command(cmd::LINK_CONFIG, &cmd::link_config(false, &mac, Some(&bss), true, cmd::LINK_BEACON_TIMING, true).0)?;
-        self.command(cmd::MCAST_FILTER, &cmd::mcast_filter(&bss.bssid).0)?;
-        self.command(cmd::MAC_POWER_TABLE, &cmd::mac_power().0)?;
-
-        // 鍵の交換（届いた EAPOL は handle が返事をする）
-        if self.supplicant.is_some() {
-            self.wait(5000, |w| w.encrypted || w.left.is_some());
-            if !self.encrypted {
-                return Err(b"handshake failed");
-            }
-        }
-        self.command(cmd::TLC_MNG_CONFIG, &cmd::tlc_config(bss.channel, self.chains).0)?;
-        if self.left.is_some() {
-            return Err(b"disconnected");
-        }
-        self.up = true;
-        Ok(())
-    }
-
-    // 返事が届くまで、アクセスポイントのチャンネルに留まる
+    // 認証中は AP のチャンネルを維持する。
     fn protect(&mut self) -> Result<(), &'static [u8]> {
         if api::now() < self.session_until {
             return Ok(());
@@ -582,11 +559,16 @@ impl Wifi {
                 && let Some(bss) = frame::parse_beacon(frame, channel)
             {
                 if self.ssid_len == 0 {
-                    api::found_network(Network { ssid: bss.ssid, ssid_len: bss.ssid_len, signal, security: match bss.security {
-                        Security::Open => driver::Security::Open,
-                        Security::Wpa2Psk => driver::Security::Password,
-                        Security::Unsupported => driver::Security::Unsupported,
-                    } });
+                    api::found_network(Network {
+                        ssid: bss.ssid,
+                        ssid_len: bss.ssid_len,
+                        signal,
+                        security: match bss.security {
+                            Security::Open => driver::Security::Open,
+                            Security::Wpa2Psk => driver::Security::Password,
+                            Security::Unsupported => driver::Security::Unsupported,
+                        },
+                    });
                 } else if bss.ssid() == &self.ssid[..self.ssid_len]
                     && bss.security == self.security // 同じ名前で暗号のない偽物にはつながない
                     && self.found.is_none_or(|(_, best)| signal > best)
@@ -618,7 +600,11 @@ impl Wifi {
             return None;
         }
         if data.protected {
-            let last = if data.group { &mut self.group_pn[data.key_id as usize] } else { &mut self.last_pn };
+            let last = if data.group {
+                &mut self.group_pn[data.key_id as usize]
+            } else {
+                &mut self.last_pn
+            };
             if data.pn <= *last {
                 return None; // 前に受け取ったフレームの使い回し
             }
@@ -676,41 +662,124 @@ impl Wifi {
 }
 
 impl WifiDevice for Wifi {
-    fn scan(&mut self) -> Result<(), WifiError> {
-        self.open()?;
-        self.search(b"").map_err(WifiError::Device)
+    fn joined(&self) -> bool {
+        self.joined
     }
+    fn firmware(&mut self, op: u64, arg: u64) -> Result<u64, &'static [u8]> {
+        self.firmware_step(op, arg)
+    }
+    fn power(&mut self) -> Result<(), WifiError> {
+        self.open()
+    }
+    fn shutdown(&mut self) {
+        self.close();
+    }
+    fn discover(&mut self, _index: usize, ssid: &[u8], secured: bool) -> Result<bool, &'static [u8]> {
+        if !ssid.is_empty() {
+            self.security = if secured { Security::Wpa2Psk } else { Security::Open };
+        }
+        self.search(ssid)?;
+        Ok(self.found.is_some())
+    }
+    fn prepare(&mut self, ssid: &[u8], password: &[u8]) -> Result<(), WifiError> {
+        let (bss, _) = self.found.ok_or(WifiError::NotFound)?;
+        let mac = self.mac;
+        self.supplicant = if password.is_empty() {
+            None
+        } else {
+            Some(api::unmasked(|| Supplicant::new(ssid, password, bss.bssid, mac)).ok_or(WifiError::Password)?)
+        };
+        self.joined = true;
+        self.bss = Some(bss);
+        (self.last_pn, self.group_pn, self.missed, self.left, self.session_until) = (0, [0; 4], false, None, 0);
 
-    fn connect(&mut self, ssid: &[u8], password: &[u8]) -> Result<(), WifiError> {
-        self.disconnect();
-        self.open()?;
-        self.security = if password.is_empty() { Security::Open } else { Security::Wpa2Psk };
-        for _ in 0..2 {
-            self.search(ssid).map_err(WifiError::Device)?;
-            if self.found.is_some() {
-                break;
+        Ok(())
+    }
+    fn link_step(&mut self, step: u8) -> Result<(), &'static [u8]> {
+        let bss = self.bss.ok_or(b"no BSS".as_slice())?;
+        let mask = cmd::LINK_ACTIVE | cmd::LINK_RATES | cmd::LINK_QOS;
+        let mac = self.mac;
+        let aid = self.assoc.and_then(Result::ok).unwrap_or(0);
+        match step {
+            20 => self.command(cmd::MAC_CONFIG, &cmd::mac_config(true, &mac, None).0)?,
+            21 => self.command(cmd::BEACON_FILTER, &cmd::beacon_filter().0)?,
+            22 => self.command(cmd::LINK_CONFIG, &cmd::link_config(true, &mac, None, false, 0, false).0)?,
+            23 => self.command(cmd::PHY_CONTEXT, &cmd::phy_context(bss.channel, self.wide_channels).0)?,
+            24 => self.command(cmd::RLC_CONFIG, &cmd::rlc_config().0)?,
+            25 => self.command(cmd::LINK_CONFIG, &cmd::link_config(false, &mac, None, true, 0, false).0)?,
+            26 => self.command(cmd::LINK_CONFIG, &cmd::link_config(false, &mac, Some(&bss), true, mask, true).0)?,
+            27 => self.command(cmd::STA_CONFIG, &cmd::sta_config(&bss.bssid, 0).0)?,
+            28 => self.trans.mgmt = self.add_queue(cmd::MGMT_TID, MGMT_QUEUE_SIZE)?,
+            29 => self.trans.data = self.add_queue(0, DATA_QUEUE_SIZE)?,
+            30 => self.command(cmd::STA_CONFIG, &cmd::sta_config(&bss.bssid, aid).0)?,
+            31 => self.command(cmd::MAC_CONFIG, &cmd::mac_config(false, &mac, Some(aid)).0)?,
+            32 => self.command(
+                cmd::LINK_CONFIG,
+                &cmd::link_config(false, &mac, Some(&bss), true, cmd::LINK_BEACON_TIMING, true).0,
+            )?,
+            33 => self.command(cmd::MCAST_FILTER, &cmd::mcast_filter(&bss.bssid).0)?,
+            34 => self.command(cmd::MAC_POWER_TABLE, &cmd::mac_power().0)?,
+            35 => self.command(cmd::TLC_MNG_CONFIG, &cmd::tlc_config(bss.channel, self.chains).0)?,
+            _ => return Err(b"invalid link command"),
+        }
+        Ok(())
+    }
+    fn request(&mut self, assoc: bool, ms: u64) -> Result<u64, &'static [u8]> {
+        let bss = self.bss.ok_or(b"no BSS".as_slice())?;
+        let mac = self.mac;
+        self.protect()?;
+        let frame = unsafe { &mut *(&raw mut TX_FRAME) };
+        let len = if assoc {
+            self.assoc = None;
+            frame::assoc_request(frame, &bss, &mac)
+        } else {
+            self.auth = None;
+            frame::auth(frame, &bss.bssid, &mac)
+        };
+        self.send_80211(&frame[..len], true, false);
+        let reply = if assoc {
+            self.wait(ms, |w| w.assoc.is_some());
+            self.assoc.map(|a| a.is_ok())
+        } else {
+            self.wait(ms, |w| w.auth.is_some());
+            self.auth
+        };
+        Ok(match reply {
+            None => 0,
+            Some(true) => 1,
+            Some(false) => 2,
+        })
+    }
+    fn handshake(&mut self, ms: u64) -> Result<(), WifiError> {
+        if self.supplicant.is_some() {
+            self.wait(ms, |w| w.encrypted || w.left.is_some());
+            if !self.encrypted {
+                let refused = !self.trans.crashed() && self.supplicant.as_ref().is_some_and(|s| s.started() && !s.done());
+                return Err(if refused {
+                    WifiError::Password
+                } else {
+                    WifiError::Device(b"handshake failed")
+                });
             }
         }
-        let (bss, _) = self.found.ok_or(WifiError::NotFound)?;
-        self.supplicant = match self.security {
-            Security::Open => None,
-            _ => Some(api::unmasked(|| Supplicant::new(ssid, password, bss.bssid, self.mac)).ok_or(WifiError::Password)?),
-        };
-        let result = self.join(bss);
-        if result.is_ok() {
-            return Ok(());
+        Ok(())
+    }
+    fn online(&mut self) -> Result<(), &'static [u8]> {
+        if self.left.is_some() {
+            return Err(b"disconnected");
         }
-        // 鍵の交換が始まったのに終わらないのは、アクセスポイントが 2 の MIC を受け付けなかったとき
-        let refused = !self.trans.crashed() && self.supplicant.as_ref().is_some_and(|s| s.started() && !s.done());
-        self.close();
-        if refused { Err(WifiError::Password) } else { result.map_err(WifiError::Device) }
+
+        self.up = true;
+        Ok(())
     }
 
     fn disconnect(&mut self) {
         if !self.joined {
             return;
         }
-        if self.link_up() && let Some(bss) = self.bss {
+        if self.link_up()
+            && let Some(bss) = self.bss
+        {
             let frame = unsafe { &mut *(&raw mut TX_FRAME) };
             let len = frame::deauth(frame, &bss.bssid, &self.mac);
             self.send_80211(&frame[..len], true, false);
@@ -731,7 +800,10 @@ impl NetDevice for Wifi {
 
     fn take_frame_counts(&self) -> FrameCounts {
         let device = unsafe { &mut *(&raw mut DEVICE) };
-        let counts = FrameCounts { good_tx: device.counts.good_tx, good_rx: device.counts.good_rx };
+        let counts = FrameCounts {
+            good_tx: device.counts.good_tx,
+            good_rx: device.counts.good_rx,
+        };
         device.counts = FrameCounts { good_tx: 0, good_rx: 0 };
         counts
     }

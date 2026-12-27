@@ -69,6 +69,7 @@ struct Session {
     card: Pci,
     kind: u64,
     saved: [u32; 3],
+    identified: bool,
     attached: bool,
     ready: bool,
 }
@@ -120,6 +121,7 @@ pub fn setup([op, index, a, b, c, d]: [u64; 6]) -> Option<u64> {
                 card,
                 kind: a,
                 saved,
+                identified: false,
                 attached: false,
                 ready: false,
             });
@@ -149,19 +151,23 @@ pub fn setup([op, index, a, b, c, d]: [u64; 6]) -> Option<u64> {
             *p.file.get_mut(p.file_len)? = b as u8;
             p.file_len += 1;
         }
-        72 if s.kind == 1 && !s.attached && a <= 65535 => {
+        72 if s.kind == 1 && !s.identified && a <= 65535 => {
             s.card.write(12, (s.saved[1] & !65535) | a as u32);
             let info = ar5::attach(s.card)?;
-            s.attached = true;
+            s.identified = true;
             return Some(info);
+        }
+        78 if s.identified && !s.attached => return ar5::revisions(),
+        79 if s.identified && !s.attached => {
+            let mode = ar5::calibrate(a, b, c != 0)?;
+            s.attached = true;
+            return Some(mode);
         }
         73 if s.attached && a < 65536 && a % 4 == 0 => {
             *p.writes.get_mut(p.write_count)? = (a as u32, b as u32, c != 0);
             p.write_count += 1;
         }
-        74 if (1..=196).contains(&a)
-            && (s.kind == 2 || (a <= 13 && (b == 0 || a <= 11) && (1..=500).contains(&c))) =>
-        {
+        74 if (1..=196).contains(&a) && (s.kind == 2 || (a <= 13 && (b == 0 || a <= 11) && (1..=500).contains(&c))) => {
             *p.channels.get_mut(p.channel_count)? = (a as u8, b != 0, c);
             p.channel_count += 1;
         }
@@ -176,9 +182,7 @@ pub fn setup([op, index, a, b, c, d]: [u64; 6]) -> Option<u64> {
         }
         76 => {
             let cmd = p.commands.get_mut(p.command_count.checked_sub(1)?)?;
-            cmd.bytes
-                .get_mut(cmd.len..cmd.len + 4)?
-                .copy_from_slice(&(a as u32).to_le_bytes());
+            cmd.bytes.get_mut(cmd.len..cmd.len + 4)?.copy_from_slice(&(a as u32).to_le_bytes());
             cmd.len += 4;
         }
         77 if p.name_len > 0

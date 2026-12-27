@@ -23,10 +23,20 @@ function ath5k(device, io) {
         : !(id === 0x13 && (vendor === 0x10b7 || vendor === 0xa727))) return false;
     const radio = openRadio(device, io, 1);
     if (!radio) return false;
-    const info = radio.attach(0xa8, 8);
-    if (info < 0) return false;
-    const mode = info & 255;
-    const rf5111 = (info >> 8) === 1;
+    const mac = radio.attach(0xa8, 8);
+    if (mac < 0x50 || (mac >= 0xc0 && mac < 0xe0)) return false;
+    const revisions = io(78,device.index);
+    if (revisions < 0) return false;
+    const phy = revisions >>> 8;
+    const family = revisions & 0xf0;
+    const rf5111 = family === 0x10;
+    let override = 0;
+    if (!rf5111 && family !== 0x30 && family !== 0x40) {
+        if (mac !== 0x59 || phy !== 0x43) return false;
+        override = 0x36;
+    }
+    const mode = io(79,device.index,rf5111 ? 1 : 2,override,+(mac >= 0x59));
+    if (mode !== 1 && mode !== 2) return false;
     // 11b と 11g で初期値が異なる。EEPROM が許すモードを使う。
     function apply(table) {
         for (let i = 0; i < table.length; ++i) {
@@ -466,3 +476,16 @@ function ath5k(device, io) {
     for (let ch = 1; ch <= 13; ch++) radio.channel(ch, ch <= 11, 120);
     return radio.commit("Atheros AR5212");
 }
+
+const arStation = {
+    offChannel: false,
+    power(step) { step(2); },
+    search(step) {
+        let found = 0;
+        for (let i = 0; i < 13; i++) found = step(3, i);
+        return found;
+    },
+    prepare(step) { step(20); }, // AP に合わせて同調
+    associated(step) { step(21); }, // BSSID と AID
+    connected() {}
+};

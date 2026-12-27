@@ -20,7 +20,6 @@ pub enum Radio {
 pub const MODE_11B: usize = 1;
 pub const MODE_11G: usize = 2;
 
-pub const SREV_AR5213A: u32 = 0x59;
 pub const SREV_RAD_5112A: u32 = 0x35;
 pub const PHY_5212A: u32 = 0x42;
 pub const PHY_5212B: u32 = 0x43;
@@ -210,52 +209,20 @@ impl Hw {
     }
 
     // 機器を確かめ、EEPROM を読む
-    pub fn attach(&mut self) -> Result<(), &'static [u8]> {
-        self.srev = self.read(r::SREV) & 0xff;
-        if self.srev < 0x50 {
-            return Err(b"older Atheros chip (not AR5212)");
-        }
-        self.wakeup(None)?;
-        self.phy_rev = self.read(r::PHY_CHIP_ID);
-        self.rad_rev = self.radio_revision(r::PHY_SHIFT_5GHZ);
-        let rad2 = match self.rad_rev & 0xf0 {
-            0x10 => {
-                self.radio = Radio::Rf5111;
-                self.radio_revision(r::PHY_SHIFT_2GHZ)
-            }
-            0x30 | 0x40 => {
-                self.radio = Radio::Rf5112;
-                self.radio_revision(r::PHY_SHIFT_2GHZ)
-            }
-            _ if self.srev == SREV_AR5213A && self.phy_rev == PHY_5212B => {
-                self.radio = Radio::Rf5112;
-                self.rad_rev = 0x36; // 5112B
-                0
-            }
-            _ => {
-                api::log(&[
-                    api::LogPart::Text(b"ath5k: radio "),
-                    api::LogPart::Hex(self.rad_rev as u64),
-                ]);
-                return Err(b"unsupported radio (only RF5111/RF5112)");
-            }
-        };
-        api::log(&[
-            api::LogPart::Text(b"ath5k: mac "),
-            api::LogPart::Hex(self.srev as u64),
-            api::LogPart::Text(b" phy "),
-            api::LogPart::Hex(self.phy_rev as u64),
-            api::LogPart::Text(b" radio "),
-            api::LogPart::Hex(self.rad_rev as u64),
-            api::LogPart::Text(b"/"),
-            api::LogPart::Hex(rad2 as u64),
-        ]);
-        if (0xc0..0xe0).contains(&self.srev) {
-            return Err(b"PCI-E Atheros chip is not supported");
-        }
-        if self.srev >= SREV_AR5213A {
-            self.set_bits(r::PCICFG, r::PCICFG_RETRY_FIX);
-        }
+    pub fn identify(&mut self)->u32{
+        self.srev=self.read(r::SREV)&0xff;
+        self.srev
+    }
+    pub fn revisions(&mut self)->Option<u64>{
+        self.wakeup(None).ok()?;
+        self.phy_rev=self.read(r::PHY_CHIP_ID);
+        self.rad_rev=self.radio_revision(r::PHY_SHIFT_5GHZ);
+        Some((self.phy_rev as u64)<<8 | self.rad_rev as u64)
+    }
+    pub fn load_calibration(&mut self,radio:u64,rev:u64,retry:bool)->Result<(),&'static [u8]>{
+        self.radio=match radio{1=>Radio::Rf5111,2=>Radio::Rf5112,_=>return Err(b"unsupported radio")};
+        if rev==0 {self.radio_revision(r::PHY_SHIFT_2GHZ);} else {self.rad_rev=rev as u32;}
+        if retry {self.set_bits(r::PCICFG,r::PCICFG_RETRY_FIX);}
         let mut ee = Eeprom::new();
         ee.read(self)?;
         if ee.pd_gains[MODE_11G] == 0 && ee.pd_gains[MODE_11B] == 0 {

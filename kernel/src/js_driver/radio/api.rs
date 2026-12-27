@@ -18,9 +18,7 @@ pub fn unmasked<T>(f: impl FnOnce() -> T) -> T {
 pub fn read_file(path: &[u8], buf: &mut [u8]) -> Option<usize> {
     let fs = launcher::fs()?;
     disk::locked(|| {
-        let entry = fs
-            .open(path)
-            .filter(|entry| !entry.dir && entry.size as usize <= buf.len())?;
+        let entry = fs.open(path).filter(|entry| !entry.dir && entry.size as usize <= buf.len())?;
         fs.read_into(&entry, buf)
     })
 }
@@ -75,16 +73,25 @@ pub trait NetDevice {
 }
 
 pub trait WifiDevice: NetDevice {
-    // まわりのネットワークを探して、見つけるたびに api::found_network を呼ぶ。つながっていたら、つながったまま探す
-    fn scan(&mut self) -> Result<(), WifiError>;
-    // つなぐ。前につないでいたネットワークからは離れる
-    fn connect(&mut self, ssid: &[u8], password: &[u8]) -> Result<(), WifiError>;
+    fn joined(&self) -> bool;
+    fn firmware(&mut self, _op: u64, _arg: u64) -> Result<u64, &'static [u8]> {
+        Err(b"no firmware")
+    }
+    fn power(&mut self) -> Result<(), WifiError>;
+    fn discover(&mut self, index: usize, ssid: &[u8], secured: bool) -> Result<bool, &'static [u8]>;
+    fn prepare(&mut self, ssid: &[u8], password: &[u8]) -> Result<(), WifiError>;
+    fn link_step(&mut self, step: u8) -> Result<(), &'static [u8]>;
+    fn request(&mut self, assoc: bool, ms: u64) -> Result<u64, &'static [u8]>;
+    fn handshake(&mut self, ms: u64) -> Result<(), WifiError>;
+    fn online(&mut self) -> Result<(), &'static [u8]>;
+    fn shutdown(&mut self);
     fn disconnect(&mut self);
 }
 
 static mut WIFI: Option<&'static mut dyn WifiDevice> = None;
-pub fn register_wifi(device: &'static mut dyn WifiDevice, name: &'static [u8]) {
+pub fn register_wifi(kind: u8, device: &'static mut dyn WifiDevice, name: &'static [u8]) {
     unsafe {
+        KIND = kind;
         WIFI = Some(device);
     }
     crate::net::wifi::register(&WIFI_OPS, name)
@@ -92,12 +99,7 @@ pub fn register_wifi(device: &'static mut dyn WifiDevice, name: &'static [u8]) {
 fn wifi() -> &'static mut dyn WifiDevice {
     unsafe { (*(&raw mut WIFI)).as_deref_mut().unwrap() }
 }
-static WIFI_OPS: WifiOps = WifiOps::new(
-    NetOps::new(mac, link_up, take_frame_counts, send, recv),
-    scan,
-    connect,
-    disconnect,
-);
+static WIFI_OPS: WifiOps = WifiOps::new(NetOps::new(mac, link_up, take_frame_counts, send, recv), scan, connect, disconnect);
 extern "C" fn mac(out: &mut [u8; 6]) {
     *out = wifi().mac();
 }
@@ -119,14 +121,86 @@ extern "C" fn recv(buf: *mut u8, size: usize) -> isize {
     wifi().recv(buf).map_or(-1, |len| len as isize)
 }
 
+static mut KIND: u8 = 0;
+
 extern "C" fn scan() -> WifiResult {
-    WifiResult::new(wifi().scan())
+    WifiResult::new(control(0, &[], &[]))
 }
-
 extern "C" fn connect(ssid: Bytes, password: Bytes) -> WifiResult {
-    WifiResult::new(wifi().connect(unsafe { ssid.get() }, unsafe { password.get() }))
+    WifiResult::new(control(1, unsafe { ssid.get() }, unsafe { password.get() }))
+}
+extern "C" fn disconnect() {
+    if control(2, &[], &[]).is_err() {
+        wifi().disconnect();
+    }
 }
 
-extern "C" fn disconnect() {
-    wifi().disconnect();
+fn control(action: u8, ssid: &[u8], password: &[u8]) -> Result<(), WifiError> {
+    use crate::{process, update, user};
+    let host = || {
+        let app = launcher::index(b"driverhost")?;
+        let binary = update::verified_host(launcher::read(b"driverhost")?)?;
+        let (entry, 0) = user::connector(binary, b"configure")? else {
+            return None;
+        };
+        Some((app, binary, entry))
+    };
+    let error = WifiError::Device(b"radio controller unavailable");
+    let (app, binary, entry) = host().ok_or(error)?;
+    let request = [unsafe { KIND }, action, super::super::profiles::attempts() as u8];
+    let mut failed = None;
+    let mut count = 0;
+    let mut finished = false;
+    let success = process::drive(app, binary, entry, &request, |[op, arg, ..]| {
+        count += 1;
+        if count > 80 || failed.is_some() {
+            return None;
+        }
+        if op == 99 {
+            return Some(request[0] as u64);
+        }
+        let result = operation(op, arg, ssid, password);
+        match result {
+            Ok(value) => {
+                if matches!((action, op), (1, 13) | (2, 5) | (0, 3) | (0, 4)) || (action == 0 && op == 1 && value == 1) {
+                    finished = true;
+                }
+                Some(value)
+            }
+            Err(reason) => {
+                failed = Some(reason);
+                None
+            }
+        }
+    });
+    if success && finished && failed.is_none() {
+        return Ok(());
+    }
+    if action != 0 || !wifi().joined() {
+        wifi().shutdown();
+    }
+    Err(failed.unwrap_or(error))
+}
+
+fn operation(op: u64, arg: u64, ssid: &[u8], password: &[u8]) -> Result<u64, WifiError> {
+    use WifiError::Device;
+    let w = wifi();
+    match op {
+        1 => return Ok(w.joined() as u64),
+        2 => w.power()?,
+        3 => return w.discover(arg as usize, ssid, !password.is_empty()).map(u64::from).map_err(Device),
+        4 => w.shutdown(),
+        5 => w.disconnect(),
+        6 => return Err(WifiError::NotFound),
+        7 => w.prepare(ssid, password)?,
+        8 | 9 if arg <= 1000 => return w.request(op == 9, arg).map_err(Device),
+        10 => return Err(Device(b"authentication failed")),
+        11 => return Err(Device(b"association refused")),
+        12 if arg <= 5000 => w.handshake(arg)?,
+        13 => w.online().map_err(Device)?,
+        40..=50 => return w.firmware(op, arg).map_err(Device),
+        20..=35 => w.link_step(op as u8).map_err(Device)?,
+        _ => return Err(Device(b"invalid radio operation")),
+    }
+    Ok(0)
 }

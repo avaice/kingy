@@ -10,19 +10,18 @@ mod power;
 mod regs;
 mod tables;
 
+use crate::js_driver::radio::api::{self, LogPart};
+use api::{NetDevice, WifiDevice};
 use core::marker::PhantomPinned;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
-use crate::js_driver::radio::api::{self, LogPart};
 use driver::{FrameCounts, Network, Pci, WifiError};
-use api::{NetDevice,WifiDevice};
 use hw::{Hw, MODE_11G};
 use wifi::Mac;
 use wifi::ccmp;
 use wifi::crypto::Aes128;
 use wifi::frame::{self, Bss, Security};
 use wifi::wpa::{self, Supplicant};
-
 
 const REGS_SIZE: usize = 0x10000;
 const RX_COUNT: usize = 16;
@@ -60,9 +59,6 @@ const RATE_2M: u8 = 0x1a;
 const RATE_11M: u8 = 0x18;
 const RATE_24M: u8 = 0x09;
 
-
-
-
 const CALIBRATE_MS: u64 = 10_000;
 const BEACON_LOSS_MS: u64 = 10_000;
 
@@ -76,21 +72,29 @@ pub(super) fn attach(pci: Pci) -> Option<u64> {
     pci.enable();
     let hw = unsafe { &mut (*(&raw mut DEVICE)).hw };
     hw.regs = regs;
-    if let Err(error) = hw.attach() {
+    Some(hw.identify() as u64)
+}
+pub(super) fn revisions() -> Option<u64> {
+    unsafe { (&mut *(&raw mut DEVICE)).hw.revisions() }
+}
+pub(super) fn calibrate(radio: u64, rev: u64, retry: bool) -> Option<u64> {
+    let hw = unsafe { &mut (*(&raw mut DEVICE)).hw };
+    if let Err(error) = hw.load_calibration(radio, rev, retry) {
         api::log(&[LogPart::Text(b"ath5k: "), LogPart::Text(error)]);
-        pci.disable_bus_master();
         return None;
     }
-    let radio = match hw.radio {hw::Radio::Rf5111=>1, hw::Radio::Rf5112=>2};
-    Some(radio << 8 | hw.mode as u64)
+    Some(hw.mode as u64)
 }
 
-pub(super) fn bind(pci:Pci,name:&'static [u8])->Option<()> {
-    let desc=api::alloc_dma()?;
-    let Some(bufs)=api::alloc_dma_pages(RX_PAGES) else {api::free_dma_pages(desc,1);return None;};
+pub(super) fn bind(pci: Pci, name: &'static [u8]) -> Option<()> {
+    let desc = api::alloc_dma()?;
+    let Some(bufs) = api::alloc_dma_pages(RX_PAGES) else {
+        api::free_dma_pages(desc, 1);
+        return None;
+    };
     let device = unsafe { &mut *(&raw mut DEVICE) };
     (device.pci, device.desc, device.bufs) = (Some(pci), desc, bufs);
-    api::register_wifi(device,name);
+    api::register_wifi(70, device, name);
     Some(())
 }
 
@@ -107,8 +111,8 @@ struct Wifi {
     joined: bool,
     channel: u8,
     rx_next: usize,
-    rx_tail: usize,  // 自分を指している最後の記述子
-    tx_busy: bool,   // 送る記述子を機器が使っている
+    rx_tail: usize, // 自分を指している最後の記述子
+    tx_busy: bool,  // 送る記述子を機器が使っている
     sequence: u16,
     scanning: bool,
     ssid: [u8; 32],
@@ -127,7 +131,7 @@ struct Wifi {
     last_pn: u64,
     group_pn: [u64; 4],
     left: Option<u16>,
-    last_seen: u64,      // アクセスポイントのフレームが最後に届いた時刻
+    last_seen: u64, // アクセスポイントのフレームが最後に届いた時刻
     last_calibrate: u64,
     counts: FrameCounts,
     _shared: PhantomPinned,
@@ -319,7 +323,11 @@ impl Wifi {
         self.finish_tx();
         let frame = unsafe { &mut *(&raw mut TX_FRAME) };
         let group = frame[4] & 1 != 0;
-        let duration = if group { 0 } else { hw::frame_duration(10, 10, false, false) as u16 };
+        let duration = if group {
+            0
+        } else {
+            hw::frame_duration(10, 10, false, false) as u16
+        };
         frame[2..4].copy_from_slice(&duration.to_le_bytes());
         frame[22..24].copy_from_slice(&(self.sequence << 4).to_le_bytes());
         self.sequence = (self.sequence + 1) & 0xFFF;
@@ -329,7 +337,11 @@ impl Wifi {
         let (rates, tries): ([u8; 3], [u32; 3]) = if group {
             ([RATE_1M; 3], [1, 0, 0])
         } else if data && self.up {
-            if self.hw.mode == MODE_11G { ([RATE_24M, RATE_11M, RATE_1M], [2, 2, 4]) } else { ([RATE_11M, RATE_2M, RATE_1M], [2, 2, 4]) }
+            if self.hw.mode == MODE_11G {
+                ([RATE_24M, RATE_11M, RATE_1M], [2, 2, 4])
+            } else {
+                ([RATE_11M, RATE_2M, RATE_1M], [2, 2, 4])
+            }
         } else {
             ([RATE_1M; 3], [4, 0, 0])
         };
@@ -388,11 +400,16 @@ impl Wifi {
                 && bss.channel == self.channel
             {
                 if self.ssid_len == 0 {
-                    api::found_network(Network { ssid: bss.ssid, ssid_len: bss.ssid_len, signal, security: match bss.security {
-                        Security::Open => driver::Security::Open,
-                        Security::Wpa2Psk => driver::Security::Password,
-                        Security::Unsupported => driver::Security::Unsupported,
-                    } });
+                    api::found_network(Network {
+                        ssid: bss.ssid,
+                        ssid_len: bss.ssid_len,
+                        signal,
+                        security: match bss.security {
+                            Security::Open => driver::Security::Open,
+                            Security::Wpa2Psk => driver::Security::Password,
+                            Security::Unsupported => driver::Security::Unsupported,
+                        },
+                    });
                 } else if bss.ssid() == &self.ssid[..self.ssid_len]
                     && bss.security == self.security // 同じ名前で暗号のない偽物にはつながない
                     && self.found.is_none_or(|(_, best)| signal > best)
@@ -420,7 +437,11 @@ impl Wifi {
         let mut len = len;
         if buf[1] & frame::PROTECTED != 0 {
             let group = buf[4] & 1 != 0;
-            let header = if buf[0] & 0x80 != 0 { frame::HEADER_SIZE + 2 } else { frame::HEADER_SIZE };
+            let header = if buf[0] & 0x80 != 0 {
+                frame::HEADER_SIZE + 2
+            } else {
+                frame::HEADER_SIZE
+            };
             let key_id = *buf.get(header + 3)? as usize >> 6;
             let key = if group { self.gtk[key_id].as_ref() } else { self.tk.as_ref() }?;
             len = ccmp::decrypt(&mut buf[..len], key)?;
@@ -439,7 +460,11 @@ impl Wifi {
             return None;
         }
         if data.protected {
-            let last = if data.group { &mut self.group_pn[data.key_id as usize] } else { &mut self.last_pn };
+            let last = if data.group {
+                &mut self.group_pn[data.key_id as usize]
+            } else {
+                &mut self.last_pn
+            };
             if data.pn <= *last {
                 return None; // 前に受け取ったフレームの使い回し
             }
@@ -526,139 +551,130 @@ impl Wifi {
         self.hw.aid = 0;
     }
 
-    fn search(&mut self, ssid: &[u8]) -> Result<(), &'static [u8]> {
-        self.ssid[..ssid.len()].copy_from_slice(ssid);
-        self.ssid_len = ssid.len();
-        self.found = None;
+    fn listen(&mut self, ssid: &[u8], index: usize) -> Result<(), &'static [u8]> {
+        let &(channel, active, dwell) = plan().channels().get(index).ok_or(b"invalid channel".as_slice())?;
+        if index == 0 {
+            self.ssid[..ssid.len()].copy_from_slice(ssid);
+            self.ssid_len = ssid.len();
+            self.found = None;
+        }
         self.scanning = true;
-        let mut result = Ok(());
-        for &(channel, active, dwell) in plan().channels() {
-            if let Err(error) = self.tune(channel) {
-                result = Err(error);
-                break;
-            }
-            if active {
-                let frame = unsafe { &mut *(&raw mut TX_FRAME) };
-                let mac = self.hw.mac;
-                let len = frame::probe_request(frame, ssid, &mac);
-                self.send_80211(len, false);
-            }
-            self.wait(super::super::profiles::dwell(dwell), |_| false);
+        self.tune(channel)?;
+        if active {
+            let frame = unsafe { &mut *(&raw mut TX_FRAME) };
+            let len = frame::probe_request(frame, ssid, &self.hw.mac);
+            self.send_80211(len, false);
         }
+        self.wait(super::super::profiles::dwell(dwell), |_| false);
         self.scanning = false;
-        result
-    }
-
-    fn join(&mut self, bss: Bss) -> Result<(), &'static [u8]> {
-        self.joined = true;
-        self.hw.bssid = bss.bssid;
-        self.hw.aid = 0;
-        self.tune(bss.channel)?;
-        self.bss = Some(bss);
-        (self.last_pn, self.group_pn, self.left, self.tx_pn) = (0, [0; 4], None, 0);
-        let mac = self.hw.mac;
-        let frame = unsafe { &mut *(&raw mut TX_FRAME) };
-
-        let mut authed = false;
-        for _ in 0..super::super::profiles::attempts() {
-            self.auth = None;
-            let len = frame::auth(frame, &bss.bssid, &mac);
-            self.send_80211(len, false);
-            if self.wait(500, |w| w.auth.is_some()) {
-                authed = self.auth == Some(true);
-                break;
-            }
-        }
-        if !authed {
-            return Err(b"authentication failed");
-        }
-        let mut aid = None;
-        for _ in 0..super::super::profiles::attempts() {
-            self.assoc = None;
-            let len = frame::assoc_request(frame, &bss, &mac);
-            self.send_80211(len, false);
-            if self.wait(500, |w| w.assoc.is_some()) {
-                aid = self.assoc.and_then(|a| a.ok());
-                break;
-            }
-        }
-        let Some(aid) = aid else {
-            return Err(b"association refused");
-        };
-        self.hw.aid = aid;
-        self.hw.set_bssid(&bss.bssid, aid);
-        self.last_seen = api::now();
-
-        if self.supplicant.is_some() {
-            self.wait(5000, |w| w.encrypted || w.left.is_some());
-            if !self.encrypted {
-                return Err(b"handshake failed");
-            }
-        }
-        if self.left.is_some() {
-            return Err(b"disconnected");
-        }
-        api::log(&[LogPart::Text(b"ath5k: connected on channel "), LogPart::Number(bss.channel as u64)]);
-        self.up = true;
         Ok(())
     }
 }
 
 impl WifiDevice for Wifi {
-    fn scan(&mut self) -> Result<(), WifiError> {
-        if self.joined {
-            return Ok(()); // つながっている間はチャンネルを離れない
-        }
-        self.start()?;
-        let result = self.search(b"").map_err(WifiError::Device);
-        self.close();
-        result
+    fn joined(&self) -> bool {
+        self.joined
     }
-
-    fn connect(&mut self, ssid: &[u8], password: &[u8]) -> Result<(), WifiError> {
-        self.disconnect();
-        self.start()?;
-        self.security = if password.is_empty() { Security::Open } else { Security::Wpa2Psk };
-        for _ in 0..2 {
-            if let Err(error) = self.search(ssid) {
-                self.close();
-                return Err(WifiError::Device(error));
-            }
-            if self.found.is_some() {
-                break;
-            }
-        }
-        let Some((bss, _)) = self.found else {
-            self.close();
-            return Err(WifiError::NotFound);
-        };
-        self.supplicant = match self.security {
-            Security::Open => None,
-            _ => {
-                let mac = self.hw.mac;
-                match api::unmasked(|| Supplicant::new(ssid, password, bss.bssid, mac)) {
-                    Some(supplicant) => Some(supplicant),
-                    None => {
-                        self.close();
-                        return Err(WifiError::Password);
-                    }
-                }
-            }
-        };
-        let result = self.join(bss);
-        if result.is_ok() {
-            return Ok(());
-        }
-        let refused = self.supplicant.as_ref().is_some_and(|s| s.started() && !s.done());
+    fn power(&mut self) -> Result<(), WifiError> {
+        self.start()
+    }
+    fn shutdown(&mut self) {
         self.close();
-        if refused { Err(WifiError::Password) } else { result.map_err(WifiError::Device) }
+    }
+    fn discover(&mut self, index: usize, ssid: &[u8], secured: bool) -> Result<bool, &'static [u8]> {
+        if !ssid.is_empty() {
+            self.security = if secured { Security::Wpa2Psk } else { Security::Open };
+        }
+        self.listen(ssid, index)?;
+        Ok(self.found.is_some())
+    }
+    fn prepare(&mut self, ssid: &[u8], password: &[u8]) -> Result<(), WifiError> {
+        let (bss, _) = self.found.ok_or(WifiError::NotFound)?;
+        let mac = self.hw.mac;
+        self.supplicant = if password.is_empty() {
+            None
+        } else {
+            Some(api::unmasked(|| Supplicant::new(ssid, password, bss.bssid, mac)).ok_or(WifiError::Password)?)
+        };
+        self.joined = true;
+        self.hw.bssid = bss.bssid;
+        self.hw.aid = 0;
+        self.bss = Some(bss);
+        (self.last_pn, self.group_pn, self.left, self.tx_pn) = (0, [0; 4], None, 0);
+        Ok(())
+    }
+    fn link_step(&mut self, step: u8) -> Result<(), &'static [u8]> {
+        let bss = self.bss.ok_or(b"no BSS".as_slice())?;
+        match step {
+            20 => self.tune(bss.channel)?,
+            21 => {
+                let aid = self.assoc.and_then(Result::ok).ok_or(b"no association".as_slice())?;
+                self.hw.aid = aid;
+                self.hw.set_bssid(&bss.bssid, aid);
+                self.last_seen = api::now();
+            }
+            _ => return Err(b"invalid link command"),
+        }
+        Ok(())
+    }
+    fn request(&mut self, assoc: bool, ms: u64) -> Result<u64, &'static [u8]> {
+        let bss = self.bss.ok_or(b"no BSS".as_slice())?;
+        let mac = self.hw.mac;
+
+        let frame = unsafe { &mut *(&raw mut TX_FRAME) };
+        let len = if assoc {
+            self.assoc = None;
+            frame::assoc_request(frame, &bss, &mac)
+        } else {
+            self.auth = None;
+            frame::auth(frame, &bss.bssid, &mac)
+        };
+        self.send_80211(len, false);
+        let reply = if assoc {
+            self.wait(ms, |w| w.assoc.is_some());
+            self.assoc.map(|a| a.is_ok())
+        } else {
+            self.wait(ms, |w| w.auth.is_some());
+            self.auth
+        };
+        Ok(match reply {
+            None => 0,
+            Some(true) => 1,
+            Some(false) => 2,
+        })
+    }
+    fn handshake(&mut self, ms: u64) -> Result<(), WifiError> {
+        if self.supplicant.is_some() {
+            self.wait(ms, |w| w.encrypted || w.left.is_some());
+            if !self.encrypted {
+                let refused = self.supplicant.as_ref().is_some_and(|s| s.started() && !s.done());
+                return Err(if refused {
+                    WifiError::Password
+                } else {
+                    WifiError::Device(b"handshake failed")
+                });
+            }
+        }
+        Ok(())
+    }
+    fn online(&mut self) -> Result<(), &'static [u8]> {
+        if self.left.is_some() {
+            return Err(b"disconnected");
+        }
+        if let Some(bss) = self.bss {
+            api::log(&[LogPart::Text(b"ath5k: connected on channel "), LogPart::Number(bss.channel as u64)]);
+        }
+        self.up = true;
+        Ok(())
     }
 
     fn disconnect(&mut self) {
         if !self.joined {
             return;
         }
-        if self.link_up() && let Some(bss) = self.bss {
+        if self.link_up()
+            && let Some(bss) = self.bss
+        {
             let frame = unsafe { &mut *(&raw mut TX_FRAME) };
             let mac = self.hw.mac;
             let len = frame::deauth(frame, &bss.bssid, &mac);
@@ -680,7 +696,10 @@ impl NetDevice for Wifi {
 
     fn take_frame_counts(&self) -> FrameCounts {
         let device = unsafe { &mut *(&raw mut DEVICE) };
-        let counts = FrameCounts { good_tx: device.counts.good_tx, good_rx: device.counts.good_rx };
+        let counts = FrameCounts {
+            good_tx: device.counts.good_tx,
+            good_rx: device.counts.good_rx,
+        };
         device.counts = FrameCounts { good_tx: 0, good_rx: 0 };
         counts
     }

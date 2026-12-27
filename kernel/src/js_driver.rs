@@ -20,8 +20,6 @@ pub fn boot() {
     }
 }
 
-static mut CURRENT: u8 = 0;
-
 fn start() -> Option<()> {
     let app = launcher::index(b"driverhost")?;
     configure(
@@ -57,13 +55,7 @@ fn configure(app: usize, file: &[u8], mode: &[u8]) -> Option<()> {
     lock::with(|| {
         let mut ok = true;
         for &kind in mode {
-            unsafe {
-                CURRENT = kind;
-            }
-            let success = process::call(app, binary, entry, 0, &[&[kind]], 0, 0) == Some(0);
-            unsafe {
-                CURRENT = 0;
-            }
+            let success = process::drive(app, binary, entry, &[kind], |args| setup(kind, args));
             if !success {
                 log::line(&[
                     log::Part::Text(b"js: failed probe "),
@@ -92,7 +84,9 @@ fn configure(app: usize, file: &[u8], mode: &[u8]) -> Option<()> {
                 _ => {}
             }
         }
-        if mode.len()>1 {profiles::boot(app,binary);}
+        if mode.len() > 1 {
+            profiles::boot(app, binary);
+        }
         if !ok {
             return None;
         }
@@ -190,8 +184,7 @@ extern "C" fn enable() -> bool {
     true
 }
 
-pub fn setup([op, index, a, b, c, d]: [u64; 6]) -> Option<u64> {
-    let kind = unsafe { CURRENT };
+fn setup(kind: u8, [op, index, a, b, c, d]: [u64; 6]) -> Option<u64> {
     let allowed = match kind {
         1 => 1..=2,
         3 => 3..=9,
@@ -201,7 +194,7 @@ pub fn setup([op, index, a, b, c, d]: [u64; 6]) -> Option<u64> {
         50 => 50..=53,
         55 => 55..=57,
         60 => 60..=67,
-        70 | 71 => 70..=77,
+        70 | 71 => 70..=79,
         _ => return None,
     };
     if op == 99 {

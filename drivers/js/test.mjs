@@ -54,7 +54,10 @@ function radioProbe(name, device, info) {
         assert.equal(index,7);
         log.push([op,...args]);
         if (op === 0) return args[0] === 12 ? 0 : 0x12ff34;
-        return op === 72 ? info : 0;
+        if (op===72) return info<0 ? -1 : 0x59;
+        if (op===78) return (0x43<<8) | (info>>8===1?0x10:0x30);
+        if (op===79) {assert.deepEqual(args,[info>>8,0,1]);return info&255;}
+        return 0;
     });
     assert.equal(result, info >= 0);
     return op => log.filter(([n]) => n===op).map(a => a.slice(1));
@@ -77,3 +80,42 @@ assert.deepEqual(intel(75),[[0,152,0,1],[0,155,0,0],[2,1,37,0],[5,0,12,0],[4,4,7
 assert.deepEqual(intel(76).flat(),[0,1,16,1,0,0,0,0,0,0,0,0]);
 assert.equal(intel(74).length,51);
 assert.deepEqual([13,14,41,42,50].map(i=>intel(74)[i][0]),[14,36,144,149,181]);
+
+function runStation(transport, action, options={}) {
+    const run = load("station","station");
+    const driver = transport==="intel" ? load("iwlwifi","intelStation") : load("ath5k","arStation");
+    const log = [];
+    const op = (code,arg)=>{
+        log.push([code,arg]);
+        switch (code) {
+            case 1: return +(options.joined || false);
+            case 40: return +(options.ready || false);
+            case 41: return options.versions || 0;
+            case 42: return (options.caps || [])[arg] || 0;
+            case 46: return +(options.regulatory || false);
+            case 3: return options.absent ? 0 : 1;
+            case 8: return options.auth?.shift() ?? 1;
+            case 9: return options.assoc?.shift() ?? 1;
+            case 6: case 10: case 11: return -1;
+            default: return 0;
+        }
+    };
+    if (options.failure) assert.throws(()=>run(action,3,op,driver),new RegExp("operation failed "+options.failure+"$"));
+    else run(action,3,op,driver);
+    return log;
+}
+for (const name of ["intel","ar"]) {
+    assert.deepEqual(runStation(name,2),[[5,0]]);
+    runStation(name,1,{absent:true,failure:6});
+    runStation(name,1,{auth:[2,1],failure:10});
+    runStation(name,1,{assoc:[0,0,0,1],failure:11});
+    const steps=runStation(name,1,{auth:[0,0,1],assoc:[0,1]});
+    assert.deepEqual(steps.filter(a=>a[0]===8||a[0]===9),[[8,500],[8,500],[8,500],[9,500],[9,500]]);
+    assert.deepEqual(steps.at(-1),[13,0]);
+    assert.equal(steps.filter(a=>a[0]===3).length,name==="intel"?1:13);
+}
+assert.deepEqual(runStation("ar",0,{joined:true}),[[1,0]]);
+assert.deepEqual(runStation("intel",0,{ready:true}),[[40,0],[3,0]]);
+const startup = runStation("intel",0,{versions:0x03040809,regulatory:true,caps:[2,65536]});
+assert.deepEqual(startup.filter(([code])=>[43,48,49,50].includes(code)),[[43,0x41004000],[48,1],[49,0x30418],[50,4]]);
+assert.deepEqual(runStation("intel",0).filter(([code])=>[43,48,49,50].includes(code)),[[43,0x400d420a],[49,0x218],[50,0]]);

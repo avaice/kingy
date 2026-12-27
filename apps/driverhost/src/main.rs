@@ -110,6 +110,28 @@ fn configure(request: &[u8]) -> &'static str {
         }
         Ok(vm.number(kingy::driver_setup(words).map_or(-1., |n| n as f64)))
     });
+    if let [kind @ (70 | 71), action @ 0..=2, retries @ 1..=4] = request {
+        if kingy::driver_setup([99, 0, 0, 0, 0, 0]) != Some(*kind as u64) {
+            return "denied";
+        }
+        let (source, station) = if *kind == 70 {
+            (include_str!("../../../drivers/js/ath5k.js"), "arStation")
+        } else {
+            (
+                include_str!("../../../drivers/js/iwlwifi.js"),
+                "intelStation",
+            )
+        };
+        let script = format!(
+            "'use strict';\n{}\n{source}\nstation({action},{retries},setup,{station});",
+            include_str!("../../../drivers/js/station.js")
+        );
+        return if vm.eval_script(&script, "station.js").is_ok() {
+            "ok"
+        } else {
+            "error"
+        };
+    }
     macro_rules! probe {
         ($file:literal, $name:literal) => {
             (

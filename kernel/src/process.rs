@@ -73,6 +73,8 @@ struct Task {
 #[derive(Clone, Copy)]
 struct Call {
     trial_start: Option<u64>,
+    driver: bool,
+    operation: Option<[u64;6]>,
     caller: usize, // 返事を待っているタスク
     buf: usize,    // 返事を書く場所（caller のアドレス空間の番地）
     len: usize,
@@ -408,6 +410,17 @@ fn create(app: usize, binary: &[u8], entry: usize, permissions: u8, argument: &[
 // 動いているタスクは、返事が来るまで待つ。返事は buf に入るだけ写して、その大きさを返す
 // request は parts をつないだもの
 pub fn call(app: usize, binary: &[u8], entry: usize, permissions: u8, parts: &[&[u8]], buf: usize, len: usize) -> Option<u64> {
+    service(app, binary, entry, permissions, parts, buf, len, None)
+}
+
+// 署名を検査したホストからの機器操作だけを呼び出し元に返す。関数やアドレスは共有しない。
+pub fn drive(app: usize, binary: &[u8], entry: usize, request: &[u8], mut run: impl FnMut([u64;6])->Option<u64>) -> bool {
+    service(app, binary, entry, 0, &[request], 0, 0, Some(&mut run)) == Some(0)
+}
+
+type Operation<'a> = &'a mut dyn FnMut([u64;6])->Option<u64>;
+
+fn service(app: usize, binary: &[u8], entry: usize, permissions: u8, parts: &[&[u8]], buf: usize, len: usize, mut driver: Option<Operation<'_>>) -> Option<u64> {
     if count(Kind::Service) >= SERVICES {
         return None;
     }
@@ -423,11 +436,27 @@ pub fn call(app: usize, binary: &[u8], entry: usize, permissions: u8, parts: &[&
     tasks()[task].shared = shared;
 
     let caller = current();
-    tasks()[task].call = Some(Call { caller, buf, len, trial_start: None });
+    tasks()[task].call = Some(Call { caller, buf, len, trial_start: None, driver: driver.is_some(), operation: None });
     tasks()[caller].result = None;
-    tasks()[caller].waiting = true;
-    schedule(); // サービスが終わるまで、ここには戻ってこない
-    tasks()[caller].result
+    loop {
+        tasks()[caller].waiting = true;
+        schedule();
+        // サービスが終了した場合、同じタスク番号がすでに再利用されていることもある。
+        let Some(run) = driver.as_mut() else {return tasks()[caller].result};
+        let Some(args) = tasks()[task].call.as_mut()
+            .filter(|call|call.caller == caller && call.driver)
+            .and_then(|call| call.operation.take()) else {return tasks()[caller].result};
+        let start = crate::timer::ticks();
+        let result = run(args);
+        // 機器応答を待った時間は JS の実行時間に含めない。
+        let elapsed = crate::timer::ticks().wrapping_sub(start);
+        let child = &mut tasks()[task];
+        if let Some(t) = child.call.as_mut().and_then(|c|c.trial_start.as_mut()) {
+            *t = t.wrapping_add(elapsed);
+        }
+        child.result = result;
+        child.waiting = false;
+    }
 }
 
 // 動いているアプリと同じものを、子のタスクとして起動する（embed.rs）。子のタスクの番号を返す
@@ -597,7 +626,9 @@ pub fn reply(data: &[u8]) {
         return;
     };
     let caller = &mut tasks()[call.caller];
-    if call.caller == HOME {
+    if call.driver {
+        caller.result = Some(u64::from(data != b"ok"));
+    } else if call.caller == HOME {
         caller.result = Some(u64::from(!crate::js_driver::profiles::reply(data)));
     } else if paging::copy_to_user(caller.space, call.buf, &data[..data.len().min(call.len)]) {
         caller.result = Some(data.len() as u64);
@@ -1313,8 +1344,15 @@ pub fn begin_trial() -> bool {
 const TRIAL_LIMIT: usize = 32 << 20;
 
 // HOME からの呼び出しは、起動時に署名を確かめたホストだけ。
-pub fn boot_driver() -> bool {
-    tasks()[current()].call.is_some_and(|call| call.caller == HOME && call.trial_start.is_some())
+pub fn driver_operation(args: [u64;6]) -> Option<u64> {
+    let task = current();
+    let call = tasks()[task].call.as_mut().filter(|c|c.driver && c.trial_start.is_some())?;
+    call.operation = Some(args);
+    let caller = call.caller;
+    tasks()[task].waiting = true;
+    tasks()[caller].waiting = false;
+    schedule();
+    tasks()[task].result.take()
 }
 
 pub fn trial_start(task: usize) -> Option<u64> {

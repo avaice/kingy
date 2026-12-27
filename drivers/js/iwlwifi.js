@@ -16,3 +16,49 @@ function iwlwifi(device, io) {
     radio.command(0, 0x77, [0]);           // POWER_TABLE
     return radio.commit("Intel Wi-Fi 6 AX200");
 }
+
+const intelStation = {
+    offChannel: true,
+    power(step) {
+        if (step(40)) return;
+        step(2);
+        const versions = step(41);
+        const cap = n => !!(step(42, n >>> 5) & (1 << (n & 31)));
+        // TX_CMD 8 以前は CCK と OFDM の指定が異なる。
+        step(43, (versions & 255) > 8 ? 0x41004000 : 0x400d420a);
+        step(44); // INIT_EXTENDED_CFG
+        step(45); // NVM_ACCESS_COMPLETE
+        const regulatory = step(46) && cap(1);
+        step(47); // 起動時に登録したファームウェア命令
+        let offset = versions & (1 << 24) ? 28 : 24;
+        let stride = offset === 28 ? 4 : 2;
+        if (regulatory) {
+            step(48, +!!((versions & (1 << 25)) || cap(29)));
+            offset = ((versions >>> 8) & 255) >= 8 ? 24 : cap(89) ? 20 : 16;
+            stride = 4;
+        }
+        step(49, offset | stride << 8 | regulatory << 16 | cap(48) << 17);
+        step(50, (versions >>> 16) & 255);
+    },
+    search(step) { return step(3); },
+    prepare(step) {
+        step(20); // MAC を追加
+        step(21); // ビーコンフィルター
+        step(22); // リンクを追加
+        step(23); // チャンネル
+        step(24); // 受信チェーン
+        step(25); // リンクを有効にする
+        step(26); // レート、QoS
+        step(27); // AP
+        step(28); // 管理キュー
+        step(29); // データキュー
+    },
+    associated(step) {
+        step(30); // AID
+        step(31); // MAC の更新
+        step(32); // ビーコン時刻
+        step(33); // マルチキャスト
+        step(34); // 省電力
+    },
+    connected(step) { step(35); } // レート制御
+};

@@ -313,8 +313,8 @@ pub fn changed() {
 fn handle(number: u64, args: [u64; 6]) -> u64 {
     if process::trial_start(process::current()).is_some() {
         process::finish_close_request();
-        if number == DRIVER_SETUP && process::boot_driver() {
-            return crate::js_driver::setup(args).unwrap_or(ERROR);
+        if number == DRIVER_SETUP {
+            return process::driver_operation(args).unwrap_or(ERROR);
         }
         if !matches!(number, GROW | RESERVE | RELEASE | DISCARD | RESIDENT | REPLY | EXIT | PANIC | TIME | TICKS_PER_SECOND) {
             return ERROR;
