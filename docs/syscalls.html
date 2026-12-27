@@ -60,7 +60,8 @@ int 0x80
   <li>権限が足りないときは <code>ERROR</code> を返さず、タスクが止まる（<a href="permissions.html#deny">権限がないとき</a>）。</li>
   <li>権限があっても、ユーザーの確認が要るものがある（READ_SYSTEM_LOG、READ_SYSCALL_LOG、APPLY_UPDATE、INSTALL_APP、REMOVE_APP、FORMAT_DRIVE）。拒否されたときの戻り値は各表の説明に書いた（<a href="permissions.html#confirm">ユーザーの確認</a>）。</li>
   <li>持てる権限は、アプリが宣言した分と INTERACTIVE、コネクタ経由のサービスが宣言した分だけ。UPDATE は検証済みの更新アプリ、SYSTEM はシェルだけ（<a href="permissions.html#grant">付与</a>）。</li>
-  <li>ポインタは、ユーザー領域（アプリの先頭より後ろ、<code>0x0000_8000_0000_0000</code> より前）の、ページがある（RESERVE で予約した所を含む）場所を指していなければならない。外れていれば <code>ERROR</code>。</li>
+  <li>ポインタは、ユーザー領域（アプリの先頭より後ろ、<code>0x0000_8000_0000_0000</code> より前）の、ページがある（RESERVE で予約した所を含む）場所を指していなければならない。外れていれば <code>ERROR</code>。結果を書くバッファは、書けるページ（機械語、読み取り専用のデータ、PROTECT で実行に切り替えたページではないもの）になければならない。</li>
+  <li>書けないページに書いたアプリと、実行できないページを実行したアプリは止まる。ヒープ、スタック、<code>.data</code> は実行できない。CPU に実行を禁じる機能がなければ、書き込みだけを禁じる。</li>
   <li>「addr, len」の組は、バッファの先頭の番地と長さ（バイト）。</li>
   <li>パス（path）は USB メモリのルートからの道すじ（<code>memo/a.txt</code>）。1024 バイトまで。1 つの名前は UTF-16 で 255 文字まで。</li>
   <li>画面を持たないタスク（コネクタ経由のサービス）は、SURFACE と PRESENT が <code>ERROR</code> になる。</li>
@@ -502,13 +503,19 @@ int 0x80
       <td>16</td><td>GROW</td><td>-</td>
       <td>bytes</td>
       <td>新しく使える場所の先頭</td>
-      <td>ヒープを伸ばす。ヒープは 256 MB まで</td>
+      <td>ヒープを伸ばす。ヒープは 256 MB まで。実行できない</td>
     </tr>
     <tr>
       <td>70</td><td>RESERVE</td><td>-</td>
       <td>bytes, guard</td>
       <td>先頭</td>
-      <td>ページ単位で予約する。0 で埋まっていて、メモリはさわった時に使う。guard が 1 なら、先頭の 1 ページはさわれない</td>
+      <td>ページ単位で予約する。0 で埋まっていて、メモリはさわった時に使う。guard が 1 なら、先頭の 1 ページはさわれない。実行できない（PROTECT で切り替えられる）</td>
+    </tr>
+    <tr>
+      <td>130</td><td>PROTECT</td><td>-</td>
+      <td>addr, bytes, code</td>
+      <td>0、<code>ERROR</code></td>
+      <td>予約した範囲を、code が 1 なら実行だけ、0 なら読み書きだけできるようにする。はじめは読み書き。1 にする前に、すべてのページにさわっておく</td>
     </tr>
     <tr>
       <td>71</td><td>RELEASE</td><td>-</td>
@@ -897,7 +904,7 @@ int 0x80
   </tbody>
 </table>
 
-<p>最初のスレッド以外が呼べるのは、上の表のほかに TIME、TICKS_PER_SECOND、ENTROPY、MEMORY、GROW、RESERVE、RELEASE、DISCARD、RESIDENT、LANGUAGE、LOG、WAIT、PANIC、EXIT だけ。ほかは <code>ERROR</code>。</p>
+<p>最初のスレッド以外が呼べるのは、上の表のほかに TIME、TICKS_PER_SECOND、ENTROPY、MEMORY、GROW、RESERVE、RELEASE、DISCARD、PROTECT、RESIDENT、LANGUAGE、LOG、WAIT、PANIC、EXIT だけ。ほかは <code>ERROR</code>。</p>
 
 <h3>終了コード</h3>
 

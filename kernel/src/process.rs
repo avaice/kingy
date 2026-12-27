@@ -553,6 +553,18 @@ pub fn unmap(virt: usize, pages: usize) -> usize {
     freed
 }
 
+// 動いているアプリの番地 virt から pages ページを、実行（code）か読み書きに切り替える。実行に切り替えるとき、まだないページがあれば false
+pub fn protect(virt: usize, pages: usize, code: bool) -> bool {
+    let space = space();
+    if code && (0..pages).any(|page| !paging::is_mapped(space, virt + page * memory::PAGE_SIZE)) {
+        return false;
+    }
+    paging::protect(space, virt, pages, if code { paging::Access::Code } else { paging::Access::Data });
+    paging::forget();
+    sharing_cores().for_each(cores::forget_pages);
+    true
+}
+
 // 他のタスクに順番を譲る。どこにもやることがなければ、次の割り込みまで CPU を止める（割り込みを止めた状態で呼ぶ）
 pub fn rest() {
     let now = crate::timer::ticks();
@@ -1210,11 +1222,6 @@ pub fn direct_buffer(task: usize) -> Option<usize> {
 
 pub fn space() -> usize {
     tasks()[current()].space
-}
-
-// 動いているアプリの先頭から、ほかのタスクと共有している読み取り専用の大きさ
-pub fn shared() -> usize {
-    tasks()[current()].shared
 }
 
 pub fn heap_end() -> &'static mut usize {

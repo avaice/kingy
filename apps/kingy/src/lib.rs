@@ -140,6 +140,7 @@ const SET_KEYBOARD: u64 = 120;
 const RESERVE: u64 = 70;
 const RELEASE: u64 = 71;
 const DISCARD: u64 = 72;
+const PROTECT: u64 = 130;
 const RESIDENT: u64 = 73;
 const SPAWN_CHILD: u64 = 75;
 const PLACE_CHILD: u64 = 76;
@@ -614,6 +615,11 @@ pub fn release(addr: usize, bytes: usize) -> bool {
 // madvise(DONTNEED) と同じ。ページだけ返して予約は残す。次にさわると 0 で埋まった新しいページが来る
 pub fn discard(addr: usize, bytes: usize) -> bool {
     ok(syscall(DISCARD, [addr as u64, bytes as u64, 0, 0, 0, 0])).is_some()
+}
+
+// 予約した範囲（ページ境界から）を、実行（true）か読み書き（false）に切り替える。はじめは読み書き。両方はできない。実行に切り替える前に、全部のページに書いておく
+pub fn executable(addr: usize, bytes: usize, on: bool) -> bool {
+    ok(syscall(PROTECT, [addr as u64, bytes as u64, on as u64, 0, 0, 0])).is_some()
 }
 
 // ヒープと予約の中で、いまページを持っている量（byte）

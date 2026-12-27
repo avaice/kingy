@@ -1,7 +1,8 @@
 """./dev.sh check: QEMU を画面なしで起動し、COM1 に出るログの行で合否を決める。
 
-  check.py [--app 名前] [--test] [--expect 行]... [--ready 行] [--keys 行 キー,キー]... [--timeout 秒] [--hold 秒] -- <QEMU のコマンド>
+  check.py [--app 名前] [--test | --crash] [--expect 行]... [--ready 行] [--keys 行 キー,キー]... [--timeout 秒] [--hold 秒] -- <QEMU のコマンド>
 
+--crash: --app のアプリが「名前: crash next」を出し、そのあとに止められたら成功
 --keys: その行が出たら、キー（QEMU の qcode）を順に押す
 
 成功: home: ready（--ready で変えられる。インストーラーは installer: ready）と --expect の行が出る。--app なら、そのアプリが開く（--test なら「名前: test ok」が出る）。
@@ -34,6 +35,7 @@ BAD = [
     re.compile(r"^home: (?!ready$)"),  # アプリを開けなかった（launcher.rs の fail）
     re.compile(r"^autorun: "),
 ]
+KILLED = 2**64 - 1  # カーネルが止めたアプリの終了コード（kernel/src/user.rs）
 TAIL = 40
 
 
@@ -41,6 +43,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--app")
     parser.add_argument("--test", action="store_true")
+    parser.add_argument("--crash", action="store_true")
     parser.add_argument("--expect", action="append", default=[])
     parser.add_argument("--ready", default="home: ready")
     parser.add_argument("--keys", nargs=2, action="append", default=[], metavar=("LINE", "KEYS"))
@@ -88,7 +91,8 @@ def watch(process, log, args):
     keys = list(args.keys)
     ready = False
     opened = args.app is None
-    tested = not args.test
+    tested = not (args.test or args.crash)
+    crashing = False
     skipped = False
     passed_at = None
     lines = []
@@ -105,6 +109,12 @@ def watch(process, log, args):
                     # カーネルのパニックは、時刻を付けずに COM1 に直接書かれる
                     match = LINE.match(line)
                     text = match.group(1) if match else line
+                    if args.crash and text == f"{args.app}: crash next":
+                        crashing = True
+                    if crashing and text.startswith(f"crash {args.app} code {KILLED} "):
+                        crashing = False
+                        tested = True
+                        continue
                     for bad in BAD:
                         if bad.search(text):
                             return False, text, lines
@@ -132,7 +142,7 @@ def watch(process, log, args):
             if process.poll() is not None:
                 return False, f"QEMU exited ({process.returncode})", lines
             if passed_at is None and elapsed > args.timeout:
-                missing = [name for name, done in [(args.ready, ready), (f"open {args.app}", opened), (f"{args.app}: test ok", tested)] if not done]
+                missing = [name for name, done in [(args.ready, ready), (f"open {args.app}", opened), (f"crash {args.app}" if args.crash else f"{args.app}: test ok", tested)] if not done]
                 return False, f"timeout {args.timeout:g}s, missing: {', '.join(missing + expected)}", lines
             time.sleep(0.05)
 

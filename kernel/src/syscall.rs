@@ -174,6 +174,7 @@ const WAKE_ADDRESS: u64 = 126;
 const CORES: u64 = 127;
 const WAKE: u64 = 128;
 const FIND_SERVICES: u64 = 129;
+const PROTECT: u64 = 130;
 const EXIT: u64 = u64::MAX - 1;
 const ERROR: u64 = u64::MAX;
 
@@ -197,7 +198,7 @@ fn needs(number: u64) -> u8 {
 
 // アプリの2つ目からのスレッドも呼べる。ほかは、画面やファイルなどを途中まで扱ったまま重ならないように、最初のスレッドだけ
 fn any_thread(number: u64) -> bool {
-    matches!(number, TIME | TICKS_PER_SECOND | ENTROPY | MEMORY | GROW | RESERVE | RELEASE | DISCARD | RESIDENT | LANGUAGE | LOG | WAIT | SPAWN_THREAD | EXIT_THREAD | WAIT_ADDRESS | WAKE_ADDRESS | CORES | WAKE | PANIC | EXIT)
+    matches!(number, TIME | TICKS_PER_SECOND | ENTROPY | MEMORY | GROW | RESERVE | RELEASE | DISCARD | PROTECT | RESIDENT | LANGUAGE | LOG | WAIT | SPAWN_THREAD | EXIT_THREAD | WAIT_ADDRESS | WAKE_ADDRESS | CORES | WAKE | PANIC | EXIT)
 }
 
 // システムコールの名前（ログに出す）
@@ -224,7 +225,7 @@ pub fn name(number: u64) -> &'static [u8] {
         FULLSCREEN => b"FULLSCREEN", WINDOW_SIZE => b"WINDOW_SIZE", RESIZE_WINDOW => b"RESIZE_WINDOW", KILL => b"KILL", SYSTEM_INFO => b"SYSTEM_INFO",
         CLIPBOARD_WRITE => b"CLIPBOARD_WRITE", CLIPBOARD_READ => b"CLIPBOARD_READ", DRIVES => b"DRIVES", REVISION => b"REVISION", LAUNCH => b"LAUNCH", OVERLAY => b"OVERLAY", FOCUSED => b"FOCUSED",
         LOCK_POINTER => b"LOCK_POINTER", POLL_MOTION => b"POLL_MOTION",
-        RESERVE => b"RESERVE", RELEASE => b"RELEASE", DISCARD => b"DISCARD", RESIDENT => b"RESIDENT",
+        RESERVE => b"RESERVE", RELEASE => b"RELEASE", DISCARD => b"DISCARD", PROTECT => b"PROTECT", RESIDENT => b"RESIDENT",
         SPAWN_CHILD => b"SPAWN_CHILD", PLACE_CHILD => b"PLACE_CHILD", SEND => b"SEND", RECEIVE => b"RECEIVE",
         CHILD_FOCUS => b"CHILD_FOCUS", PARENT => b"PARENT", TIMEZONE => b"TIMEZONE", SET_TIMEZONE => b"SET_TIMEZONE",
         WIFI_STATUS => b"WIFI_STATUS", WIFI_SCAN => b"WIFI_SCAN", SET_WIFI => b"SET_WIFI", RESTART_INSTALLER => b"RESTART_INSTALLER",
@@ -355,6 +356,7 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         GROW => grow(args[0]),
         RESERVE => crate::reserve::reserve(process::current(), args[0] as usize, args[1] == 1).map_or(ERROR, |addr| addr as u64),
         RELEASE => if !process::doomed() && crate::reserve::release(args[0] as usize, args[1] as usize) { 0 } else { ERROR },
+        PROTECT => if args[2] <= 1 && !process::doomed() && crate::reserve::protect(args[0] as usize, args[1] as usize, args[2] == 1) { 0 } else { ERROR },
         DISCARD => if !process::doomed() && crate::reserve::discard(args[0] as usize, args[1] as usize) { 0 } else { ERROR },
         RESIDENT => process::resident_pages() as u64,
         READ_FILE => read_file(args[0], args[1], args[2], args[3], args[4]),
@@ -587,6 +589,10 @@ fn pack_size((width, height): (usize, usize)) -> u64 {
 }
 
 fn user_slice(addr: u64, len: u64) -> Option<&'static [u8]> {
+    checked_slice(addr, len, false)
+}
+
+fn checked_slice(addr: u64, len: u64, write: bool) -> Option<&'static [u8]> {
     if len == 0 {
         return Some(&[]); // 空のスライスの番地は、でたらめなことがある
     }
@@ -595,24 +601,18 @@ fn user_slice(addr: u64, len: u64) -> Option<&'static [u8]> {
         return None;
     }
     // ページのない番地にさわると、カーネルの中のページフォルトになって OS ごと止まる
-    if !paging::user_buffer_mapped(process::space(), addr as usize, len as usize) {
+    if !paging::user_buffer_mapped(process::space(), addr as usize, len as usize, write) {
         return None;
     }
     Some(unsafe { core::slice::from_raw_parts(addr as *const u8, len as usize) })
 }
 
-// カーネルが書いてよい、アプリの場所。共有のフォントやアプリの読み取り専用の部分にかかるものは書かせない
+// カーネルが書いてよい、アプリの場所。共有のフォントや機械語など、アプリが書けない所にかかるものは書かせない
 fn user_slice_mut(addr: u64, len: u64) -> Option<&'static mut [u8]> {
     if len == 0 {
         return Some(&mut []); // 番地が 0 だと、Some のつもりでも None になる
     }
-    user_slice(addr, len)?;
-    if addr < user::SHARED_END as u64 && addr + len > user::SHARED_BASE as u64 {
-        return None;
-    }
-    if addr < (paging::USER_BASE + process::shared()) as u64 {
-        return None; // ほかのタスクと共有している、アプリの読み取り専用の部分
-    }
+    checked_slice(addr, len, true)?;
     Some(unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len as usize) })
 }
 
