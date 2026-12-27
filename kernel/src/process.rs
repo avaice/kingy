@@ -440,6 +440,8 @@ fn service(app: usize, binary: &[u8], entry: usize, permissions: u8, parts: &[&[
     let caller = current();
     tasks()[task].call = Some(Call { caller, buf, len, trial_start: None, driver: driver.is_some(), operation: None });
     tasks()[caller].result = None;
+    let mut started = crate::timer::ticks();
+    let mut operations = 0;
     loop {
         tasks()[caller].waiting = true;
         schedule();
@@ -449,13 +451,24 @@ fn service(app: usize, binary: &[u8], entry: usize, permissions: u8, parts: &[&[
             .filter(|call|call.caller == caller && call.driver)
             .and_then(|call| call.operation.take()) else {return tasks()[caller].result};
         let start = crate::timer::ticks();
-        let result = run(args);
+        // JS 実行時間とは別に、機器待ちを含む一連の操作にも上限を設ける。
+        operations += 1;
+        let exhausted = operations > 32768 || start.wrapping_sub(started) >= 60000;
+        let result = if exhausted { None } else { run(args) };
         // 機器応答を待った時間は JS の実行時間に含めない。
         let elapsed = crate::timer::ticks().wrapping_sub(start);
         let child = &mut tasks()[task];
         if let Some(t) = child.call.as_mut().and_then(|c|c.trial_start.as_mut()) {
             // 受信した入力ごとに実行時間を区切る。割り込みやポーリングから JS は呼ばない。
-            *t = if args[0] == 200 && result.is_some_and(|n|n>0) {crate::timer::ticks()} else {t.wrapping_add(elapsed)};
+            if args[0] == 200 && result.is_some_and(|n| n > 0) {
+                operations = 0;
+                started = crate::timer::ticks();
+                *t = started;
+            } else if exhausted || crate::timer::ticks().wrapping_sub(started) >= 60000 {
+                *t = crate::timer::ticks().wrapping_sub(5000);
+            } else {
+                *t = t.wrapping_add(elapsed);
+            }
         }
         child.result = result;
         child.waiting = false;
@@ -1360,6 +1373,7 @@ pub fn driver_operation(args: [u64;6]) -> Option<u64> {
     tasks()[task].waiting = true;
     tasks()[caller].waiting = false;
     schedule();
+    finish_close_request();
     tasks()[task].result.take()
 }
 

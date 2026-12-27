@@ -138,3 +138,8 @@ for (const spi of [false,true]) {
     assert.deepEqual(rows[3],spi?[-182,6089,6570]:[-150,6730,7600]);
     assert.deepEqual(rows.slice(6).flat(),[168,169,60,172,170,171,64,65,66,127,129,128]);
 }
+
+const checkStation=runInNewContext(["station","iwlwifi","test_station"]
+    .map(file=>readFileSync(new URL(file+".js",import.meta.url),"utf8")).join("\n")+"\ncheckStation");
+assert(checkStation(6,0));
+assert(checkStation(36,1));

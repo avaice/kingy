@@ -603,7 +603,7 @@ impl WifiDevice for Wifi {
         (self.last_pn, self.group_pn, self.left, self.tx_pn) = (0, [0; 4], None, 0);
         Ok(())
     }
-    fn link_step(&mut self, step: u8) -> Result<(), &'static [u8]> {
+    fn link_step(&mut self, step: u8, _data: &[u8]) -> Result<(), &'static [u8]> {
         let bss = self.bss.ok_or(b"no BSS".as_slice())?;
         match step {
             20 => self.tune(bss.channel)?,

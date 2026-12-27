@@ -26,8 +26,9 @@ put() {
     printf %s "$2" > "$work/data"
     mcopy -o -i "$fat" "$work/data" "$dir/$1"
 }
+expected=(--expect 'js: configured' --expect 'js: activated slot 0')
 boot() {
-    python3 tools/check.py --timeout 60 --hold 5 --expect 'js: configured' --expect 'js: activated slot 0' "$@" -- "${qemu[@]}" \
+    python3 tools/check.py --timeout 60 --hold 5 "${expected[@]}"  "$@" -- "${qemu[@]}" \
         -m 512M -device qemu-xhci,id=usb \
         -drive "if=none,id=bootdisk,file=$disk,format=raw" -device usb-storage,bus=usb.0,drive=bootdisk,bootindex=0 \
         -device usb-mouse,bus=usb.0,port=2 -netdev user,id=net0 -device e1000,netdev=net0 \
@@ -53,3 +54,10 @@ put 0a.json '{"slot":0,"source":"return hid.pointer(0x627,1,0,0,b=>{while(true){
 put 0s.json b-a0
 boot --move 'home: ready' --expect 'js: pointer fallback'
 state b--2
+
+# 署名のないホストはカーネルから呼ばれず、保留中の版にも触れない。
+put 0s.json b-a0
+mcopy -o -i "$fat" "$out/driverhost.bin" ::/apps/driverhost
+expected=(--expect 'js: setup failed')
+boot
+state b-a0

@@ -1,7 +1,7 @@
 // 起動後の無線制御。PSK と鍵は 802.11 の共通処理に残す。
 function station(action, retries, io, transport) {
-    function step(op, arg = 0) {
-        const result = io(op, arg);
+    function step(op, arg = 0, ...words) {
+        const result = io(op, arg, ...words);
         if (result < 0) throw Error("radio operation failed " + op);
         return result;
     }

@@ -695,34 +695,50 @@ impl WifiDevice for Wifi {
 
         Ok(())
     }
-    fn link_step(&mut self, step: u8) -> Result<(), &'static [u8]> {
-        let bss = self.bss.ok_or(b"no BSS".as_slice())?;
-        let mask = cmd::LINK_ACTIVE | cmd::LINK_RATES | cmd::LINK_QOS;
-        let mac = self.mac;
-        let aid = self.assoc.and_then(Result::ok).unwrap_or(0);
-        match step {
-            20 => self.command(cmd::MAC_CONFIG, &cmd::mac_config(true, &mac, None).0)?,
-            21 => self.command(cmd::BEACON_FILTER, &cmd::beacon_filter().0)?,
-            22 => self.command(cmd::LINK_CONFIG, &cmd::link_config(true, &mac, None, false, 0, false).0)?,
-            23 => self.command(cmd::PHY_CONTEXT, &cmd::phy_context(bss.channel, self.wide_channels).0)?,
-            24 => self.command(cmd::RLC_CONFIG, &cmd::rlc_config().0)?,
-            25 => self.command(cmd::LINK_CONFIG, &cmd::link_config(false, &mac, None, true, 0, false).0)?,
-            26 => self.command(cmd::LINK_CONFIG, &cmd::link_config(false, &mac, Some(&bss), true, mask, true).0)?,
-            27 => self.command(cmd::STA_CONFIG, &cmd::sta_config(&bss.bssid, 0).0)?,
-            28 => self.trans.mgmt = self.add_queue(cmd::MGMT_TID, MGMT_QUEUE_SIZE)?,
-            29 => self.trans.data = self.add_queue(0, DATA_QUEUE_SIZE)?,
-            30 => self.command(cmd::STA_CONFIG, &cmd::sta_config(&bss.bssid, aid).0)?,
-            31 => self.command(cmd::MAC_CONFIG, &cmd::mac_config(false, &mac, Some(aid)).0)?,
-            32 => self.command(
-                cmd::LINK_CONFIG,
-                &cmd::link_config(false, &mac, Some(&bss), true, cmd::LINK_BEACON_TIMING, true).0,
-            )?,
-            33 => self.command(cmd::MCAST_FILTER, &cmd::mcast_filter(&bss.bssid).0)?,
-            34 => self.command(cmd::MAC_POWER_TABLE, &cmd::mac_power().0)?,
-            35 => self.command(cmd::TLC_MNG_CONFIG, &cmd::tlc_config(bss.channel, self.chains).0)?,
+    fn link_info(&self, field:u64) -> Option<u32> {
+        let bss = self.bss?;
+        let low = |m: Mac| u32::from_le_bytes([m[0],m[1],m[2],m[3]]);
+        let high = |m: Mac| u16::from_le_bytes([m[4],m[5]]) as u32;
+        Some(match field {
+            0 => bss.channel as u32 | (self.chains as u32)<<8 | (self.wide_channels as u32)<<16
+                | (bss.short_preamble() as u32)<<17 | (bss.short_slot() as u32)<<18,
+            1 => self.assoc.and_then(Result::ok).unwrap_or(0) as u32,
+            2 => low(self.mac),
+            3 => high(self.mac),
+            4 => low(bss.bssid),
+            5 => high(bss.bssid),
+            6 => bss.beacon_interval as u32 | (bss.dtim_period as u32)<<16,
+            7..=9 => {
+                let i = (field as usize - 7)*4;
+                u32::from_le_bytes(bss.basic_rates[i..i+4].try_into().ok()?)
+            }
+            _ => return None,
+        })
+    }
+    fn link_step(&mut self, step: u8, data: &[u8]) -> Result<(), &'static [u8]> {
+        if self.bss.is_none() { return Err(b"no BSS"); }
+        // 許可する命令と長さを限定する。キューの物理アドレスは JS に渡さない。
+        let id = match (step,data.len()) {
+            (20|31,52) => cmd::MAC_CONFIG,
+            (21,60) => cmd::BEACON_FILTER,
+            (22|25|26|32,208) => cmd::LINK_CONFIG,
+            (23,32) => cmd::PHY_CONTEXT,
+            (24,32) => cmd::RLC_CONFIG,
+            (27|30,96) => cmd::STA_CONFIG,
+            (28,0) => {
+                self.trans.mgmt = self.add_queue(cmd::MGMT_TID, MGMT_QUEUE_SIZE)?;
+                return Ok(());
+            }
+            (29,0) => {
+                self.trans.data = self.add_queue(0, DATA_QUEUE_SIZE)?;
+                return Ok(());
+            }
+            (33,12) => cmd::MCAST_FILTER,
+            (34,40) => cmd::MAC_POWER_TABLE,
+            (35,28) => cmd::TLC_MNG_CONFIG,
             _ => return Err(b"invalid link command"),
-        }
-        Ok(())
+        };
+        self.command(id,data)
     }
     fn request(&mut self, assoc: bool, ms: u64) -> Result<u64, &'static [u8]> {
         let bss = self.bss.ok_or(b"no BSS".as_slice())?;

@@ -34,17 +34,14 @@ const SD_FMT: usize = 0x12; // 16bit。音の形式
 const SD_BDPL: usize = 0x18; // 32bit。BDL（バッファの番地と長さの表）の番地
 const SD_BDPU: usize = 0x1C;
 
-const CRST: u32 = 1 << 0; // GCTL: 0 = リセット中
 const POINTER_RESET: u16 = 1 << 15; // CORBRP・RIRBWP: 行を 0 に戻す
 const RING_RUN: u8 = 1 << 1; // CORBCTL・RIRBCTL: 表を使い始める
 const RIRB_NOTIFY: u8 = 1 << 0; // RIRBCTL: 返事が届いたら RIRBSTS に印をつける
 const RIRB_CLEAR: u8 = 0b101; // RIRBSTS: 印を消す
-const SD_RESET: u32 = 1 << 0;
 const SD_RUN: u32 = 1 << 1;
 
 const RING_ROWS: usize = 256; // CORB は1行 4byte、RIRB は1行 8byte
 const RING_SIZE_256: u8 = 2; // CORBSIZE・RIRBSIZE: 256行
-const STREAM_TAG: u32 = 1; // ストリームの番号（コントローラとコーデックで合わせる。0 は「使わない」）
 const FORMAT: u16 = 0x0011; // 48kHz・16bit・2ch
 const BUFFER_PAGES: usize = 32; // 約0.68秒ぶん
 const BUFFER_SIZE: usize = BUFFER_PAGES * 4096;
@@ -52,11 +49,6 @@ const BUFFER_SIZE: usize = BUFFER_PAGES * 4096;
 // コーデックへの命令（下位に値を足して送る）
 
 const MAX_AMPS: usize = 8;
-const AMP_STEPS: u32 = 0x7f00;
-const AMP_MUTE: u32 = 128;
-const AMP_OUT: u32 = 1 << 15;
-const AMP_BOTH: u32 = 3 << 12;
-const SET_AMP: u32 = 3 << 16;
 const GET_PIN_SENSE: u32 = 0xf0900;
 const GET_POWER: u32 = 0xf0500;
 const SET_POWER: u32 = 0x70500;
@@ -68,7 +60,7 @@ struct Hda {
     codec: u32,
     buffer: usize,
     stream: usize,
-    amps: [(u32, u32); MAX_AMPS],
+    amps: [(u32, [u32; 33]); MAX_AMPS],
     amp_count: usize,
     speaker: Option<Speaker>,
     programs: [[(u32, u32); 32]; 2],
@@ -105,30 +97,6 @@ impl Hda {
         unsafe { write_volatile((self.regs + reg) as *mut u32, value) }
     }
 
-    fn init(&mut self, regs: usize) -> Result<u16, &'static str> {
-        self.regs = regs;
-        self.amp_count = 0;
-        self.write32(GCTL, 0);
-        wait(|| self.read32(GCTL) & CRST == 0).ok_or("controller did not enter reset")?;
-        timer::delay_us(1000);
-        self.write32(GCTL, CRST);
-        wait(|| self.read32(GCTL) & CRST != 0).ok_or("controller did not leave reset")?;
-        timer::delay_us(1000); // コーデックが名乗り出るのを待つ
-        let codecs = self.read16(STATESTS);
-        if codecs & 0x7FFF == 0 {
-            return Err("no codec");
-        }
-
-        if self.buffer == 0 {
-            // 前のコントローラで失敗していたら、そのとき借りたものを使う
-            self.corb = memory::alloc().ok_or("out of memory")?; // CORB（1KB）・BDL・RIRB（2KB）を1ページに置く
-            self.buffer = memory::alloc_contiguous(BUFFER_PAGES).ok_or("out of memory")?;
-        }
-        self.rirb = self.corb + 0x800;
-        self.start_rings();
-
-        Ok(codecs)
-    }
     fn start_rings(&mut self) {
         self.write8(CORBSIZE, RING_SIZE_256);
         self.write32(CORBLBASE, self.corb as u32);
@@ -173,6 +141,7 @@ impl Hda {
         buffer: usize,
         size: usize,
         format: u16,
+        tag: u32,
     ) -> Result<(), &'static str> {
         let bdl = self.corb + 0x400;
         let gcap = self.read16(GCAP) as usize;
@@ -180,13 +149,6 @@ impl Hda {
             return Err("no output stream");
         }
         let stream = STREAMS + (gcap >> 8 & 0xF) * 0x20;
-        self.write32(stream + SD_CTL, SD_RESET);
-        wait(|| self.read32(stream + SD_CTL) & SD_RESET != 0)
-            .ok_or("stream did not enter reset")?;
-        self.write32(stream + SD_CTL, 0);
-        wait(|| self.read32(stream + SD_CTL) & SD_RESET == 0)
-            .ok_or("stream did not leave reset")?;
-
         // BDL は2行以上の決まりなので、バッファを半分ずつ登録する
         for half in 0..2 {
             let row = (bdl + half * 16) as *mut u64;
@@ -200,27 +162,21 @@ impl Hda {
         self.write32(stream + SD_CBL, size as u32);
         self.write16(stream + SD_LVI, 1);
         self.write16(stream + SD_FMT, format);
-        self.write32(stream + SD_CTL, STREAM_TAG << 20);
-        self.write32(stream + SD_CTL, STREAM_TAG << 20 | SD_RUN);
+        self.write32(stream + SD_CTL, tag << 20);
+        self.write32(stream + SD_CTL, tag << 20 | SD_RUN);
         self.stream = stream;
         Ok(())
     }
 
-    // 1段につき 3dB 下げる。目盛りは、下位 7bit が 0dB の位置、bit16〜22 + 1 が1目盛りの大きさ（0.25dB 単位）。
-    // 大きさを変えられないアンプ（端子の消音だけのアンプなど）は、無音のとき以外そのまま
+    // 音量変更は割り込みからも呼ばれる。JS が作ったコマンド表を参照する。
     fn set_amps(&self, level: usize, max: usize) {
-        for &(nid, steps) in &self.amps[..self.amp_count] {
-            let down = if steps & AMP_STEPS == 0 {
-                0
-            } else {
-                (max - level.min(max)) as u32 * 12 / ((steps >> 16 & 0x7F) + 1)
-            };
-            let gain = if level == 0 {
-                AMP_MUTE
-            } else {
-                (steps & 0x7F).saturating_sub(down)
-            };
-            self.command(nid, SET_AMP | AMP_OUT | AMP_BOTH | gain);
+        let row = if level == 0 {
+            32
+        } else {
+            max.saturating_sub(level).min(31)
+        };
+        for (nid, verbs) in &self.amps[..self.amp_count] {
+            self.command(*nid, verbs[row]);
         }
     }
 }
@@ -245,8 +201,8 @@ const PLAY_FORMAT: u16 = 0x4013;
 const FRAME: usize = 8; // 1サンプルは 16bit × 4ch = 8byte
 const FRAMES: usize = 16384; // バッファに入るサンプルの数（約0.37秒ぶん。書いておく 0.2秒より十分長く）
 const PAGES: usize = FRAMES * FRAME / 4096;
-const CHECK_MS: u64 = 250; // 挿し込みを調べる間隔
 
+const CHECK_MS: u64 = 250;
 const GAINS: [i32; 32] = {
     let mut gains = [65536; 32];
     let mut i = 1;
@@ -351,7 +307,7 @@ impl Hda {
     }
 }
 
-pub fn setup([op, i, a, b, _, _]: [u64; 6]) -> Option<u64> {
+pub fn setup([op, i, a, b, tag, _]: [u64; 6]) -> Option<u64> {
     if op == 60 {
         if let Some(old) = device() {
             if old.stream != 0 {
@@ -382,7 +338,7 @@ pub fn setup([op, i, a, b, _, _]: [u64; 6]) -> Option<u64> {
                 codec: 0,
                 buffer: 0,
                 stream: 0,
-                amps: [(0, 0); MAX_AMPS],
+                amps: [(0, [0; 33]); MAX_AMPS],
                 amp_count: 0,
                 speaker: None,
                 programs: [[(0, 0); 32]; 2],
@@ -391,10 +347,42 @@ pub fn setup([op, i, a, b, _, _]: [u64; 6]) -> Option<u64> {
                 card,
             })
         };
-        return Some(device()?.init(regs).ok()? as u64);
+        return Some(device()?.read16(GCAP) as u64);
     }
     let h = device()?;
-    if h.stream != 0 || h.buffer == 0 || h.corb == 0 {
+    if h.stream != 0 {
+        return None;
+    }
+    if op == 68 && a <= 1 {
+        // リセットできるのはコントローラ本体と先頭の出力ストリームだけ。
+        let reg = if i == 0 {
+            GCTL
+        } else {
+            let caps = h.read16(GCAP) as usize;
+            if caps >> 12 == 0 || i as usize != STREAMS + ((caps >> 8) & 15) * 0x20 {
+                return None;
+            }
+            i as usize + SD_CTL
+        };
+        h.write32(reg, a as u32);
+        wait(|| h.read32(reg) & 1 == a as u32)?;
+        return Some(0);
+    }
+    if op == 69 && h.corb == 0 {
+        let codecs = h.read16(STATESTS) & 0x7fff;
+        if codecs != 0 {
+            h.corb = memory::alloc()?;
+            h.buffer = memory::alloc_contiguous(BUFFER_PAGES)?;
+            h.rirb = h.corb + 0x800;
+            h.start_rings();
+        }
+        return Some(codecs as u64);
+    }
+    if op == 67 && i <= 1000 {
+        timer::delay_us(i);
+        return Some(0);
+    }
+    if h.buffer == 0 || h.corb == 0 {
         return None;
     }
     match op {
@@ -405,9 +393,13 @@ pub fn setup([op, i, a, b, _, _]: [u64; 6]) -> Option<u64> {
             h.name = [0; 32];
         }
         62 if i < 256 && a < 1 << 20 => return h.command(i as u32, a as u32).map(u64::from),
-        63 if i < 256 && h.amp_count < MAX_AMPS => {
-            h.amps[h.amp_count] = (i as u32, a as u32);
-            h.amp_count += 1;
+        63 if i < 256 && a <= 32 && b < 1 << 20 && h.amp_count < MAX_AMPS => {
+            let row = &mut h.amps[h.amp_count];
+            row.0 = i as u32;
+            row.1[a as usize] = b as u32;
+            if a == 32 {
+                h.amp_count += 1;
+            }
         }
         64 if i < 2 && a < 256 && b < 1 << 20 => {
             let side = i as usize;
@@ -415,8 +407,15 @@ pub fn setup([op, i, a, b, _, _]: [u64; 6]) -> Option<u64> {
             h.lengths[side] += 1;
         }
         65 if i < 32 && (32..=126).contains(&a) => h.name[i as usize] = a as u8,
-        66 if i == 0 => h.start_stream(h.buffer, BUFFER_SIZE, FORMAT).ok()?,
-        66 if i == 1 && a <= 256 && h.lengths[0] > 0 => {
+        66 if i == 0 && b == FORMAT as u64 && (1..16).contains(&tag) => h
+            .start_stream(h.buffer, BUFFER_SIZE, b as u16, tag as u32)
+            .ok()?,
+        66 if i == 1
+            && b == PLAY_FORMAT as u64
+            && (1..16).contains(&tag)
+            && a <= 256
+            && h.lengths[0] > 0 =>
+        {
             let s = Speaker {
                 headphone: (a < 256).then_some(a as u32),
                 ring: memory::alloc_contiguous(PAGES)?,
@@ -429,10 +428,10 @@ pub fn setup([op, i, a, b, _, _]: [u64; 6]) -> Option<u64> {
             };
             s.plugged.set(h.plugged(&s)?);
             h.switch(&s)?;
-            h.start_stream(s.ring, PLAY_SIZE, PLAY_FORMAT).ok()?;
+            h.start_stream(s.ring, PLAY_SIZE, b as u16, tag as u32)
+                .ok()?;
             h.speaker = Some(s);
         }
-        67 if i <= 1000 => timer::delay_us(i),
         _ => return None,
     }
     Some(0)

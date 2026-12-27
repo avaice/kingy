@@ -57,7 +57,13 @@ function hda(d,io) {
     const MAX_AMPS = 8;
     const POWER_WAIT_MS = 300;
     const board=io(0,d.index,0x2c);
-    const codecs=io(60,d.index,+(d.vendor===0x8086));
+    const caps=io(60,d.index,+(d.vendor===0x8086));
+    if (caps<0 || !(caps>>>12)) return false;
+    const stream=0x80+((caps>>>8)&15)*0x20;
+    for (const run of [0,1]) {
+        if (io(68,0,run)!==0 || io(67,1000)!==0) return false;
+    }
+    const codecs=io(69);
     if (codecs<=0) return false;
     const command=(node,verb)=>{
         const value=io(62,node,verb);
@@ -220,10 +226,19 @@ function hda(d,io) {
             }
             if(!connected) continue;
             if(speaker) digital();
-            for(const [nid,steps] of amps) io(63,nid,steps);
+            // 1段は 3 dB。最終行は消音。固定ゲインの端子では減衰させない。
+            for(const [nid,steps] of amps) {
+                const unit=((steps>>>16)&127)+1;
+                for(let row=0;row<=32;row++) {
+                    const down=steps&AMP_STEPS?Math.floor(row*12/unit):0;
+                    const gain=row===32?AMP_MUTE:Math.max(0,(steps&127)-down);
+                    if(io(63,nid,row,SET_AMP|AMP_OUT|AMP_BOTH|gain)!==0) throw Error("amp");
+                }
+            }
             const label=name(id);
             for(let i=0;i<label.length;i++) io(65,i,label.charCodeAt(i));
-            if(io(66,+!!speaker,headphone?.pin??256)===0) return true;
+            if(io(68,stream,1)!==0 || io(68,stream,0)!==0) continue;
+            if(io(66,+!!speaker,headphone?.pin??256,format(),1)===0) return true;
         } catch (error) {
             // 応答のないコーデックを飛ばし、次のアドレスを試す。
             continue;

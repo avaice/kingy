@@ -42,23 +42,94 @@ const intelStation = {
     },
     search(step) { return step(3); },
     prepare(step) {
-        step(20); // MAC を追加
-        step(21); // ビーコンフィルター
-        step(22); // リンクを追加
-        step(23); // チャンネル
-        step(24); // 受信チェーン
-        step(25); // リンクを有効にする
-        step(26); // レート、QoS
-        step(27); // AP
-        step(28); // 管理キュー
-        step(29); // データキュー
+        const c=linkCommands(step);
+        c.mac(true);
+        c.send(21,60); // ビーコンをすべて受け取る
+        c.link(true,false,0);
+        c.phy();
+        c.send(24,32,[4,0x1406]); // 受信チェーン A と B
+        c.link(false,true,0);
+        c.link(false,true,1|2|8); // active, rates, QoS
+        c.sta(0);
+        step(28); // 管理用とデータ用の DMA キュー
+        step(29);
     },
     associated(step) {
-        step(30); // AID
-        step(31); // MAC の更新
-        step(32); // ビーコン時刻
-        step(33); // マルチキャスト
-        step(34); // 省電力
+        const c=linkCommands(step);
+        c.sta(c.aid);
+        c.mac(false);
+        c.link(false,true,16);
+        c.send(33,12,[0,0x01000001],[4,c.bssid]);
+        c.send(34,40,[6,25]); // 25秒ごとにキープアライブ
     },
-    connected(step) { step(35); } // レート制御
+    connected(step) {
+        const c=linkCommands(step);
+        c.send(35,28,[6,c.chains],[10,c.channel<=14?0xfff:0xff0]);
+    }
 };
+
+// ファームウェア命令をリトルエンディアンで作る。DMA と鍵を扱う命令は送れない。
+function linkCommands(step) {
+    const info=step(51,0), channel=info&255, chains=(info>>>8)&255;
+    const aid=step(51,1);
+    function bytes(i) {
+        const v=step(51,i);
+        return [v&255,(v>>>8)&255,(v>>>16)&255,v>>>24];
+    }
+    const address=i=>bytes(i).concat(bytes(i+1).slice(0,2));
+    const local=address(2), bssid=address(4);
+    function send(op,size,...fields) {
+        const data=new Uint8Array(Math.ceil(size/16)*16);
+        for(const [at,value] of fields) {
+            if(typeof value==="number") {
+                for(let j=0;j<4;j++) data[at+j]=value>>>(8*j);
+            } else data.set(value,at);
+        }
+        const word=i=>data[i]|data[i+1]<<8|data[i+2]<<16|data[i+3]<<24;
+        for(let i=0;i<size;i+=16) {
+            const a=word(i),b=word(i+4),c=word(i+8),d=word(i+12);
+            if(a||b||c||d) step(52,i,a,b,c,d);
+        }
+        step(op,size);
+    }
+    function mac(add) {
+        send(add?20:31,52,[4,add?1:2],[8,5],[12,local],[20,add?12:4],
+            [36,+!add],[40,add?0:aid]);
+    }
+    function sta(id) {
+        send(id?30:27,96,[8,bssid],[16,bssid],[28,id]);
+    }
+    function phy() {
+        const band=+(channel<=14);
+        if(info&65536) send(23,32,[4,1],[8,channel],[12,band]);
+        else send(23,32,[4,1],[8,band|(channel<<8)]);
+    }
+    function link(add,phy,mask) {
+        const fields=[[0,add?1:2],[12,phy?0:-1],[16,local],[24,mask],[28,+!!mask]];
+        if(mask) {
+            const timing=step(51,6), interval=timing&65535;
+            const rates=bytes(7).concat(bytes(8),bytes(9));
+            function basic(list,mandatory) {
+                let bits=0;
+                for(const rate of rates) {
+                    const i=list.indexOf(rate);
+                    if(i>=0) bits|=1<<i;
+                }
+                const lowest=bits&-bits;
+                return bits|(mandatory&((lowest||256)-1));
+            }
+            fields.push([36,basic([2,4,11,22],channel<=14?15:0)],
+                [40,basic([12,18,24,36,48,72,96,108],21)],
+                [44,(info>>>17)&1],[48,(info>>>18)&1],
+                [136,interval],[140,interval*Math.max(1,(timing>>>16)&255)]);
+            // BK、BE、VI、VO の順に競合窓、待ち時間、送信機会を指定。
+            const qos=[[15,1023,7,0],[15,1023,3,0],[7,15,2,94],[3,7,2,47]];
+            for(let i=0;i<4;i++) {
+                const [min,max,aifs,txop]=qos[i];
+                fields.push([60+i*8,min|max<<16],[64+i*8,aifs|(2<<i)<<8|txop<<21]);
+            }
+        }
+        send(add?22:!mask?25:mask===16?32:26,208,...fields);
+    }
+    return {mac,sta,phy,link,send,aid,bssid,channel,chains};
+}

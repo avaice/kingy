@@ -1,5 +1,6 @@
 #![no_std]
 #![no_main]
+extern crate alloc;
 kingy::app! { type: app, permissions: [Read,Write,External], connectors: [limits, exhaust] }
 
 // JS の API に頼らず、サービスから直接システムコールを試す。
@@ -86,6 +87,20 @@ fn main() {
         || !buf.starts_with(br#"[{"vendor":"#)
     {
         kingy::log("test fail: missing USB devices");
+        kingy::pause();
+    }
+    // QEMU に AX200 はないので、接続時のファームウェア命令を同じ JS エンジンで検査する。
+    let station = concat!(
+        include_str!("../../../../drivers/js/station.js"),
+        include_str!("../../../../drivers/js/iwlwifi.js"),
+        include_str!("../../../../drivers/js/test_station.js"),
+        "return checkStation(6,0) && checkStation(36,1);",
+    );
+    let request = alloc::format!(r#"{{"source":{:?}}}"#, station);
+    let n = kingy::call("driverhost.test_driver", request.as_bytes(), &mut buf).unwrap_or(0);
+    if buf.get(..n) != Some(br#"{"result":true}"#) {
+        kingy::log(core::str::from_utf8(&buf[..n.min(buf.len())]).unwrap_or("invalid result"));
+        kingy::log("test fail: radio commands");
         kingy::pause();
     }
     for source in [

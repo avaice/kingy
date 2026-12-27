@@ -196,7 +196,7 @@ fn setup(kind: u8, [op, index, a, b, c, d]: [u64; 6]) -> Option<u64> {
         40 => 40..=49,
         50 => 50..=54,
         55 => 55..=58,
-        60 => 60..=67,
+        60 => 60..=69,
         70 | 71 => 70..=79,
         _ => return None,
     };
@@ -209,7 +209,7 @@ fn setup(kind: u8, [op, index, a, b, c, d]: [u64; 6]) -> Option<u64> {
     if (70..=79).contains(&op) {
         return radio::setup([op, index, a, b, c, d]);
     }
-    if (60..=67).contains(&op) {
+    if (60..=69).contains(&op) {
         return codec::setup([op, index, a, b, c, d]);
     }
     if (50..=54).contains(&op) {

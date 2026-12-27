@@ -80,7 +80,8 @@ pub trait WifiDevice: NetDevice {
     fn power(&mut self) -> Result<(), WifiError>;
     fn discover(&mut self, index: usize, ssid: &[u8], secured: bool) -> Result<bool, &'static [u8]>;
     fn prepare(&mut self, ssid: &[u8], password: &[u8]) -> Result<(), WifiError>;
-    fn link_step(&mut self, step: u8) -> Result<(), &'static [u8]>;
+    fn link_info(&self, _field:u64) -> Option<u32> {None}
+    fn link_step(&mut self, step: u8, data:&[u8]) -> Result<(), &'static [u8]>;
     fn request(&mut self, assoc: bool, ms: u64) -> Result<u64, &'static [u8]>;
     fn handshake(&mut self, ms: u64) -> Result<(), WifiError>;
     fn online(&mut self) -> Result<(), &'static [u8]>;
@@ -151,15 +152,31 @@ fn control(action: u8, ssid: &[u8], password: &[u8]) -> Result<(), WifiError> {
     let mut failed = None;
     let mut count = 0;
     let mut finished = false;
-    let success = process::drive(app, binary, entry, &request, |[op, arg, ..]| {
+    let mut packet = [0u8;208];
+    let success = process::drive(app, binary, entry, &request, |[op, arg, a,b,c,d]| {
         count += 1;
-        if count > 80 || failed.is_some() {
+        if count > 256 || failed.is_some() {
             return None;
         }
         if op == 99 {
             return Some(request[0] as u64);
         }
-        let result = operation(op, arg, ssid, password);
+        // 署名済みホストが組み立てた命令を 16 バイトずつ受け取る。
+        let result = match op {
+            51 => wifi().link_info(arg).map(u64::from).ok_or(error),
+            52 if arg <= 192 && arg % 16 == 0 => {
+                for (dst,value) in packet[arg as usize..].chunks_exact_mut(4).zip([a,b,c,d]) {
+                    dst.copy_from_slice(&(value as u32).to_le_bytes());
+                }
+                Ok(0)
+            }
+            20..=35 if arg <= packet.len() as u64 => {
+                let result = wifi().link_step(op as u8, &packet[..arg as usize]);
+                packet.fill(0);
+                result.map(|_|0).map_err(WifiError::Device)
+            }
+            _ => operation(op, arg, ssid, password),
+        };
         match result {
             Ok(value) => {
                 if matches!((action, op), (1, 13) | (2, 5) | (0, 3) | (0, 4)) || (action == 0 && op == 1 && value == 1) {
@@ -199,7 +216,6 @@ fn operation(op: u64, arg: u64, ssid: &[u8], password: &[u8]) -> Result<u64, Wif
         12 if arg <= 5000 => w.handshake(arg)?,
         13 => w.online().map_err(Device)?,
         40..=50 => return w.firmware(op, arg).map_err(Device),
-        20..=35 => w.link_step(op as u8).map_err(Device)?,
         _ => return Err(Device(b"invalid radio operation")),
     }
     Ok(0)
