@@ -1,6 +1,6 @@
 #![no_std]
 #![no_main]
-kingy::app! { type: app, connectors: [limits, exhaust] }
+kingy::app! { type: app, permissions: [External], connectors: [limits, exhaust] }
 
 // JS の API に頼らず、サービスから直接システムコールを試す。
 fn limits(_: &[u8]) -> &'static str {
@@ -110,6 +110,34 @@ fn main() {
             kingy::log("test fail: driver");
             kingy::pause();
         }
+    }
+    // 試験が失敗した後にも、実際の音声リングと LAN の送受信が動き続ける。
+    let mut info = [0; 256];
+    let system = kingy::system_info(&mut info);
+    if system.sound.is_empty() || kingy::audio_write(&[0; 8192]) != Some(8192) {
+        kingy::log("test fail: audio write");
+        kingy::pause();
+    }
+    let deadline = kingy::ticks() + 2 * kingy::ticks_per_second();
+    while kingy::audio_queued().is_some_and(|n| n > 0) && kingy::ticks() < deadline {
+        kingy::wait(20);
+    }
+    if kingy::audio_queued() != Some(0) {
+        kingy::log("test fail: audio position");
+        kingy::pause();
+    }
+    // 空の名前で DHCP だけ起動。外の DNS サーバーの応答には依存しない。
+    let _ = kingy::dns_try_resolve(b"");
+    let deadline = kingy::ticks() + 5 * kingy::ticks_per_second();
+    while kingy::ticks() < deadline {
+        if !kingy::system_info(&mut info).ip.is_empty() {
+            break;
+        }
+        kingy::wait(50);
+    }
+    if !kingy::system_info(&mut info).ip.starts_with("10.0.2.") {
+        kingy::log("test fail: DHCP");
+        kingy::pause();
     }
     kingy::log("test ok");
     kingy::pause();

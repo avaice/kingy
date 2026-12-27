@@ -235,6 +235,10 @@ impl AcpiOps {
 }
 
 impl NetOps {
+    pub const fn new(mac: extern "C" fn(&mut [u8;6]), link_up: extern "C" fn() -> bool, take_frame_counts: extern "C" fn(&mut FrameCounts), send: extern "C" fn(Bytes) -> bool, recv: extern "C" fn(*mut u8,usize) -> isize) -> Self {
+        Self {mac, link_up, take_frame_counts, send, recv}
+    }
+
     pub fn mac(&self) -> [u8; 6] {
         let mut mac = [0; 6];
         (self.mac)(&mut mac);

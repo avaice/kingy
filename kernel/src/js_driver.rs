@@ -1,5 +1,6 @@
 // 署名を確かめた JS ホストに、機種ごとの処理を組み立ててもらう。
 // ホストの終了後に使う値はカーネルに写す。ユーザー空間のポインタを持ち越さない。
+mod ethernet;
 mod pcm;
 use crate::{audio, display, launcher, lock, log, paging, pci, power, process, update, user};
 use driver::{
@@ -9,7 +10,10 @@ use driver::{
 
 pub fn boot() {
     let success = lock::with(start).is_some();
-    lock::with(|| pcm::finish(success));
+    lock::with(|| {
+        pcm::finish(success);
+        ethernet::finish(success);
+    });
     if !success {
         log::text(b"js: setup failed");
     }
@@ -128,6 +132,9 @@ extern "C" fn enable() -> bool {
 }
 
 pub fn setup([op, index, a, b, c, d]: [u64; 6]) -> Option<u64> {
+    if (30..=39).contains(&op) {
+        return ethernet::setup([op, index, a, b, c, d]);
+    }
     if (20..=28).contains(&op) {
         return pcm::setup([op, index, a, b, c, d]);
     }
