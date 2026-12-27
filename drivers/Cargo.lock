@@ -14,17 +14,9 @@ name = "drivers"
 version = "0.1.0"
 dependencies = [
  "driver",
- "macbook",
  "resample",
  "touchpad",
  "wifi",
-]
-
-[[package]]
-name = "macbook"
-version = "0.1.0"
-dependencies = [
- "touchpad",
 ]
 
 [[package]]

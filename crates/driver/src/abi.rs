@@ -127,24 +127,24 @@ pub struct AudioOps {
 
 #[repr(C)]
 pub struct UsbKeyboardOps {
-    pub(crate) supports: extern "C" fn(vendor: u16, product: u16) -> bool,
-    pub(crate) open: extern "C" fn(descriptor: Bytes) -> bool,
-    pub(crate) keys: extern "C" fn(report: Bytes, out: &mut [u8; 8]) -> bool,
+    pub supports: extern "C" fn(vendor: u16, product: u16) -> bool,
+    pub open: extern "C" fn(descriptor: Bytes) -> bool,
+    pub keys: extern "C" fn(report: Bytes, out: &mut [u8; 8]) -> bool,
 }
 
 #[repr(C)]
 pub struct UsbTouchpadOps {
-    pub(crate) supports: extern "C" fn(vendor: u16, product: u16) -> bool,
-    pub(crate) pad: extern "C" fn(size: &mut Size) -> u8,
-    pub(crate) wait: extern "C" fn(tries: usize) -> i64, // もう試さないなら負
-    pub(crate) switch: extern "C" fn(control: &mut Control) -> bool,
-    pub(crate) fingers: extern "C" fn(report: Bytes, out: &mut Frame) -> bool,
+    pub supports: extern "C" fn(vendor: u16, product: u16) -> bool,
+    pub pad: extern "C" fn(size: &mut Size) -> u8,
+    pub wait: extern "C" fn(tries: usize) -> i64, // もう試さないなら負
+    pub switch: extern "C" fn(control: &mut Control) -> bool,
+    pub fingers: extern "C" fn(report: Bytes, out: &mut Frame) -> bool,
 }
 
 #[repr(C)]
 pub struct AcpiOps {
-    pub(crate) found: extern "C" fn(node: AcpiNode, parent: u32) -> bool,
-    pub(crate) tick: extern "C" fn(),
+    pub found: extern "C" fn(node: AcpiNode, parent: u32) -> bool,
+    pub tick: extern "C" fn(),
 }
 
 // USB の機器に、制御用のリクエストを送る口。カーネルが作ってドライバに貸す

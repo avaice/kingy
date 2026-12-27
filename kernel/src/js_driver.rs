@@ -1,8 +1,10 @@
 // 署名を確かめた JS ホストに、機種ごとの処理を組み立ててもらう。
 // ホストの終了後に使う値はカーネルに写す。ユーザー空間のポインタを持ち越さない。
 mod ethernet;
+mod input;
 mod linked;
 mod pcm;
+mod spi;
 use crate::{audio, display, launcher, lock, log, paging, pci, power, process, update, user};
 use driver::{
     Volume,
@@ -23,12 +25,36 @@ pub fn boot() {
 
 fn start() -> Option<()> {
     let app = launcher::index(b"driverhost")?;
-    let binary = update::verified_host(launcher::read(b"driverhost")?)?;
+    configure(app, launcher::read(b"driverhost")?, b"desktop")
+}
+
+// インストーラーはランチャーを起動しない。キーボード用の設定だけを読み込む。
+#[cfg(feature = "installer")]
+pub fn installer(fs: &crate::fat32::Fat32) -> Option<()> {
+    use crate::{memory, process};
+    let file = fs
+        .open(b"apps/driverhost")
+        .filter(|e| !e.dir && e.size > 0 && e.size as usize <= user::APP_SIZE)?;
+    let len = file.size as usize;
+    let pages = len.div_ceil(memory::PAGE_SIZE);
+    let addr = memory::alloc_contiguous(pages)?;
+    let bytes = unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len) };
+    let result = fs
+        .read_file(&file, bytes)
+        .and_then(|_| lock::with(|| configure(usize::MAX, bytes, b"installer")));
+    process::free_pages(addr, pages);
+    result
+}
+
+fn configure(app: usize, file: &[u8], mode: &[u8]) -> Option<()> {
+    let binary = update::verified_host(file)?;
     let (entry, 0) = user::connector(binary, b"configure")? else {
         return None;
     };
     lock::with(|| {
-        process::call(app, binary, entry, 0, &[], 0, 0)?;
+        process::call(app, binary, entry, 0, &[mode], 0, 0)?;
+        input::finish();
+        spi::finish();
         if unsafe { EC_ENABLED } {
             audio::register_volume(volume);
         }
@@ -134,6 +160,12 @@ extern "C" fn enable() -> bool {
 }
 
 pub fn setup([op, index, a, b, c, d]: [u64; 6]) -> Option<u64> {
+    if (50..=53).contains(&op) {
+        return input::setup([op, index, a, b, c, d]);
+    }
+    if (55..=57).contains(&op) {
+        return spi::setup([op, index, a, b, c, d]);
+    }
     if (40..=49).contains(&op) {
         return linked::setup([op, index, a, b, c, d]);
     }

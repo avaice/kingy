@@ -8,6 +8,7 @@ lab = [] # 実機テスト用の USB（lab/）から起動するカーネルと�
 installer = [] # インストーラー（kernel/src/installer/mod.rs）としてビルドする
 
 [dependencies]
+macbook = { path = "../crates/macbook" }
 ed25519-dalek = { version = "3.0.0", default-features = false }
 sha2 = { version = "0.11", default-features = false }
 driver = { path = "../crates/driver" }

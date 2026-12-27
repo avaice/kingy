@@ -8,7 +8,7 @@ use crate::internal::{self, Internal};
 use crate::keyboard::{self, Key, Keyboard};
 use crate::language::{self, Language};
 use crate::remote_update::{INSTALL_FLAG_LBA, SECTOR};
-use crate::{acpi, desktop, disk, display, drivers, font, graphics, lock, log, mouse, power, process, timer, usb_input};
+use crate::{acpi, desktop, disk, display, font, graphics, lock, log, mouse, power, process, timer, usb_input};
 use graphics::{color, Rect};
 use layout::{DiskMap, Kind, Layout, Part, Step};
 
@@ -128,7 +128,10 @@ pub fn run() -> ! {
     if let Some(usb) = usb.as_ref() {
         display::load_fonts(usb);
         load_language(usb);
-        drivers::load(usb, |class| class == driver::class::SIGNAL_PROCESSING); // SPI でつながったキーボードとトラックパッド
+        crate::pci::snapshot();
+        if crate::js_driver::installer(usb).is_none() {
+            log::text(b"installer: no input driver host");
+        }
     }
     find_disks();
     let mut ui = Ui { page: Page::Welcome, focus: 1, targets: [0; MAX_DISKS], count: 0, selected: 0, method: None, entry: false, first: 0, need: 0, error: b"" };
