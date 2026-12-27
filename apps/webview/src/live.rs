@@ -856,10 +856,7 @@ impl Live {
         let host = Host { shared: shared.clone(), screen: screen.clone(), fonts: font::Fonts::new(), absent: Vec::new() };
         let new_vm = || {
             let mut vm = Vm::try_new(heap)?;
-            // 空いた JS ヒープのページを OS に返す
-            vm.set_discard(|p, n| {
-                kingy::discard(p as usize, n);
-            });
+            crate::memory::prepare(&mut vm);
             Some(vm)
         };
         let vm = match outer {

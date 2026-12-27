@@ -159,9 +159,7 @@ fn run(name: &str, bytes: &[u8], connector: &str, request: &[u8]) -> Result<Stri
     let shared = Rc::new(RefCell::new(Shared::default()));
     let _page: Box<web::Page>; // vm より後に捨てる（先に宣言したものほど後に捨てられる）
     let mut vm = Box::new(Vm::new(HEAP));
-    vm.set_discard(|p, n| {
-        kingy::discard(p as usize, n);
-    });
+    crate::memory::prepare(&mut vm);
     _page = web::Page::new(&mut vm, engine::parse(b""), Box::new(Host(shared.clone())));
     i3engine_js::builtins::date::set_now(crate::live::wall_ms); // 既定は 0（1970 年）
     web::Page::set_url(&mut vm, &format!("file:///apps/{name}/{entry}")); // 画面と同じ場所にする（crypto.subtle は安全な場所でだけ使える）

@@ -256,9 +256,7 @@ impl Body {
             link.fail("Failed to start worker: out of memory");
             return None;
         };
-        vm.set_discard(|p, n| {
-            kingy::discard(p as usize, n);
-        });
+        crate::memory::prepare(&mut vm);
         vm.stop = Some(link.stop.clone());
         let page = web::Page::new(&mut vm, engine::parse(b""), Box::new(Host { link: link.clone(), sockets: BTreeMap::new() }));
         Some(Body { vm, _page: page, link })

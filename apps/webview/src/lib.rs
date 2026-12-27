@@ -24,6 +24,7 @@ mod pdf_pages;
 mod pdf_view;
 pub mod kit;
 pub mod live;
+mod memory;
 mod midi_link;
 pub mod modal;
 pub mod select;
