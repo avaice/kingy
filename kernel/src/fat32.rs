@@ -15,6 +15,7 @@ const ATTR_DIRECTORY: u8 = 0x10;
 const ATTR_ARCHIVE: u8 = 0x20;         // 普通のファイル
 const DELETED: u8 = 0xE5;              // 消されたエントリの先頭
 const SLOT: usize = 32;                // ディレクトリのエントリ1つの大きさ
+const MAX_SLOTS: u32 = 65536;          // ディレクトリのエントリの数の上限（FAT の仕様で 2 MB まで）
 const NAME_LEN: usize = 255;           // 名前の長さの上限（UTF-16）
 const NAME_BYTES: usize = NAME_LEN * 3; // その UTF-8 での長さ
 const LONG_NAME_OFFSETS: [usize; 13] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30]; // 長い名前のエントリの中で、文字（UTF-16）がある場所
@@ -330,6 +331,7 @@ impl Fat32 {
 
     // ディレクトリのエントリ（32バイト）を、番号と一緒に先頭から順に f に渡す
     // 途中で止めたら Some(true)、最後まで見たら Some(false)
+    // クラスタチェーンが循環していても終わるように、MAX_SLOTS 個までしか見ない
     fn each_slot(&self, dir: u32, f: impl FnMut(u32, &mut [u8]) -> Step) -> Option<bool> {
         self.each_slot_from(dir, 0, f)
     }
@@ -341,6 +343,9 @@ impl Fat32 {
         let mut stopped = false;
         self.each_run(&Entry { cluster: dir, ..Entry::EMPTY }, |lba, sectors| {
             for i in 0..sectors {
+                if index >= MAX_SLOTS {
+                    return Some(false);
+                }
                 const SLOTS: u32 = (SECTOR / SLOT) as u32;
                 if index + SLOTS <= first {
                     index += SLOTS;
@@ -1070,7 +1075,9 @@ impl Fat32 {
         loop {
             let mut start = 0;
             let mut run = 0;
+            let mut seen = 0;
             let found = self.each_slot(dir.cluster, |index, slot| {
+                seen = index + 1;
                 if slot[0] == 0x00 || slot[0] == DELETED {
                     if run == 0 {
                         start = index;
@@ -1086,6 +1093,9 @@ impl Fat32 {
             })?;
             if found {
                 return Some(start);
+            }
+            if seen >= MAX_SLOTS {
+                return None;
             }
             self.extend(dir.cluster)?;
         }
