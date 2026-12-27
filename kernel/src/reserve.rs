@@ -206,6 +206,13 @@ pub fn discard(addr: usize, len: usize) -> bool {
     true
 }
 
+// ページの使い方を、実行（code）か読み書きに切り替える。両方はできない。実行に切り替えるなら、先に全部のページにさわっておく
+pub fn protect(addr: usize, len: usize, code: bool) -> bool {
+    let Some(s) = space(process::current()) else { return false };
+    let Some((_, first, last)) = locate(s, addr, len) else { return false };
+    process::protect(BASE + first * memory::PAGE_SIZE, last - first, code)
+}
+
 pub enum Fill {
     Mapped,
     OutOfMemory,

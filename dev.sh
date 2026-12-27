@@ -339,7 +339,8 @@ fi
 
 # QEMU を画面なしで起動し、COM1 に出るログで合否を決める（tools/check.py）。app が空なら起動だけを確かめる
 check_app() {
-    local app="$1" disk="$2" result=0 fat="$2@@$((BOOT_SECTORS * 512))" test=
+    local app="${1%%:*}" argument= disk="$2" result=0 fat="$2@@$((BOOT_SECTORS * 512))" test=
+    [ "$1" = "$app" ] || argument="${1#*:}"
     local check=(--timeout "$CHECK_TIMEOUT" --hold "$CHECK_HOLD") autorun=() usb=()
     # QEMU につなぐ、ディスク以外のもの
     local devices=(
@@ -410,9 +411,9 @@ check_app() {
         # apps/tests/ のアプリは、確かめるときだけ入れる
         if [ -d "apps/tests/$app" ]; then
             mcopy -o -i "$fat" "$out/$app.bin" "::/apps/$app" || return 1
-            check+=(--test)
+            [ -n "$argument" ] && check+=(--crash) || check+=(--test)
         fi
-        { printf %s "$app"; [ -z "$test" ] || { printf ' --test '; cat "webapps/$app/test.json"; }; } > "$disk.autorun"
+        { printf %s "$app${argument:+ $argument}"; [ -z "$test" ] || { printf ' --test '; cat "webapps/$app/test.json"; }; } > "$disk.autorun"
         autorun=(-fw_cfg "name=opt/kingy/autorun,file=$disk.autorun")
     fi
     python3 tools/check.py "${check[@]}" "${expects[@]}" -- "${qemu[@]}" \
@@ -455,10 +456,13 @@ check_app() {
     return $result
 }
 
-# ./dev.sh check [アプリ名...]。--all なら、HTML アプリと、単体で開くネイティブアプリのすべて
+# ./dev.sh check [アプリ名...]。「アプリ名:引数」なら、引数を渡して開き、アプリが止められることを確かめる（apps/tests/ だけ）。--all なら、HTML アプリと、単体で開くネイティブアプリのすべて
 if [ "$mode" = "check" ]; then
     if [ -n "$check_all" ]; then
-        check_apps=(taskmgr ttt permissions threads workers)
+        check_apps=(taskmgr ttt permissions protect protect:code protect:shared threads workers)
+        if [ "$arch" = x86_64 ] || [ -n "$arat" ]; then  # Pentium III には、実行を禁じる機能がない
+            check_apps+=(protect:heap protect:stack protect:reserved)
+        fi
         for manifest in webapps/*/app.json; do
             check_apps+=("$(basename "$(dirname "$manifest")")")
         done
@@ -479,16 +483,16 @@ if [ "$mode" = "check" ]; then
         done
         (
             result=0
-            { clone "$disk" "$work/$app.img" && check_app "$app" "$work/$app.img"; } > "$work/$app.log" 2>&1 || result=$?
-            rm -f "$work/$app.img" "$work/$app.img.usb"
-            [ "$result" -eq 0 ] || touch "$work/$app.failed"
-            sed "s/^/$app: /" "$work/$app.log"
+            { clone "$disk" "$work/${app/:/-}.img" && check_app "$app" "$work/${app/:/-}.img"; } > "$work/${app/:/-}.log" 2>&1 || result=$?
+            rm -f "$work/${app/:/-}.img" "$work/${app/:/-}.img.usb"
+            [ "$result" -eq 0 ] || touch "$work/${app/:/-}.failed"
+            sed "s/^/$app: /" "$work/${app/:/-}.log"
         ) &
     done
     wait
     failed=
     for app in "${check_apps[@]}"; do
-        [ ! -e "$work/$app.failed" ] || failed="$failed $app"
+        [ ! -e "$work/${app/:/-}.failed" ] || failed="$failed $app"
     done
     if [ -n "$failed" ]; then
         echo "check: failed:$failed" >&2

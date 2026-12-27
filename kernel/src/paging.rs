@@ -7,6 +7,7 @@ const WRITE_COMBINE: u64 = 1 << 3; // 書き込みをまとめて送る（画面
 const NO_CACHE: u64 = 1 << 4; // キャッシュしない（機器のレジスタ用）
 const HUGE: u64 = 1 << 7;     // 2MBをまとめて1行で表す
 const SHARED: u64 = 1 << 9;   // ほかのアプリと共有している（CPU は使わない bit）。アプリが終わっても解放しない
+const NO_EXECUTE: u64 = 1 << 63; // 機械語として動かせない（enable_no_execute が true のときだけ使える）
 const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000; // 行の中の「住所」部分
 
 // アプリ用のアドレス空間の始まり
@@ -20,6 +21,25 @@ const HUGE_SIZE: usize = 0x20_0000; // 2MB
 static mut KERNEL_PML4: usize = 0;
 static mut KERNEL_PDPT: usize = 0;
 static mut VRAM_FLAGS: u64 = NO_CACHE;
+static mut DATA_FLAGS: u64 = 0; // 機械語を置かないページに付ける。実行を禁じられない CPU（Pentium III など）では 0
+
+// アプリのページの使い方
+#[derive(Clone, Copy)]
+pub enum Access {
+    Data, // 読み書きできて、実行できない
+    Code, // 読んで実行できて、書けない
+    All,  // 読み書きも実行もできる（機械語とデータの境目がわからないアプリ）
+}
+
+impl Access {
+    fn flags(self) -> u64 {
+        match self {
+            Access::Data => WRITABLE | unsafe { DATA_FLAGS },
+            Access::Code => 0,
+            Access::All => WRITABLE,
+        }
+    }
+}
 
 // アドレスを512行の表として扱う
 // 1行は住所を入れるために 8バイト必要。4KB ÷ 8バイト = 512行
@@ -53,6 +73,9 @@ fn map_huge(pdpt: usize, virt: usize, phys: usize, flags: u64) {
 }
 
 pub fn init() {
+    if enable_no_execute() {
+        unsafe { DATA_FLAGS = NO_EXECUTE };
+    }
     let pdpt = memory::alloc().unwrap();
     #[cfg(target_arch = "x86_64")]
     let pml4 = {
@@ -82,6 +105,22 @@ pub fn init() {
     switch(pml4);
     #[cfg(target_arch = "x86_64")]
     memory::extend();
+}
+
+// ページごとに実行を禁じられるようにする（EFER の NXE）。コアごとに、アプリの表を使う前に設定する。できない CPU なら false
+pub fn enable_no_execute() -> bool {
+    const EFER: u32 = 0xC000_0080;
+    const EXTENDED: u32 = 0x8000_0000;
+    #[allow(unused_unsafe)]
+    let supported = unsafe { crate::cpu::__cpuid(EXTENDED).eax > EXTENDED && crate::cpu::__cpuid(EXTENDED + 1).edx & (1 << 20) != 0 };
+    if supported {
+        unsafe {
+            let (low, high): (u32, u32);
+            core::arch::asm!("rdmsr", in("ecx") EFER, out("eax") low, out("edx") high, options(nomem, nostack));
+            core::arch::asm!("wrmsr", in("ecx") EFER, in("eax") low | 1 << 11, in("edx") high, options(nomem, nostack));
+        }
+    }
+    supported
 }
 
 // PAT（行の PWT・PCD からキャッシュの使い方を決める表）の1番を、Write-Combining にする。
@@ -227,20 +266,45 @@ fn map_page(root: usize, virt: usize, phys: usize, leaf: u64) -> Option<()> {
     Some(())
 }
 
-pub fn map_user_page(root: usize, virt: usize, phys: usize) {
-    map_page(root, virt, phys, WRITABLE).unwrap();
+pub fn map_user_page(root: usize, virt: usize, phys: usize, access: Access) {
+    map_page(root, virt, phys, access.flags()).unwrap();
 }
 
 pub fn try_map_user_page(root: usize, virt: usize, phys: usize) -> bool {
-    map_page(root, virt, phys, WRITABLE).is_some()
+    map_page(root, virt, phys, Access::Data.flags()).is_some()
 }
 
-pub fn map_shared_page(root: usize, virt: usize, phys: usize) {
-    map_page(root, virt, phys, SHARED).unwrap();
+// code でなければ、実行も禁じる
+pub fn map_shared_page(root: usize, virt: usize, phys: usize, code: bool) {
+    let flags = if code { Access::Code } else { Access::Data }.flags();
+    map_page(root, virt, phys, flags & !WRITABLE | SHARED).unwrap();
+}
+
+// アプリの番地 virt から pages ページの使い方を変える。登録されていないページは飛ばす（変えた後に、そのアプリを動かしているすべてのコアで forget を呼ぶ）
+pub fn protect(root: usize, virt: usize, pages: usize, access: Access) {
+    for page in 0..pages {
+        if let Some(entry) = user_slot(root, virt + page * memory::PAGE_SIZE) {
+            *entry = *entry & !(WRITABLE | NO_EXECUTE) | access.flags();
+        }
+    }
 }
 
 // アプリの番地 virt の登録を外して、登録されていたページを返す（ページを返す前に、そのアプリを動かしているすべてのコアで forget を呼ぶ）
 pub fn unmap_user_page(pml4: usize, virt: usize) -> Option<usize> {
+    let slot = user_slot(pml4, virt)?;
+    Some((core::mem::take(slot) & ADDR_MASK) as usize)
+}
+
+pub fn is_mapped(pml4: usize, virt: usize) -> bool {
+    user_entry(pml4, virt).is_some()
+}
+
+fn user_entry(pml4: usize, virt: usize) -> Option<u64> {
+    user_slot(pml4, virt).map(|entry| *entry)
+}
+
+// アプリの番地 virt の PT の行（登録されていなければ None）
+fn user_slot(pml4: usize, virt: usize) -> Option<&'static mut u64> {
     if !user_address(virt) {
         return None;
     }
@@ -258,42 +322,17 @@ pub fn unmap_user_page(pml4: usize, virt: usize) -> Option<usize> {
         return None;
     }
     let slot = &mut table((entry & ADDR_MASK) as usize)[(virt >> 12) & 0x1FF];
-    let page = (*slot & PRESENT != 0).then_some((*slot & ADDR_MASK) as usize);
-    *slot = 0;
-    page
+    (*slot & PRESENT != 0).then_some(slot)
 }
 
-// アプリの番地 virt に登録されているページ
-fn user_page(pml4: usize, virt: usize) -> Option<usize> {
-    user_entry(pml4, virt).map(|entry| (entry & ADDR_MASK) as usize)
-}
-
-pub fn is_mapped(pml4: usize, virt: usize) -> bool {
-    user_entry(pml4, virt).is_some()
-}
-
-// アプリの番地 virt の PT の行（登録されていなければ None）
-fn user_entry(pml4: usize, virt: usize) -> Option<u64> {
-    if !user_address(virt) {
-        return None;
-    }
-    #[cfg(target_arch = "x86")]
-    let mut entry = pml4 as u64 | PRESENT;
-    #[cfg(target_arch = "x86_64")]
-    let mut entry = table(pml4)[(virt >> 39) & 0x1FF];
-    for shift in [30, 21, 12] {
-        if entry & PRESENT == 0 {
-            return None;
-        }
-        entry = table((entry & ADDR_MASK) as usize)[(virt >> shift) & 0x1FF];
-    }
-    (entry & PRESENT != 0).then_some(entry)
-}
-
-// 呼び出し元でアプリの番地範囲を確認済みの、小さなバッファを調べる。
-pub fn user_buffer_mapped(pml4: usize, mut virt: usize, mut len: usize) -> bool {
+// 呼び出し元でアプリの番地範囲を確認済みの、小さなバッファを調べる。write なら、書けるかも調べる
+pub fn user_buffer_mapped(pml4: usize, mut virt: usize, mut len: usize, write: bool) -> bool {
     while len > 0 {
-        if user_page(pml4, virt).is_none() && !crate::process::in_reservation(pml4, virt) { // 予約のメモリは、さわったときにページが渡される
+        let usable = match user_entry(pml4, virt) {
+            Some(entry) => !write || entry & WRITABLE != 0,
+            None => crate::process::in_reservation(pml4, virt), // 予約のメモリは、さわったときにページが渡される
+        };
+        if !usable {
             return false;
         }
         let bytes = len.min(memory::PAGE_SIZE - virt % memory::PAGE_SIZE);

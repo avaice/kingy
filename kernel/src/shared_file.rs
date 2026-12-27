@@ -34,9 +34,9 @@ pub fn map(fs: &Fat32, space: usize, path: &[u8]) -> Option<(usize, usize)> {
     read(fs, index, usize::MAX)?; // step が読んでいる途中なら、残りを読む
     let file = files()[index]?;
     let virt = user::SHARED_BASE + index * user::SHARED_SLOT;
-    if !paging::user_buffer_mapped(space, virt, 1) {
+    if !paging::user_buffer_mapped(space, virt, 1, false) {
         for page in 0..file.len.div_ceil(memory::PAGE_SIZE) {
-            paging::map_shared_page(space, virt + page * memory::PAGE_SIZE, file.addr + page * memory::PAGE_SIZE);
+            paging::map_shared_page(space, virt + page * memory::PAGE_SIZE, file.addr + page * memory::PAGE_SIZE, false);
         }
     }
     Some((virt, file.len))

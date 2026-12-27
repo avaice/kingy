@@ -299,6 +299,7 @@ extern "C" fn run(core: usize) -> ! {
     gdt::load(core);
     idt::load();
     paging::enable_write_combining();
+    paging::enable_no_execute();
     write(PRIORITY, 0);
     write(SPURIOUS, 0x1FF);
     READY.store(core, Ordering::Release);
