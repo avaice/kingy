@@ -455,6 +455,7 @@ pub fn finish(success: bool) {
         Text(name),
         Text(b")"),
     ]);
+    super::profiles::audio(h.card);
     audio::register(&OPS, name);
 }
 static OPS: AudioOps = AudioOps::new(buffer, position, volume);

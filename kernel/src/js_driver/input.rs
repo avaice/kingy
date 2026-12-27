@@ -64,7 +64,8 @@ extern "C" fn change(light: Light, by: isize) {
     match light {
         Light::Screen => {
             let before = l.pwm();
-            if let Some(n) = before.stepped(by) {
+            let mapped = before.brightness().and_then(|(v,m)| super::profiles::brightness(v,m,by));
+            if let Some(n) = mapped.or_else(||before.stepped(by)) {
                 l.screen(before, n);
             }
         }
@@ -173,6 +174,7 @@ pub fn setup([op, i, a, b, c, d]: [u64; 6]) -> Option<u64> {
                 return None;
             }
             unsafe {
+                super::profiles::panel(pci);
                 LIGHTS = Some(l);
             }
         }

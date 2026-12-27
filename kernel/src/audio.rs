@@ -122,7 +122,7 @@ fn update(volume: Volume) {
     unsafe { VOLUME = volume };
     crate::syscall::changed();
     if let Some(device) = device() {
-        device.set_volume(if volume.muted { 0 } else { volume.level }, volume.max);
+        device.set_volume(if volume.muted { 0 } else { crate::js_driver::profiles::gain(volume.level,volume.max) }, volume.max);
     }
 }
 

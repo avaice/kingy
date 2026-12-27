@@ -1,0 +1,7 @@
+Pass a synchronous JS function body in source. It runs in a fresh process on test and boot. No filesystem, network, native setup or async. devices contains {vendor,device,class,revision}. Use list_devices, then test_driver. For install_driver return exactly one of these and choose a free slot from list_drivers.
+- hid.mouse(vendor,product,interfaceNumber,reportId,{x:[8,8],y:[16,8],wheel:[24,8],left:[0,1],right:[1,1],middle:[2,1]}) decodes a USB HID relative pointer. Pairs are bit offset from start (including ID), width. X/Y signed 1..16 bits required. Other fields optional. ID 0 for no ID. 64 bytes max. Never target keyboards.
+- audio.gain(device,x=>x*x) maps normalized volume on the selected PCI audio device.
+- display.backlight(device,x=>x) maps brightness on PWM displays. Curves sampled at i/16, monotone from 0 to 1. First nonzero brightness >= 0.063.
+- wifi.scan(device,120,15000,3) sets passive dwell ms (20..300), firmware scan timeout ms (1000..20000), auth/association attempts (1..4). Radio channel restrictions still apply.
+Example: const d=devices.find(d=>d.class===0x040300); if(!d) throw Error('no HD audio'); return audio.gain(d,x=>x*x);
+For diagnostics only, wifi.beacon(Uint8Array), display.timings(Uint8Array) and replay([['read',4,2]],r=>r.read32(4)) parse captures.

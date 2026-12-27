@@ -90,6 +90,7 @@ pub fn finish(success: bool) {
         .is_some()
     {
         unsafe {
+            super::profiles::radio(s.card);
             ACTIVE = true;
         }
         return;

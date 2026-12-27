@@ -133,6 +133,7 @@ pub fn setup([op, i, a, b, c, d]: [u64; 6]) -> Option<u64> {
 pub fn finish(success: bool) {
     let Some(r) = ring() else { return };
     if success && r.running {
+        super::profiles::audio(r.pci);
         audio::register(&OPS, b"Intel AC'97");
         log::text(b"js: PCM ring ready");
     } else {

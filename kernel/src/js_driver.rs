@@ -5,6 +5,7 @@ mod ethernet;
 mod input;
 mod linked;
 mod pcm;
+pub mod profiles;
 mod radio;
 mod spi;
 use crate::{audio, display, launcher, lock, log, paging, pci, power, process, update, user};
@@ -59,7 +60,7 @@ fn configure(app: usize, file: &[u8], mode: &[u8]) -> Option<()> {
             unsafe {
                 CURRENT = kind;
             }
-            let success = process::call(app, binary, entry, 0, &[&[kind]], 0, 0).is_some();
+            let success = process::call(app, binary, entry, 0, &[&[kind]], 0, 0) == Some(0);
             unsafe {
                 CURRENT = 0;
             }
@@ -91,6 +92,7 @@ fn configure(app: usize, file: &[u8], mode: &[u8]) -> Option<()> {
                 _ => {}
             }
         }
+        if mode.len()>1 {profiles::boot(app,binary);}
         if !ok {
             return None;
         }

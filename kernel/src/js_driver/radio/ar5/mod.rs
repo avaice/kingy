@@ -543,7 +543,7 @@ impl Wifi {
                 let len = frame::probe_request(frame, ssid, &mac);
                 self.send_80211(len, false);
             }
-            self.wait(dwell, |_| false);
+            self.wait(super::super::profiles::dwell(dwell), |_| false);
         }
         self.scanning = false;
         result
@@ -560,7 +560,7 @@ impl Wifi {
         let frame = unsafe { &mut *(&raw mut TX_FRAME) };
 
         let mut authed = false;
-        for _ in 0..3 {
+        for _ in 0..super::super::profiles::attempts() {
             self.auth = None;
             let len = frame::auth(frame, &bss.bssid, &mac);
             self.send_80211(len, false);
@@ -573,7 +573,7 @@ impl Wifi {
             return Err(b"authentication failed");
         }
         let mut aid = None;
-        for _ in 0..3 {
+        for _ in 0..super::super::profiles::attempts() {
             self.assoc = None;
             let len = frame::assoc_request(frame, &bss, &mac);
             self.send_80211(len, false);

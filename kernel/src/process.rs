@@ -598,7 +598,7 @@ pub fn reply(data: &[u8]) {
     };
     let caller = &mut tasks()[call.caller];
     if call.caller == HOME {
-        caller.result = (data == b"ok").then_some(0);
+        caller.result = Some(u64::from(!crate::js_driver::profiles::reply(data)));
     } else if paging::copy_to_user(caller.space, call.buf, &data[..data.len().min(call.len)]) {
         caller.result = Some(data.len() as u64);
     }

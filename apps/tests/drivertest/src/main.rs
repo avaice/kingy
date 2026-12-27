@@ -1,6 +1,6 @@
 #![no_std]
 #![no_main]
-kingy::app! { type: app, permissions: [External], connectors: [limits, exhaust] }
+kingy::app! { type: app, permissions: [Read,Write,External], connectors: [limits, exhaust] }
 
 // JS の API に頼らず、サービスから直接システムコールを試す。
 fn limits(_: &[u8]) -> &'static str {
@@ -8,6 +8,7 @@ fn limits(_: &[u8]) -> &'static str {
     let mut buf = [0; 64];
     if kingy::driver_trial(&mut devices).is_none()
         || kingy::driver_trial(&mut devices).is_some()
+        || kingy::driver_setup([99, 0, 0, 0, 0, 0]).is_some()
         || kingy::app_name(&mut buf).is_some()
         || kingy::call("driverhost.list_devices", b"{}", &mut buf).is_some()
         || kingy::read_file("config.txt", &mut buf).is_some()
@@ -110,6 +111,67 @@ fn main() {
             kingy::log("test fail: driver");
             kingy::pause();
         }
+    }
+    let mouse =
+        br#"{"slot":0,"source":"return hid.mouse(0x627,1,0,0,{x:[8,8],y:[16,8],left:[0,1]})"}"#;
+    let install = "driverhost.install_driver";
+    let manage = "driverhost.manage_driver";
+    for (name, request, expected) in [
+        (
+            install,
+            br#"{"slot":8,"source":"return 42"}"#.as_slice(),
+            "error",
+        ),
+        (
+            install,
+            br#"{"slot":0,"source":"return hid.mouse(1,1,0,1,{x:[0,8],y:[8,8]})"}"#,
+            "error",
+        ),
+        (
+            install,
+            br#"{"slot":0,"source":"return audio.gain(devices[0], x=>1-x)"}"#,
+            "error",
+        ),
+        (install, mouse, "pending reboot"),
+        (
+            manage,
+            br#"{"slot":0,"action":"disable"}"#,
+            "saved for next boot",
+        ),
+        ("driverhost.list_drivers", b"{}", "disabled"),
+        (
+            manage,
+            br#"{"slot":0,"action":"enable"}"#,
+            "saved for next boot",
+        ),
+        (
+            manage,
+            br#"{"slot":0,"action":"rollback"}"#,
+            "saved for next boot",
+        ),
+        (
+            manage,
+            br#"{"slot":0,"action":"remove"}"#,
+            "saved for next boot",
+        ),
+        (install, mouse, "pending reboot"),
+    ] {
+        let n = kingy::call(name, request, &mut buf).unwrap_or(0);
+        let response = core::str::from_utf8(&buf[..n.min(buf.len())]).unwrap_or("");
+        if !response.contains(expected) {
+            kingy::log(name);
+            kingy::log(response);
+            kingy::log("test fail: driver storage");
+            kingy::pause();
+        }
+    }
+    if kingy::read_file("appdata/driverhost/0a.json", &mut buf) != Some(mouse.len())
+        || &buf[..mouse.len()] != mouse
+        || kingy::read_file("appdata/driverhost/0s.json", &mut buf) != Some(4)
+        || &buf[..4] != b"--a0"
+    {
+        kingy::log("test fail: saved bytes");
+        kingy::pause();
     }
     // 試験が失敗した後にも、実際の音声リングと LAN の送受信が動き続ける。
     let mut info = [0; 256];

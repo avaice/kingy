@@ -6,13 +6,21 @@ use ai::json::{self, Value};
 use alloc::{format, string::String};
 use core::fmt::Write;
 use i3engine_js::Vm;
+#[path = "../../../shared/driver_profile.rs"]
+mod profile;
+mod store;
+use store::{install as install_driver, list as list_drivers, manage as manage_driver};
 
 kingy::app! {
     type: service,
     visible: false,
-    name: { en: "Driver tests", ja: "ドライバ試験" },
+    name: { en: "Drivers", ja: "ドライバ" },
     connectors: [
-        configure,
+        configure, validate, activate,
+        driver_sdk: { permissions: [], description: "Get JS driver APIs, field formats and examples before authoring a driver.", parameters: r#"{"type":"object","properties":{}}"# },
+        list_drivers: { permissions: [Read], description: "List installed user drivers, pending changes and rollback status by slot.", parameters: r#"{"type":"object","properties":{}}"# },
+        install_driver: { permissions: [Read, Write], description: "Validate and stage a JS driver for next boot. Use driver_sdk for supported return values.", parameters: r#"{"type":"object","properties":{"slot":{"type":"integer","minimum":0,"maximum":7},"source":{"type":"string","maxLength":32768}},"required":["slot","source"]}"# },
+        manage_driver: { permissions: [Read, Write], description: "Change a saved driver for next boot. Rollback cancels pending changes first.", parameters: r#"{"type":"object","properties":{"slot":{"type":"integer","minimum":0,"maximum":7},"action":{"enum":["enable","disable","rollback","remove"]}},"required":["slot","action"]}"# },
         list_devices: { permissions: [], description: "List PCI devices at boot. IDs, class and revision are decimal.", parameters: r#"{"type":"object","properties":{}}"#, label: { en: "List PCI devices|Listed PCI devices|Could not list PCI devices", ja: "PCI 機器を調べます|PCI 機器を調べました|PCI 機器を取得できませんでした" } },
         test_driver: { permissions: [], description: "Run a JS driver probe in isolation. No hardware writes. Return JSON data synchronously.", parameters: r#"{"type":"object","properties":{"source":{"type":"string","description":"Function body: devices (vendor, device, class, revision), wifi.devices, display.devices, wifi.beacon(bytes), display.timings(bytes), replay(trace, run)."}},"required":["source"]}"#, label: { en: "Test driver|Tested driver|Driver test failed", ja: "ドライバを試験します|ドライバを試験しました|試験に失敗しました" } }
     ],
@@ -67,7 +75,8 @@ fn test_driver(request: &[u8]) -> String {
         concat!(
             include_str!("sdk.js"),
             include_str!("wifi.js"),
-            include_str!("display.js")
+            include_str!("display.js"),
+            include_str!("profile.js")
         )
     );
     let mut vm = Vm::new(16 << 20);
@@ -138,4 +147,52 @@ fn configure(request: &[u8]) -> &'static str {
     } else {
         "error"
     }
+}
+
+fn driver_sdk(_: &[u8]) -> &'static str {
+    include_str!("sdk.txt")
+}
+
+fn evaluate(request: &[u8]) -> Result<profile::Profile, String> {
+    let reply = test_driver(request);
+    let Some(json) = Value::parse(&reply) else {
+        return Err(String::from(r#"{"error":"bad reply"}"#));
+    };
+    let Some(result) = json.get("result") else {
+        return Err(reply);
+    };
+    let mut words = [0; profile::WORDS];
+    let items = result.items();
+    if matches!(items.len(), 6 | 17 | 20) {
+        for (word, v) in words.iter_mut().zip(items) {
+            let n = v.as_f64().unwrap_or(-1.);
+            if n != n as u16 as f64 {
+                return Err(String::from(
+                    r#"{"error":"expected unsigned 16-bit values"}"#,
+                ));
+            }
+            *word = n as u16;
+        }
+        let p = profile::Profile(words);
+        if matches!((words[0], items.len()), (1, 17) | (2 | 3, 20) | (4, 6)) && p.valid() {
+            return Ok(p);
+        }
+    }
+    Err(String::from(
+        r#"{"error":"invalid driver output; see driver_sdk"}"#,
+    ))
+}
+fn validate(request: &[u8]) -> String {
+    evaluate(request)
+        .map(|_| String::from("ok"))
+        .unwrap_or_else(|e| e)
+}
+fn activate(request: &[u8]) -> [u8; profile::SIZE] {
+    let mut out = [0; profile::SIZE];
+    if let Ok(p) = evaluate(request) {
+        for (chunk, n) in out.chunks_exact_mut(2).zip(p.0) {
+            chunk.copy_from_slice(&n.to_le_bytes());
+        }
+    }
+    out
 }

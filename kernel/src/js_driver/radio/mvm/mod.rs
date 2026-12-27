@@ -345,7 +345,7 @@ impl Wifi {
         self.found = None;
         self.scan_done = false;
         self.command(cmd::SCAN_REQ_UMAC, &cmd::scan(&self.mac, ssid, &self.channels[..self.channel_count]).0)?;
-        let done = self.wait(15_000, |w| w.scan_done);
+        let done = self.wait(super::super::profiles::timeout(), |w| w.scan_done);
         self.scan_done = true;
         if done { Ok(()) } else { Err(b"scan did not finish") }
     }
@@ -373,7 +373,7 @@ impl Wifi {
         // 認証とアソシエーション
         let frame = unsafe { &mut *(&raw mut TX_FRAME) };
         let mut authed = false;
-        for _ in 0..3 {
+        for _ in 0..super::super::profiles::attempts() {
             self.protect()?;
             self.auth = None;
             let len = frame::auth(frame, &bss.bssid, &mac);
@@ -387,7 +387,7 @@ impl Wifi {
             return Err(b"authentication failed");
         }
         let mut aid = None;
-        for _ in 0..3 {
+        for _ in 0..super::super::profiles::attempts() {
             self.protect()?;
             self.assoc = None;
             let len = frame::assoc_request(frame, &bss, &mac);

@@ -210,6 +210,7 @@ pub fn fade_out(show: impl FnOnce()) {
 
 // 起動画面が消えて、デスクトップが出た（./dev.sh check はこの行を待つ）
 fn ready() {
+    crate::js_driver::profiles::ready();
     crate::log::text(b"home: ready");
 }
 
