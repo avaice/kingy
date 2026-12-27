@@ -714,6 +714,8 @@ impl Screen {
                 self.painter.set_font_faces(faces);
                 whole = true;
             }
+            // 読めたフォントで ch などが変わるときは、変わったシートに関係のない要素も計算し直す
+            whole |= refont && page.styles.uses_font_units();
             changes.sheets = true;
             if whole {
                 restyle(page, &mut self.painter);
@@ -1111,9 +1113,11 @@ impl Screen {
         self.canvas_dirty = true;
     }
 
-    // set_live で渡した絵の入れ物を取り出す（すぐに渡し直すときに、使い回す）
-    pub fn take_live(&mut self, node: NodeId) -> Vec<u32> {
-        self.painter.take_pixels(&layout::live_image(node))
+    // set_live で渡した不透明な絵の parts だけを、change で書き換える。同じ大きさの絵がなければ false
+    pub fn change_live(&mut self, node: NodeId, width: usize, height: usize, parts: &[Rect], change: impl FnOnce(&mut [u32])) -> bool {
+        let done = self.painter.change_image(&layout::live_image(node), (width as u32, height as u32), parts, change);
+        self.canvas_dirty |= done;
+        done
     }
 
     // iframe の中身を置いた場所（ページの座標の画素。変換する前）

@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 use core::cell::Cell;
 use engine::{NodeId, names};
 use fetch::encoding::{Encoding, TextDecoder};
+use layout::Rect;
 use ui::Point;
 use web::agent::Opener;
 use web::frames::{self, PARENT, POPUP, Packet, Source, TOP};
@@ -60,6 +61,7 @@ struct Child {
     place: [i32; 4],     // 親のページの中の場所（画素。変換する前）。並んでいなければ大きさが 0
     pixels: Vec<u32>,    // 最後に描いた絵
     white: Vec<u32>,     // 地の色が透けるときの、白地に描いた絵
+    thumbs: Vec<Rect>,   // 絵に重ねた、つまみの場所
 }
 
 // 外のフレームへの知らせ
@@ -137,6 +139,24 @@ fn decode(body: &[u8], charset: Option<&str>, html: bool) -> (String, Encoding) 
     decoder.feed(body, &mut |part| text.push_str(part));
     decoder.finish(&mut |part| text.push_str(part));
     (text, decoder.encoding().unwrap_or(Encoding::Utf8))
+}
+
+// 幅 width、高さ height の絵の part の、行ごとの範囲
+fn part_rows(part: &Rect, width: usize, height: usize) -> impl Iterator<Item = core::ops::Range<usize>> + use<> {
+    let clamp = |v: i32, max: usize| (v.max(0) as usize).min(max);
+    let (x0, x1) = (clamp(part.x, width), clamp(part.x + part.w, width));
+    (clamp(part.y, height)..clamp(part.y + part.h, height)).filter(move |_| x0 < x1).map(move |y| y * width + x0..y * width + x1)
+}
+
+// つまみを重ねる。clear でなければ、画素の濃さは使わない
+fn paint_thumbs(thumbs: &[Rect], pixels: &mut [u32], width: usize, clear: bool) {
+    let height = pixels.len() / width.max(1);
+    for row in thumbs.iter().flat_map(|thumb| part_rows(thumb, width, height)) {
+        for pixel in pixels.get_mut(row).into_iter().flatten() {
+            let alpha = if clear { (*pixel >> 24).max(128) } else { 0 };
+            *pixel = alpha << 24 | (*pixel >> 1 & 0x7F_7F7F) + 0x40_4040;
+        }
+    }
 }
 
 // 白地と黒地に描いた絵から、透け具合のついた絵（0xAARRGGBB）を作る
@@ -313,7 +333,7 @@ impl Frame {
             } else if !quiet {
                 frames::began(live.vm(), node);
             }
-            self.frames.list.push(Child { node, source, quiet, frame: None, loading: None, lazy, told: false, place: [0; 4], pixels: Vec::new(), white: Vec::new() });
+            self.frames.list.push(Child { node, source, quiet, frame: None, loading: None, lazy, told: false, place: [0; 4], pixels: Vec::new(), white: Vec::new(), thumbs: Vec::new() });
         }
         true
     }
@@ -583,25 +603,38 @@ impl Frame {
                 child.pixels = alloc::vec![0xFF_FFFF; w * h];
                 frame.invalidate();
             }
+            let thumbs = frame.page_thumbs();
             if clear {
                 child.white.resize(w * h, 0);
                 frame.paint_on(0xFF_FFFF, &mut child.white, w, h);
                 frame.paint_on(0, &mut child.pixels, w, h);
+                let mut shown = blend(&child.white, &child.pixels);
+                paint_thumbs(&thumbs, &mut shown, w, true);
+                self.screen.borrow_mut().set_live(node, w, h, shown, false);
             } else {
                 child.white = Vec::new();
                 frame.screen.borrow_mut().set_ground(0xFF_FFFF);
-                frame.draw(&mut child.pixels, w, h, w);
+                let drawn = frame.draw(&mut child.pixels, w, h, w);
+                // 変わった所と、つまみのあった所だけを写す
+                let drawn = drawn.map(|[x, y, w, h]| Rect { x, y, w, h });
+                let parts: Vec<Rect> = drawn.into_iter().chain(child.thumbs.drain(..)).chain(thumbs.iter().copied()).collect();
+                let pixels = &child.pixels;
+                let copy = |shown: &mut [u32]| {
+                    for part in &parts {
+                        for row in part_rows(part, w, h) {
+                            shown[row.clone()].iter_mut().zip(&pixels[row]).for_each(|(to, from)| *to = from & 0xFF_FFFF);
+                        }
+                    }
+                    paint_thumbs(&thumbs, shown, w, false);
+                };
+                let mut screen = self.screen.borrow_mut();
+                if !screen.change_live(node, w, h, &parts, copy) {
+                    let mut shown = child.pixels.clone();
+                    paint_thumbs(&thumbs, &mut shown, w, false);
+                    screen.set_live(node, w, h, shown, true);
+                }
             }
-            let mut shown = if clear {
-                blend(&child.white, &child.pixels)
-            } else {
-                let mut shown = self.screen.borrow_mut().take_live(node);
-                shown.clear();
-                shown.extend_from_slice(&child.pixels);
-                shown
-            };
-            frame.paint_thumb(&mut shown, w, clear);
-            self.screen.borrow_mut().set_live(node, w, h, shown, !clear);
+            child.thumbs = thumbs;
         } else if !near && !child.pixels.is_empty() {
             (child.pixels, child.white) = (Vec::new(), Vec::new());
             self.screen.borrow_mut().set_live(node, 0, 0, Vec::new(), true);
@@ -631,8 +664,8 @@ impl Frame {
         self.draw(pixels, width, height, width);
     }
 
-    // スクロールできるとき、つまみを重ねる
-    fn paint_thumb(&self, pixels: &mut [u32], width: usize, clear: bool) {
+    // スクロールできるときの、つまみの場所
+    fn page_thumbs(&self) -> Vec<Rect> {
         let (left, right) = self.scroll_sides();
         let screen = self.screen.borrow();
         let locked = screen.locked();
@@ -644,16 +677,7 @@ impl Frame {
             user: (!locked.0, !locked.1),
             ..Default::default()
         };
-        for thumb in scroller.thumbs(screen.scale64()).into_iter().flatten() {
-            for y in thumb.y..thumb.y + thumb.h {
-                let row = y as usize * width;
-                let Some(line) = pixels.get_mut(row + thumb.x.max(0) as usize..row + (thumb.x + thumb.w).min(width as i32).max(0) as usize) else { continue };
-                for pixel in line {
-                    let alpha = if clear { (*pixel >> 24).max(128) } else { 255 };
-                    *pixel = alpha << 24 | (*pixel >> 1 & 0x7F_7F7F) + 0x40_4040;
-                }
-            }
-        }
+        scroller.thumbs(screen.scale64()).into_iter().flatten().collect()
     }
 
     // ---- 入力 ----
