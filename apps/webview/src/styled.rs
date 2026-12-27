@@ -1312,13 +1312,14 @@ impl Screen {
         let list = self.painter.page();
         let missing: Vec<&str> = self.painter.missing_images().collect();
         let (mut shown, mut ahead): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
-        for entry in &list.entries {
+        for (at, entry) in list.entries.iter().enumerate() {
             let image = match entry.item {
                 Item::Image { rect, image, .. } | Item::Mask { rect, image, .. } if rect.w > 0 && rect.h > 0 => image,
                 Item::ImageSize { image } => image,
                 _ => continue,
             };
-            if entry.top >= scroll + height * (1 + AHEAD) || entry.bottom <= scroll {
+            let (top, bottom) = list.image_range(at);
+            if top >= scroll + height * (1 + AHEAD) || bottom <= scroll {
                 continue;
             }
             let Some(src) = list.images.get(image as usize) else {
@@ -1327,7 +1328,7 @@ impl Screen {
             if !missing.contains(&src.as_str()) || self.asked.contains(src) || shown.contains(src) || ahead.contains(src) {
                 continue;
             }
-            if entry.top < scroll + height {
+            if top < scroll + height {
                 shown.push(src.clone());
             } else {
                 ahead.push(src.clone());
@@ -1583,7 +1584,7 @@ impl Screen {
         let index = list.images.iter().position(|image| *image == src);
         let mut fit: Option<(u32, u32)> = None;
         let mut needs_size = false;
-        for entry in &list.entries {
+        for (at, entry) in list.entries.iter().enumerate() {
             // 画像としても、マスク（形だけ使う）としても、置く大きさは同じように見る
             match entry.item {
                 Item::Image { rect, image, .. } | Item::Mask { rect, image, .. }
@@ -1591,7 +1592,8 @@ impl Screen {
                     let (w, h) = fit.unwrap_or((0, 0));
                     fit = Some((w.max(rect.w as u32), h.max(rect.h as u32)));
                     if let Some((scroll, height)) = self.wanted {
-                        self.on_screen |= rect.y < scroll + height && rect.y + rect.h > scroll;
+                        let (top, bottom) = list.image_range(at);
+                        self.on_screen |= top < scroll + height && bottom > scroll;
                     }
                 }
                 Item::ImageSize { image } if Some(image as usize) == index => needs_size = true,
