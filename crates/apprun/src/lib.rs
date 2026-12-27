@@ -75,14 +75,14 @@ pub fn executable(addr: usize, len: usize, on: bool) -> bool {
     unsafe { mprotect(addr as *mut u8, len, if on { 5 } else { 3 }) == 0 }
 }
 
-/// ページの中身を捨てる。次にさわると 0。OS のページ（Mac は 16KB）に満たない端は 0 で埋める
+/// ページの中身を捨てる。次にさわると 0。OS のページ（Apple シリコンの Mac は 16KB）に満たない端は 0 で埋める
 pub fn discard(addr: usize, len: usize) -> bool {
-    #[cfg(target_os = "macos")]
-    const MAC_PAGE: usize = 16 << 10;
-    #[cfg(not(target_os = "macos"))]
-    const MAC_PAGE: usize = PAGE;
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    const OS_PAGE: usize = 16 << 10;
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    const OS_PAGE: usize = PAGE;
     let end = addr + len;
-    let (from, to) = (addr.next_multiple_of(MAC_PAGE), end & !(MAC_PAGE - 1));
+    let (from, to) = (addr.next_multiple_of(OS_PAGE), end & !(OS_PAGE - 1));
     let zero = |a: usize, b: usize| unsafe { std::ptr::write_bytes(a as *mut u8, 0, b - a) };
     if from >= to {
         zero(addr, end);
