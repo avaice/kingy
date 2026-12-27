@@ -14,14 +14,9 @@ name = "drivers"
 version = "0.1.0"
 dependencies = [
  "driver",
- "resample",
  "touchpad",
  "wifi",
 ]
-
-[[package]]
-name = "resample"
-version = "0.1.0"
 
 [[package]]
 name = "touchpad"

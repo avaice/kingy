@@ -104,17 +104,18 @@ fn configure(request: &[u8]) -> &'static str {
     let probes = if request == b"installer" {
         "macbookSpi"
     } else {
-        "thinkpad,intelPanel,macbook,macbookSpi,ac97,e1000,e100"
+        "thinkpad,intelPanel,macbook,macbookSpi,ac97,hda,e1000,e100"
     };
     let script = format!(
-        "'use strict'; const devices = {devices};\n{}\n{}\n{}\n{}\n{}\n{}\n{}\nfor(const probe of [{probes}]) devices.some((d,index)=>probe({{...d,index}},setup));",
+        "'use strict'; const devices = {devices};\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\nfor(const probe of [{probes}]) devices.some((d,index)=>probe({{...d,index}},setup));",
         include_str!("../../../drivers/js/thinkpad.js"),
         include_str!("../../../drivers/js/intel_panel.js"),
         include_str!("../../../drivers/js/ac97.js"),
         include_str!("../../../drivers/js/e1000.js"),
         include_str!("../../../drivers/js/e100.js"),
         include_str!("../../../drivers/js/macbook.js"),
-        include_str!("../../../drivers/js/macbook_spi.js")
+        include_str!("../../../drivers/js/macbook_spi.js"),
+        include_str!("../../../drivers/js/hda.js")
     );
     if vm.eval_script(&script, "configure.js").is_ok() {
         "ok"

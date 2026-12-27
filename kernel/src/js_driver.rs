@@ -1,5 +1,6 @@
 // 署名を確かめた JS ホストに、機種ごとの処理を組み立ててもらう。
 // ホストの終了後に使う値はカーネルに写す。ユーザー空間のポインタを持ち越さない。
+mod codec;
 mod ethernet;
 mod input;
 mod linked;
@@ -15,6 +16,7 @@ pub fn boot() {
     let success = lock::with(start).is_some();
     lock::with(|| {
         pcm::finish(success);
+        codec::finish(success);
         ethernet::finish(success);
         linked::finish(success);
     });
@@ -160,6 +162,9 @@ extern "C" fn enable() -> bool {
 }
 
 pub fn setup([op, index, a, b, c, d]: [u64; 6]) -> Option<u64> {
+    if (60..=67).contains(&op) {
+        return codec::setup([op, index, a, b, c, d]);
+    }
     if (50..=53).contains(&op) {
         return input::setup([op, index, a, b, c, d]);
     }
