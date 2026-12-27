@@ -24,6 +24,7 @@ const PRIVATE_ANON: i32 = 0x22;
 unsafe extern "C" {
     fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut u8;
     fn munmap(addr: *mut u8, len: usize) -> i32;
+    fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;
 }
 
 #[cfg(target_os = "macos")]
@@ -62,6 +63,16 @@ pub fn resident() -> usize {
 pub fn reserve(len: usize) -> Option<usize> {
     let p = map(std::ptr::null_mut(), len, 0);
     (!p.is_null()).then_some(p as usize)
+}
+
+pub fn release(addr: usize, len: usize) -> bool {
+    unsafe { munmap(addr as *mut u8, len) == 0 }
+}
+
+/// 実行だけ（on）か、読み書きだけに切り替える
+pub fn executable(addr: usize, len: usize, on: bool) -> bool {
+    // PROT_READ | PROT_EXEC、PROT_READ | PROT_WRITE
+    unsafe { mprotect(addr as *mut u8, len, if on { 5 } else { 3 }) == 0 }
 }
 
 /// ページの中身を捨てる。次にさわると 0。OS のページ（Mac は 16KB）に満たない端は 0 で埋める
