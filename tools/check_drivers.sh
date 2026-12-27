@@ -27,7 +27,7 @@ put() {
     mcopy -o -i "$fat" "$work/data" "$dir/$1"
 }
 boot() {
-    python3 tools/check.py --timeout 60 --hold 5 --expect 'js: configured' --expect 'js: activated slot 0' --expect 'js: USB mouse layout' "$@" -- "${qemu[@]}" \
+    python3 tools/check.py --timeout 60 --hold 5 --expect 'js: configured' --expect 'js: activated slot 0' "$@" -- "${qemu[@]}" \
         -m 512M -device qemu-xhci,id=usb \
         -drive "if=none,id=bootdisk,file=$disk,format=raw" -device usb-storage,bus=usb.0,drive=bootdisk,bootindex=0 \
         -device usb-mouse,bus=usb.0,port=2 -netdev user,id=net0 -device e1000,netdev=net0 \
@@ -36,7 +36,7 @@ boot() {
         -fw_cfg name=opt/kingy/serial,string=1
 }
 state --a0
-boot
+boot --expect 'js: USB mouse layout'
 state a--0
 put 0b.json '{"slot":0,"source":"while(true){}"}'
 put 0s.json a-b0
@@ -45,3 +45,11 @@ state a--2
 put 0s.json a-b1
 boot --expect 'js: recovered interrupted driver'
 state a--2
+put 0b.json '{"slot":0,"source":"return hid.pointer(0x627,1,0,0,b=>({buttons:b[0]&7,dx:b[1]<<24>>24,dy:b[2]<<24>>24}))"}'
+put 0s.json a-b0
+boot --move 'home: ready' --expect 'js: pointer report'
+state ba-0
+put 0a.json '{"slot":0,"source":"return hid.pointer(0x627,1,0,0,b=>{while(true){}})"}'
+put 0s.json b-a0
+boot --move 'home: ready' --expect 'js: pointer fallback'
+state b--2

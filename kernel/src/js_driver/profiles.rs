@@ -4,6 +4,7 @@ mod format;
 use crate::{disk, launcher, log, process, user};
 use driver::Pci;
 use format::*;
+pub mod pointer;
 
 static mut INSTALLED: [Option<Profile>; SLOTS] = [None; SLOTS];
 static mut STARTING: [Option<[u8; 4]>; SLOTS] = [None; SLOTS];
@@ -54,16 +55,24 @@ fn run(slot: usize, part: u8, app: usize, binary: &[u8], entry: usize) -> Option
     unsafe {
         RUNNING = false;
     }
-    if done? != 0 { return None; }
+    if done? != 0 {
+        return None;
+    }
     let p = unsafe { RESULT? };
-    if p.0[0] != MOUSE && !matches_card(&p) {
+    if !matches!(p.0[0], MOUSE | POINTER) && !matches_card(&p) {
         return None;
     }
     if unsafe { INSTALLED }.iter().flatten().any(|other| {
-        let n = if p.0[0] == MOUSE { 4 } else { 3 };
-        other.0[..n] == p.0[..n]
+        if matches!(p.0[0], MOUSE | POINTER) {
+            matches!(other.0[0], MOUSE | POINTER) && other.0[1..4] == p.0[1..4]
+        } else {
+            other.0[..3] == p.0[..3]
+        }
     }) {
         return None;
+    }
+    if p.0[0] == POINTER {
+        pointer::install(slot, part, &buf[..n])?;
     }
     Some(p)
 }

@@ -13,6 +13,7 @@ use macbook::{
 };
 #[derive(Clone, Copy)]
 struct Plan {
+    reports: macbook::trackpad::Reports,
     vendor: u16,
     ids: [u16; 2],
     hid: [u8; 7],
@@ -24,6 +25,7 @@ struct Plan {
     levels: [u8; 256],
 }
 static mut PLAN: Plan = Plan {
+    reports: macbook::trackpad::Reports::EMPTY,
     vendor: 0,
     ids: [0; 2],
     hid: [0; 7],
@@ -53,13 +55,17 @@ pub fn setup([op, i, a, b, c, d]: [u64; 6]) -> Option<u64> {
             p.turnaround = c;
             p.delay = d;
         }
+        58 if i < 9 => p.reports.0[i as usize] = [a, b, c, d].map(|n| n as u32),
         57 if i < 256 => p.levels[i as usize] = a as u8,
         _ => return None,
     }
     Some(0)
 }
 pub fn finish() {
-    if plan().vendor != 0 {
+    if plan().vendor != 0 && plan().reports.valid() {
+        unsafe {
+            DEVICE.case = TopCase::with_reports(plan().reports);
+        }
         acpi::register(&plan().hid, &AcpiOps { found, tick });
     }
 }
@@ -128,7 +134,7 @@ struct Device {
 
 static mut DEVICE: Device = Device {
     spi: None,
-    case: TopCase::new(),
+    case: TopCase::with_reports(macbook::trackpad::Reports::EMPTY),
     light: 0,
 };
 
@@ -211,7 +217,7 @@ extern "C" fn tick() {
             Event::Model(model) => {
                 log::line(&[LogPart::Text(b"spi: model "), LogPart::Number(model as u64)])
             }
-            Event::Ready => crate::touchpad::start(mouse::connect(), topcase::SIZE),
+            Event::Ready => crate::touchpad::start(mouse::connect(), plan().reports.size()),
             Event::Failed => log::text(b"spi: no answer"),
         });
 }

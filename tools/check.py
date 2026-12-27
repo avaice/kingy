@@ -43,6 +43,7 @@ def main():
     parser.add_argument("--test", action="store_true")
     parser.add_argument("--expect", action="append", default=[])
     parser.add_argument("--ready", default="home: ready")
+    parser.add_argument("--move", metavar="LINE", help="move the mouse after this log line")
     parser.add_argument("--keys", nargs=2, action="append", default=[], metavar=("LINE", "KEYS"))
     parser.add_argument("--timeout", type=float, required=True)
     parser.add_argument("--hold", type=float, default=0)
@@ -55,7 +56,7 @@ def main():
         open(log, "w").close()
         args.qmp = os.path.join(directory, "qmp")
         process = subprocess.Popen(
-            [*qemu, "-serial", f"file:{log}", *(["-qmp", f"unix:{args.qmp},server=on,wait=off"] if args.keys else [])],
+            [*qemu, "-serial", f"file:{log}", *(["-qmp", f"unix:{args.qmp},server=on,wait=off"] if args.keys or args.move else [])],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
         try:
@@ -119,6 +120,12 @@ def watch(process, log, args):
                             return False, text, lines
                         tested = True
                     expected = [e for e in expected if e not in text]
+                    if args.move == text:
+                        args.move = None
+                        qmp(args.qmp, [{"execute": "input-send-event", "arguments": {"events": [
+                            {"type": "rel", "data": {"axis": "x", "value": 12}},
+                            {"type": "rel", "data": {"axis": "y", "value": -3}},
+                        ]}}])
                     for line_keys in [k for k in keys if k[0] == text]:
                         keys.remove(line_keys)
                         press(args.qmp, line_keys[1].split(","))
@@ -139,11 +146,15 @@ def watch(process, log, args):
 
 # QMP でキーを押す
 def press(path, keys):
+    qmp(path, [{"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": key}]}} for key in keys])
+
+
+def qmp(path, commands):
     with socket.socket(socket.AF_UNIX) as connection:
         connection.connect(path)
         stream = connection.makefile("rw")
         stream.readline()  # あいさつ
-        for command in [{"execute": "qmp_capabilities"}] + [{"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": key}]}} for key in keys]:
+        for command in [{"execute": "qmp_capabilities"}] + commands:
             stream.write(json.dumps(command) + "\n")
             stream.flush()
             while not any(word in json.loads(stream.readline()) for word in ("return", "error")):

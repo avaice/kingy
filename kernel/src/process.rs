@@ -421,7 +421,9 @@ pub fn drive(app: usize, binary: &[u8], entry: usize, request: &[u8], mut run: i
 type Operation<'a> = &'a mut dyn FnMut([u64;6])->Option<u64>;
 
 fn service(app: usize, binary: &[u8], entry: usize, permissions: u8, parts: &[&[u8]], buf: usize, len: usize, mut driver: Option<Operation<'_>>) -> Option<u64> {
-    if count(Kind::Service) >= SERVICES {
+    // 常駐ドライバと通常のコネクタで枠を分ける。
+    let used = tasks().iter().filter(|t|t.used && t.call.is_some_and(|c|c.driver==driver.is_some())).count();
+    if used >= if driver.is_some() { 3 } else { SERVICES } {
         return None;
     }
     let task = slot(Kind::Service)?;
@@ -452,7 +454,8 @@ fn service(app: usize, binary: &[u8], entry: usize, permissions: u8, parts: &[&[
         let elapsed = crate::timer::ticks().wrapping_sub(start);
         let child = &mut tasks()[task];
         if let Some(t) = child.call.as_mut().and_then(|c|c.trial_start.as_mut()) {
-            *t = t.wrapping_add(elapsed);
+            // 受信した入力ごとに実行時間を区切る。割り込みやポーリングから JS は呼ばない。
+            *t = if args[0] == 200 && result.is_some_and(|n|n>0) {crate::timer::ticks()} else {t.wrapping_add(elapsed)};
         }
         child.result = result;
         child.waiting = false;
@@ -1344,6 +1347,11 @@ pub fn begin_trial() -> bool {
 const TRIAL_LIMIT: usize = 32 << 20;
 
 // HOME からの呼び出しは、起動時に署名を確かめたホストだけ。
+pub fn driver_cancelled()->bool{
+    let caller=current();
+    tasks().iter().any(|t|t.used && t.leaving() && t.call.is_some_and(|c|c.driver && c.caller==caller))
+}
+
 pub fn driver_operation(args: [u64;6]) -> Option<u64> {
     let task = current();
     let call = tasks()[task].call.as_mut().filter(|c|c.driver && c.trial_start.is_some())?;

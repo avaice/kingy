@@ -1,59 +1,85 @@
 // MacBook（2012〜2014 年の USB 接続のもの）の内蔵トラックパッドが、指ごとの位置を送るときの形式
 //   先頭 30 バイト（15 バイト目が押し込み）のあとに、指1本につき 28 バイトが続く。値は符号つき 16bit のリトルエンディアン
-use touchpad::{Finger, Frame, Size, MAX_FINGERS};
+use touchpad::{Finger, Frame, MAX_FINGERS, Size};
 
-pub const ENDPOINT: u8 = 0x81; // 指の位置が届く口
-
-// 形式の切り替え: インターフェース 0 の Feature レポート（番号 0、8 バイト）の先頭を書き換える
-pub const FEATURE: u16 = 0x0300;
-pub const FEATURE_SIZE: usize = 8;
-pub const FINGERS: u8 = 0x01;
-pub const MOUSE: u8 = 0x08;
-
-
-const HEADER: usize = 30;
-const PRESSED: usize = 15;
-const FINGER: usize = 28;
-
-// 指の記録の中の場所
-const X: usize = 2;
-const Y: usize = 4;
-const TOUCH: usize = 16; // 触れている所の長いほうの径。0 なら離れている
-
-// 届く値の範囲（y は奥が大きい）と、パッドの大きさ（MacBook Pro 13" Retina）
-const X_RANGE: (i32, i32) = (-4750, 5280);
-const Y_RANGE: (i32, i32) = (-150, 6730);
-pub const SIZE: Size = Size { width: 10_500, height: 7_600 };
-
-fn scale(value: i32, (min, max): (i32, i32), size: i32) -> i32 {
-    (value - min) * size / (max - min)
-}
-
-// 届いたレポートを読む。この形式でなければ None
-pub fn decode(data: &[u8]) -> Option<Frame> {
-    let records = data.get(HEADER..)?;
-    if records.len() % FINGER != 0 || records.len() / FINGER > MAX_FINGERS {
-        return None;
+#[derive(Clone, Copy)]
+pub struct Reports(pub [[u32; 4]; 9]);
+impl Reports {
+    pub const EMPTY: Self = Self([[0; 4]; 9]);
+    pub fn valid(&self) -> bool {
+        let [header, stride, pressed, count] = self.0[0];
+        let [x, y, touch, factor] = self.0[1];
+        (1..=255).contains(&header)
+            && (2..=128).contains(&stride)
+            && pressed < header
+            && (count == 255 || count < header)
+            && (1..=4).contains(&factor)
+            && [x, y, touch].iter().all(|n| *n <= stride - 2)
+            && self.0[2..4].iter().all(|&[lo, hi, size, _]| {
+                (lo as i32) < (hi as i32) && lo as i32 >= -32768 && hi as i32 <= 32767 && (100..=30000).contains(&size)
+            })
+            && self.0[5].iter().all(|n| *n <= 512)
     }
-    let mut frame = Frame::new(data[PRESSED] != 0);
-    for record in records.chunks_exact(FINGER) {
-        let word = |at: usize| i16::from_le_bytes([record[at], record[at + 1]]) as i32;
-        if word(TOUCH) <= 0 {
-            continue;
+    pub fn size(&self) -> Size {
+        Size {
+            width: self.0[2][2] as i32,
+            height: self.0[3][2] as i32,
         }
-        frame.push(Finger {
-            x: scale(word(X), X_RANGE, SIZE.width),
-            y: SIZE.height - scale(word(Y), Y_RANGE, SIZE.height),
-            size: word(TOUCH) * 2,
-        });
     }
-    Some(frame)
+    pub fn decode(&self, data: &[u8]) -> Option<Frame> {
+        if !self.valid() {
+            return None;
+        }
+        let [header, stride, pressed, count] = self.0[0].map(|n| n as usize);
+        let [x, y, touch, factor] = self.0[1].map(|n| n as usize);
+        let records = data.get(header..)?;
+        let n = records.len() / stride;
+        if records.len() % stride != 0 || n > MAX_FINGERS || (count != 255 && data[count] as usize != n) {
+            return None;
+        }
+        let mut frame = Frame::new(data[pressed] != 0);
+        for record in records.chunks_exact(stride) {
+            let word = |at: usize| i16::from_le_bytes([record[at], record[at + 1]]) as i32;
+            if word(touch) <= 0 {
+                continue;
+            }
+            let scale = |value: i32, axis: usize| {
+                let [min, max, size, _] = self.0[axis].map(|n| n as i32);
+                (value - min) * size / (max - min)
+            };
+            frame.push(Finger {
+                x: scale(word(x), 2),
+                y: self.size().height - scale(word(y), 3),
+                size: word(touch) * factor as i32,
+            });
+        }
+        Some(frame)
+    }
 }
 
+#[cfg(test)]
+pub const USB: Reports = Reports([
+    [30, 28, 15, 255],
+    [2, 4, 16, 2],
+    [(-4750i32) as u32, 5280, 10500, 0],
+    [(-150i32) as u32, 6730, 7600, 0],
+    [0xff0003, 0xff000003, 0xff010003, 0],
+    [8, 24, 72, 8],
+    [0xa8, 0xa9, 0x3c, 0xac],
+    [0xaa, 0xab, 0x40, 0x41],
+    [0x42, 0x7f, 0x81, 0x80],
+]);
 #[cfg(test)]
 mod tests {
     extern crate std;
     use super::*;
+    const SIZE: Size = Size {
+        width: 10500,
+        height: 7600,
+    };
+    fn decode(bytes: &[u8]) -> Option<Frame> {
+        USB.decode(bytes)
+    }
     use std::{vec, vec::Vec};
     use touchpad::{Gestures, Settings};
 
@@ -76,14 +102,31 @@ mod tests {
     fn reads_fingers_in_millimetres_from_the_far_left() {
         let frame = decode(&report(1, &[record(-4750, 6730, 200), record(5280, -150, 100)])).unwrap();
         assert!(frame.pressed);
-        assert_eq!(frame.fingers(), [Finger { x: 0, y: 0, size: 400 }, Finger { x: 10_500, y: 7_600, size: 200 }]);
+        assert_eq!(
+            frame.fingers(),
+            [
+                Finger { x: 0, y: 0, size: 400 },
+                Finger {
+                    x: 10_500,
+                    y: 7_600,
+                    size: 200
+                }
+            ]
+        );
     }
 
     #[test]
     fn skips_lifted_records_and_reads_an_empty_pad() {
         let frame = decode(&report(0, &[record(0, 0, 0), record(265, 3290, 150)])).unwrap();
         assert!(!frame.pressed);
-        assert_eq!(frame.fingers(), [Finger { x: 5250, y: 3800, size: 300 }]);
+        assert_eq!(
+            frame.fingers(),
+            [Finger {
+                x: 5250,
+                y: 3800,
+                size: 300
+            }]
+        );
         assert_eq!(decode(&report(0, &[])).unwrap().fingers(), []);
     }
 
@@ -104,7 +147,13 @@ mod tests {
             let mut gestures = Gestures::new(SIZE, 2560, Settings::DEFAULT);
             let mut now = 1000;
             for i in 0..50i16 {
-                let bytes = report(i as u8 & 1, &[record(value, value.wrapping_mul(i), i16::MAX), record(value.wrapping_add(i), value, 200)]);
+                let bytes = report(
+                    i as u8 & 1,
+                    &[
+                        record(value, value.wrapping_mul(i), i16::MAX),
+                        record(value.wrapping_add(i), value, 200),
+                    ],
+                );
                 let frame = decode(&bytes).unwrap();
                 now += 1;
                 gestures.tick(now, &mut |_| {});

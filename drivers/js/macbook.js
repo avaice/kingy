@@ -9,6 +9,7 @@ function macbook(d, io) {
         io(51,0x4c4b5342,255);
         io(52,0x05ac,0x0259,0x025b,0x81,0x0300);
         io(53,20,300,1000,8,1);
+        inputReports(io,54,{header:30,stride:28,pressed:15,x:[-4750,5280,10500],y:[-150,6730,7600]});
     }
     return true;
 }

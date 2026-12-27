@@ -16,7 +16,7 @@ kingy::app! {
     visible: false,
     name: { en: "Drivers", ja: "ドライバ" },
     connectors: [
-        configure, validate, activate,
+        configure, validate, activate, stream,
         driver_sdk: { permissions: [], description: "Get JS driver APIs, field formats and examples before authoring a driver.", parameters: r#"{"type":"object","properties":{}}"# },
         list_drivers: { permissions: [Read], description: "List installed user drivers, pending changes and rollback status by slot.", parameters: r#"{"type":"object","properties":{}}"# },
         install_driver: { permissions: [Read, Write], description: "Validate and stage a JS driver for next boot. Use driver_sdk for supported return values.", parameters: r#"{"type":"object","properties":{"slot":{"type":"integer","minimum":0,"maximum":7},"source":{"type":"string","maxLength":32768}},"required":["slot","source"]}"# },
@@ -54,6 +54,13 @@ fn list_devices(_: &[u8]) -> String {
     inventory().unwrap_or_else(|| String::from(r#"{"error":"inventory unavailable"}"#))
 }
 
+const SDK: &str = concat!(
+    include_str!("sdk.js"),
+    include_str!("wifi.js"),
+    include_str!("display.js"),
+    include_str!("profile.js")
+);
+
 fn test_driver(request: &[u8]) -> String {
     let Some(devices) = inventory() else {
         return String::from(r#"{"error":"sandbox unavailable"}"#);
@@ -72,12 +79,7 @@ fn test_driver(request: &[u8]) -> String {
     };
     let script = format!(
         "'use strict';\nconst devices = {devices};\n{}\nconst result = (function(){{\n{source}\n}})();\nif (result instanceof Promise) throw TypeError('expected synchronous result');\nJSON.stringify(result)",
-        concat!(
-            include_str!("sdk.js"),
-            include_str!("wifi.js"),
-            include_str!("display.js"),
-            include_str!("profile.js")
-        )
+        SDK
     );
     let mut vm = Vm::new(16 << 20);
     let result = match vm.eval_script(&script, "driver.js") {
@@ -156,13 +158,15 @@ fn configure(request: &[u8]) -> &'static str {
     if kingy::driver_setup([99, 0, 0, 0, 0, 0]) != Some(request[0] as u64) {
         return "denied";
     }
-    let radio = if request[0] >= 70 {
+    let library = if matches!(request[0], 50 | 55) {
+        include_str!("../../../drivers/js/hid.js")
+    } else if request[0] >= 70 {
         include_str!("../../../drivers/js/radio.js")
     } else {
         ""
     };
     let script = format!(
-        "'use strict'; const devices = {devices};\n{radio}\n{body}\ndevices.some((d,index)=>{name}({{...d,index}},setup));"
+        "'use strict'; const devices = {devices};\n{library}\n{body}\ndevices.some((d,index)=>{name}({{...d,index}},setup));"
     );
     if vm.eval_script(&script, "configure.js").is_ok() {
         "ok"
@@ -196,7 +200,7 @@ fn evaluate(request: &[u8]) -> Result<profile::Profile, String> {
             *word = n as u16;
         }
         let p = profile::Profile(words);
-        if matches!((words[0], items.len()), (1, 17) | (2 | 3, 20) | (4, 6)) && p.valid() {
+        if matches!((words[0], items.len()), (1, 17) | (2 | 3, 20) | (4 | 5, 6)) && p.valid() {
             return Ok(p);
         }
     }
@@ -217,4 +221,66 @@ fn activate(request: &[u8]) -> [u8; profile::SIZE] {
         }
     }
     out
+}
+
+// setup は JS に公開しない。ホストだけが、1 レポートにつき 1 回の応答を渡す。
+fn stream(request: &[u8]) -> &'static str {
+    if pointer_loop(request).is_some() {
+        "ok"
+    } else {
+        "invalid report"
+    }
+}
+
+fn pointer_loop(request: &[u8]) -> Option<()> {
+    use i3engine_js::Value as Js;
+    let devices = inventory()?;
+    let args = Value::parse(core::str::from_utf8(request).ok()?)?;
+    let source = args.get("source")?.as_str().filter(|s| s.len() <= 32768)?;
+    let script = format!(
+        "'use strict';\nconst devices={devices};\n{SDK}\n(function(){{\n{source}\n}})();\nonPointer"
+    );
+    let mut vm = Vm::new(16 << 20);
+    let decode = vm.eval_script(&script, "mouse.js").ok()?;
+    if !vm.is_callable(decode) {
+        return None;
+    }
+    let handler = vm.persist(decode);
+    let mut bytes = [Js::UNDEFINED; 64];
+    loop {
+        let n = kingy::driver_setup([200, 0, 0, 0, 0, 0])? as usize;
+        if n == 0 {
+            return Some(());
+        }
+        for (index, chunk) in bytes.get_mut(..n)?.chunks_mut(4).enumerate() {
+            let word = kingy::driver_setup([201, index as u64, 0, 0, 0, 0])? as u32;
+            for (out, b) in chunk.iter_mut().zip(word.to_le_bytes()) {
+                *out = vm.number(b as f64);
+            }
+        }
+        let report = vm.array_from(&bytes[..n]);
+        let result = vm
+            .call(vm.persistent[handler], Js::UNDEFINED, &[report])
+            .ok()?;
+        if !vm.is_string(result) {
+            return None;
+        }
+        let text = vm.to_rust(result);
+        let mut response = [202, 0, 0, 0, 0, 0];
+        if text != "null" {
+            let value = Value::parse(&text)?;
+            if value.items().len() != 4 {
+                return None;
+            }
+            for (out, v) in response[1..5].iter_mut().zip(value.items()) {
+                let n = v.as_f64()?;
+                if n != n as i16 as f64 {
+                    return None;
+                }
+                *out = n as i16 as u16 as u64;
+            }
+            response[5] = 1;
+        }
+        kingy::driver_setup(response)?;
+    }
 }

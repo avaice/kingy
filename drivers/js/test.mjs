@@ -119,3 +119,22 @@ assert.deepEqual(runStation("intel",0,{ready:true}),[[40,0],[3,0]]);
 const startup = runStation("intel",0,{versions:0x03040809,regulatory:true,caps:[2,65536]});
 assert.deepEqual(startup.filter(([code])=>[43,48,49,50].includes(code)),[[43,0x41004000],[48,1],[49,0x30418],[50,4]]);
 assert.deepEqual(runStation("intel",0).filter(([code])=>[43,48,49,50].includes(code)),[[43,0x400d420a],[49,0x218],[50,0]]);
+
+for (const spi of [false,true]) {
+    const name=spi?"macbookSpi":"macbook";
+    const code=["hid",spi?"macbook_spi":"macbook"].map(f=>readFileSync(new URL(f+".js",import.meta.url),"utf8")).join("\n");
+    const probe=runInNewContext(code+"\n"+name);
+    const rows=[];
+    const io=(op,i,...words)=>{
+        if(op===0)return 0x106b;
+        if(op===(spi?58:54))rows[i]=words;
+        return 0;
+    };
+    const d={vendor:0x8086,device:spi?0x9d29:0x0a2e,class:spi?0x118000:0x030000,index:1};
+    assert.equal(probe({...d,device:1},io),false);
+    assert.equal(probe(d,io),true);
+    assert.deepEqual(rows[0],spi?[48,30,1,30]:[30,28,15,255]);
+    assert.deepEqual(rows[2],spi?[-5087,5579,11170]:[-4750,5280,10500]);
+    assert.deepEqual(rows[3],spi?[-182,6089,6570]:[-150,6730,7600]);
+    assert.deepEqual(rows.slice(6).flat(),[168,169,60,172,170,171,64,65,66,127,129,128]);
+}

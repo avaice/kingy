@@ -18,3 +18,16 @@ const hid = {
         return result;
     }
 };
+
+// レポートごとの処理は、登録時とは別の VM で起動する。デバイスの寿命の間、状態を保持する。
+let onPointer;
+hid.pointer = (vendor, product, iface, reportId, decode) => {
+    if (typeof decode !== "function") throw TypeError("expected a report decoder");
+    onPointer = bytes => {
+        const result = decode(new Uint8Array(bytes));
+        if (result == null) return "null";
+        return JSON.stringify([result.buttons, result.dx, result.dy, result.wheel ?? 0]);
+    };
+    return [5,vendor,product,iface,reportId,1];
+};
+hid.decode = report => JSON.parse(onPointer(report));

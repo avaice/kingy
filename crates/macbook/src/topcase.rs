@@ -5,14 +5,15 @@
 //     種類、0、通し番号、返事の長さ、長さ、本文、CRC
 //   命令を書くと、受け取った印（ACCEPTED）がすぐに返り、あとで返事のメッセージが届く
 use crate::keyboard::Keyboard;
-use touchpad::{Finger, Frame, MAX_FINGERS, Size};
+use crate::trackpad::Reports;
+use touchpad::Frame;
 
 pub const PACKET: usize = 256;
 pub type Packet = [u8; PACKET];
 
 pub const ACCEPTED: [u8; 4] = [0xAC, 0x27, 0x68, 0xD5]; // 命令を受け取った
 
-const READ: u8 = 0x20;  // 機器から届いたもの
+const READ: u8 = 0x20; // 機器から届いたもの
 const WRITE: u8 = 0x40; // 命令と、その返事
 const KEYBOARD: u8 = 1;
 const TRACKPAD: u8 = 2;
@@ -34,19 +35,6 @@ const ACTIVE_MS: u64 = 100;
 const TRIES: usize = 5;
 
 // 指の位置の範囲（y は奥が大きい）と、パッドの大きさ（実測ではなく、ほかの MacBook の 1mm あたりの数から求めた）
-const X_RANGE: (i32, i32) = (-5087, 5579);
-const Y_RANGE: (i32, i32) = (-182, 6089);
-pub const SIZE: Size = Size { width: 11_170, height: 6_570 };
-
-// トラックパッドの本文の中の場所。FINGERS から、指 1 本につき FINGER バイトが続く
-const PRESSED: usize = 1;
-const COUNT: usize = 30;
-const FINGERS: usize = 48;
-const FINGER: usize = 30;
-const X: usize = 2;
-const Y: usize = 4;
-const TOUCH: usize = 16; // 触れている所の長いほうの径。0 なら離れている
-
 pub trait Bus {
     fn pending(&mut self) -> bool; // 機器に用がある
     fn read(&mut self) -> Option<Packet>;
@@ -70,6 +58,7 @@ enum Command {
 }
 
 pub struct TopCase {
+    pub reports: Reports,
     keyboard: Keyboard,
     message: [u8; MESSAGE_SIZE],
     length: usize, // message に届いている長さ
@@ -77,15 +66,24 @@ pub struct TopCase {
     sent: Option<(Command, u64)>, // 返事を待っている命令と、送った時刻
     started: Option<Command>,     // 始めるときの命令のうち、次に送るもの
     tries: usize,
-    read_at: u64,      // 通知がなくても次に読みに行く時刻
+    read_at: u64, // 通知がなくても次に読みに行く時刻
     active_until: u64,
     light: Option<u8>, // これから変えるキーボードバックライトの明るさ
 }
 
 impl TopCase {
+    #[cfg(test)]
     pub const fn new() -> TopCase {
+        let mut r = crate::trackpad::USB;
+        r.0[0] = [48, 30, 1, 30];
+        r.0[2] = [(-5087i32) as u32, 5579, 11170, 0];
+        r.0[3] = [(-182i32) as u32, 6089, 6570, 0];
+        Self::with_reports(r)
+    }
+    pub const fn with_reports(reports: Reports) -> TopCase {
         TopCase {
-            keyboard: Keyboard::spi(),
+            reports,
+            keyboard: Keyboard::spi(reports),
             message: [0; MESSAGE_SIZE],
             length: 0,
             counter: 0,
@@ -120,7 +118,9 @@ impl TopCase {
             }
             return;
         }
-        let Some(command) = self.started.or(self.light.map(Command::Light)) else { return };
+        let Some(command) = self.started.or(self.light.map(Command::Light)) else {
+            return;
+        };
         if self.started.is_none() {
             self.light = None;
         }
@@ -217,7 +217,7 @@ impl TopCase {
                 }
             }
             (READ, TRACKPAD) => {
-                if let Some(frame) = fingers(body) {
+                if let Some(frame) = self.reports.decode(body) {
                     event(Event::Touch(frame));
                 }
             }
@@ -247,36 +247,25 @@ fn word(data: &[u8], at: usize) -> usize {
 
 // CRC-16/ARC。終わりに CRC の付いたものを渡すと 0 になる
 fn crc(data: &[u8]) -> u16 {
-    data.iter().fold(0, |crc, &byte| (0..8).fold(crc ^ byte as u16, |crc, _| crc >> 1 ^ if crc & 1 != 0 { 0xA001 } else { 0 }))
-}
-
-fn scale(value: i32, (min, max): (i32, i32), size: i32) -> i32 {
-    (value - min) * size / (max - min)
-}
-
-fn fingers(body: &[u8]) -> Option<Frame> {
-    let count = *body.get(COUNT)? as usize;
-    let records = body.get(FINGERS..)?;
-    if count > MAX_FINGERS || records.len() != count * FINGER {
-        return None;
-    }
-    let mut frame = Frame::new(body[PRESSED] != 0);
-    for record in records.chunks_exact(FINGER) {
-        let value = |at: usize| word(record, at) as i16 as i32;
-        if value(TOUCH) <= 0 {
-            continue;
-        }
-        frame.push(Finger {
-            x: scale(value(X), X_RANGE, SIZE.width),
-            y: SIZE.height - scale(value(Y), Y_RANGE, SIZE.height),
-            size: value(TOUCH) * 2,
-        });
-    }
-    Some(frame)
+    data.iter().fold(0, |crc, &byte| {
+        (0..8).fold(crc ^ byte as u16, |crc, _| crc >> 1 ^ if crc & 1 != 0 { 0xA001 } else { 0 })
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    const FINGER: usize = 30;
+    const X: usize = 2;
+    const Y: usize = 4;
+    const TOUCH: usize = 16;
+    const COUNT: usize = 30;
+    const PRESSED: usize = 1;
+    const FINGERS: usize = 48;
+    use touchpad::Finger;
+    const SIZE: touchpad::Size = touchpad::Size {
+        width: 11170,
+        height: 6570,
+    };
     extern crate std;
     use super::*;
     use std::{collections::VecDeque, vec, vec::Vec};
@@ -382,22 +371,33 @@ mod tests {
         assert_eq!(device.written.len(), 2);
         assert!(device.written.iter().all(|packet| crc(packet) == 0 && packet[0] == 0x40));
         let info = &device.written[0];
-        assert_eq!((info[1], &info[2..16]), (0xD0, &[0, 0, 0, 0, 10, 0, 0x20, 0x10, 2, 0, 0, 2, 0, 0][..]));
+        assert_eq!(
+            (info[1], &info[2..16]),
+            (0xD0, &[0, 0, 0, 0, 10, 0, 0x20, 0x10, 2, 0, 0, 2, 0, 0][..])
+        );
         assert_eq!(crc(&info[8..18]), 0);
         let fingers = &device.written[1];
-        assert_eq!((fingers[1], &fingers[2..18]), (2, &[0, 0, 0, 0, 12, 0, 0x52, 0x02, 0, 1, 2, 0, 2, 0, 0x02, 0x01][..]));
+        assert_eq!(
+            (fingers[1], &fingers[2..18]),
+            (2, &[0, 0, 0, 0, 12, 0, 0x52, 0x02, 0, 1, 2, 0, 2, 0, 0x02, 0x01][..])
+        );
         assert_eq!(crc(&fingers[8..20]), 0);
     }
 
     #[test]
     fn polls_faster_while_typing_or_moving_without_events() {
         let mut case = TopCase::new();
-        let mut device = Device { no_event: true, ..Device::default() };
+        let mut device = Device {
+            no_event: true,
+            ..Device::default()
+        };
         assert_eq!(run(&mut case, &mut device, 0..6), [Event::Model(4), Event::Ready]);
         run(&mut case, &mut device, 6..120);
         assert_eq!(case.read_at, 125);
         device.queue.extend(touch(false, &[finger(0, 0, 100)]));
-        device.queue.extend(packets(READ, KEYBOARD, 0x0110, &[0, 0, 0, 4, 0, 0, 0, 0, 0, 0]));
+        device
+            .queue
+            .extend(packets(READ, KEYBOARD, 0x0110, &[0, 0, 0, 4, 0, 0, 0, 0, 0, 0]));
         assert!(matches!(run(&mut case, &mut device, 120..126)[..], [Event::Touch(_)]));
         assert!(matches!(run(&mut case, &mut device, 126..128)[..], [Event::Keys(_)]));
         run(&mut case, &mut device, 128..130);
@@ -406,38 +406,81 @@ mod tests {
 
     #[test]
     fn tries_again_and_gives_up() {
-        let (mut case, mut device) = (TopCase::new(), Device { silent: true, ..Device::default() });
+        let (mut case, mut device) = (
+            TopCase::new(),
+            Device {
+                silent: true,
+                ..Device::default()
+            },
+        );
         assert_eq!(run(&mut case, &mut device, 0..11_000), [Event::Failed, Event::Failed]);
         assert_eq!(device.written.len(), 2 * TRIES);
         // そのあともキーは届く
-        device.queue.extend(packets(READ, KEYBOARD, 0x0110, &[0, 0, 0, 4, 0, 0, 0, 0, 0, 0]));
-        assert_eq!(run(&mut case, &mut device, 11_000..11_010), [Event::Keys([0, 0, 4, 0, 0, 0, 0, 0])]);
+        device
+            .queue
+            .extend(packets(READ, KEYBOARD, 0x0110, &[0, 0, 0, 4, 0, 0, 0, 0, 0, 0]));
+        assert_eq!(
+            run(&mut case, &mut device, 11_000..11_010),
+            [Event::Keys([0, 0, 4, 0, 0, 0, 0, 0])]
+        );
     }
 
     #[test]
     fn keys_arrive_in_the_boot_protocol_form() {
         let (mut case, mut device) = ready();
-        device.queue.extend(packets(READ, KEYBOARD, 0x0110, &[1, 2, 0, 4, 5, 0, 0, 0, 0, 0])); // Shift と A・B
-        device.queue.extend(packets(READ, KEYBOARD, 0x0110, &[1, 0, 0, 0x3A, 0, 0, 0, 0, 0, 1])); // fn と F1
-        device.queue.extend(packets(READ, KEYBOARD, 0x0110, &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+        device
+            .queue
+            .extend(packets(READ, KEYBOARD, 0x0110, &[1, 2, 0, 4, 5, 0, 0, 0, 0, 0])); // Shift と A・B
+        device
+            .queue
+            .extend(packets(READ, KEYBOARD, 0x0110, &[1, 0, 0, 0x3A, 0, 0, 0, 0, 0, 1])); // fn と F1
+        device
+            .queue
+            .extend(packets(READ, KEYBOARD, 0x0110, &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
         assert_eq!(
             run(&mut case, &mut device, 10..20),
-            [Event::Keys([2, 0, 4, 5, 0, 0, 0, 0]), Event::Keys([0, 0, 0x3A, 0, 0, 0, 0, 0]), Event::Keys([0; 8])]
+            [
+                Event::Keys([2, 0, 4, 5, 0, 0, 0, 0]),
+                Event::Keys([0, 0, 0x3A, 0, 0, 0, 0, 0]),
+                Event::Keys([0; 8])
+            ]
         );
     }
 
     #[test]
     fn fingers_arrive_in_millimetres_from_the_far_left() {
         let (mut case, mut device) = ready();
-        device.queue.extend(touch(true, &[finger(-5087, 6089, 200), finger(0, 0, 0), finger(5579, -182, 100)]));
+        device.queue.extend(touch(
+            true,
+            &[finger(-5087, 6089, 200), finger(0, 0, 0), finger(5579, -182, 100)],
+        ));
         device.queue.extend(touch(false, &[finger(246, 6089, 100); 11])); // 2 つのパケットに分かれる
         assert_eq!(device.queue.len(), 3);
         let events = run(&mut case, &mut device, 10..20);
-        let [Event::Touch(first), Event::Touch(second)] = events[..] else { panic!("{events:?}") };
+        let [Event::Touch(first), Event::Touch(second)] = events[..] else {
+            panic!("{events:?}")
+        };
         assert!(first.pressed);
-        assert_eq!(first.fingers(), [Finger { x: 0, y: 0, size: 400 }, Finger { x: SIZE.width, y: SIZE.height, size: 200 }]);
+        assert_eq!(
+            first.fingers(),
+            [
+                Finger { x: 0, y: 0, size: 400 },
+                Finger {
+                    x: SIZE.width,
+                    y: SIZE.height,
+                    size: 200
+                }
+            ]
+        );
         assert!(!second.pressed);
-        assert_eq!(second.fingers(), [Finger { x: SIZE.width / 2, y: 0, size: 200 }; 11]);
+        assert_eq!(
+            second.fingers(),
+            [Finger {
+                x: SIZE.width / 2,
+                y: 0,
+                size: 200
+            }; 11]
+        );
     }
 
     #[test]
@@ -455,7 +498,9 @@ mod tests {
         }));
         device.queue.extend(touch(true, &[finger(0, 0, 100)]));
         let events = run(&mut case, &mut device, 10..40);
-        let [Event::Touch(frame)] = events[..] else { panic!("{events:?}") };
+        let [Event::Touch(frame)] = events[..] else {
+            panic!("{events:?}")
+        };
         assert!(frame.pressed);
     }
 
@@ -485,7 +530,16 @@ mod tests {
         run(&mut case, &mut device, 0..10);
         case.set_light(0);
         run(&mut case, &mut device, 10..20);
-        let sent: Vec<_> = device.written[2..].iter().map(|packet| (packet[1], word(packet, DATA), packet[16..22].to_vec())).collect();
-        assert_eq!(sent, [(1, 0xB051, vec![0xB0, 1, 100, 0, 0xF4, 1]), (1, 0xB051, vec![0xB0, 1, 0, 0, 1, 0])]);
+        let sent: Vec<_> = device.written[2..]
+            .iter()
+            .map(|packet| (packet[1], word(packet, DATA), packet[16..22].to_vec()))
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (1, 0xB051, vec![0xB0, 1, 100, 0, 0xF4, 1]),
+                (1, 0xB051, vec![0xB0, 1, 0, 0, 1, 0])
+            ]
+        );
     }
 }

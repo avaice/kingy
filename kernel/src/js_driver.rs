@@ -191,8 +191,8 @@ fn setup(kind: u8, [op, index, a, b, c, d]: [u64; 6]) -> Option<u64> {
         20 => 20..=28,
         30 => 30..=39,
         40 => 40..=49,
-        50 => 50..=53,
-        55 => 55..=57,
+        50 => 50..=54,
+        55 => 55..=58,
         60 => 60..=67,
         70 | 71 => 70..=79,
         _ => return None,
@@ -209,10 +209,10 @@ fn setup(kind: u8, [op, index, a, b, c, d]: [u64; 6]) -> Option<u64> {
     if (60..=67).contains(&op) {
         return codec::setup([op, index, a, b, c, d]);
     }
-    if (50..=53).contains(&op) {
+    if (50..=54).contains(&op) {
         return input::setup([op, index, a, b, c, d]);
     }
-    if (55..=57).contains(&op) {
+    if (55..=58).contains(&op) {
         return spi::setup([op, index, a, b, c, d]);
     }
     if (40..=49).contains(&op) {

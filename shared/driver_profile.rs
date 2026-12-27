@@ -3,6 +3,7 @@ pub const SLOTS: usize = 8;
 pub const LIMIT: usize = 65536;
 pub const WORDS: usize = 20;
 pub const SIZE: usize = WORDS * 2;
+pub const POINTER: u16 = 5;
 pub const MOUSE: u16 = 1;
 pub const GAIN: u16 = 2;
 pub const BACKLIGHT: u16 = 3;
@@ -30,6 +31,7 @@ impl Profile {
             return false;
         }
         match w[0] {
+            POINTER => w[3] <= 255 && w[4] <= 255 && w[5] == 1,
             MOUSE => {
                 // offset はレポート先頭から数える。番号があれば先頭 8 bit は使えない。
                 let min = if w[4] == 0 { 0 } else { 8 };

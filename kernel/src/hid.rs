@@ -63,6 +63,7 @@ impl Field {
 
 #[derive(Clone, Copy)]
 pub struct Layout {
+    stream:Option<usize>,
     id: u8, // レポートの番号。0 = 番号なし
     buttons: [Option<Field>; 3], // 左・右・中
     x: Option<Field>,
@@ -72,7 +73,7 @@ pub struct Layout {
 
 impl Layout {
     const fn new(id: u8) -> Layout {
-        Layout { id, buttons: [None; 3], x: None, y: None, wheel: None }
+        Layout { stream:None,id, buttons: [None; 3], x: None, y: None, wheel: None }
     }
 
     // ブートプロトコル: ボタン・X・Y が1バイトずつ
@@ -80,7 +81,7 @@ impl Layout {
         const fn field(offset: u16, size: u16) -> Option<Field> {
             Some(Field { offset, size })
         }
-        Layout { id: 0, buttons: [field(0, 1), field(1, 1), field(2, 1)], x: field(8, 8), y: field(16, 8), wheel: None }
+        Layout { stream:None,id: 0, buttons: [field(0, 1), field(1, 1), field(2, 1)], x: field(8, 8), y: field(16, 8), wheel: None }
     }
 
     fn complete(&self) -> bool {
@@ -92,6 +93,7 @@ impl Layout {
         if self.id != 0 && data.first() != Some(&self.id) {
             return;
         }
+        if self.stream.is_some_and(|slot|crate::js_driver::profiles::pointer::submit(slot,source,data)){return;}
         let read = |field: Option<Field>| field.and_then(|field| field.read(data));
         let (Some(dx), Some(dy)) = (read(self.x), read(self.y)) else { return };
         let buttons = (0..3).fold(0, |buttons, i| buttons | ((read(self.buttons[i]).unwrap_or(0) != 0) as u8) << i);
@@ -284,6 +286,7 @@ impl<D> Attached<D> {
                     if pad.is_some() {
                         usb_touchpad::stop();
                     }
+                    crate::js_driver::profiles::pointer::detach(*source);
                     mouse::disconnect(*source);
                 }
                 Kind::Keyboard { keys, .. } => usb_keyboard::release(keys),
@@ -397,7 +400,7 @@ fn open<H: Host>(host: &mut H, device: &mut H::Device, id: Option<(u16, u16)>) -
         let mut layout = id.and_then(|id| crate::js_driver::profiles::mouse(id,interface.number)).map(|w|{
             let field=|i:usize| (w[i+1]!=0).then_some(Field{offset:w[i],size:w[i+1]});
             log::text(b"js: USB mouse layout");
-            Layout{id:w[4] as u8,x:field(5),y:field(7),wheel:field(9),buttons:[field(11),field(13),field(15)]}
+            Layout{stream:None,id:w[4] as u8,x:field(5),y:field(7),wheel:field(9),buttons:[field(11),field(13),field(15)]}
         });
         if layout.is_none() && (1..=memory::PAGE_SIZE).contains(&interface.report)
             && host.control(device, 0x81, GET_DESCRIPTOR, (REPORT as u16) << 8, interface.number as u16, interface.report as u16).is_some()
@@ -408,7 +411,10 @@ fn open<H: Host>(host: &mut H, device: &mut H::Device, id: Option<(u16, u16)>) -
             layout = Some(Layout::boot());
             boot[found] = Some(interface);
         }
-        let Some(layout) = layout else { continue };
+        let Some(mut layout) = layout else { continue };
+        if pad.is_none() {
+            layout.stream=id.and_then(|id|crate::js_driver::profiles::pointer::find(id,interface.number));
+        }
         inputs[found] = Some(Input { endpoint, kind: Kind::Mouse { layout, source: 0, pad: None } });
         found += 1;
         break;

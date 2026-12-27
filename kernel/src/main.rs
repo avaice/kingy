@@ -223,6 +223,7 @@ fn desktop() -> ! {
         lab::poll();
         acpi::poll();
         usb_input::poll();
+        js_driver::profiles::pointer::poll();
         if power::poll() {
             lock::leave();
             unsafe { core::arch::asm!("nop") }; // sti の次の命令までは割り込まれない

@@ -64,8 +64,10 @@ extern "C" fn change(light: Light, by: isize) {
     match light {
         Light::Screen => {
             let before = l.pwm();
-            let mapped = before.brightness().and_then(|(v,m)| super::profiles::brightness(v,m,by));
-            if let Some(n) = mapped.or_else(||before.stepped(by)) {
+            let mapped = before
+                .brightness()
+                .and_then(|(v, m)| super::profiles::brightness(v, m, by));
+            if let Some(n) = mapped.or_else(|| before.stepped(by)) {
                 l.screen(before, n);
             }
         }
@@ -95,6 +97,7 @@ extern "C" fn sleep(asleep: bool) {
 
 #[derive(Clone, Copy)]
 struct Usb {
+    reports: trackpad::Reports,
     vendor: u16,
     first: u16,
     last: u16,
@@ -111,7 +114,7 @@ extern "C" fn supports(v: u16, p: u16) -> bool {
 }
 extern "C" fn open(bytes: Bytes) -> bool {
     unsafe {
-        KEYBOARD = Keyboard::new(bytes.get());
+        KEYBOARD = Keyboard::usb(bytes.get(), USB.unwrap().reports);
         (*(&raw const KEYBOARD)).is_some()
     }
 }
@@ -127,7 +130,7 @@ extern "C" fn keys(bytes: Bytes, out: &mut [u8; 8]) -> bool {
     true
 }
 extern "C" fn pad(s: &mut Size) -> u8 {
-    *s = trackpad::SIZE;
+    *s = unsafe { USB.unwrap().reports.size() };
     unsafe { USB.unwrap().endpoint }
 }
 extern "C" fn wait(n: usize) -> i64 {
@@ -136,7 +139,7 @@ extern "C" fn wait(n: usize) -> i64 {
 extern "C" fn switch(control: &mut Control) -> bool {
     let u = unsafe { USB.unwrap() };
     let mut mode = |n| {
-        let mut bytes = [0; trackpad::FEATURE_SIZE];
+        let mut bytes = [0; 8];
         control.send(0xa1, 1, u.feature, 0, &mut bytes)?;
         bytes[0] = n;
         control.send(0x21, 9, u.feature, 0, &mut bytes)
@@ -146,7 +149,7 @@ extern "C" fn switch(control: &mut Control) -> bool {
     mode(u.fingers).is_some()
 }
 extern "C" fn fingers(bytes: Bytes, out: &mut Frame) -> bool {
-    let Some(frame) = trackpad::decode(unsafe { bytes.get() }) else {
+    let Some(frame) = (unsafe { USB.unwrap().reports.decode(bytes.get()) }) else {
         return false;
     };
     *out = frame;
@@ -188,6 +191,7 @@ pub fn setup([op, i, a, b, c, d]: [u64; 6]) -> Option<u64> {
         },
         52 if a <= b => unsafe {
             USB = Some(Usb {
+                reports: trackpad::Reports::EMPTY,
                 vendor: i as u16,
                 first: a as u16,
                 last: b as u16,
@@ -204,6 +208,9 @@ pub fn setup([op, i, a, b, c, d]: [u64; 6]) -> Option<u64> {
             u.mouse = c as u8;
             u.fingers = d as u8;
         },
+        54 if i < 9 => unsafe {
+            (*(&raw mut USB)).as_mut()?.reports.0[i as usize] = [a, b, c, d].map(|n| n as u32);
+        },
         _ => return None,
     }
     Some(0)
@@ -218,7 +225,7 @@ pub fn finish() {
         }
         power::register(sleep);
     }
-    if unsafe { USB }.is_some() {
+    if unsafe { USB }.is_some_and(|u| u.reports.valid()) {
         hid::register(&UsbKeyboardOps {
             supports,
             open,
