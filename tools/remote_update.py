@@ -141,7 +141,7 @@ def user_area():
     """Yield (action, destination, source) in installation order."""
     for main in sorted((ROOT / "apps").glob("*/src/main.rs")):
         name = main.parent.parent.name
-        yield REPLACE, f"apps/{name}", BUILD / f"{name}.bin"
+        yield REPLACE, f"apps/{name}", BUILD / ("driverhost.signed" if name == "driverhost" else f"{name}.bin")
     for manifest in sorted((ROOT / "webapps").glob("*/app.json")):
         name = manifest.parent.name
         yield REPLACE, f"apps/{name}", BUILD / name
@@ -324,6 +324,8 @@ def main():
         prepare_drivers()
     elif args.action == "prepare":
         binary, public_key = prepare_drivers()
+        host = (BUILD / "driverhost.bin").read_bytes()
+        (BUILD / "driverhost.signed").write_bytes(host + sign(binary, b"KNGYJSH1" + sha256(host).digest()))
         # 更新アプリ（システム）のパッケージと、それを動かすランタイムの組に署名する（変わらなければそのまま）
         message = b"KNGYAPP2" + b"".join(
             sha256((BUILD / name).read_bytes()).digest() for name in ("sysinfo", "webapp.bin")

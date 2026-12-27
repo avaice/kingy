@@ -187,6 +187,7 @@ const CORES: u64 = 127;
 const WAKE: u64 = 128;
 const FIND_SERVICES: u64 = 129;
 const DRIVER_TRIAL: u64 = 130;
+const DRIVER_SETUP: u64 = 131;
 const EXIT: u64 = u64::MAX - 1;
 const ERROR: u64 = u64::MAX;
 
@@ -312,6 +313,9 @@ pub fn changed() {
 fn handle(number: u64, args: [u64; 6]) -> u64 {
     if process::trial_start(process::current()).is_some() {
         process::finish_close_request();
+        if number == DRIVER_SETUP && process::boot_driver() {
+            return crate::js_driver::setup(args).unwrap_or(ERROR);
+        }
         if !matches!(number, GROW | RESERVE | RELEASE | DISCARD | RESIDENT | REPLY | EXIT | PANIC | TIME | TICKS_PER_SECOND) {
             return ERROR;
         }

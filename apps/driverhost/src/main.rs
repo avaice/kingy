@@ -12,6 +12,7 @@ kingy::app! {
     visible: false,
     name: { en: "Driver tests", ja: "ドライバ試験" },
     connectors: [
+        configure,
         list_devices: { permissions: [], description: "List PCI devices at boot. IDs, class and revision are decimal.", parameters: r#"{"type":"object","properties":{}}"#, label: { en: "List PCI devices|Listed PCI devices|Could not list PCI devices", ja: "PCI 機器を調べます|PCI 機器を調べました|PCI 機器を取得できませんでした" } },
         test_driver: { permissions: [], description: "Run a JS driver probe in isolation. No hardware writes. Return JSON data synchronously.", parameters: r#"{"type":"object","properties":{"source":{"type":"string","description":"Function body: devices (vendor, device, class, revision), wifi.devices, display.devices, wifi.beacon(bytes), display.timings(bytes), replay(trace, run)."}},"required":["source"]}"#, label: { en: "Test driver|Tested driver|Driver test failed", ja: "ドライバを試験します|ドライバを試験しました|試験に失敗しました" } }
     ],
@@ -84,4 +85,30 @@ fn test_driver(request: &[u8]) -> String {
         return String::from(r#"{"error":"invalid or oversized result"}"#);
     }
     format!(r#"{{"result":{result}}}"#)
+}
+
+// 起動時は同梱のコードだけを実行する。コネクタを直接呼んでも DRIVER_SETUP は使えない。
+fn configure(_: &[u8]) -> &'static str {
+    let Some(devices) = inventory() else {
+        return "inventory";
+    };
+    let mut vm = Vm::new(16 << 20);
+    let global = vm.global;
+    i3engine_js::builtins::method(&mut vm, global, "setup", 6, |vm, _, args| {
+        let mut words = [0; 6];
+        for (word, v) in words.iter_mut().zip(args) {
+            *word = vm.to_uint32(*v)? as u64;
+        }
+        Ok(vm.number(kingy::driver_setup(words).map_or(-1., |n| n as f64)))
+    });
+    let script = format!(
+        "'use strict'; const devices = {devices};\n{}\n{}\nfor(const probe of [thinkpad,intelPanel]) devices.some((d,index)=>probe({{...d,index}},setup));",
+        include_str!("../../../drivers/js/thinkpad.js"),
+        include_str!("../../../drivers/js/intel_panel.js")
+    );
+    if vm.eval_script(&script, "configure.js").is_ok() {
+        "ok"
+    } else {
+        "error"
+    }
 }

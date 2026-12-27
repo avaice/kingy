@@ -597,7 +597,9 @@ pub fn reply(data: &[u8]) {
         return;
     };
     let caller = &mut tasks()[call.caller];
-    if paging::copy_to_user(caller.space, call.buf, &data[..data.len().min(call.len)]) {
+    if call.caller == HOME {
+        caller.result = (data == b"ok").then_some(0);
+    } else if paging::copy_to_user(caller.space, call.buf, &data[..data.len().min(call.len)]) {
         caller.result = Some(data.len() as u64);
     }
     exit(0, None)
@@ -1309,6 +1311,11 @@ pub fn begin_trial() -> bool {
 }
 
 const TRIAL_LIMIT: usize = 32 << 20;
+
+// HOME からの呼び出しは、起動時に署名を確かめたホストだけ。
+pub fn boot_driver() -> bool {
+    tasks()[current()].call.is_some_and(|call| call.caller == HOME && call.trial_start.is_some())
+}
 
 pub fn trial_start(task: usize) -> Option<u64> {
     tasks()[task].call?.trial_start

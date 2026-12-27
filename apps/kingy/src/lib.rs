@@ -168,6 +168,7 @@ const SET_TIME: u64 = 118;
 const NETWORK_TIME: u64 = 121;
 const FIND_SERVICES: u64 = 129;
 const DRIVER_TRIAL: u64 = 130;
+const DRIVER_SETUP: u64 = 131;
 const CONNECTIONS: u64 = 122;
 const WIFI_STATUS: u64 = 83;
 const WIFI_SCAN: u64 = 84;
@@ -2282,4 +2283,9 @@ pub extern "C" fn rust_eh_personality() {}
 pub fn driver_trial(buf: &mut [[u8; 8]; 256]) -> Option<&[[u8; 8]]> {
     let count = ok(syscall(DRIVER_TRIAL, [buf.as_mut_ptr() as u64, core::mem::size_of_val(buf) as u64, 0, 0, 0, 0]))?;
     buf.get(..count as usize)
+}
+
+// 起動時にカーネルが直接呼んだドライバホストだけが使える。
+pub fn driver_setup(args: [u64; 6]) -> Option<u64> {
+    ok(syscall(DRIVER_SETUP, args))
 }

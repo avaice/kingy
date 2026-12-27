@@ -53,6 +53,7 @@ mod embed;
 mod reserve;
 mod table;
 mod pci;
+mod js_driver;
 mod usb;
 mod xhci;
 mod ehci;
@@ -188,6 +189,7 @@ fn desktop() -> ! {
         #[cfg(feature = "lab")]
         lab::save_lines(true);
         pci::snapshot();
+        js_driver::boot();
         drivers::load(fs, |_| true);
         #[cfg(feature = "lab")]
         {

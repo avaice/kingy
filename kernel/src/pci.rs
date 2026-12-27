@@ -33,6 +33,11 @@ pub fn scan<T>(mut f: impl FnMut(Pci) -> Option<T>) -> Option<T> {
 const CAPACITY: usize = 256;
 static mut DEVICES: [u8; CAPACITY * 8] = [0; CAPACITY * 8];
 static mut COUNT: usize = 0;
+static mut FUNCTIONS: [Pci; CAPACITY] = [Pci::new(0, 0, 0); CAPACITY];
+
+pub fn function(index: usize) -> Option<Pci> {
+    (index < CAPACITY && index < unsafe { COUNT }).then(|| unsafe { FUNCTIONS[index] })
+}
 
 pub fn snapshot() {
     let mut count = 0;
@@ -41,6 +46,7 @@ pub fn snapshot() {
             count += 1;
             return Some(());
         }
+        unsafe { FUNCTIONS[count] = device };
         let record = unsafe { &mut DEVICES[count * 8..][..8] };
         record[..4].copy_from_slice(&device.read(0).to_le_bytes());
         record[4..].copy_from_slice(&device.read(8).to_le_bytes());

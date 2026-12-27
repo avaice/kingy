@@ -95,9 +95,17 @@ pub fn is_updater(package: &[u8; 32], runtime: &[u8]) -> bool {
 
 // ドライバのファイルの署名を確かめて、署名より前の部分を返す
 pub fn verified_driver(file: &[u8]) -> Option<&[u8]> {
+    signed_body(file, DRIVER_MAGIC)
+}
+
+pub fn verified_host(file: &[u8]) -> Option<&[u8]> {
+    signed_body(file, b"KNGYJSH1")
+}
+
+fn signed_body<'a>(file: &'a [u8], domain: &[u8]) -> Option<&'a [u8]> {
     let (body, signature) = file.split_at_checked(file.len().checked_sub(SIGNATURE_SIZE)?)?;
     let mut message = [0; 40];
-    message[..8].copy_from_slice(DRIVER_MAGIC);
+    message[..8].copy_from_slice(domain);
     message[8..].copy_from_slice(&Sha256::digest(body));
     verify(&message, signature)?;
     Some(body)
