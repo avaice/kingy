@@ -1111,6 +1111,11 @@ impl Screen {
         self.canvas_dirty = true;
     }
 
+    // set_live で渡した絵の入れ物を取り出す（すぐに渡し直すときに、使い回す）
+    pub fn take_live(&mut self, node: NodeId) -> Vec<u32> {
+        self.painter.take_pixels(&layout::live_image(node))
+    }
+
     // iframe の中身を置いた場所（ページの座標の画素。変換する前）
     pub fn frame_rects(&self) -> Vec<(NodeId, Rect)> {
         let Some(page) = self.page.as_ref() else { return Vec::new() };
