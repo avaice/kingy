@@ -1,0 +1,9 @@
+[package]
+name = "driverhost"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+kingy = { path = "../kingy", features = ["heap"] }
+ai = { path = "../ai" }
+i3engine-js = { path = "../../i3engine/crates/i3engine-js" }

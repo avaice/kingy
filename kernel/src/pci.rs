@@ -27,3 +27,34 @@ pub fn scan<T>(mut f: impl FnMut(Pci) -> Option<T>) -> Option<T> {
     }
     None
 }
+
+// 起動時の読み取り専用の一覧。試験のたびに割り込みを止めて PCI バスを探し直さない。
+// 1 件 8 バイト（vendor, device, class と revision）。アドレスや BAR は渡さない。
+const CAPACITY: usize = 256;
+static mut DEVICES: [u8; CAPACITY * 8] = [0; CAPACITY * 8];
+static mut COUNT: usize = 0;
+
+pub fn snapshot() {
+    let mut count = 0;
+    scan(|device| {
+        if count == CAPACITY {
+            count += 1;
+            return Some(());
+        }
+        let record = unsafe { &mut DEVICES[count * 8..][..8] };
+        record[..4].copy_from_slice(&device.read(0).to_le_bytes());
+        record[4..].copy_from_slice(&device.read(8).to_le_bytes());
+        count += 1;
+        None
+    });
+    unsafe { COUNT = count };
+}
+
+pub fn inventory(buf: &mut [u8]) -> u64 {
+    let n = unsafe { COUNT };
+    if n > CAPACITY || n * 8 > buf.len() {
+        return u64::MAX;
+    }
+    buf[..n * 8].copy_from_slice(unsafe { &DEVICES[..n * 8] });
+    n as u64
+}

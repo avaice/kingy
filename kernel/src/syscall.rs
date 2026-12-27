@@ -186,6 +186,7 @@ const WAKE_ADDRESS: u64 = 126;
 const CORES: u64 = 127;
 const WAKE: u64 = 128;
 const FIND_SERVICES: u64 = 129;
+const DRIVER_TRIAL: u64 = 130;
 const EXIT: u64 = u64::MAX - 1;
 const ERROR: u64 = u64::MAX;
 
@@ -239,7 +240,7 @@ pub fn name(number: u64) -> &'static [u8] {
         POLL_POINTER => b"POLL_POINTER", APP_NAME => b"APP_NAME", READ_SELF => b"READ_SELF", POWER => b"POWER",
         PERMISSIONS => b"PERMISSIONS", FONT => b"FONT",
         WINDOWS => b"WINDOWS", WINDOW => b"WINDOW", APPS => b"APPS", RESERVE_AREA => b"RESERVE_AREA", NET_LIGHTS => b"NET_LIGHTS", CONNECTIONS => b"CONNECTIONS", BATTERY => b"BATTERY", USER_DICTIONARY => b"USER_DICTIONARY", FRAME => b"FRAME", FRAME_STYLE => b"FRAME_STYLE", SCREENSHOT => b"SCREENSHOT", APPEARANCE => b"APPEARANCE",
-        FULLSCREEN => b"FULLSCREEN", WINDOW_SIZE => b"WINDOW_SIZE", RESIZE_WINDOW => b"RESIZE_WINDOW", KILL => b"KILL", SYSTEM_INFO => b"SYSTEM_INFO",
+        FULLSCREEN => b"FULLSCREEN", WINDOW_SIZE => b"WINDOW_SIZE", RESIZE_WINDOW => b"RESIZE_WINDOW", KILL => b"KILL", SYSTEM_INFO => b"SYSTEM_INFO", DRIVER_TRIAL => b"DRIVER_TRIAL",
         CLIPBOARD_WRITE => b"CLIPBOARD_WRITE", CLIPBOARD_READ => b"CLIPBOARD_READ", DRIVES => b"DRIVES", APPLY_WALLPAPER => b"APPLY_WALLPAPER", REVISION => b"REVISION", LAUNCH => b"LAUNCH", OVERLAY => b"OVERLAY", FOCUSED => b"FOCUSED",
         LOCK_POINTER => b"LOCK_POINTER", POLL_MOTION => b"POLL_MOTION",
         RESERVE => b"RESERVE", RELEASE => b"RELEASE", DISCARD => b"DISCARD", RESIDENT => b"RESIDENT",
@@ -309,6 +310,12 @@ pub fn changed() {
 }
 
 fn handle(number: u64, args: [u64; 6]) -> u64 {
+    if process::trial_start(process::current()).is_some() {
+        process::finish_close_request();
+        if !matches!(number, GROW | RESERVE | RELEASE | DISCARD | RESIDENT | REPLY | EXIT | PANIC | TIME | TICKS_PER_SECOND) {
+            return ERROR;
+        }
+    }
     if !process::is_first_thread() {
         process::finish_close_request(); // 最初のスレッドが、終わるのを待っている
         if !any_thread(number) {
@@ -406,6 +413,11 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
         SET_DISPLAY => display::set(args[0] as usize, args[1] as usize, args[2] as usize, args[3] != 0).map_or(ERROR, |()| 0),
         PROCESSES => processes(args[0], args[1]),
         KILL => if process::kill(args[0] as usize) { 0 } else { ERROR },
+        DRIVER_TRIAL => {
+            let Some(buf) = user_slice_mut(args[0], args[1]) else { return ERROR };
+            if !process::begin_trial() { return ERROR; }
+            crate::pci::inventory(buf)
+        }
         SYSTEM_INFO => system_info(args[0], args[1]),
         CLIPBOARD_WRITE => clipboard_write(args[0], args[1], args[2], args[3] != 0),
         CLIPBOARD_READ => clipboard_read(args[0], args[1], args[2]),
@@ -1078,6 +1090,9 @@ fn read_syscall_log(addr: usize, len: usize) -> u64 {
 
 // ヒープを bytes だけ伸ばす。伸ばす前の終わり（= 新しく使える場所の先頭）を返す
 fn grow(bytes: u64) -> u64 {
+    if bytes > process::resident_limit(process::current()).saturating_sub(process::resident_pages() * crate::memory::PAGE_SIZE) as u64 {
+        return ERROR;
+    }
     let end = process::heap_end();
     let old = *end;
     let reserved = crate::reserve::resident(process::current());

@@ -167,6 +167,7 @@ const SET_TIMEZONE: u64 = 82;
 const SET_TIME: u64 = 118;
 const NETWORK_TIME: u64 = 121;
 const FIND_SERVICES: u64 = 129;
+const DRIVER_TRIAL: u64 = 130;
 const CONNECTIONS: u64 = 122;
 const WIFI_STATUS: u64 = 83;
 const WIFI_SCAN: u64 = 84;
@@ -2276,3 +2277,9 @@ pub extern "C" fn _Unwind_Resume() -> ! {
 #[cfg(not(feature = "host"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_eh_personality() {}
+
+// このサービスを終了までドライバ試験用に制限し、起動時の PCI 一覧を受け取る。
+pub fn driver_trial(buf: &mut [[u8; 8]; 256]) -> Option<&[[u8; 8]]> {
+    let count = ok(syscall(DRIVER_TRIAL, [buf.as_mut_ptr() as u64, core::mem::size_of_val(buf) as u64, 0, 0, 0, 0]))?;
+    buf.get(..count as usize)
+}

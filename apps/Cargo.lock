@@ -283,6 +283,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "driverhost"
+version = "0.1.0"
+dependencies = [
+ "ai",
+ "i3engine-js",
+ "kingy",
+]
+
+[[package]]
+name = "drivertest"
+version = "0.1.0"
+dependencies = [
+ "kingy",
+]
+
+[[package]]
 name = "ecdsa"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -72,6 +72,7 @@ struct Task {
 // コネクタの呼び出し
 #[derive(Clone, Copy)]
 struct Call {
+    trial_start: Option<u64>,
     caller: usize, // 返事を待っているタスク
     buf: usize,    // 返事を書く場所（caller のアドレス空間の番地）
     len: usize,
@@ -422,7 +423,7 @@ pub fn call(app: usize, binary: &[u8], entry: usize, permissions: u8, parts: &[&
     tasks()[task].shared = shared;
 
     let caller = current();
-    tasks()[task].call = Some(Call { caller, buf, len });
+    tasks()[task].call = Some(Call { caller, buf, len, trial_start: None });
     tasks()[caller].result = None;
     tasks()[caller].waiting = true;
     schedule(); // サービスが終わるまで、ここには戻ってこない
@@ -640,9 +641,12 @@ pub fn exit(code: u64, fault: Option<Fault>) -> ! {
         let rip = fault.map_or(0, |fault| fault.rip);
         crate::log::line(&[Part::Text(b"crash "), Part::Text(crate::launcher::name(tasks()[current].app)), Part::Text(b" code "), Part::Number(code), Part::Text(b" rip "), Part::Number(rip)]);
     }
+    // 呼び出し元に返答したサービスは、1 回の処理ごとに終了する。
+    let replied = tasks()[current].call.is_some_and(|call| tasks()[call.caller].result.is_some());
     if !crashed {
         use crate::log::Part;
-        crate::log::line(&[Part::Text(b"exit "), Part::Text(crate::launcher::name(tasks()[current].app)), Part::Text(b" code "), Part::Number(code)]);
+        let event: &[u8] = if replied { b"reply " } else { b"exit " };
+        crate::log::line(&[Part::Text(event), Part::Text(crate::launcher::name(tasks()[current].app)), Part::Text(b" code "), Part::Number(code)]);
     }
     if kind == Kind::App {
         let mut children = [0; CHILDREN];
@@ -1040,6 +1044,11 @@ pub fn restart_shell() -> ! {
 
 // ディスクやネットワークの処理を中断しないよう、ユーザー空間との境界で終了する。
 pub fn finish_close_request() {
+    if let Some(start) = trial_start(current()) {
+        if crate::timer::ticks().wrapping_sub(start) >= 5000 && !tasks()[current()].leaving() {
+            reply(br#"{"error":"timeout"}"#);
+        }
+    }
     let task = &tasks()[current()];
     if task.leaving() {
         exit_thread();
@@ -1285,6 +1294,30 @@ pub fn shared() -> usize {
     tasks()[current()].shared
 }
 
+// 試験は権限のないサービスで一度だけ開始できる。終了まで解除も延長もできない。
+pub fn begin_trial() -> bool {
+    let id = current();
+    if permissions() != 0 || tasks()[id].threaded || !is_first_thread() || resident_pages() > TRIAL_LIMIT / memory::PAGE_SIZE {
+        return false;
+    }
+    let Some(call) = tasks()[id].call.as_mut() else { return false };
+    if call.trial_start.is_some() {
+        return false;
+    }
+    call.trial_start = Some(crate::timer::ticks());
+    true
+}
+
+const TRIAL_LIMIT: usize = 32 << 20;
+
+pub fn trial_start(task: usize) -> Option<u64> {
+    tasks()[task].call?.trial_start
+}
+
+pub fn resident_limit(task: usize) -> usize {
+    if trial_start(task).is_some() { TRIAL_LIMIT } else { user::RESIDENT_MAX }
+}
+
 pub fn heap_end() -> &'static mut usize {
     &mut tasks()[current()].heap_end
 }
@@ -1304,7 +1337,7 @@ pub fn resident_pages() -> usize {
 fn fill_for_kernel(task: usize, addr: usize) -> bool {
     let heap = (tasks()[task].heap_end - user::HEAP_BASE) / memory::PAGE_SIZE;
     if !tasks()[task].doomed && reserve::contains(task, addr) {
-        if let reserve::Fill::Mapped = reserve::fill(task, addr, heap, user::RESIDENT_MAX / memory::PAGE_SIZE) {
+        if let reserve::Fill::Mapped = reserve::fill(task, addr, heap, resident_limit(task) / memory::PAGE_SIZE) {
             return true;
         }
     }
@@ -1359,9 +1392,12 @@ pub fn demand_page(addr: usize, kernel: bool) -> Option<bool> {
         return fill_for_kernel(current, addr).then_some(true);
     }
     let heap = (task.heap_end - user::HEAP_BASE) / memory::PAGE_SIZE;
-    match reserve::fill(current, addr, heap, user::RESIDENT_MAX / memory::PAGE_SIZE) {
+    match reserve::fill(current, addr, heap, resident_limit(current) / memory::PAGE_SIZE) {
         reserve::Fill::Mapped => Some(true),
         reserve::Fill::OutOfMemory => {
+            if trial_start(current).is_some() && resident_pages() >= TRIAL_LIMIT / memory::PAGE_SIZE {
+                reply(br#"{"error":"memory limit"}"#);
+            }
             log_out_of_memory(task.app);
             Some(false)
         }

@@ -187,6 +187,7 @@ fn desktop() -> ! {
         system_ui::boot_status(b"Loading drivers");
         #[cfg(feature = "lab")]
         lab::save_lines(true);
+        pci::snapshot();
         drivers::load(fs, |_| true);
         #[cfg(feature = "lab")]
         {

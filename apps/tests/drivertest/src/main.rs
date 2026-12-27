@@ -1,0 +1,116 @@
+#![no_std]
+#![no_main]
+kingy::app! { type: app, connectors: [limits, exhaust] }
+
+// JS の API に頼らず、サービスから直接システムコールを試す。
+fn limits(_: &[u8]) -> &'static str {
+    let mut devices = [[0; 8]; 256];
+    let mut buf = [0; 64];
+    if kingy::driver_trial(&mut devices).is_none()
+        || kingy::driver_trial(&mut devices).is_some()
+        || kingy::app_name(&mut buf).is_some()
+        || kingy::call("driverhost.list_devices", b"{}", &mut buf).is_some()
+        || kingy::read_file("config.txt", &mut buf).is_some()
+        || kingy::grow(4096).is_none()
+        || kingy::grow(32 << 20).is_some()
+    {
+        return "failed";
+    }
+    "ok"
+}
+
+fn exhaust(_: &[u8]) -> &'static str {
+    let mut devices = [[0; 8]; 256];
+    if kingy::driver_trial(&mut devices).is_none() {
+        return "no trial";
+    }
+    let len = (32 << 20) + 4096;
+    let Some(start) = kingy::reserve(len) else {
+        return "no reservation";
+    };
+    for offset in (0..len).step_by(4096) {
+        unsafe { ((start + offset) as *mut u8).write_volatile(1) };
+    }
+    "over limit"
+}
+
+#[unsafe(no_mangle)]
+fn main() {
+    let mut tools = [0; kingy::TOOL_SIZE * 64];
+    for name in ["list_devices", "test_driver"] {
+        if !kingy::tools(&mut tools).any(|t| {
+            t.app == "driverhost"
+                && t.name == name
+                && t.permissions == 0
+                && t.parameters.ends_with('}')
+        }) {
+            kingy::log("test fail: missing driver tool");
+            kingy::pause();
+        }
+    }
+    let mut buf = [0; 2048];
+    for (name, expected) in [
+        ("drivertest.limits", "ok"),
+        ("drivertest.exhaust", r#"{"error":"memory limit"}"#),
+    ] {
+        let n = kingy::call(name, b"", &mut buf).unwrap_or(0);
+        if buf.get(..n) != Some(expected.as_bytes()) {
+            kingy::log(name);
+            kingy::log("test fail: sandbox");
+            kingy::pause();
+        }
+    }
+    if kingy::call("driverhost.list_devices", b"{}", &mut buf).is_none() || !buf.starts_with(b"[{")
+    {
+        kingy::log("test fail: inventory");
+        kingy::pause();
+    }
+    for source in [
+        r#"{"source":"return ("}"#,
+        r#"{"source":"throw Error('failed')"}"#,
+        r#"{"source":"return replay([], r=>r.read32(0))"}"#,
+        r#"{"source":"return display.timings(new Uint8Array(128))"}"#,
+        r#"{"source":"return wifi.beacon(new Uint8Array([128]))"}"#,
+        r#"{"source":"return 'x'.repeat(16385)"}"#,
+    ] {
+        if kingy::call("driverhost.test_driver", source.as_bytes(), &mut buf).is_none()
+            || !buf.starts_with(br#"{"error":"#)
+        {
+            kingy::log(source);
+            kingy::log("test fail: bad trial accepted");
+            kingy::pause();
+        }
+    }
+    for (request, expected) in [
+        (
+            r#"{"source":"return devices.length > 0 && display.devices.length > 0;"}"#,
+            r#"{"result":true}"#,
+        ),
+        (
+            r#"{"source":"return replay([['read',4,2],['write',8,3]], r => {const n=r.read32(4);r.write32(8,n+1);return n})"}"#,
+            r#"{"result":2}"#,
+        ),
+        (
+            r#"{"source":"const f=new Uint8Array(42);f[0]=128;f.set([0,1,65,3,1,6],36);return wifi.beacon(f).channel"}"#,
+            r#"{"result":6}"#,
+        ),
+        (
+            r#"{"source":"const e=new Uint8Array(128);e.fill(255,1,7);e.set([2,58,128,24,113,56,45,64],54);e[127]=-e.reduce((a,b)=>a+b);return display.timings(e)[0].frameHz"}"#,
+            r#"{"result":60}"#,
+        ),
+        (r#"{"source":"while(true){}"}"#, r#"{"error":"timeout"}"#),
+        (
+            r#"{"source":"return typeof kingy + typeof fetch;"}"#,
+            r#"{"result":"undefinedundefined"}"#,
+        ),
+    ] {
+        let n = kingy::call("driverhost.test_driver", request.as_bytes(), &mut buf).unwrap_or(0);
+        if buf.get(..n) != Some(expected.as_bytes()) {
+            kingy::log(core::str::from_utf8(&buf[..n.min(buf.len())]).unwrap_or("invalid"));
+            kingy::log("test fail: driver");
+            kingy::pause();
+        }
+    }
+    kingy::log("test ok");
+    kingy::pause();
+}
