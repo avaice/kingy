@@ -621,6 +621,7 @@ dependencies = [
 name = "paint"
 version = "0.1.0"
 dependencies = [
+ "fetch",
  "font",
  "layout",
  "svg",
