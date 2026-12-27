@@ -137,17 +137,9 @@ extern "C" fn disconnect() {
 }
 
 fn control(action: u8, ssid: &[u8], password: &[u8]) -> Result<(), WifiError> {
-    use crate::{process, update, user};
-    let host = || {
-        let app = launcher::index(b"driverhost")?;
-        let binary = update::verified_host(launcher::read(b"driverhost")?)?;
-        let (entry, 0) = user::connector(binary, b"configure")? else {
-            return None;
-        };
-        Some((app, binary, entry))
-    };
+    use crate::process;
     let error = WifiError::Device(b"radio controller unavailable");
-    let (app, binary, entry) = host().ok_or(error)?;
+    let (app, binary, entry) = super::super::host(b"configure").ok_or(error)?;
     let request = [unsafe { KIND }, action, super::super::profiles::attempts() as u8];
     let mut failed = None;
     let mut count = 0;

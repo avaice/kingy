@@ -1,6 +1,6 @@
 // レポートを固定長のキューに写す。JS が停止しても割り込み側は待たない。
 use super::{INSTALLED, STARTING, fallback, format::*, read, save};
-use crate::{launcher, lock, log, memory, mouse, process, update, user};
+use crate::{lock, log, memory, mouse, process};
 
 #[derive(Clone, Copy)]
 struct Packet {
@@ -151,26 +151,26 @@ extern "C" fn work() {
         mouse::push(source, 0, 0, 0, 0);
     }
     let part = s.part;
+    // ホーム画面が出る前に最初のレポートで失敗する場合もある。
+    let starting = unsafe { (&mut *(&raw mut STARTING))[i].take() };
     log::text(b"js: pointer fallback");
     // 今回の起動中に新しいバージョンが保存されていたら上書きしない。
     let mut state = INITIAL;
     if read(i, b's', &mut state) == Some(4)
         && valid_state(state)
-        && state[0] == part
-        && state[2] == EMPTY
+        && ((state[0] == part && state[2] == EMPTY)
+            || (starting.is_some() && state[3] == b'1' && state[2] == part))
     {
-        unsafe {
-            STARTING[i] = None;
-        }
         save(i, fallback(state));
     }
 }
 fn run(i: usize) -> Option<()> {
-    let app = launcher::index(b"driverhost")?;
-    let binary = update::verified_host(launcher::read(b"driverhost")?)?;
-    let (entry, 0) = user::connector(binary, b"stream")? else {
+    let (used, total) = memory::usage();
+    // 新しい常駐 VM を起動しても、ほかのアプリと無線制御用に余裕を残す。
+    if total.saturating_sub(used) < (64 << 20) / memory::PAGE_SIZE {
         return None;
-    };
+    }
+    let (app, binary, entry) = super::super::host(b"stream")?;
     let code = unsafe { core::slice::from_raw_parts(stream(i).code as *const u8, stream(i).len) };
     let mut packet = EMPTY_PACKET;
     let mut first = true;

@@ -430,17 +430,23 @@ fn open<H: Host>(host: &mut H, device: &mut H::Device, id: Option<(u16, u16)>) -
     let named = |named: bool| interfaces.iter().flatten().filter(move |i| i.protocol != PROTOCOL_KEYBOARD && (i.protocol == PROTOCOL_MOUSE) == named);
     for interface in named(true).chain(named(false)) {
         let Some(endpoint) = interface.endpoint else { continue };
-        let mut layout = id.and_then(|id| crate::js_driver::profiles::mouse(id,interface.number)).map(|w|{
-            let field=|i:usize| (w[i+1]!=0).then_some(Field{offset:w[i],size:w[i+1]});
+        let mut layout = None;
+        if (1..=memory::PAGE_SIZE).contains(&interface.report) {
+            // 短い応答でも、前の制御転送のデータを一覧に混ぜない。
+            usb::clear_page(H::buffer(device));
+            if host.control(device, 0x81, GET_DESCRIPTOR, (REPORT as u16) << 8, interface.number as u16, interface.report as u16).is_some() {
+                let descriptor = unsafe { core::slice::from_raw_parts(H::buffer(device) as *const u8, interface.report) };
+                if let Some(id) = id { remember(id, interface, descriptor); }
+                layout = parse(descriptor);
+            }
+        }
+        if let Some(w) = id.and_then(|id| crate::js_driver::profiles::mouse(id, interface.number)) {
+            let field = |i: usize| (w[i+1] != 0).then_some(Field { offset: w[i], size: w[i+1] });
             log::text(b"js: USB mouse layout");
-            Layout{stream:None,id:w[4] as u8,x:field(5),y:field(7),wheel:field(9),buttons:[field(11),field(13),field(15)]}
-        });
-        if layout.is_none() && (1..=memory::PAGE_SIZE).contains(&interface.report)
-            && host.control(device, 0x81, GET_DESCRIPTOR, (REPORT as u16) << 8, interface.number as u16, interface.report as u16).is_some()
-        {
-            let descriptor=unsafe{core::slice::from_raw_parts(H::buffer(device) as *const u8,interface.report)};
-            if let Some(id)=id{remember(id,interface,descriptor);}
-            layout=parse(descriptor);
+            layout = Some(Layout {
+                stream: None, id: w[4] as u8, x: field(5), y: field(7), wheel: field(9),
+                buttons: [field(11),field(13),field(15)],
+            });
         }
         if layout.is_none() && interface.boot && interface.protocol == PROTOCOL_MOUSE {
             layout = Some(Layout::boot());

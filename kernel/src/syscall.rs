@@ -1356,7 +1356,10 @@ fn call(name: u64, name_len: u64, request: u64, request_len: u64, buf: u64, buf_
     let Some(dot) = name.iter().position(|&c| c == b'.') else {
         return ERROR;
     };
-    let Some(binary) = launcher::read(&name[..dot]) else {
+    // 保存・検査用のコネクタも、起動時に署名を確かめたホストを使う。
+    let driver = &name[..dot] == b"driverhost";
+    let image = if driver { crate::js_driver::image() } else { launcher::read(&name[..dot]) };
+    let Some(binary) = image else {
         return ERROR;
     };
     let connector = &name[dot + 1..];
@@ -1382,6 +1385,9 @@ fn call(name: u64, name_len: u64, request: u64, request_len: u64, buf: u64, buf_
         process::deny(); // 持っていない権限が要るコネクタを、サービスから呼んで抜けようとした
     }
     let app = launcher::index(&name[..dot]).unwrap_or(usize::MAX);
+    if driver && permissions & user::WRITE != 0 && process::writing_service(app) {
+        return ERROR;
+    }
     let parts: [&[u8]; 3] = if prefix.is_empty() { [request, b"", b""] } else { [prefix, b"\n", request] };
     process::call(app, binary, entry, permissions, &parts, buf as usize, buf_len as usize).unwrap_or(ERROR)
 }

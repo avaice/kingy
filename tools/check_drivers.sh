@@ -50,9 +50,9 @@ put 0b.json '{"slot":0,"source":"return hid.pointer(0x627,1,0,0,b=>({buttons:b[0
 put 0s.json a-b0
 boot --move 'home: ready' --expect 'js: pointer report'
 state ba-0
-put 0a.json '{"slot":0,"source":"return hid.pointer(0x627,1,0,0,b=>{while(true){}})"}'
+put 0a.json '{"slot":0,"source":"let count=0;return hid.pointer(0x627,1,0,0,b=>{if(++count>1)while(true){}return {buttons:1,dx:0,dy:0}})"}'
 put 0s.json b-a0
-boot --move 'home: ready' --expect 'js: pointer fallback'
+boot --move 'home: ready' --move 'js: pointer report' --expect 'js: pointer report' --expect 'js: pointer fallback'
 state b--2
 
 # 署名のないホストはカーネルから呼ばれず、保留中の版にも触れない。

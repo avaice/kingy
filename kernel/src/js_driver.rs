@@ -20,13 +20,40 @@ pub fn boot() {
     }
 }
 
-fn start() -> Option<()> {
+// launcher::read の共有領域は別のタスクがアプリを読むと再利用される。
+// 複数のプローブと起動後の処理には、検証した同じイメージを使い続ける。
+static mut HOST: Option<&'static [u8]> = None;
+pub fn image() -> Option<&'static [u8]> {
+    unsafe { HOST }
+}
+fn host(entry: &[u8]) -> Option<(usize, &'static [u8], usize)> {
     let app = launcher::index(b"driverhost")?;
-    configure(
-        app,
-        launcher::read(b"driverhost")?,
-        &[1, 3, 50, 55, 20, 60, 30, 40, 70, 71],
-    )
+    let binary = image()?;
+    let (entry, 0) = user::connector(binary, entry)? else {
+        return None;
+    };
+    Some((app, binary, entry))
+}
+
+fn start() -> Option<()> {
+    use crate::memory;
+    let app = launcher::index(b"driverhost")?;
+    let file = launcher::read(b"driverhost")?;
+    if file.is_empty() {
+        return None;
+    }
+    let pages = file.len().div_ceil(memory::PAGE_SIZE);
+    let addr = memory::alloc_contiguous(pages)?;
+    let copy = unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, file.len()) };
+    copy.copy_from_slice(file);
+    let Some(binary) = update::verified_host(copy) else {
+        process::free_pages(addr, pages);
+        return None;
+    };
+    unsafe {
+        HOST = Some(binary);
+    }
+    configure(app, binary, &[1, 3, 50, 55, 20, 60, 30, 40, 70, 71])
 }
 
 // インストーラーはランチャーを起動しない。キーボード用の設定だけを読み込む。
@@ -42,13 +69,13 @@ pub fn installer(fs: &crate::fat32::Fat32) -> Option<()> {
     let bytes = unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len) };
     let result = fs
         .read_file(&file, bytes)
-        .and_then(|_| lock::with(|| configure(usize::MAX, bytes, &[55])));
+        .and_then(|_| update::verified_host(bytes))
+        .and_then(|binary| lock::with(|| configure(usize::MAX, binary, &[55])));
     process::free_pages(addr, pages);
     result
 }
 
-fn configure(app: usize, file: &[u8], mode: &[u8]) -> Option<()> {
-    let binary = update::verified_host(file)?;
+fn configure(app: usize, binary: &[u8], mode: &[u8]) -> Option<()> {
     let (entry, 0) = user::connector(binary, b"configure")? else {
         return None;
     };

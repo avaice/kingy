@@ -73,6 +73,7 @@ struct Task {
 #[derive(Clone, Copy)]
 struct Call {
     trial_start: Option<u64>,
+    trial_budget: u64,
     driver: bool,
     operation: Option<[u64;6]>,
     caller: usize, // 返事を待っているタスク
@@ -405,6 +406,11 @@ fn create(app: usize, binary: &[u8], entry: usize, permissions: u8, argument: &[
     Some(task)
 }
 
+// 同じ保存領域への複数の更新を重ねない。入れ子の読み取りや検証は許可する。
+pub fn writing_service(app: usize) -> bool {
+    tasks().iter().any(|t| t.used && t.app == app && t.call.is_some() && t.permissions & user::WRITE != 0)
+}
+
 // binary（launcher の app 番目）を画面のないサービスとして起動して、entry に request を渡す。
 // サービスが使える権限は permissions だけ。
 // 動いているタスクは、返事が来るまで待つ。返事は buf に入るだけ写して、その大きさを返す
@@ -423,7 +429,8 @@ type Operation<'a> = &'a mut dyn FnMut([u64;6])->Option<u64>;
 fn service(app: usize, binary: &[u8], entry: usize, permissions: u8, parts: &[&[u8]], buf: usize, len: usize, mut driver: Option<Operation<'_>>) -> Option<u64> {
     // 常駐ドライバと通常のコネクタで枠を分ける。
     let used = tasks().iter().filter(|t|t.used && t.call.is_some_and(|c|c.driver==driver.is_some())).count();
-    if used >= if driver.is_some() { 3 } else { SERVICES } {
+    // ポインタ用の全スロットが使用中でも無線制御を開始できるようにする。
+    if used >= if driver.is_some() { crate::js_driver::profiles::SLOTS + 1 } else { SERVICES } {
         return None;
     }
     let task = slot(Kind::Service)?;
@@ -438,7 +445,7 @@ fn service(app: usize, binary: &[u8], entry: usize, permissions: u8, parts: &[&[
     tasks()[task].shared = shared;
 
     let caller = current();
-    tasks()[task].call = Some(Call { caller, buf, len, trial_start: None, driver: driver.is_some(), operation: None });
+    tasks()[task].call = Some(Call { caller, buf, len, trial_start: None, trial_budget: 5000, driver: driver.is_some(), operation: None });
     tasks()[caller].result = None;
     let mut started = crate::timer::ticks();
     let mut operations = 0;
@@ -458,12 +465,13 @@ fn service(app: usize, binary: &[u8], entry: usize, permissions: u8, parts: &[&[
         // 機器応答を待った時間は JS の実行時間に含めない。
         let elapsed = crate::timer::ticks().wrapping_sub(start);
         let child = &mut tasks()[task];
-        if let Some(t) = child.call.as_mut().and_then(|c|c.trial_start.as_mut()) {
+        if let Some(call) = child.call.as_mut() && let Some(t) = call.trial_start.as_mut() {
             // 受信した入力ごとに実行時間を区切る。割り込みやポーリングから JS は呼ばない。
             if args[0] == 200 && result.is_some_and(|n| n > 0) {
                 operations = 0;
                 started = crate::timer::ticks();
                 *t = started;
+                call.trial_budget = 250;
             } else if exhausted || crate::timer::ticks().wrapping_sub(started) >= 60000 {
                 *t = crate::timer::ticks().wrapping_sub(5000);
             } else {
@@ -1094,7 +1102,8 @@ pub fn restart_shell() -> ! {
 // ディスクやネットワークの処理を中断しないよう、ユーザー空間との境界で終了する。
 pub fn finish_close_request() {
     if let Some(start) = trial_start(current()) {
-        if crate::timer::ticks().wrapping_sub(start) >= 5000 && !tasks()[current()].leaving() {
+        let budget = tasks()[current()].call.unwrap().trial_budget;
+        if crate::timer::ticks().wrapping_sub(start) >= budget && !tasks()[current()].leaving() {
             reply(br#"{"error":"timeout"}"#);
         }
     }

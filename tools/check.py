@@ -1,6 +1,6 @@
 """./dev.sh check: QEMU を画面なしで起動し、COM1 に出るログの行で合否を決める。
 
-  check.py [--app 名前] [--test] [--expect 行]... [--ready 行] [--keys 行 キー,キー]... [--timeout 秒] [--hold 秒] -- <QEMU のコマンド>
+  check.py [--app 名前] [--test] [--expect 行]... [--ready 行] [--keys 行 キー,キー]... [--move 行]... [--timeout 秒] [--hold 秒] -- <QEMU のコマンド>
 
 --keys: その行が出たら、キー（QEMU の qcode）を順に押す
 
@@ -43,7 +43,7 @@ def main():
     parser.add_argument("--test", action="store_true")
     parser.add_argument("--expect", action="append", default=[])
     parser.add_argument("--ready", default="home: ready")
-    parser.add_argument("--move", metavar="LINE", help="move the mouse after this log line")
+    parser.add_argument("--move", action="append", default=[], metavar="LINE", help="move the mouse after this log line")
     parser.add_argument("--keys", nargs=2, action="append", default=[], metavar=("LINE", "KEYS"))
     parser.add_argument("--timeout", type=float, required=True)
     parser.add_argument("--hold", type=float, default=0)
@@ -120,8 +120,8 @@ def watch(process, log, args):
                             return False, text, lines
                         tested = True
                     expected = [e for e in expected if e not in text]
-                    if args.move == text:
-                        args.move = None
+                    if text in args.move:
+                        args.move.remove(text)
                         qmp(args.qmp, [{"execute": "input-send-event", "arguments": {"events": [
                             {"type": "rel", "data": {"axis": "x", "value": 12}},
                             {"type": "rel", "data": {"axis": "y", "value": -3}},

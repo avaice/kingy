@@ -3,6 +3,7 @@
 mod format;
 use crate::{disk, launcher, log, process, user};
 use driver::Pci;
+pub(crate) use format::SLOTS;
 use format::*;
 pub mod pointer;
 
