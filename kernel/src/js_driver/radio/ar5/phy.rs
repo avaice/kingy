@@ -6,10 +6,10 @@
 //   Permission to use, copy, modify, and distribute this software for any
 //   purpose with or without fee is hereby granted, provided that the above
 //   copyright notice and this permission notice appear in all copies.
-use crate::hw::{bitswap, ms, Hw, Radio, MODE_11B, PHY_5212A, SREV_RAD_5112A};
-use crate::regs as r;
-use crate::tables::{self, RfReg};
-use driver::api;
+use super::hw::{bitswap, ms, Hw, Radio, MODE_11B, PHY_5212A, SREV_RAD_5112A};
+use super::regs as r;
+use super::tables::{self, RfReg};
+use crate::js_driver::radio::api;
 
 // RF レジスタの番号（ath5k の enum ath5k_rf_regs_idx と同じ順）
 const OB_2GHZ: u8 = 1;

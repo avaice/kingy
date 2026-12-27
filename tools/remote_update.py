@@ -12,7 +12,6 @@ import struct
 import subprocess
 import tempfile
 
-from pack_driver import pack
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -31,13 +30,9 @@ RENEWED = {
 }
 # インストーラーが入れたアプリは、appdata/<名前>/ に入れたファイルの一覧を残す（apps/webview/src/unpack.rs）
 INSTALLED = "appdata/{}/.kpkg"
-# ドライバ（drivers/src/bin/）。前のカーネルが REPLACE を受け付けないので、SEED で送り、あれば上書きする
+# 旧版のバイナリの削除用
 DRIVERS = "system/drivers/"
-DRIVER_NAMES = sorted(
-    path.stem for path in (ROOT / "drivers/src/bin").iterdir() if path.is_dir() or path.suffix == ".rs"
-)
-DRIVER_TARGET = "i586-unknown-linux-musl" if X86 else "x86_64-unknown-none"
-DRIVER_PROFILE = os.environ.get("KINGY_PROFILE", "release")  # dev.sh が渡す（release か fast）
+BUILD_PROFILE = os.environ.get("KINGY_PROFILE", "release")  # dev.sh が渡す（release か fast）
 AREA_LIMIT = 224 * 1024 * 1024  # shared/remote_update.rs と同じ
 APP_LIMIT = 16 << 20  # カーネルが受け付けるアプリの大きさ（kernel の user::APP_SIZE）。2.0-beta1 までは 12 MiB
 
@@ -99,28 +94,6 @@ def write_public_key():
     return binary, public_key
 
 
-def prepare_drivers():
-    """Write the public key and the signed drivers."""
-    binary, public_key = write_public_key()
-    directory = BUILD / "drivers"
-    # 同じ鍵で署名した中身と変わらなければ、署名し直さない
-    signed_with = directory / ".key"
-    same_key = signed_with.exists() and signed_with.read_bytes() == public_key
-    if not same_key:
-        shutil.rmtree(directory, ignore_errors=True)
-    directory.mkdir(exist_ok=True)
-    for path in directory.iterdir():
-        if path.name not in DRIVER_NAMES and path != signed_with:
-            path.unlink()
-    for name in DRIVER_NAMES:
-        driver = pack((ROOT / "drivers/target" / DRIVER_TARGET / DRIVER_PROFILE / name).read_bytes())
-        path = directory / name
-        if same_key and path.exists() and path.read_bytes()[:-64] == driver:
-            continue
-        path.write_bytes(driver + sign(binary, b"KNGYDRV1" + sha256(driver).digest()))
-    signed_with.write_bytes(public_key)
-    return binary, public_key
-
 
 def pack_parts(*parts):
     return struct.pack("<" + "I" * len(parts), *(len(part) for part in parts)) + b"".join(parts)
@@ -129,12 +102,6 @@ def pack_parts(*parts):
 def package(binary, data):
     header = struct.pack("<8sII32s", b"KNGYPKG3", int(X86), len(data), sha256(data).digest())
     return b"".join((header, sign(binary, header), data))
-
-
-def runs_here(driver):
-    """Whether a driver file (crates/driver/src/abi.rs) is for the CPU being built."""
-    with driver.open("rb") as file:
-        return file.read(12)[8:] == struct.pack("<I", 32 if X86 else 64)
 
 
 def user_area():
@@ -155,9 +122,6 @@ def user_area():
         yield SEED, path, COMMON / source
     for source in sorted((COMMON / "fonts").glob("*.txt")):
         yield SEED, f"system/fonts/{source.name}", source
-    yield DIRECTORY, DRIVERS.rstrip("/"), None
-    for name in DRIVER_NAMES:
-        yield SEED, f"{DRIVERS}{name}", BUILD / "drivers" / name
     yield DIRECTORY, "downloads", None
     for space in ("docs", "default_user_space", "custom_user_space"):
         root = ROOT / space
@@ -175,8 +139,6 @@ def user_area():
             if source.is_dir():
                 yield DIRECTORY, path, None
             elif source.is_file():
-                if path.startswith(DRIVERS) and not runs_here(source):
-                    continue
                 yield SEED, path, source
 
 
@@ -198,7 +160,7 @@ def area_payload():
     for action, path, source in area_entries():
         name = path.encode()
         data = source.read_bytes() if source else b""
-        if DRIVER_PROFILE == "release" and path.startswith("apps/") and len(data) > APP_LIMIT:
+        if BUILD_PROFILE == "release" and path.startswith("apps/") and len(data) > APP_LIMIT:
             raise SystemExit(f"{path} exceeds {APP_LIMIT >> 20} MiB, the limit of the kernel")
         payload.extend(struct.pack("<BHI", action, len(name), len(data)))
         payload.extend(name)
@@ -257,7 +219,7 @@ def install_area(image):
                     mtools("mmd", f"::/{path}")
                 elif not exists(path + "/"):
                     blocked.append(path)
-            elif path.startswith(DRIVERS) or path in RENEWED or not exists(path):
+            elif path in RENEWED or not exists(path):
                 mtools("mcopy", "-D", "o", source, f"::/{path}")
 
 
@@ -309,7 +271,6 @@ def main():
     subparsers = parser.add_subparsers(dest="action", required=True)
     subparsers.add_parser("key", help="write the public key only")
     subparsers.add_parser("prepare")
-    subparsers.add_parser("drivers", help="sign the drivers only")
     install = subparsers.add_parser("install-area")
     install.add_argument("image")
     release = subparsers.add_parser("package", help="write the gzipped update package for a release")
@@ -320,12 +281,10 @@ def main():
     args = parser.parse_args()
     if args.action == "key":
         write_public_key()
-    elif args.action == "drivers":
-        prepare_drivers()
     elif args.action == "prepare":
-        binary, public_key = prepare_drivers()
+        binary, public_key = write_public_key()
         host = (BUILD / "driverhost.bin").read_bytes()
-        (BUILD / "driverhost.signed").write_bytes(host + sign(binary, b"KNGYJSH1" + sha256(host).digest()))
+        (BUILD / "driverhost.signed").write_bytes(host + sign(binary, b"KNGYJSH2" + sha256(host).digest()))
         # 更新アプリ（システム）のパッケージと、それを動かすランタイムの組に署名する（変わらなければそのまま）
         message = b"KNGYAPP2" + b"".join(
             sha256((BUILD / name).read_bytes()).digest() for name in ("sysinfo", "webapp.bin")

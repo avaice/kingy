@@ -72,8 +72,6 @@ mod gpt;
 mod drives;
 mod fat32;
 mod format;
-mod driver_api;
-mod drivers;
 mod net;
 mod rtc;
 mod entropy;
@@ -184,13 +182,12 @@ extern "C" fn run() -> ! {
 #[cfg(not(feature = "installer"))]
 fn desktop() -> ! {
     let boot_fs = launcher::init();
-    if let Some(fs) = boot_fs.as_ref() {
+    if boot_fs.is_some() {
         system_ui::boot_status(b"Loading drivers");
         #[cfg(feature = "lab")]
         lab::save_lines(true);
         pci::snapshot();
         js_driver::boot();
-        drivers::load(fs, |_| true);
         #[cfg(feature = "lab")]
         {
             lab::save_lines(false);

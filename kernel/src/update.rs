@@ -94,12 +94,8 @@ pub fn is_updater(package: &[u8; 32], runtime: &[u8]) -> bool {
 }
 
 // ドライバのファイルの署名を確かめて、署名より前の部分を返す
-pub fn verified_driver(file: &[u8]) -> Option<&[u8]> {
-    signed_body(file, DRIVER_MAGIC)
-}
-
 pub fn verified_host(file: &[u8]) -> Option<&[u8]> {
-    signed_body(file, b"KNGYJSH1")
+    signed_body(file, b"KNGYJSH2")
 }
 
 fn signed_body<'a>(file: &'a [u8], domain: &[u8]) -> Option<&'a [u8]> {

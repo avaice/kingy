@@ -101,21 +101,37 @@ fn configure(request: &[u8]) -> &'static str {
         }
         Ok(vm.number(kingy::driver_setup(words).map_or(-1., |n| n as f64)))
     });
-    let probes = if request == b"installer" {
-        "macbookSpi"
+    macro_rules! probe {
+        ($file:literal, $name:literal) => {
+            (
+                include_str!(concat!("../../../drivers/js/", $file, ".js")),
+                $name,
+            )
+        };
+    }
+    let (body, name) = match request {
+        [1] => probe!("thinkpad", "thinkpad"),
+        [3] => probe!("intel_panel", "intelPanel"),
+        [20] => probe!("ac97", "ac97"),
+        [30] => probe!("e1000", "e1000"),
+        [40] => probe!("e100", "e100"),
+        [50] => probe!("macbook", "macbook"),
+        [55] => probe!("macbook_spi", "macbookSpi"),
+        [60] => probe!("hda", "hda"),
+        [70] => probe!("ath5k", "ath5k"),
+        [71] => probe!("iwlwifi", "iwlwifi"),
+        _ => return "invalid",
+    };
+    if kingy::driver_setup([99, 0, 0, 0, 0, 0]) != Some(request[0] as u64) {
+        return "denied";
+    }
+    let radio = if request[0] >= 70 {
+        include_str!("../../../drivers/js/radio.js")
     } else {
-        "thinkpad,intelPanel,macbook,macbookSpi,ac97,hda,e1000,e100"
+        ""
     };
     let script = format!(
-        "'use strict'; const devices = {devices};\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\nfor(const probe of [{probes}]) devices.some((d,index)=>probe({{...d,index}},setup));",
-        include_str!("../../../drivers/js/thinkpad.js"),
-        include_str!("../../../drivers/js/intel_panel.js"),
-        include_str!("../../../drivers/js/ac97.js"),
-        include_str!("../../../drivers/js/e1000.js"),
-        include_str!("../../../drivers/js/e100.js"),
-        include_str!("../../../drivers/js/macbook.js"),
-        include_str!("../../../drivers/js/macbook_spi.js"),
-        include_str!("../../../drivers/js/hda.js")
+        "'use strict'; const devices = {devices};\n{radio}\n{body}\ndevices.some((d,index)=>{name}({{...d,index}},setup));"
     );
     if vm.eval_script(&script, "configure.js").is_ok() {
         "ok"

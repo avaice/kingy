@@ -5,6 +5,7 @@ mod ethernet;
 mod input;
 mod linked;
 mod pcm;
+mod radio;
 mod spi;
 use crate::{audio, display, launcher, lock, log, paging, pci, power, process, update, user};
 use driver::{
@@ -13,21 +14,20 @@ use driver::{
 };
 
 pub fn boot() {
-    let success = lock::with(start).is_some();
-    lock::with(|| {
-        pcm::finish(success);
-        codec::finish(success);
-        ethernet::finish(success);
-        linked::finish(success);
-    });
-    if !success {
+    if lock::with(start).is_none() {
         log::text(b"js: setup failed");
     }
 }
 
+static mut CURRENT: u8 = 0;
+
 fn start() -> Option<()> {
     let app = launcher::index(b"driverhost")?;
-    configure(app, launcher::read(b"driverhost")?, b"desktop")
+    configure(
+        app,
+        launcher::read(b"driverhost")?,
+        &[1, 3, 50, 55, 20, 60, 30, 40, 70, 71],
+    )
 }
 
 // インストーラーはランチャーを起動しない。キーボード用の設定だけを読み込む。
@@ -43,7 +43,7 @@ pub fn installer(fs: &crate::fat32::Fat32) -> Option<()> {
     let bytes = unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len) };
     let result = fs
         .read_file(&file, bytes)
-        .and_then(|_| lock::with(|| configure(usize::MAX, bytes, b"installer")));
+        .and_then(|_| lock::with(|| configure(usize::MAX, bytes, &[55])));
     process::free_pages(addr, pages);
     result
 }
@@ -54,18 +54,45 @@ fn configure(app: usize, file: &[u8], mode: &[u8]) -> Option<()> {
         return None;
     };
     lock::with(|| {
-        process::call(app, binary, entry, 0, &[mode], 0, 0)?;
-        input::finish();
-        spi::finish();
-        if unsafe { EC_ENABLED } {
-            audio::register_volume(volume);
-        }
-        let p = unsafe { PANEL };
-        if p.power.is_some() {
-            power::register(sleep);
-            if let Some((w, h, pitch)) = p.mode {
-                display::register_panel(w, h, pitch, enable);
+        let mut ok = true;
+        for &kind in mode {
+            unsafe {
+                CURRENT = kind;
             }
+            let success = process::call(app, binary, entry, 0, &[&[kind]], 0, 0).is_some();
+            unsafe {
+                CURRENT = 0;
+            }
+            if !success {
+                log::line(&[
+                    log::Part::Text(b"js: failed probe "),
+                    log::Part::Number(kind as u64),
+                ]);
+                ok = false;
+            }
+            match kind {
+                20 => pcm::finish(success),
+                30 => ethernet::finish(success),
+                40 => linked::finish(success),
+                60 => codec::finish(success),
+                70 | 71 => radio::finish(success),
+                50 if success => input::finish(),
+                55 if success => spi::finish(),
+                1 if success && unsafe { EC_ENABLED } => audio::register_volume(volume),
+                3 if success => {
+                    let p = unsafe { PANEL };
+                    if p.power.is_some() {
+                        power::register(sleep);
+                        if let Some((w, h, pitch)) = p.mode {
+                            display::register_panel(w, h, pitch, enable);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !ok {
+            return None;
         }
         log::text(b"js: configured");
         Some(())
@@ -162,6 +189,28 @@ extern "C" fn enable() -> bool {
 }
 
 pub fn setup([op, index, a, b, c, d]: [u64; 6]) -> Option<u64> {
+    let kind = unsafe { CURRENT };
+    let allowed = match kind {
+        1 => 1..=2,
+        3 => 3..=9,
+        20 => 20..=28,
+        30 => 30..=39,
+        40 => 40..=49,
+        50 => 50..=53,
+        55 => 55..=57,
+        60 => 60..=67,
+        70 | 71 => 70..=77,
+        _ => return None,
+    };
+    if op == 99 {
+        return Some(kind as u64);
+    }
+    if op != 0 && !allowed.contains(&op) {
+        return None;
+    }
+    if (70..=79).contains(&op) {
+        return radio::setup([op, index, a, b, c, d]);
+    }
     if (60..=67).contains(&op) {
         return codec::setup([op, index, a, b, c, d]);
     }

@@ -6,9 +6,9 @@
 //   Permission to use, copy, modify, and distribute this software for any
 //   purpose with or without fee is hereby granted, provided that the above
 //   copyright notice and this permission notice appear in all copies.
-use crate::eeprom::{Curve, Pier};
-use crate::hw::Hw;
-use crate::regs as r;
+use super::eeprom::{Curve, Pier};
+use super::hw::Hw;
+use super::regs as r;
 
 const TABLE_SIZE: usize = 64;
 

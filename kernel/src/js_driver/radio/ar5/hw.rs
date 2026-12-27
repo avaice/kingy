@@ -5,10 +5,10 @@
 //   Permission to use, copy, modify, and distribute this software for any
 //   purpose with or without fee is hereby granted, provided that the above
 //   copyright notice and this permission notice appear in all copies.
-use crate::eeprom::Eeprom;
-use crate::regs as r;
-use crate::tables;
-use driver::api;
+use super::eeprom::Eeprom;
+use super::regs as r;
+
+use crate::js_driver::radio::api;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Radio {
@@ -317,36 +317,9 @@ impl Hw {
     }
 
     fn write_initvals(&self) {
-        let mode = self.mode;
-        let mode_regs = |t: &[tables::IniMode]| {
-            for (i, &(reg, values)) in t.iter().enumerate() {
-                if i % 64 == 63 {
-                    api::delay_us(1);
-                }
-                self.write(reg as u32, values[mode]);
-            }
-        };
-        let regs = |t: &[tables::Ini]| {
-            for (i, &(reg, value)) in t.iter().enumerate() {
-                if i % 64 == 63 {
-                    api::delay_us(1);
-                }
-                self.write(reg as u32, value);
-            }
-        };
-        mode_regs(&tables::AR5212_MODE_START);
-        regs(&tables::AR5212_COMMON_START);
-        match self.radio {
-            Radio::Rf5111 => {
-                mode_regs(&tables::RF5111_MODE_END);
-                regs(&tables::RF5111_COMMON_END);
-                regs(&tables::RF5111_BBGAIN);
-            }
-            Radio::Rf5112 => {
-                mode_regs(&tables::RF5112_MODE_END);
-                regs(&tables::RF5112_COMMON_END);
-                regs(&tables::RF5112_BBGAIN);
-            }
+        for &(reg, value, delay) in super::plan().writes() {
+            if delay { api::delay_us(1); }
+            self.write(reg, value);
         }
     }
 

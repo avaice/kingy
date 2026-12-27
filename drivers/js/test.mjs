@@ -45,3 +45,35 @@ for (const device of [0x2592, 0x2a02]) {
         assert.deepEqual(writes[1], [0x6001c+offset,0xffffffff,1365*65536+767]);
     }
 }
+
+function radioProbe(name, device, info) {
+    const source = ["radio", name].map(f=>readFileSync(new URL(f+".js",import.meta.url),"utf8")).join("\n");
+    const run = runInNewContext(source + "\n" + name);
+    const log = [];
+    const result = run({...device,index:7}, (op,index,...args)=>{
+        assert.equal(index,7);
+        log.push([op,...args]);
+        if (op === 0) return args[0] === 12 ? 0 : 0x12ff34;
+        return op === 72 ? info : 0;
+    });
+    assert.equal(result, info >= 0);
+    return op => log.filter(([n]) => n===op).map(a => a.slice(1));
+}
+for (const rf of [1,2]) for (const mode of [1,2]) {
+    const ops=radioProbe("ath5k",{class:0x020000,vendor:0x168c,device:0x13},rf*256+mode);
+    assert.deepEqual(ops(70),[[1,0x120034]]);
+    assert.deepEqual(ops(72),[[0xa808]]);
+    assert.equal(ops(73).length,rf===1?307:306);
+    assert.deepEqual(ops(73)[0],[0x1040,mode===1?0x2ffc1f:0x2ffc0f,0]);
+    assert.equal(ops(73).filter(([reg])=>reg%4!==0||reg>=65536).length,0);
+    assert.equal(ops(73).filter(a=>a[2]).length,3);
+    assert.deepEqual(ops(74),Array.from({length:13},(_,n)=>[n+1,+(n<11),120]));
+    assert.equal(ops(77).length,1);
+}
+assert.deepEqual(radioProbe("ath5k",{class:0x020000,vendor:0x168c,device:0x1014},-1)(77),[]);
+const intel = radioProbe("iwlwifi",{class:0x028000,vendor:0x8086,device:0x2723},0);
+assert.equal(String.fromCharCode(...intel(71).filter(a=>a[0]).map(a=>a[1])),"iwlwifi-cc-a0-77.ucode");
+assert.deepEqual(intel(75),[[0,152,0,1],[0,155,0,0],[2,1,37,0],[5,0,12,0],[4,4,74+75*256,0],[0,119,0,0]]);
+assert.deepEqual(intel(76).flat(),[0,1,16,1,0,0,0,0,0,0,0,0]);
+assert.equal(intel(74).length,51);
+assert.deepEqual([13,14,41,42,50].map(i=>intel(74)[i][0]),[14,36,144,149,181]);

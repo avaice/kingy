@@ -2,7 +2,7 @@
 //   機器への命令（コマンド）と送るフレームは、TFD という表を輪っか状に並べて渡す（キューごとに1つ）
 //   機器から届くもの（命令の返事・知らせ・受け取ったフレーム）は、4KB のバッファ（RB）に書かれる
 //   ファームウェアは、置き場所を書いた表（context info）を渡すと機器が自分で読み込む
-use driver::api;
+use crate::js_driver::radio::api;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, compiler_fence};
 use wifi::ucode::{Section, Ucode};

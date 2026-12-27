@@ -132,10 +132,6 @@ pids="$pids $!"
 ) &
 pids="$pids $!"
 
-# ドライバをビルドする（あとの prepare が、カーネルの読み込む形にして署名する）
-(cd drivers && cargo build --profile "$profile" --target "$kernel_target") &
-pids="$pids $!"
-
 # UEFI で起動するときのローダー（64bit のみ）
 if [ "$arch" = x86_64 ]; then
     (

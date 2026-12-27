@@ -4,18 +4,12 @@ use wifi::frame::Bss;
 
 // 命令の (グループ, 番号)
 pub const INIT_EXTENDED_CFG: (u8, u8) = (2, 0x03);
-pub const SOC_CONFIGURATION: (u8, u8) = (2, 0x01);
 pub const NVM_GET_INFO: (u8, u8) = (0xC, 0x02);
 pub const NVM_ACCESS_COMPLETE: (u8, u8) = (0xC, 0x00);
-pub const TX_ANT_CONFIGURATION: (u8, u8) = (0, 0x98);
-pub const BT_CONFIG: (u8, u8) = (0, 0x9B);
-pub const POWER_TABLE: (u8, u8) = (0, 0x77);
 pub const MCC_UPDATE: (u8, u8) = (1, 0xC8);
 pub const PHY_CONTEXT: (u8, u8) = (0, 0x08);
 pub const SCAN_CFG: (u8, u8) = (1, 0x0C);
 pub const SCAN_REQ_UMAC: (u8, u8) = (1, 0x0D);
-pub const TEMP_REPORTING_THRESHOLDS: (u8, u8) = (4, 0x04);
-pub const DQA_ENABLE: (u8, u8) = (5, 0x00);
 pub const RLC_CONFIG: (u8, u8) = (5, 0x08);
 pub const TLC_MNG_CONFIG: (u8, u8) = (5, 0x0F);
 pub const SCD_QUEUE_CONFIG: (u8, u8) = (5, 0x17);
@@ -96,30 +90,6 @@ impl<const N: usize> Cmd<N> {
 
 pub fn init_extended() -> Cmd<4> {
     Cmd::new().u32(0, 1 << 1) // NVM を読む
-}
-
-pub fn soc_configuration() -> Cmd<8> {
-    Cmd::new().u32(0, 1) // 単体のカード（CPU に内蔵ではない）
-}
-
-pub fn tx_ant(valid: u8) -> Cmd<4> {
-    Cmd::new().u32(0, valid as u32)
-}
-
-pub fn bt_config() -> Cmd<8> {
-    Cmd::new().u32(0, 1).u32(4, 1 << 4)
-}
-
-pub fn dqa_enable() -> Cmd<4> {
-    Cmd::new() // 命令のキューは 0
-}
-
-pub fn temp_thresholds() -> Cmd<20> {
-    Cmd::new() // 温度の管理はファームウェアに任せる
-}
-
-pub fn power_table() -> Cmd<4> {
-    Cmd::new() // 省電力にしない
 }
 
 pub fn mcc_update(source: bool) -> Cmd<28> {

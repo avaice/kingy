@@ -1,37 +1,5 @@
-// カーネルとドライバの間を行き来するもの。
-// 別々にコンパイルしたバイナリどうしなので、並びの決まった形（repr(C)）と extern "C" の関数だけを使う
-use crate::{FrameCounts, Light, Network, Pci, Volume, WifiError};
+use crate::{FrameCounts, WifiError};
 use touchpad::{Frame, Size};
-
-// ここにあるものの並びや意味を変えたら増やす。合わないドライバは読み込まれない
-pub const VERSION: u32 = 5;
-
-pub const MAGIC: [u8; 4] = *b"KDRV";
-
-// ドライバの先頭に置く見出し（driver! が作る）。tools/pack_driver.py が読んで、ファイルの先頭に書く
-#[repr(C)]
-pub struct Header<const N: usize> {
-    magic: [u8; 4],
-    version: u32,
-    class: u32,
-    id_count: u32,
-    ids: [[u16; 2]; N],
-}
-
-impl<const N: usize> Header<N> {
-    pub const fn new(class: u32, ids: &[(u16, u16)]) -> Self {
-        let mut list = [[0; 2]; N];
-        let mut i = 0;
-        while i < N {
-            list[i] = [ids[i].0, ids[i].1];
-            i += 1;
-        }
-        Header { magic: MAGIC, version: VERSION, class, id_count: N as u32, ids: list }
-    }
-}
-
-// ドライバの入口。機器を使えるようにできたら true
-pub type Entry = unsafe extern "C" fn(api: &'static Api, pci: Pci) -> bool;
 
 // &[u8] の代わり
 #[repr(C)]
@@ -50,42 +18,6 @@ impl Bytes {
     pub unsafe fn get<'a>(self) -> &'a [u8] {
         unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
     }
-}
-
-// カーネルがドライバに渡す関数表。意味は api.rs の同じ名前の関数を参照
-#[repr(C)]
-pub struct Api {
-    pub map_mmio: extern "C" fn(addr: usize, size: usize) -> usize, // 失敗は 0
-    pub alloc_dma: extern "C" fn() -> usize,                        // 失敗は 0
-    pub alloc_dma_pages: extern "C" fn(count: usize) -> usize,      // 失敗は 0
-    pub free_dma_pages: extern "C" fn(addr: usize, count: usize),
-    pub read_file: extern "C" fn(path: Bytes, buf: *mut u8, size: usize) -> isize, // 失敗は負
-    pub random: extern "C" fn(out: &mut [u8; 32]),
-    pub now: extern "C" fn() -> u64,
-    pub rest: extern "C" fn(),
-    pub lock: extern "C" fn(),
-    pub unlock: extern "C" fn(),
-    pub delay_us: extern "C" fn(us: u64),
-    pub log: extern "C" fn(line: Bytes),
-    pub panic: extern "C" fn() -> !,
-    pub video_memory: extern "C" fn() -> usize,
-    pub register_panel: extern "C" fn(width: u16, height: u16, pitch: u16, enable: extern "C" fn() -> bool),
-    pub register_net: extern "C" fn(ops: &'static NetOps, name: Bytes),
-    pub register_wifi: extern "C" fn(ops: &'static WifiOps, name: Bytes),
-    pub found_network: extern "C" fn(network: &Network),
-    pub register_audio: extern "C" fn(ops: &'static AudioOps, name: Bytes),
-    pub register_volume: extern "C" fn(read: extern "C" fn(out: &mut Volume) -> bool),
-    pub register_light: extern "C" fn(light: Light, change: extern "C" fn(light: Light, change: isize)),
-    pub register_sleep: extern "C" fn(change: extern "C" fn(asleep: bool)),
-    pub register_usb_keyboard: extern "C" fn(ops: &'static UsbKeyboardOps),
-    pub register_usb_touchpad: extern "C" fn(ops: &'static UsbTouchpadOps),
-    pub register_acpi: extern "C" fn(id: &[u8; 7], ops: &'static AcpiOps),
-    pub acpi_call: extern "C" fn(node: AcpiNode, name: &[u8; 4], argument: Option<&u64>, out: &mut u64) -> bool,
-    pub acpi_event: extern "C" fn(number: u32) -> bool,
-    pub clear_acpi_event: extern "C" fn(number: u32),
-    pub keys: extern "C" fn(report: &[u8; 8]),
-    pub start_touchpad: extern "C" fn(size: &Size),
-    pub touchpad: extern "C" fn(frame: &Frame),
 }
 
 // ACPI の表にある機器
@@ -265,6 +197,10 @@ impl NetOps {
 }
 
 impl WifiOps {
+    pub const fn new(net: NetOps, scan: extern "C" fn() -> WifiResult, connect: extern "C" fn(Bytes, Bytes) -> WifiResult, disconnect: extern "C" fn()) -> Self {
+        Self { net, scan, connect, disconnect }
+    }
+
     // 無線LANを、LANの機器として使うための関数表
     pub fn net(&'static self) -> &'static NetOps {
         &self.net

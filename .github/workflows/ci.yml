@@ -108,7 +108,6 @@ jobs:
             crates/package/target
             crates/sdk/target
             bootloader/uefi/target
-            drivers/target
             kernel/target
             build/sources.json
           key: target-${{ matrix.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ github.sha }}
@@ -144,7 +143,6 @@ jobs:
             crates/package/target
             crates/sdk/target
             bootloader/uefi/target
-            drivers/target
             kernel/target
             build/sources.json
           key: target-${{ matrix.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ github.sha }}

@@ -5,7 +5,7 @@
 //   Permission to use, copy, modify, and distribute this software for any
 //   purpose with or without fee is hereby granted, provided that the above
 //   copyright notice and this permission notice appear in all copies.
-use crate::hw::{Hw, MODE_11B, MODE_11G};
+use super::hw::{Hw, MODE_11B, MODE_11G};
 
 const INFO_BASE: u32 = 0xc0;
 const INFO_MAX: u32 = 0x400 - INFO_BASE;
@@ -147,11 +147,11 @@ impl Eeprom {
         let rd = |offset: u32| hw.read_eeprom(offset).ok_or(&b"EEPROM read failed"[..]);
         self.version = rd(INFO_BASE + 1)?;
         self.header = rd(INFO_BASE + 2)?;
-        driver::api::log(&[
-            driver::api::LogPart::Text(b"ath5k: EEPROM version "),
-            driver::api::LogPart::Hex(self.version as u64),
-            driver::api::LogPart::Text(b" header "),
-            driver::api::LogPart::Hex(self.header as u64),
+        super::super::api::log(&[
+            super::super::api::LogPart::Text(b"ath5k: EEPROM version "),
+            super::super::api::LogPart::Hex(self.version as u64),
+            super::super::api::LogPart::Text(b" header "),
+            super::super::api::LogPart::Hex(self.header as u64),
         ]);
         if self.version < 0x3002 {
             return Err(b"EEPROM version too old");

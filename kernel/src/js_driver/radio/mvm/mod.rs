@@ -1,14 +1,13 @@
 // Intel の無線LAN（AX200）
 //   ファームウェアは system/firmware/iwlwifi-cc-a0-77.ucode に置く
 //   つなげるのは WPA2-PSK（CCMP）とパスワードのないネットワーク。速さは 11a/b/g のレートまで
-#![no_std]
-#![no_main]
 
 mod cmd;
 mod trans;
 
-use driver::api::{self, LogPart};
-use driver::{FrameCounts, NetDevice, Network, Pci, WifiDevice, WifiError};
+use crate::js_driver::radio::api::{self, LogPart};
+use driver::{FrameCounts, Network, Pci, WifiError};
+use api::{NetDevice,WifiDevice};
 use core::marker::PhantomPinned;
 use trans::{Packet, Trans};
 use wifi::Mac;
@@ -16,13 +15,8 @@ use wifi::frame::{self, Bss, Security};
 use wifi::ucode::Ucode;
 use wifi::wpa::{self, Supplicant};
 
-driver::driver! {
-    class: driver::class::WIFI,
-    ids: [(0x8086, 0x2723)], // AX200
-    probe: probe,
-}
 
-const FIRMWARE: &[u8] = b"system/firmware/iwlwifi-cc-a0-77.ucode";
+use super::plan;
 const FIRMWARE_PAGES: usize = 512; // 2MB まで
 
 const MGMT_QUEUE_SIZE: usize = 16;
@@ -46,27 +40,16 @@ const RX_DESC_SIZE: usize = 48;
 // 使えるチャンネルの返事（MCC_UPDATE）に並ぶ順
 const CHANNELS: usize = 51;
 
-fn channel(index: usize) -> u8 {
-    match index {
-        0..14 => 1 + index as u8,
-        14..42 => 36 + 4 * (index as u8 - 14),
-        _ => 149 + 4 * (index as u8 - 42),
-    }
-}
-
 static mut DEVICE: Wifi = Wifi::new();
 static mut RX_FRAME: [u8; FRAME_SIZE] = [0; FRAME_SIZE];
 static mut TX_FRAME: [u8; FRAME_SIZE] = [0; FRAME_SIZE];
 
-fn probe(pci: Pci) -> bool {
-    pci.write(0x40, pci.read(0x40) & !0xFF00); // 再試行の時間切れをなくす（Linux と同じ）
-    let Some(regs) = api::map_mmio(pci.bar0(), trans::REGS_SIZE) else {
-        return false;
-    };
+pub(super) fn bind(pci:Pci,name:&'static [u8])->Option<()> {
+    let regs = api::map_mmio(pci.bar0(), trans::REGS_SIZE)?;
     let device = unsafe { &mut *(&raw mut DEVICE) };
     (device.pci, device.regs) = (Some(pci), regs);
-    api::register_wifi(device, b"Intel Wi-Fi 6 AX200");
-    true
+    api::register_wifi(device,name);
+    Some(())
 }
 
 struct Wifi {
@@ -229,7 +212,7 @@ impl Wifi {
         }
         let file = api::alloc_dma_pages(FIRMWARE_PAGES).ok_or(WifiError::Device(b"out of memory"))?;
         let buf = unsafe { core::slice::from_raw_parts_mut(file as *mut u8, FIRMWARE_PAGES * 4096) };
-        let result = match api::read_file(FIRMWARE, buf) {
+        let result = match api::read_file(plan().firmware(), buf) {
             Some(len) => self.boot(&buf[..len]).map_err(WifiError::Device),
             None => Err(WifiError::NoFirmware),
         };
@@ -327,18 +310,13 @@ impl Wifi {
         let mut usable = if ucode.has_api(48) { (28, 4) } else { (24, 2) };
         let regulatory = self.response[20] != 0 && ucode.has_capa(1); // 国ごとの決まりをファームウェアが調べる
         let nvm = self.response;
-        self.command(cmd::TX_ANT_CONFIGURATION, &cmd::tx_ant(self.chains).0)?;
-        self.command(cmd::BT_CONFIG, &cmd::bt_config().0)?;
-        if ucode.has_capa(37) {
-            self.command(cmd::SOC_CONFIGURATION, &cmd::soc_configuration().0)?;
+        for command in plan().commands() {
+            if command.requires.iter().all(|&bit| bit == 0 || ucode.has_capa(bit as usize)) {
+                let mut bytes = command.bytes;
+                if command.antenna {bytes[0] = self.chains;}
+                self.command(command.id, &bytes[..command.len])?;
+            }
         }
-        if ucode.has_capa(12) {
-            self.command(cmd::DQA_ENABLE, &cmd::dqa_enable().0)?;
-        }
-        if ucode.has_capa(74) && ucode.has_capa(75) {
-            self.command(cmd::TEMP_REPORTING_THRESHOLDS, &cmd::temp_thresholds().0)?;
-        }
-        self.command(cmd::POWER_TABLE, &cmd::power_table().0)?;
         if regulatory {
             self.command(cmd::MCC_UPDATE, &cmd::mcc_update(ucode.has_api(9) || ucode.has_capa(29)).0)?;
             let version = ucode.notif_version(cmd::MCC_UPDATE.0, cmd::MCC_UPDATE.1).unwrap_or(0);
@@ -349,7 +327,7 @@ impl Wifi {
         self.channel_count = 0;
         for i in 0..CHANNELS {
             if table[usable.0 + i * usable.1] & 1 != 0 {
-                self.channels[self.channel_count] = channel(i);
+                self.channels[self.channel_count] = plan().channels()[i].0;
                 self.channel_count += 1;
             }
         }

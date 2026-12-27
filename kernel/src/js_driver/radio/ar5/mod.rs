@@ -2,8 +2,6 @@
 //   ファームウェアはいらない。Linux の ath5k（ISC ライセンス）の初期化手順を移した
 //   使うのは 2.4GHz（11b/g）だけ。つなげるのは WPA2-PSK（CCMP）とパスワードのないネットワーク
 //   暗号はソフトウェアで行い、割り込みは使わずに受け取った記述子を見に行く
-#![no_std]
-#![no_main]
 
 mod eeprom;
 mod hw;
@@ -15,8 +13,9 @@ mod tables;
 use core::marker::PhantomPinned;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
-use driver::api::{self, LogPart};
-use driver::{FrameCounts, NetDevice, Network, Pci, WifiDevice, WifiError};
+use crate::js_driver::radio::api::{self, LogPart};
+use driver::{FrameCounts, Network, Pci, WifiError};
+use api::{NetDevice,WifiDevice};
 use hw::{Hw, MODE_11G};
 use wifi::Mac;
 use wifi::ccmp;
@@ -24,22 +23,6 @@ use wifi::crypto::Aes128;
 use wifi::frame::{self, Bss, Security};
 use wifi::wpa::{self, Supplicant};
 
-driver::driver! {
-    class: driver::class::ETHERNET,
-    ids: [
-        (0x168c, 0x0013), // AR5212/AR5213
-        (0x168c, 0x1014), // IBM の mini-PCI（AR5212）
-        (0x168c, 0x0014),
-        (0x168c, 0x0015),
-        (0x168c, 0x0016),
-        (0x168c, 0x0017),
-        (0x168c, 0x0018),
-        (0x168c, 0x0019),
-        (0x10b7, 0x0013), // 3com の AR5212
-        (0xa727, 0x0013), // 3com の AR5212
-    ],
-    probe: probe,
-}
 
 const REGS_SIZE: usize = 0x10000;
 const RX_COUNT: usize = 16;
@@ -77,9 +60,9 @@ const RATE_2M: u8 = 0x1a;
 const RATE_11M: u8 = 0x18;
 const RATE_24M: u8 = 0x09;
 
-const SCAN_LISTEN_MS: u64 = 120;
-const ACTIVE_CHANNELS: u8 = 11; // 12・13 チャンネルは聞くだけ（国によっては送れない）
-const LAST_CHANNEL: u8 = 13;
+
+
+
 const CALIBRATE_MS: u64 = 10_000;
 const BEACON_LOSS_MS: u64 = 10_000;
 
@@ -87,34 +70,28 @@ static mut DEVICE: Wifi = Wifi::new();
 static mut RX_FRAME: [u8; FRAME_SIZE] = [0; FRAME_SIZE];
 static mut TX_FRAME: [u8; FRAME_SIZE] = [0; FRAME_SIZE];
 
-fn probe(pci: Pci) -> bool {
-    api::log(&[
-        LogPart::Text(b"ath5k: pci "),
-        LogPart::Hex(pci.vendor() as u64),
-        LogPart::Text(b":"),
-        LogPart::Hex(pci.device_id() as u64),
-    ]);
-    pci.write(0x40, pci.read(0x40) & !0xFF00); // 再試行の時間切れをなくす（Linux と同じ）
-    let config = pci.read(0x0C);
-    let cache_line = if config & 0xFF == 0 { 8 } else { config & 0xFF }; // 32byte（Linux と同じ）
-    pci.write(0x0C, (config & !0xFFFF) | 0xA8 << 8 | cache_line); // 遅延タイマーも Linux と同じ値にする
+use super::plan;
+pub(super) fn attach(pci: Pci) -> Option<u64> {
+    let regs = api::map_mmio(pci.bar0(), REGS_SIZE)?;
     pci.enable();
-    let Some(regs) = api::map_mmio(pci.bar0(), REGS_SIZE) else {
-        return false;
-    };
-    let device = unsafe { &mut *(&raw mut DEVICE) };
-    device.hw.regs = regs;
-    if let Err(error) = device.hw.attach() {
+    let hw = unsafe { &mut (*(&raw mut DEVICE)).hw };
+    hw.regs = regs;
+    if let Err(error) = hw.attach() {
         api::log(&[LogPart::Text(b"ath5k: "), LogPart::Text(error)]);
         pci.disable_bus_master();
-        return false;
+        return None;
     }
-    let (Some(desc), Some(bufs)) = (api::alloc_dma(), api::alloc_dma_pages(RX_PAGES)) else {
-        return false;
-    };
+    let radio = match hw.radio {hw::Radio::Rf5111=>1, hw::Radio::Rf5112=>2};
+    Some(radio << 8 | hw.mode as u64)
+}
+
+pub(super) fn bind(pci:Pci,name:&'static [u8])->Option<()> {
+    let desc=api::alloc_dma()?;
+    let Some(bufs)=api::alloc_dma_pages(RX_PAGES) else {api::free_dma_pages(desc,1);return None;};
+    let device = unsafe { &mut *(&raw mut DEVICE) };
     (device.pci, device.desc, device.bufs) = (Some(pci), desc, bufs);
-    api::register_wifi(device, b"Atheros AR5212");
-    true
+    api::register_wifi(device,name);
+    Some(())
 }
 
 fn frequency(channel: u8) -> u32 {
@@ -555,18 +532,18 @@ impl Wifi {
         self.found = None;
         self.scanning = true;
         let mut result = Ok(());
-        for channel in 1..=LAST_CHANNEL {
+        for &(channel, active, dwell) in plan().channels() {
             if let Err(error) = self.tune(channel) {
                 result = Err(error);
                 break;
             }
-            if channel <= ACTIVE_CHANNELS {
+            if active {
                 let frame = unsafe { &mut *(&raw mut TX_FRAME) };
                 let mac = self.hw.mac;
                 let len = frame::probe_request(frame, ssid, &mac);
                 self.send_80211(len, false);
             }
-            self.wait(SCAN_LISTEN_MS, |_| false);
+            self.wait(dwell, |_| false);
         }
         self.scanning = false;
         result

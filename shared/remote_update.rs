@@ -29,7 +29,6 @@ pub const PREFIX_SIZE: usize = HEADER_SIZE + SIGNATURE_SIZE;
 
 pub const APP_SIGNATURE: &[u8] = b"system/KNGYUPD.SIG";
 pub const APP_MAGIC: &[u8; 8] = b"KNGYAPP2";
-pub const DRIVER_MAGIC: &[u8; 8] = b"KNGYDRV1";
 // 更新できるアプリ（署名はこのパッケージとランタイムの組に付ける）
 pub const UPDATER: &[u8] = b"sysinfo";
 pub const UPDATE_PERMISSION: u8 = 8;

@@ -182,12 +182,11 @@ if [ "$initialize" = "y" ] || [ "$initialize" = "Y" ]; then
     run_mtools mformat -i "$fat" -F -T "$sectors" -H $start -v KINGY ::
 fi
 echo "フォント、辞書、音色バンク、ドライバ、アプリを書き込んでいます…"
-# system/drivers/ は入れ直す。system/ のほかのファイルは残す
+# system/drivers/ の旧ドライバを消す。system/ のほかのファイルは残す
 if run_mtools mdir -b -i "$fat" ::/system/drivers > /dev/null 2>&1; then
     run_mtools mdeltree -i "$fat" ::/system/drivers
 fi
 mkdir -p "$tmpdir/system/fonts" "$tmpdir/system/media"
-cp -R "$out/drivers" "$tmpdir/system/drivers"
 cp build/font16.bin build/font18.bin build/font24.bin build/fonts/*.ttf build/fonts/*.txt "$tmpdir/system/fonts/"
 cp build/dict.txt build/sentdict.bin build/lm.bin build/ime-licenses.txt "$out/KNGYUPD.SIG" "$tmpdir/system/"
 cp assets/kingygm/KingyGM.kgm assets/kingygm/KingyGM-LICENSE.txt "$tmpdir/system/media/"
@@ -200,7 +199,11 @@ fi
 mkdir "$tmpdir/apps"
 for main in apps/*/src/main.rs; do
     name="$(basename "$(dirname "$(dirname "$main")")")"
-    cp "$out/$name.bin" "$tmpdir/apps/$name"
+    if [ "$name" = driverhost ]; then
+        cp "$out/driverhost.signed" "$tmpdir/apps/$name"
+    else
+        cp "$out/$name.bin" "$tmpdir/apps/$name"
+    fi
 done
 for manifest in webapps/*/app.json; do
     name="$(basename "$(dirname "$manifest")")"
@@ -215,7 +218,7 @@ if run_mtools mdir -b -i "$fat" ::/apps > /dev/null 2>&1; then
         fi
     done < <(run_mtools mdir -b -i "$fat" ::/apps/ | sed -n 's|^::/apps/||; s/[[:space:]]*$//; /./p')
 fi
-# apps/ は入れ直す
+# apps/ の旧ドライバを消す
 if run_mtools mdir -b -i "$fat" ::/apps > /dev/null 2>&1; then
     run_mtools mdeltree -i "$fat" ::/apps
 fi
