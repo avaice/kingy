@@ -472,6 +472,7 @@ function ath5k(device, io) {
     apply(rf5111 ? RF5111_MODE_END : RF5112_MODE_END);
     apply(rf5111 ? RF5111_COMMON_END : RF5112_COMMON_END);
     apply(rf5111 ? RF5111_BBGAIN : RF5112_BBGAIN);
+    radioBanks(io,device.index,mode,rf5111,override||(revisions&255),phy);
     // 12 と 13 は受信のみ
     for (let ch = 1; ch <= 13; ch++) radio.channel(ch, ch <= 11, 120);
     return radio.commit("Atheros AR5212");

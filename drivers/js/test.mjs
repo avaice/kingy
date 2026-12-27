@@ -47,7 +47,7 @@ for (const device of [0x2592, 0x2a02]) {
 }
 
 function radioProbe(name, device, info) {
-    const source = ["radio", name].map(f=>readFileSync(new URL(f+".js",import.meta.url),"utf8")).join("\n");
+    const source = ["radio", "rf", name].map(f=>readFileSync(new URL(f+".js",import.meta.url),"utf8")).join("\n");
     const run = runInNewContext(source + "\n" + name);
     const log = [];
     const result = run({...device,index:7}, (op,index,...args)=>{
@@ -143,3 +143,6 @@ const checkStation=runInNewContext(["station","iwlwifi","test_station"]
     .map(file=>readFileSync(new URL(file+".js",import.meta.url),"utf8")).join("\n")+"\ncheckStation");
 assert(checkStation(6,0));
 assert(checkStation(36,1));
+
+assert(runInNewContext(["rf","test_rf"]
+    .map(file=>readFileSync(new URL(file+".js",import.meta.url),"utf8")).join("\n")+"\ncheckRadioBanks()"));

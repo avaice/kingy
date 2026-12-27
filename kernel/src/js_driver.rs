@@ -185,6 +185,9 @@ extern "C" fn enable() -> bool {
 }
 
 fn setup(kind: u8, [op, index, a, b, c, d]: [u64; 6]) -> Option<u64> {
+    if kind == 70 && (81..=83).contains(&op) {
+        return radio::setup([op, index, a, b, c, d]);
+    }
     if kind == 40 && op == 80 {
         return linked::setup([op, index, a, b, c, d]);
     }

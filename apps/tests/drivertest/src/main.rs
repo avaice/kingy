@@ -96,12 +96,19 @@ fn main() {
         include_str!("../../../../drivers/js/test_station.js"),
         "return checkStation(6,0) && checkStation(36,1);",
     );
-    let request = alloc::format!(r#"{{"source":{:?}}}"#, station);
-    let n = kingy::call("driverhost.test_driver", request.as_bytes(), &mut buf).unwrap_or(0);
-    if buf.get(..n) != Some(br#"{"result":true}"#) {
-        kingy::log(core::str::from_utf8(&buf[..n.min(buf.len())]).unwrap_or("invalid result"));
-        kingy::log("test fail: radio commands");
-        kingy::pause();
+    let rf = concat!(
+        include_str!("../../../../drivers/js/rf.js"),
+        include_str!("../../../../drivers/js/test_rf.js"),
+        "return checkRadioBanks();",
+    );
+    for script in [station, rf] {
+        let request = alloc::format!(r#"{{"source":{:?}}}"#, script);
+        let n = kingy::call("driverhost.test_driver", request.as_bytes(), &mut buf).unwrap_or(0);
+        if buf.get(..n) != Some(br#"{"result":true}"#) {
+            kingy::log(core::str::from_utf8(&buf[..n.min(buf.len())]).unwrap_or("invalid result"));
+            kingy::log("test fail: radio commands");
+            kingy::pause();
+        }
     }
     for source in [
         r#"{"source":"return ("}"#,

@@ -28,6 +28,10 @@ struct Plan {
     file_len: usize,
     writes: [(u32, u32, bool); 320],
     write_count: usize,
+    banks: [(u32, u32); 128],
+    bank_len: usize,
+    tuning: [(u32, u32, u32); 13],
+    tuned: u64,
     channels: [(u8, bool, u64); 51],
     channel_count: usize,
     commands: [Command; 16],
@@ -41,6 +45,10 @@ impl Plan {
         file_len: 0,
         writes: [(0, 0, false); 320],
         write_count: 0,
+        banks: [(0, 0); 128],
+        bank_len: 0,
+        tuning: [(0, 0, 0); 13],
+        tuned: 0,
         channels: [(0, false, 0); 51],
         channel_count: 0,
         commands: [Command::EMPTY; 16],
@@ -130,6 +138,8 @@ pub fn setup([op, index, a, b, c, d]: [u64; 6]) -> Option<u64> {
         let p = unsafe { &mut *(&raw mut PLAN) };
         p.name_len = 0;
         p.write_count = 0;
+        p.bank_len = 0;
+        p.tuned = 0;
         p.channel_count = 0;
         p.command_count = 0;
         let prefix = b"system/firmware/";
@@ -163,11 +173,22 @@ pub fn setup([op, index, a, b, c, d]: [u64; 6]) -> Option<u64> {
             s.attached = true;
             return Some(mode);
         }
+        81 if s.attached => return ar5::calibration(a),
+        82 if s.attached && (0x9800..0xa000).contains(&a) && a % 4 == 0 => {
+            *p.banks.get_mut(p.bank_len)? = (a as u32, b as u32);
+            p.bank_len += 1;
+        }
+        83 if s.attached && (1..=13).contains(&a) => {
+            p.tuning[a as usize - 1] = (b as u32, c as u32, d as u32);
+            p.tuned |= 1 << (a - 1);
+        }
         73 if s.attached && a < 65536 && a % 4 == 0 => {
             *p.writes.get_mut(p.write_count)? = (a as u32, b as u32, c != 0);
             p.write_count += 1;
         }
-        74 if (1..=196).contains(&a) && (s.kind == 2 || (a <= 13 && (b == 0 || a <= 11) && (1..=500).contains(&c))) => {
+        74 if (1..=196).contains(&a)
+            && (s.kind == 2 || (a <= 13 && (b == 0 || a <= 11) && (1..=500).contains(&c))) =>
+        {
             *p.channels.get_mut(p.channel_count)? = (a as u8, b != 0, c);
             p.channel_count += 1;
         }
@@ -182,12 +203,24 @@ pub fn setup([op, index, a, b, c, d]: [u64; 6]) -> Option<u64> {
         }
         76 => {
             let cmd = p.commands.get_mut(p.command_count.checked_sub(1)?)?;
-            cmd.bytes.get_mut(cmd.len..cmd.len + 4)?.copy_from_slice(&(a as u32).to_le_bytes());
+            cmd.bytes
+                .get_mut(cmd.len..cmd.len + 4)?
+                .copy_from_slice(&(a as u32).to_le_bytes());
             cmd.len += 4;
         }
         77 if p.name_len > 0
             && match s.kind {
-                1 => s.attached && p.write_count > 0 && p.channel_count > 0,
+                1 => {
+                    s.attached
+                        && p.write_count > 0
+                        && p.bank_len > 64
+                        && p.tuned == 8191
+                        && p.channel_count == 13
+                        && p.channels()
+                            .iter()
+                            .enumerate()
+                            .all(|(i, ch)| ch.0 as usize == i + 1)
+                }
                 _ => {
                     p.firmware().ends_with(b".ucode")
                         && p.channel_count == 51

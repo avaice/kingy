@@ -185,7 +185,12 @@ fn configure(request: &[u8]) -> &'static str {
         include_str!("../../../drivers/js/ethernet.js")
     } else if matches!(request[0], 50 | 55) {
         include_str!("../../../drivers/js/hid.js")
-    } else if request[0] >= 70 {
+    } else if request[0] == 70 {
+        concat!(
+            include_str!("../../../drivers/js/radio.js"),
+            include_str!("../../../drivers/js/rf.js")
+        )
+    } else if request[0] == 71 {
         include_str!("../../../drivers/js/radio.js")
     } else {
         ""

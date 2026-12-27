@@ -8,7 +8,7 @@ mod hw;
 mod phy;
 mod power;
 mod regs;
-mod tables;
+
 
 use crate::js_driver::radio::api::{self, LogPart};
 use api::{NetDevice, WifiDevice};
@@ -76,6 +76,21 @@ pub(super) fn attach(pci: Pci) -> Option<u64> {
 }
 pub(super) fn revisions() -> Option<u64> {
     unsafe { (&mut *(&raw mut DEVICE)).hw.revisions() }
+}
+pub(super) fn calibration(field: u64) -> Option<u64> {
+    let hw = unsafe { &(*(&raw const DEVICE)).hw };
+    let m = hw.mode;
+    let ee = &hw.ee;
+    Some(match field {
+        0 => ee.ob[m][0],
+        1 => ee.db[m][0],
+        2 => ee.xpd[m],
+        3 => ee.x_gain[m],
+        4 => ee.i_gain[m],
+        5 => ee.pdc_to_idx[m][0],
+        6 => ee.pdc_to_idx[m][usize::from(ee.pd_gains[m] > 1)],
+        _ => return None,
+    } as u64)
 }
 pub(super) fn calibrate(radio: u64, rev: u64, retry: bool) -> Option<u64> {
     let hw = unsafe { &mut (*(&raw mut DEVICE)).hw };
