@@ -49,5 +49,11 @@
  "clearConfirm": "Clear cookies and site data for all of {site}? Data in other windows is kept.",
  "clear": "Clear",
  "reset": "Restore defaults",
- "settingsFailed": "Could not save the settings"
+ "settingsFailed": "Could not save the settings",
+ "passkey": "Passkey",
+ "passkeyScan": "Scan with your phone",
+ "passkeyConnect": "Connecting to your phone…",
+ "passkeyConfirm": "Confirm on your phone",
+ "passkeyUnavailable": "No Bluetooth adapter was found",
+ "passkeyFailed": "Could not connect to your phone"
 }

@@ -609,6 +609,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hybrid"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "aes-gcm",
+ "hkdf",
+ "hmac",
+ "p256",
+ "qrcodegen-no-heap",
+ "sha2",
+]
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -994,6 +1007,7 @@ checksum = "5c9f42978c78a00e3d68f69fc03e57a234debae69da4020a4fb588fcdcd07b06"
 dependencies = [
  "elliptic-curve",
  "primefield",
+ "serdect",
  "wnaf",
 ]
 
@@ -1005,6 +1019,12 @@ checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
 ]
+
+[[package]]
+name = "qrcodegen-no-heap"
+version = "1.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d0e2c0bf8be8a1c4a4f48973dabf26943f05da2bfc2d3180aae62409dbba6f0c"
 
 [[package]]
 name = "quick-xml"
@@ -1695,6 +1715,7 @@ dependencies = [
  "engine",
  "fetch",
  "font",
+ "hybrid",
  "i3engine-js",
  "image",
  "kingy",

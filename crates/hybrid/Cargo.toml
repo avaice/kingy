@@ -1,0 +1,14 @@
+[package]
+name = "hybrid"
+version = "0.1.0"
+edition = "2024"
+
+# 近くにあるスマートフォンのパスキーを使う手順（CTAP 2.2 の hybrid）。通信と乱数は使う側が渡すので、Mac でテストできる
+[dependencies]
+aes = { version = "0.9", default-features = false }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
+hkdf = { version = "0.13", default-features = false }
+hmac = { version = "0.13", default-features = false }
+p256 = { version = "0.14", default-features = false, features = ["ecdh", "alloc"] }
+qrcodegen-no-heap = "1.8"
+sha2 = { version = "0.11", default-features = false }

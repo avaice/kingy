@@ -577,6 +577,7 @@ impl Remote {
                 self.parked.iter_mut().filter(|task| !task.download.download.is_empty()).take(1).for_each(|task| task.send(message::CANCEL_DOWNLOAD, &[]));
             }
             WebviewOp::CancelDownload => self.send(message::CANCEL_DOWNLOAD, &[]),
+            WebviewOp::CancelPasskey => self.send(message::CANCEL_PASSKEY, &[]),
             WebviewOp::ClearData(text) => {
                 let Some(url) = net::parse(&text) else { return };
                 for task in self.coming.iter_mut().map(|coming| &mut coming.task).chain(&mut self.parked) {
@@ -1138,10 +1139,10 @@ impl View {
         page.told = state.clone();
         self.app.stirred = true;
         let progress = state.progress.to_string();
-        let downloading = !state.download.is_empty();
+        let (downloading, passkey) = (!state.download.is_empty(), !state.passkey.is_empty());
         let (downloaded, size, rate) = (state.downloaded.to_string(), state.download_size.to_string(), state.download_rate.to_string());
         let site = net::parse(&state.url).and_then(|url| url.host().map(|host| String::from(guard::site(host))));
-        let attrs: [(&str, Option<&str>); 16] = [
+        let attrs: [(&str, Option<&str>); 19] = [
             ("url", Some(&state.url)),
             ("site", site.as_deref()),
             ("pagetitle", Some(&state.title)),
@@ -1155,6 +1156,9 @@ impl View {
             ("canfind", state.findable.then_some("")),
             ("blocked", state.blocked.then_some("")),
             ("found", Some(state.found.as_str()).filter(|found| !found.is_empty())),
+            ("passkey", passkey.then_some(state.passkey.as_str())),
+            ("passkeysite", passkey.then_some(state.passkey_site.as_str())),
+            ("passkeycode", passkey.then_some(state.passkey_code.as_str())),
             ("downloaded", downloading.then_some(downloaded.as_str())),
             ("downloadsize", downloading.then_some(size.as_str())),
             ("downloadrate", downloading.then_some(rate.as_str())),

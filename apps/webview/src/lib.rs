@@ -20,6 +20,7 @@ pub mod frames;
 pub mod guard;
 pub mod hsts;
 pub mod page;
+mod passkey;
 mod pdf_pages;
 mod pdf_view;
 pub mod kit;

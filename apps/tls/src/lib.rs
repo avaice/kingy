@@ -9,7 +9,7 @@
 
 extern crate alloc;
 
-mod random;
+pub mod random;
 mod sessions;
 mod trust;
 

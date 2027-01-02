@@ -118,10 +118,10 @@ const PRELUDE: &str = r#"(() => {
     part("k-select", { value: "string", disabled: "bool" });
     part("k-progress", { value: "number", max: "number" });
     part("k-list", { selected: "index", disabled: "bool" });
-    part("k-webview", { src: "string", url: "string", site: "string", pageTitle: "string", loading: "bool", progress: "number", canGoBack: "bool", canGoForward: "bool", canFind: "bool", blocked: "bool", secure: "string", link: "string", download: "string", downloaded: "number", downloadSize: "number", downloadRate: "number", found: "string" });
+    part("k-webview", { src: "string", url: "string", site: "string", pageTitle: "string", loading: "bool", progress: "number", canGoBack: "bool", canGoForward: "bool", canFind: "bool", blocked: "bool", secure: "string", link: "string", download: "string", downloaded: "number", downloadSize: "number", downloadRate: "number", found: "string", passkey: "string", passkeySite: "string", passkeyCode: "string" });
     if (n.webview && typeof HTMLElement !== "undefined") {
         const view = customElements.get("k-webview").prototype;
-        for (const op of ["back", "forward", "reload", "stop", "cancelDownload"]) view[op] = function () { n.webview(this, op, ""); };
+        for (const op of ["back", "forward", "reload", "stop", "cancelDownload", "cancelPasskey"]) view[op] = function () { n.webview(this, op, ""); };
         for (const op of ["edit", "find", "findNext", "findPrevious"]) view[op] = function (text = "") { n.webview(this, op, String(text)); };
         view.clearData = function (url) { n.webview(this, "clearData", String(url)); };
         view.navigate = function (url) { n.webview(this, "navigate", String(url)); };
@@ -1269,6 +1269,7 @@ pub enum WebviewOp {
     Reload,
     Stop,
     CancelDownload,
+    CancelPasskey,
     ClearData(String),  // URL のサイトの cookie、localStorage、sessionStorage を消して、読み込み直す
     Edit(String),       // undo・redo・cut・copy・paste・selectAll
     Find(Find, String), // ページの中の字を探す
@@ -1294,6 +1295,7 @@ fn webview(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
         "forward" => WebviewOp::Forward,
         "reload" => WebviewOp::Reload,
         "cancelDownload" => WebviewOp::CancelDownload,
+        "cancelPasskey" => WebviewOp::CancelPasskey,
         "clearData" => WebviewOp::ClearData(str_arg(vm, args, 2)?),
         "edit" => WebviewOp::Edit(str_arg(vm, args, 2)?),
         "find" => WebviewOp::Find(Find::Here, str_arg(vm, args, 2)?),

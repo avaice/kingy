@@ -106,7 +106,7 @@ impl From<tls::Error> for Trouble {
 
 impl Conn {
     // つなぎ始める。まだ名前を調べているなら None
-    fn open(host: &str, port: u16) -> Result<Option<Conn>, Trouble> {
+    pub(crate) fn open(host: &str, port: u16) -> Result<Option<Conn>, Trouble> {
         let ip = match host.parse::<Ipv4Addr>() {
             Ok(ip) => ip.octets(),
             Err(_) => match kingy::dns_try_resolve(host.as_bytes()) {
@@ -118,7 +118,7 @@ impl Conn {
     }
 
     // つながったか
-    fn connected(&self) -> Result<bool, Trouble> {
+    pub(crate) fn connected(&self) -> Result<bool, Trouble> {
         match self {
             Conn::Tcp(tcp) => match kingy::tcp_connected(*tcp) {
                 Some(false) => Err(trouble("connection")),

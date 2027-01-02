@@ -10,7 +10,8 @@ interface Webview extends HTMLElement {
   canGoBack: boolean; canGoForward: boolean; secure: string; link: string;
   download: string; downloaded: number; downloadSize: number; downloadRate: number;
   canFind: boolean; found: string; blocked: boolean;
-  navigate(url: string): void; back(): void; forward(): void; reload(): void; stop(): void; cancelDownload(): void; clearData(url: string): void;
+  passkey: string; passkeySite: string; passkeyCode: string;
+  navigate(url: string): void; back(): void; forward(): void; reload(): void; stop(): void; cancelDownload(): void; cancelPasskey(): void; clearData(url: string): void;
   edit(command: string): void; find(text: string): void; findNext(text: string): void; findPrevious(text: string): void;
   history(): { url: string; title: string; current: boolean }[];
 }
@@ -192,6 +193,7 @@ function renderAll(): void {
   renderStatus();
   renderDownload();
   renderFind();
+  renderPasskey();
 }
 
 function renderFind(): void {
@@ -410,7 +412,50 @@ function closeSites(): void {
 sitesList.addEventListener("change", renderRules);
 $("sites-reset").addEventListener("click", () => { changeSite(changed[sitesList.selected][0], rules => rules.clear()); renderSites(); });
 for (const id of ["sites-x", "sites-close"]) $(id).addEventListener("click", closeSites);
-for (const e of Array.from(document.querySelectorAll("#panel [data-t], #sites [data-t]")) as HTMLElement[]) e.textContent = t(e.dataset.t!);
+for (const e of Array.from(document.querySelectorAll("#panel [data-t], .veil [data-t]")) as HTMLElement[]) e.textContent = t(e.dataset.t!);
+
+// ---- スマートフォンのパスキー ----
+const CELL = 4; // QR コードの 1 マス
+const QUIET = 4; // 周りに要る余白（マス）
+const PASSKEY: Record<string, string> = { scan: "passkeyScan", connect: "passkeyConnect", confirm: "passkeyConfirm", unavailable: "passkeyUnavailable", failed: "passkeyFailed" };
+let passkeyOpen = false;
+let code = "";
+
+function drawCode(): void {
+  const canvas = $("passkey-code") as HTMLCanvasElement;
+  canvas.className = page.passkey === "scan" ? "" : "hide";
+  if (page.passkeyCode === code) return;
+  code = page.passkeyCode;
+  const rows = code.split("\n");
+  canvas.width = canvas.height = (rows.length + QUIET * 2) * CELL;
+  const context = canvas.getContext("2d")!;
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = "#000000";
+  rows.forEach((row, y) => Array.from(row).forEach((cell, x) => {
+    if (cell === "1") context.fillRect((x + QUIET) * CELL, (y + QUIET) * CELL, CELL, CELL);
+  }));
+}
+
+function renderPasskey(): void {
+  const open = page.passkey !== "";
+  if (open) {
+    $("passkey-site").textContent = page.passkeySite;
+    $("passkey-text").textContent = t(PASSKEY[page.passkey]);
+    drawCode();
+  }
+  if (open === passkeyOpen) return;
+  passkeyOpen = open;
+  if (open) {
+    closeMenu();
+    closePanel();
+    closeSites();
+  }
+  $("passkey").className = open ? "veil open" : "veil";
+  (open ? $("passkey-cancel") : page).focus();
+}
+
+for (const id of ["passkey-x", "passkey-cancel"]) $(id).addEventListener("click", () => page.cancelPasskey());
 
 // ---- メニュー ----
 const popup = $("popup");
@@ -557,6 +602,10 @@ document.addEventListener("mousedown", (e: MouseEvent) => {
 });
 
 document.addEventListener("keydown", (e: KeyboardEvent) => {
+  if (passkeyOpen) {
+    if (e.key === "Escape") page.cancelPasskey();
+    return;
+  }
   if (sitesOpen()) {
     if (e.key === "Escape") closeSites();
     return;
