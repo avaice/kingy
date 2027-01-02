@@ -48,6 +48,12 @@ body { font: 12px/16px sans-serif; color: #222222; background: #f2f2f2; cursor: 
 #sites-list { display: block; height: 140px; margin: 12px 12px 8px; }
 #sites-rules { height: 80px; margin: 0 12px 8px; white-space: pre; }
 
+#passkey .dialog { width: 280px; }
+#passkey-site { margin: 12px 12px 8px; font-weight: 600; text-align: center; overflow-wrap: anywhere; }
+#passkey-code { display: block; margin: 0 auto 8px; }
+#passkey-code.hide { display: none; }
+#passkey-text { margin: 0 12px 12px; text-align: center; }
+
 #toolbar { display: flex; align-items: center; gap: 2px; flex: none; height: 30px; padding: 0 4px; border-top: 1px solid #d4d4d4; border-bottom: 1px solid #d4d4d4; }
 .tool { display: flex; align-items: center; justify-content: center; flex: none; width: 24px; height: 22px; border: 1px solid transparent; border-radius: 3px; }
 .tool:hover { background: #f5f6f8; border-color: #bcbcbc; }

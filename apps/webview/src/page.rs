@@ -7,6 +7,7 @@ use crate::guard::{Visiting, decode_limit, encode_limit, outer};
 use crate::live::{self, HEAP_LIMIT, Requests};
 use crate::modal;
 use crate::net::{self, Download, Opened, Url};
+use crate::passkey;
 use crate::pdf_view::{self, Viewer};
 use crate::pulse;
 use crate::swipe::Swipe;
@@ -66,6 +67,11 @@ pub struct State {
     pub findable: bool, // ページ内検索ができる
     pub blocked: bool,  // サイトの設定で、新しいウィンドウを開かなかった
     pub found: String, // ページ内検索の「何番目/いくつ」（探していなければ空）
+    pub passkey: String, // スマートフォンのパスキーを待つ段階（passkey::Shown）。待っていなければ空
+    pub passkey_site: String,
+    pub passkey_code: String,
+    pub passkey_id: u64, // passkey::Shown の id と acted
+    pub passkey_acted: u64,
     pub limit: String, // url を開き直すとき、つなぐ相手を制限する文書（guard::encode_limit）
 }
 
@@ -73,10 +79,10 @@ impl State {
     // 子のタスクから親へ送る形
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Fields::default();
-        for text in [&self.url, &self.title, &self.secure, &self.link, &self.download, &self.found, &self.limit] {
+        for text in [&self.url, &self.title, &self.secure, &self.link, &self.download, &self.found, &self.passkey, &self.passkey_site, &self.passkey_code, &self.limit] {
             out.text(text);
         }
-        for number in [self.loading.into(), self.progress.into(), self.back.into(), self.forward.into(), self.downloaded, self.download_size, self.download_rate, self.findable.into(), self.blocked.into()] {
+        for number in [self.loading.into(), self.progress.into(), self.back.into(), self.forward.into(), self.downloaded, self.download_size, self.download_rate, self.findable.into(), self.blocked.into(), self.passkey_id, self.passkey_acted] {
             out.number(number);
         }
         out.0
@@ -91,6 +97,9 @@ impl State {
             link: from.text()?,
             download: from.text()?,
             found: from.text()?,
+            passkey: from.text()?,
+            passkey_site: from.text()?,
+            passkey_code: from.text()?,
             limit: from.text()?,
             loading: from.number()? != 0,
             progress: from.number()? as u32,
@@ -101,6 +110,8 @@ impl State {
             download_rate: from.number()?,
             findable: from.number()? != 0,
             blocked: from.number()? != 0,
+            passkey_id: from.number()?,
+            passkey_acted: from.number()?,
         };
         from.0.is_empty().then_some(state)
     }
@@ -717,6 +728,7 @@ impl Page {
         let secure = String::from(if self.secure && going.is_none() { "secure" } else { "none" });
         let link = link_under(self.frame.innermost()).unwrap_or_default();
         let position = self.position();
+        let passkey = passkey::shown();
         State {
             title: self.entries.get(self.index).filter(|_| going.is_none()).map_or(String::new(), |entry| entry.title.clone()),
             loading: match &self.load {
@@ -740,6 +752,11 @@ impl Page {
             findable: self.pdf.is_none(),
             blocked: self.blocked,
             found: self.frame.found(),
+            passkey: passkey.phase.into(),
+            passkey_site: passkey.site,
+            passkey_code: passkey.code,
+            passkey_id: passkey.id,
+            passkey_acted: passkey.acted,
             limit: encode_limit(limit.as_ref()),
             ..self.download_state()
         }
@@ -1172,6 +1189,7 @@ impl Page {
             WebviewOp::CancelDownload => {
                 self.saving.borrow_mut().take(); // 途中のファイルは消える
             }
+            WebviewOp::CancelPasskey(id) => passkey::cancel(id),
             WebviewOp::ClearData(text) => {
                 let Some(url) = net::parse(&text) else { return };
                 self.reload(false);
@@ -1334,6 +1352,9 @@ impl Page {
                 Ok(Opened::Page(response)) => {
                     source = Source { url: response.url.clone(), space: response.space, limit: response.limit };
                     if response.html {
+                        if !go.asked {
+                            crate::passkey::acted(); // 利用者が開いた文書
+                        }
                         return self.show(view, source, &response.headers, &response.body, place);
                     }
                     if let Some(("application/pdf", name)) = &preview {
@@ -1499,6 +1520,7 @@ pub mod message {
     pub const RELOAD: u8 = b'r';
     pub const STOP: u8 = b's';
     pub const CANCEL_DOWNLOAD: u8 = b'x';
+    pub const CANCEL_PASSKEY: u8 = b'p'; // State::passkey_id
     pub const CLEAR_DATA: u8 = b'd'; // サイトの URL
     pub const EDIT: u8 = b'e'; // undo・redo・cut・copy・paste・selectAll
     pub const FIND: u8 = b'/'; // 探す字
@@ -1755,6 +1777,7 @@ pub fn run() -> ! {
                 message::RELOAD => page.op(WebviewOp::Reload),
                 message::STOP => page.op(WebviewOp::Stop),
                 message::CANCEL_DOWNLOAD => page.op(WebviewOp::CancelDownload),
+                message::CANCEL_PASSKEY => page.op(WebviewOp::CancelPasskey(Reader(&body).number().unwrap_or(0))),
                 message::CLEAR_DATA => page.op(WebviewOp::ClearData(String::from(text))),
                 message::EDIT => page.op(WebviewOp::Edit(String::from(text))),
                 message::FIND => page.op(WebviewOp::Find(Find::Here, String::from(text))),

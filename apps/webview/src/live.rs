@@ -3,6 +3,7 @@ use crate::sites::Rules;
 use crate::cookie::{self, Scope};
 use crate::files;
 use crate::guard::{Guard, Visiting};
+use crate::passkey;
 use crate::websocket::Wires;
 use crate::net::{Delivery, Streams, Url};
 use crate::session::{self, Sessions};
@@ -290,6 +291,11 @@ pub(crate) fn code_cache() -> Arc<web::CodeCache> {
     CACHE.lock().get_or_insert_with(Arc::default).clone()
 }
 
+// passkey での、ページの見分け
+fn owner(shared: &Rc<RefCell<Shared>>) -> usize {
+    Rc::as_ptr(shared) as usize
+}
+
 impl web::Embedder for Host {
     fn code_cache(&mut self) -> Option<Arc<web::CodeCache>> {
         Some(code_cache())
@@ -405,6 +411,23 @@ impl web::Embedder for Host {
         if let Ok(mut shared) = self.shared.try_borrow_mut() {
             shared.wires.store_cookies(id, cookies);
         }
+    }
+
+    // アプリの文書には、QR コードを見せる所がない
+    fn has_credentials(&mut self) -> bool {
+        self.shared.try_borrow().is_ok_and(|shared| !shared.context.app)
+    }
+
+    fn public_suffix(&mut self, domain: &str) -> bool {
+        crate::guard::public_suffix(domain)
+    }
+
+    fn credential_start(&mut self, id: u32, request: web::credentials::Request) {
+        passkey::start(owner(&self.shared), id, request);
+    }
+
+    fn credential_abort(&mut self, id: u32) {
+        passkey::abort(owner(&self.shared), id);
     }
 
     fn cookie_get(&mut self, url: &str) -> String {
@@ -1017,6 +1040,10 @@ impl Live {
         crate::update::pump(vm);
         crate::unpack::pump(vm);
         crate::socket::pump(vm);
+        for (id, result) in passkey::poll(owner(&self.shared)) {
+            web::credentials::finished(vm, id, result);
+            self.stirred = true;
+        }
         let ops = core::mem::take(&mut self.shared.borrow_mut().worker_ops);
         for op in ops {
             self.workers.apply(op);
@@ -1121,7 +1148,7 @@ impl Live {
         let now = now_ms();
         let media = if web::media::active(&self.vm) { self.last_media + MEDIA_MS - now } else { f64::INFINITY };
         let pcm = if self.pcm.borrow().is_empty() { f64::INFINITY } else { PCM_MS };
-        [due - now, media, pcm, shared.streams.rest(), self.workers.rest()].into_iter().fold(f64::INFINITY, f64::min)
+        [due - now, media, pcm, shared.streams.rest(), self.workers.rest(), passkey::rest(owner(&self.shared))].into_iter().fold(f64::INFINITY, f64::min)
     }
 
     // 動画を進めて、フレームを Screen に、音を音の機器に渡す。イベントの処理の間からは、pulse が続きを進める
@@ -1338,6 +1365,9 @@ impl Live {
     // エンジンの記録（web::input::activate）は別に付ける。1 回の操作に 2 度付けると、ウィンドウを 2 つ開ける
     pub fn acted(&self) {
         let shared = self.shared.borrow();
+        if !shared.context.app {
+            passkey::acted();
+        }
         shared.used.set(true);
         shared.outer_used.iter().for_each(|used| used.set(true));
     }
@@ -1541,6 +1571,7 @@ impl Drop for Live {
             kingy::audio_stop();
         }
         crate::socket::leave(&self.vm);
+        passkey::leave(owner(&self.shared));
         web::Page::flush_storage(&mut self.vm);
         self.flush_console();
     }

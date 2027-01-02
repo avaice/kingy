@@ -360,6 +360,15 @@ int 0x80
         待たず、探している間は <code>u64::MAX - 1</code>。終わるまで同じ質問で呼び直す。失敗は <code>ERROR</code>
       </td>
     </tr>
+    <tr>
+      <td>135</td><td>SCAN_PASSKEYS</td>
+      <td>buf, buf_len</td>
+      <td>書いたバイト数、または失敗</td>
+      <td>
+        近くのスマートフォンがパスキーのために出す BLE の広告（UUID が FFF9 か FDE2 のサービスデータ。20 バイトずつ）のうち、前に呼んでから届いたものを buf に書く。
+        ほかの広告は渡さない。待たずに戻り、最後に呼んでから 3 秒の間だけ受け取る。使える Bluetooth アダプターがなければ <code>u64::MAX - 1</code>
+      </td>
+    </tr>
   </tbody>
 </table>
 

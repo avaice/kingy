@@ -23,3 +23,4 @@ pdf = { path = "../../crates/pdf" }
 kpkg = { path = "../../crates/kpkg" }
 music = { path = "../../crates/music" }
 ai = { path = "../ai" }
+hybrid = { path = "../../crates/hybrid" }

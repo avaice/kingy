@@ -82,12 +82,13 @@
 <tr><td><code>blocked</code></td><td>WebTraveler の「サイトの設定」で、ページが新しいウィンドウを開くのを断ったか。</td></tr>
 <tr><td><code>found</code></td><td>ページ内検索の「何番目/いくつ」。探していなければ空文字。</td></tr>
 <tr><td><code>download</code>、<code>downloaded</code>、<code>downloadSize</code>（<code>downloadsize</code>）、<code>downloadRate</code>（<code>downloadrate</code>）</td><td>ファイル名、受信バイト数、総バイト数（不明なら 0）、毎秒バイト数。ダウンロードがなければ空文字・0。</td></tr>
+<tr><td><code>passkey</code>、<code>passkeySite</code>（<code>passkeysite</code>）、<code>passkeyCode</code>（<code>passkeycode</code>）</td><td>ページがパスキーを求めている間の段階、対象のサイト、QR コードの内容。段階は <code>scan</code>（読み取り待ち）、<code>connect</code>（スマートフォンに接続中）、<code>confirm</code>（スマートフォンでの確認待ち）、<code>unavailable</code>（使える Bluetooth アダプターなし）、<code>failed</code>（接続の失敗）。求めていなければ空文字。</td></tr>
 </tbody>
 </table>
 
 <ul>
 <li><code>src</code> 以外はホストが更新する状態として読みます。</li>
-<li><code>navigate(url)</code>・<code>back()</code>・<code>forward()</code>・<code>reload()</code>・<code>stop()</code>（読み込みの停止）・<code>cancelDownload()</code>（ダウンロードの中止）・<code>clearData(url)</code>（<code>url</code> のサイトの Cookie、localStorage、sessionStorage を消して、読み込み直す）は処理を予約し、値を返しません。</li>
+<li><code>navigate(url)</code>・<code>back()</code>・<code>forward()</code>・<code>reload()</code>・<code>stop()</code>（読み込みの停止）・<code>cancelDownload()</code>（ダウンロードの中止）・<code>cancelPasskey()</code>（パスキーの取り消し。その後は、利用者がページを操作するか、別の文書を開く（再読み込みを含む）まで、どのサイトの要求も断る）・<code>clearData(url)</code>（<code>url</code> のサイトの Cookie、localStorage、sessionStorage を消して、読み込み直す）は処理を予約し、値を返しません。</li>
 <li><code>edit(command)</code> は、ページのフォーカスのある所で <code>undo</code>・<code>redo</code>・<code>cut</code>・<code>copy</code>・<code>paste</code>・<code>selectAll</code> をします。</li>
 <li><code>find(text)</code>・<code>findNext(text)</code>・<code>findPrevious(text)</code> はページと、その中の iframe の字を探し、結果を <code>found</code> に出します。空文字で終えます。</li>
 <li><code>history()</code> は過去・現在・将来の順で <code>[{url, title, current}]</code> を返します。新しい方から 50 件までで、URL が 2048 byte を超えるページは、現在のページでも含みません。履歴がなければ <code>[]</code>。</li>
