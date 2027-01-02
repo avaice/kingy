@@ -1,8 +1,8 @@
-// USB のマウス・キーボードを探して、レポートを受け取る
+// USB のマウス・キーボードと Bluetooth アダプターを探して、レポートを受け取る
 //
 // 起動した USB メモリと同じコントローラのものは disk が、それ以外は HOSTS が持つ（SATA から起動したら、すべて disk が持つ）
 // 探すのは時間がかかるので専用のタスクでし、レポートはタイマー割り込みで受け取る
-use crate::{disk, ehci, hid, lock, memory, pci, process, timer, uhci::{self, Uhci}, usb::Host, usb_keyboard, xhci::{self, Xhci}};
+use crate::{bluetooth, disk, ehci, hid, lock, memory, pci, process, timer, uhci::{self, Uhci}, usb::Host, usb_keyboard, xhci::{self, Xhci}};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 const CHECK_INTERVAL: u64 = 100;
@@ -10,13 +10,14 @@ const SETTLE: u64 = 300; // つないでから、機器が落ち着くまでの�
 
 struct Ports<H: Host> {
     host: H,
-    others: u64, // マウスでもキーボードでもなかったポート（抜かれるまで試さない）
+    others: u64, // 使っていないポート（抜かれるまで試さない）
 }
 
 impl<H: Host> Ports<H> {
     fn changed(&self) -> bool {
         self.host.input_gone()
             || self.host.hub_changed()
+            || self.others & bluetooth::retry() != 0
             || (1..=self.host.ports()).any(|port| {
                 let known = self.host.has_input(port) || self.others & 1 << (port % 64) != 0;
                 self.host.connected(port) != known
@@ -24,7 +25,7 @@ impl<H: Host> Ports<H> {
     }
 
     fn scan(&mut self) {
-        self.others &= !self.host.refresh_hubs();
+        self.others &= !(self.host.refresh_hubs() | bluetooth::retry());
         self.host.drop_inputs();
         for port in 1..=self.host.ports() {
             let bit = 1u64 << (port % 64);

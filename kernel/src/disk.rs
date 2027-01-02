@@ -1,6 +1,6 @@
 // 起動したディスク（USB メモリか内蔵のディスク）を探して、セクタ単位で読み書きできるようにする。あとからつないだ USB メモリ（外部）も扱う
 use crate::remote_update::{BOOT_ID_ADDR, BOOT_ID_LBA, BOOT_MAGIC};
-use crate::{ehci::{self, Ehci}, gpt, hid, internal::{self, Internal}, lock, memory, pci::{self, Pci}, uhci::{self, Uhci}, usb::{self, Host}, usb_storage::{Storage, SECTOR}, xhci::{self, Xhci}};
+use crate::{bluetooth, ehci::{self, Ehci}, gpt, hid, internal::{self, Internal}, lock, memory, pci::{self, Pci}, uhci::{self, Uhci}, usb::{self, Host}, usb_storage::{Storage, SECTOR}, xhci::{self, Xhci}};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 const DISK_ID: [u8; 4] = *b"KNGY"; // boot.asm が MBR に書いたディスクID
@@ -72,7 +72,7 @@ struct Drive<H: Host> {
     port: usize,                 // 起動した USB メモリのポート。内蔵のディスクから起動したなら 0
     externals: [Option<(usize, Storage<H>)>; EXTERNALS], // (ポート, 外部の USB メモリ)
     generations: [u32; EXTERNALS],                         // 入れ替わるたびに増える
-    others: u64,                                           // USB メモリでもマウス・キーボードでもなかったポート（抜かれるまで試さない）
+    others: u64,                                           // 使っていないポート（抜かれるまで試さない）
 }
 
 impl<H: Host> Drive<H> {
@@ -109,7 +109,7 @@ impl<H: Host> Drive<H> {
     // taken は、ほかのコントローラの USB メモリが使っている番号
     fn scan(&mut self, taken: [bool; EXTERNALS]) {
         let free = |externals: &[Option<(usize, Storage<H>)>; EXTERNALS]| (0..EXTERNALS).find(|&i| !taken[i] && externals[i].is_none());
-        self.others &= !self.host.refresh_hubs();
+        self.others &= !(self.host.refresh_hubs() | bluetooth::retry());
         for slot in &mut self.externals {
             if slot.as_ref().is_some_and(|(port, _)| !self.host.connected(*port)) {
                 if let Some((_, storage)) = slot.take() {
@@ -157,6 +157,7 @@ impl<H: Host> Drive<H> {
     fn changed(&self) -> bool {
         self.host.input_gone()
             || self.host.hub_changed()
+            || self.others & bluetooth::retry() != 0
             || (1..=self.host.ports()).filter(|&port| port != self.port).any(|port| {
                 self.host.connected(port) != (self.used(port) || self.others & 1 << (port % 64) != 0)
             })

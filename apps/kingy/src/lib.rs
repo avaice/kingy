@@ -153,6 +153,7 @@ const SET_TIMEZONE: u64 = 82;
 const SET_TIME: u64 = 118;
 const NETWORK_TIME: u64 = 121;
 const FIND_SERVICES: u64 = 129;
+const SCAN_PASSKEYS: u64 = 135;
 const CONNECTIONS: u64 = 122;
 const WIFI_STATUS: u64 = 83;
 const WIFI_SCAN: u64 = 84;
@@ -553,6 +554,17 @@ pub fn find_services(questions: &[u8], buf: &mut [u8; SERVICES_MAX]) -> Option<O
     match syscall(FIND_SERVICES, [questions.as_ptr() as u64, questions.len() as u64, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0]) {
         NOT_YET => None,
         size => Some(ok(size).map(|size| size as usize)),
+    }
+}
+
+pub const ADVERT: usize = 20; // パスキーのための BLE の広告 1 つ分
+
+// 近くのスマートフォンがパスキーのために出す BLE の広告を、ADVERT バイトずつ buf に入れて、数を返す。使える Bluetooth アダプターがなければ None
+// 呼んでいる間だけ受け取るので、受け取るまで 1 秒に何度か呼ぶ
+pub fn scan_passkeys(buf: &mut [[u8; ADVERT]]) -> Option<usize> {
+    match syscall(SCAN_PASSKEYS, [buf.as_mut_ptr() as u64, size_of_val(buf) as u64, 0, 0, 0, 0]) {
+        NOT_YET => None,
+        size => ok(size).map(|size| size as usize / ADVERT),
     }
 }
 

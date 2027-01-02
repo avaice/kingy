@@ -1,4 +1,4 @@
-use crate::{audio, disk, display, drives, entropy, fat32::Fat32, font, graphics, keyboard, language, launcher, lock, log, memory, net, paging, process, profile, rtc, system_ui, timer, timezone, user};
+use crate::{audio, bluetooth, disk, display, drives, entropy, fat32::Fat32, font, graphics, keyboard, language, launcher, lock, log, memory, net, paging, process, profile, rtc, system_ui, timer, timezone, user};
 
 // アプリからの「int 0x80」の入口
 #[cfg(target_arch = "x86")]
@@ -175,6 +175,7 @@ const CORES: u64 = 127;
 const WAKE: u64 = 128;
 const FIND_SERVICES: u64 = 129;
 const PROTECT: u64 = 130;
+const SCAN_PASSKEYS: u64 = 135;
 const EXIT: u64 = u64::MAX - 1;
 const ERROR: u64 = u64::MAX;
 
@@ -187,7 +188,7 @@ fn needs(number: u64) -> u8 {
         READ_FILE | READ_FILE_AT | READ_DIR | DISK_USAGE | READ_SYSTEM_LOG | READ_SYSCALL_LOG | DRIVES | WIFI_STATUS | WIFI_SCAN => user::READ,
         WRITE_FILE | DELETE_FILE | RENAME_FILE | CREATE_DIR | INSTALL_APP | REMOVE_APP | FORMAT_DRIVE | SET_VOLUME => user::WRITE,
         SET_DISPLAY | SET_LANGUAGE | SET_IME | SET_TOUCHPAD | SET_KEYBOARD | SET_TIME | SET_TIMEZONE | SET_WIFI | RESTART_SHELL => user::SETTINGS,
-        DNS_RESOLVE | TCP_CONNECT | TCP_SEND | TCP_RECV | TCP_CLOSE | NETWORK_TIME | FIND_SERVICES => user::EXTERNAL,
+        DNS_RESOLVE | TCP_CONNECT | TCP_SEND | TCP_RECV | TCP_CLOSE | NETWORK_TIME | FIND_SERVICES | SCAN_PASSKEYS => user::EXTERNAL,
         APPLY_UPDATE | RESTART_INSTALLER => user::UPDATE,
         PROFILE_STOP => user::WRITE,
         LAUNCH | RUN_FOLDER | AUDIO_WRITE | AUDIO_STOP | KILL | CLIPBOARD_WRITE | CLIPBOARD_READ => user::INTERACTIVE,
@@ -215,7 +216,7 @@ pub fn name(number: u64) -> &'static [u8] {
         AUDIO_QUEUED => b"AUDIO_QUEUED", AUDIO_STOP => b"AUDIO_STOP", VOLUME => b"VOLUME",
         SET_VOLUME => b"SET_VOLUME", DISK_USAGE => b"DISK_USAGE", DICTIONARY => b"DICTIONARY", SET_IME => b"SET_IME",
         TOUCHPAD => b"TOUCHPAD", SET_TOUCHPAD => b"SET_TOUCHPAD", KEYBOARD => b"KEYBOARD", SET_KEYBOARD => b"SET_KEYBOARD", WAIT => b"WAIT",
-        SET_TIME => b"SET_TIME", NETWORK_TIME => b"NETWORK_TIME", FIND_SERVICES => b"FIND_SERVICES",
+        SET_TIME => b"SET_TIME", NETWORK_TIME => b"NETWORK_TIME", FIND_SERVICES => b"FIND_SERVICES", SCAN_PASSKEYS => b"SCAN_PASSKEYS",
         PANIC => b"PANIC", CONNECTORS => b"CONNECTORS", READ_SYSTEM_LOG => b"READ_SYSTEM_LOG",
         READ_SYSCALL_LOG => b"READ_SYSCALL_LOG", APPLY_UPDATE => b"APPLY_UPDATE",
         POLL_CLOSE_REQUEST => b"POLL_CLOSE_REQUEST",
@@ -243,7 +244,7 @@ pub fn logged_name(number: u8) -> &'static [u8] {
 
 // 描画・入力・時刻取得のように繰り返し呼ばれるものは、ログでは続けて届いた分をまとめる
 fn noisy(number: u64) -> bool {
-    matches!(number, SURFACE | PRESENT | SCREEN_SIZE | DISPLAY | LANGUAGE | REVISION | FOCUSED | GET_KEY_CODE | TIME | POLL_CLOSE_REQUEST | POLL_POINTER | POLL_MOTION | SEND | RECEIVE | PLACE_CHILD | WIFI_STATUS | WINDOWS | NET_LIGHTS | CONNECTIONS | SCREENSHOT | WAIT | WAIT_ADDRESS | WAKE_ADDRESS | WAKE | NETWORK_TIME | FIND_SERVICES | PROTECT)
+    matches!(number, SURFACE | PRESENT | SCREEN_SIZE | DISPLAY | LANGUAGE | REVISION | FOCUSED | GET_KEY_CODE | TIME | POLL_CLOSE_REQUEST | POLL_POINTER | POLL_MOTION | SEND | RECEIVE | PLACE_CHILD | WIFI_STATUS | WINDOWS | NET_LIGHTS | CONNECTIONS | SCREENSHOT | WAIT | WAIT_ADDRESS | WAKE_ADDRESS | WAKE | NETWORK_TIME | FIND_SERVICES | SCAN_PASSKEYS | PROTECT)
 }
 
 // ログに残す。戻り値が ERROR なら（GET_KEY_CODE は、キーがないときの普通の返事）、イベントのログにも書く
@@ -351,6 +352,11 @@ fn dispatch(number: u64, args: &[u64; 6]) -> u64 {
             Some(None) => NET_NOT_YET,
             Some(Some(Ok(size))) => size as u64,
             _ => ERROR,
+        },
+        SCAN_PASSKEYS => match user_slice_mut(args[0], args[1]).map(bluetooth::scan) {
+            Some(Some(size)) => size as u64,
+            Some(None) => NOT_YET,
+            None => ERROR,
         },
         ENTROPY => read_entropy(args[0], args[1]),
         GROW => grow(args[0]),

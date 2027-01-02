@@ -78,7 +78,7 @@ pub struct Device {
     address: u32,
     low_speed: bool,
     max_packet: usize,
-    bulk: [Bulk; 2], // OUT・IN
+    bulk: [Bulk; 2], // OUT・IN（Interrupt も、transfer で使うときは同じに扱う）
 }
 
 #[derive(Clone, Copy, Default)]
@@ -358,7 +358,7 @@ impl Host for Uhci {
     }
 
     fn configure(&mut self, device: &mut Device, configuration: u8, endpoints: &[Endpoint]) -> Option<()> {
-        for endpoint in endpoints.iter().filter(|e| e.attributes & 0b11 == 2) {
+        for endpoint in endpoints.iter().filter(|e| e.attributes & 0b10 != 0) {
             let max_packet = (endpoint.max_packet as usize).min(BULK_PACKET);
             device.bulk[(endpoint.address >> 7) as usize] = Bulk { max_packet, toggle: 0 };
         }
@@ -393,8 +393,8 @@ impl Host for Uhci {
     }
 
     fn attach_input(&mut self, port: usize, device: Device, inputs: Inputs) {
+        self.toggles[port - 1] = [device.bulk[1].toggle; MAX_INPUTS]; // transfer で使っていたなら、続きから
         self.inputs[port - 1] = Some(Attached::new(port, device, inputs));
-        self.toggles[port - 1] = [0; MAX_INPUTS];
         for input in 0..MAX_INPUTS {
             self.arm(port - 1, input);
         }
@@ -406,12 +406,12 @@ impl Host for Uhci {
     }
 
     fn input_gone(&self) -> bool {
-        self.inputs.iter().flatten().any(|m| m.dead || !self.connected(m.port) || self.status(m.port) & CONNECT_CHANGE != 0)
+        self.inputs.iter().flatten().any(|m| m.finished() || !self.connected(m.port) || self.status(m.port) & CONNECT_CHANGE != 0)
     }
 
     fn drop_inputs(&mut self) {
         for index in 0..PORTS {
-            let gone = self.inputs[index].as_ref().is_some_and(|m| m.dead || !self.connected(m.port) || self.status(m.port) & CONNECT_CHANGE != 0);
+            let gone = self.inputs[index].as_ref().is_some_and(|m| m.finished() || !self.connected(m.port) || self.status(m.port) & CONNECT_CHANGE != 0);
             if !gone {
                 continue;
             }

@@ -788,6 +788,7 @@ fn kingy_host_syscall(number: u64, a: [u64; 6]) -> u64 {
                     None => ERROR,
                 }
             }
+            135 => NOT_YET, // SCAN_PASSKEYS: Bluetooth アダプターはない
             121 => std::str::from_utf8(bytes(a[0], a[1])).ok().and_then(network_time).unwrap_or(ERROR),
             15 => {
                 if let Some(entropy) = &mut h.entropy {

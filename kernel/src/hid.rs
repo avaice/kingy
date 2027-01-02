@@ -1,5 +1,6 @@
 // USB のマウスとキーボード（HID）。機器がどちらを持つかを調べて、届いたレポートを mouse・usb_keyboard に渡す
-use crate::{log, memory, mouse, usb::{self, Endpoint, Host, GET_DESCRIPTOR}, usb_keyboard::{self, Keys}, usb_touchpad::{self, Received}};
+// Bluetooth アダプターも同じ届き方をするので、ここで受け取って bluetooth に渡す
+use crate::{bluetooth, log, memory, mouse, usb::{self, Endpoint, Host, GET_DESCRIPTOR}, usb_keyboard::{self, Keys}, usb_touchpad::{self, Received}};
 use driver::abi::{UsbKeyboardOps, UsbTouchpadOps};
 
 const SET_IDLE: u8 = 10;
@@ -207,6 +208,7 @@ enum Kind {
     // source は mouse::connect の番号。pad は、指の位置が届く形式にしたトラックパッド
     Mouse { layout: Layout, source: usize, pad: Option<&'static UsbTouchpadOps> },
     Keyboard { keys: Keys, special: Option<&'static UsbKeyboardOps> }, // special は、ドライバが読む独自の形式のもの
+    Bluetooth,
 }
 
 // 機器の中の、レポートを送ってくる口1つ
@@ -217,6 +219,10 @@ pub struct Input {
 }
 
 impl Input {
+    pub fn bluetooth(endpoint: Endpoint) -> Input {
+        Input { endpoint, kind: Kind::Bluetooth }
+    }
+
     pub fn report_size(&self) -> usize {
         if matches!(self.kind, Kind::Mouse { pad: Some(_), .. }) {
             return MAX_REPORT; // いくつものパケットに分かれて届く
@@ -250,8 +256,16 @@ impl<D> Attached<D> {
                     usb_touchpad::start(*source, ops);
                 }
             }
+            if let Kind::Bluetooth = input.kind {
+                bluetooth::start();
+            }
         }
         Attached { port, device, inputs, dead: false }
+    }
+
+    // もう使わない（返事がなくなったか、Bluetooth の広告を受け取るように頼まれなくなった）
+    pub fn finished(&self) -> bool {
+        self.dead || self.inputs.iter().flatten().any(|input| matches!(input.kind, Kind::Bluetooth)) && !bluetooth::wanted()
     }
 
     // index 番の入力に届いたレポートを渡す
@@ -273,6 +287,7 @@ impl<D> Attached<D> {
                 };
                 usb_keyboard::report(keys, report);
             }
+            Kind::Bluetooth => bluetooth::report(data),
         }
     }
 
@@ -287,6 +302,7 @@ impl<D> Attached<D> {
                     mouse::disconnect(*source);
                 }
                 Kind::Keyboard { keys, .. } => usb_keyboard::release(keys),
+                Kind::Bluetooth => bluetooth::stop(),
             }
         }
         self.device
@@ -309,16 +325,17 @@ struct Interface {
     endpoint: Option<Endpoint>,
 }
 
-// 機器がマウスかキーボードなら使い始める。どちらでもなければ機器を返す
+// 機器がマウスかキーボードか Bluetooth アダプターなら使い始める。どれでもなければ機器を返す
 pub fn attach<H: Host>(host: &mut H, port: usize, mut device: H::Device) -> Option<H::Device> {
     let id = identify(host, port, &mut device);
     if !H::INPUTS {
         return Some(device);
     }
-    match open(host, &mut device, id) {
+    match open(host, &mut device, id).or_else(|| bluetooth::open(host, port, &mut device)) {
         Some(inputs) => {
             for input in inputs.iter().flatten() {
                 let kind: &[u8] = match input.kind {
+                    Kind::Bluetooth => continue,
                     Kind::Keyboard { special: Some(_), .. } => b"usb: keyboard with driver on port ",
                     Kind::Keyboard { special: None, .. } => b"usb: keyboard on port ",
                     Kind::Mouse { .. } => b"usb: mouse on port ",
@@ -448,6 +465,7 @@ fn open<H: Host>(host: &mut H, device: &mut H::Device, id: Option<(u16, u16)>) -
                 }
                 let _ = host.control(device, 0x21, SET_IDLE, 0, number, 0);
             }
+            Kind::Bluetooth => {}
             Kind::Mouse { pad, .. } => {
                 // ブートプロトコルでは、指の形式を選んでもマウスのレポートが届き続ける。
                 if pad.is_none() || host.control(device, 0x21, SET_PROTOCOL, 1, number, 0).is_none() {

@@ -477,7 +477,7 @@ impl Xhci {
     }
 
     fn gone(&self, attached: &Attached<Device>) -> bool {
-        attached.dead || !self.connected(attached.port) || self.replugged(attached.port)
+        attached.finished() || !self.connected(attached.port) || self.replugged(attached.port)
     }
 }
 
