@@ -1352,6 +1352,9 @@ impl Page {
                 Ok(Opened::Page(response)) => {
                     source = Source { url: response.url.clone(), space: response.space, limit: response.limit };
                     if response.html {
+                        if !go.asked {
+                            crate::passkey::acted(); // 利用者が開いた文書
+                        }
                         return self.show(view, source, &response.headers, &response.body, place);
                     }
                     if let Some(("application/pdf", name)) = &preview {

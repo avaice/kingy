@@ -242,7 +242,9 @@ impl Link {
         let mut progress = Progress::Waiting;
         let mut buf = vec![0; CHUNK];
         let start = now_ms();
-        while now_ms() - start < STEP_MS
+        // 返事を送り終えるまで次を受け取らない（受け取らない相手への返事をため続けないように）
+        while self.exchange.output.is_empty()
+            && now_ms() - start < STEP_MS
             && let Some(n) = self.conn.read(&mut buf)? {
             if n == 0 {
                 return Ok(Progress::Done(Err(ctap::Refusal::Broken)));

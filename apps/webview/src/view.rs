@@ -652,7 +652,6 @@ impl Embed {
                 return self.refuse(self.told.passkey_id);
             }
             WebviewOp::CancelPasskey(_) => return,
-            WebviewOp::Navigate(_) | WebviewOp::Back | WebviewOp::Forward | WebviewOp::Reload => self.quiet = None,
             _ => {}
         }
         self.pass(op);
