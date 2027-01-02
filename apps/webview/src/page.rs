@@ -70,6 +70,8 @@ pub struct State {
     pub passkey: String, // スマートフォンのパスキーを待つ段階（passkey::Shown）。待っていなければ空
     pub passkey_site: String,
     pub passkey_code: String,
+    pub passkey_id: u64, // passkey::Shown の id と acted
+    pub passkey_acted: u64,
     pub limit: String, // url を開き直すとき、つなぐ相手を制限する文書（guard::encode_limit）
 }
 
@@ -80,7 +82,7 @@ impl State {
         for text in [&self.url, &self.title, &self.secure, &self.link, &self.download, &self.found, &self.passkey, &self.passkey_site, &self.passkey_code, &self.limit] {
             out.text(text);
         }
-        for number in [self.loading.into(), self.progress.into(), self.back.into(), self.forward.into(), self.downloaded, self.download_size, self.download_rate, self.findable.into(), self.blocked.into()] {
+        for number in [self.loading.into(), self.progress.into(), self.back.into(), self.forward.into(), self.downloaded, self.download_size, self.download_rate, self.findable.into(), self.blocked.into(), self.passkey_id, self.passkey_acted] {
             out.number(number);
         }
         out.0
@@ -108,6 +110,8 @@ impl State {
             download_rate: from.number()?,
             findable: from.number()? != 0,
             blocked: from.number()? != 0,
+            passkey_id: from.number()?,
+            passkey_acted: from.number()?,
         };
         from.0.is_empty().then_some(state)
     }
@@ -751,6 +755,8 @@ impl Page {
             passkey: passkey.phase.into(),
             passkey_site: passkey.site,
             passkey_code: passkey.code,
+            passkey_id: passkey.id,
+            passkey_acted: passkey.acted,
             limit: encode_limit(limit.as_ref()),
             ..self.download_state()
         }
@@ -1183,7 +1189,7 @@ impl Page {
             WebviewOp::CancelDownload => {
                 self.saving.borrow_mut().take(); // 途中のファイルは消える
             }
-            WebviewOp::CancelPasskey => passkey::cancel(),
+            WebviewOp::CancelPasskey(id) => passkey::cancel(id),
             WebviewOp::ClearData(text) => {
                 let Some(url) = net::parse(&text) else { return };
                 self.reload(false);
@@ -1511,7 +1517,7 @@ pub mod message {
     pub const RELOAD: u8 = b'r';
     pub const STOP: u8 = b's';
     pub const CANCEL_DOWNLOAD: u8 = b'x';
-    pub const CANCEL_PASSKEY: u8 = b'p';
+    pub const CANCEL_PASSKEY: u8 = b'p'; // State::passkey_id
     pub const CLEAR_DATA: u8 = b'd'; // サイトの URL
     pub const EDIT: u8 = b'e'; // undo・redo・cut・copy・paste・selectAll
     pub const FIND: u8 = b'/'; // 探す字
@@ -1768,7 +1774,7 @@ pub fn run() -> ! {
                 message::RELOAD => page.op(WebviewOp::Reload),
                 message::STOP => page.op(WebviewOp::Stop),
                 message::CANCEL_DOWNLOAD => page.op(WebviewOp::CancelDownload),
-                message::CANCEL_PASSKEY => page.op(WebviewOp::CancelPasskey),
+                message::CANCEL_PASSKEY => page.op(WebviewOp::CancelPasskey(Reader(&body).number().unwrap_or(0))),
                 message::CLEAR_DATA => page.op(WebviewOp::ClearData(String::from(text))),
                 message::EDIT => page.op(WebviewOp::Edit(String::from(text))),
                 message::FIND => page.op(WebviewOp::Find(Find::Here, String::from(text))),

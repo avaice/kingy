@@ -146,11 +146,11 @@ fn statement(body: &[u8]) -> Option<&[u8]> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use alloc::vec;
 
-    fn request(create: bool) -> Request {
+    pub(crate) fn request(create: bool) -> Request {
         let user = User { id: vec![1], name: "a".into(), display_name: "b".into() };
         Request {
             rp_id: "example.com".into(),
@@ -166,7 +166,7 @@ mod tests {
         [&Sha256::digest("example.com")[..], &[flags, 0, 0, 0, 0]].concat()
     }
 
-    fn used(flags: u8, credential: &[u8]) -> Vec<u8> {
+    pub(crate) fn used(flags: u8, credential: &[u8]) -> Vec<u8> {
         let mut out = Writer(vec![0]);
         out.map(3).int(1).map(2).text("id").bytes(credential).text("type").text("public-key");
         out.int(2).bytes(&data(flags)).int(3).bytes(&[7]);

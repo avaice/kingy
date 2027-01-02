@@ -101,6 +101,8 @@ struct Embed {
     rect: [i32; 4],      // アプリの画面の中（画素）
     covers: Vec<[i32; 4]>, // アプリの文書のうち、このページより手前に出るもの（画素）
     told: State,         // 属性に書いた状態
+    refused: u64,        // 最後にやめたパスキーの要求（State::passkey_id）
+    quiet: Option<u64>,  // パスキーをやめた時刻。続けて何度も頼めないよう、利用者がその後で操作するまで、どのサイトの要求も断る
     kind: Kind,
 }
 
@@ -256,6 +258,7 @@ impl Remote {
         self.reset();
         self.state.loading = false;
         self.state.download.clear();
+        self.state.passkey.clear();
         self.lost = true;
     }
 
@@ -577,7 +580,7 @@ impl Remote {
                 self.parked.iter_mut().filter(|task| !task.download.download.is_empty()).take(1).for_each(|task| task.send(message::CANCEL_DOWNLOAD, &[]));
             }
             WebviewOp::CancelDownload => self.send(message::CANCEL_DOWNLOAD, &[]),
-            WebviewOp::CancelPasskey => self.send(message::CANCEL_PASSKEY, &[]),
+            WebviewOp::CancelPasskey(id) => self.send(message::CANCEL_PASSKEY, &wire::numbered(id, &[])),
             WebviewOp::ClearData(text) => {
                 let Some(url) = net::parse(&text) else { return };
                 for task in self.coming.iter_mut().map(|coming| &mut coming.task).chain(&mut self.parked) {
@@ -613,11 +616,26 @@ impl Embed {
         }
     }
 
-    fn state(&self) -> State {
-        match &self.kind {
+    // ページの状態。やめたパスキーの要求は、ページが応答しなくても、すぐに見せなくする
+    fn state(&mut self) -> State {
+        let mut state = match &self.kind {
             Kind::Local(page) => page.state(),
             Kind::Remote(remote) => remote.state(),
+        };
+        if !state.passkey.is_empty() {
+            if state.passkey_id != self.refused && self.quiet.is_some_and(|since| state.passkey_acted <= since) {
+                self.refuse(state.passkey_id);
+            }
+            if state.passkey_id == self.refused {
+                state.passkey.clear();
+            }
         }
+        state
+    }
+
+    fn refuse(&mut self, id: u64) {
+        self.refused = id;
+        self.pass(WebviewOp::CancelPasskey(id));
     }
 
     fn history(&self) -> String {
@@ -628,6 +646,19 @@ impl Embed {
     }
 
     fn op(&mut self, op: WebviewOp) {
+        match op {
+            WebviewOp::CancelPasskey(_) if !self.told.passkey.is_empty() => {
+                self.quiet = Some(kingy::ticks());
+                return self.refuse(self.told.passkey_id);
+            }
+            WebviewOp::CancelPasskey(_) => return,
+            WebviewOp::Navigate(_) | WebviewOp::Back | WebviewOp::Forward | WebviewOp::Reload => self.quiet = None,
+            _ => {}
+        }
+        self.pass(op);
+    }
+
+    fn pass(&mut self, op: WebviewOp) {
         match &mut self.kind {
             Kind::Local(page) => page.op(op),
             Kind::Remote(remote) => remote.op(op),
@@ -1097,7 +1128,7 @@ impl View {
                         api::exit_later();
                         Kind::Remote(Remote::new())
                     };
-                    self.pages.push(Embed { node, src: None, rect: [0, 0, 0, 0], covers: Vec::new(), told: State::default(), kind });
+                    self.pages.push(Embed { node, src: None, rect: [0, 0, 0, 0], covers: Vec::new(), told: State::default(), refused: 0, quiet: None, kind });
                     self.pages.len() - 1
                 }
             };

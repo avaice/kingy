@@ -1365,6 +1365,9 @@ impl Live {
     // エンジンの記録（web::input::activate）は別に付ける。1 回の操作に 2 度付けると、ウィンドウを 2 つ開ける
     pub fn acted(&self) {
         let shared = self.shared.borrow();
+        if !shared.context.app {
+            passkey::acted();
+        }
         shared.used.set(true);
         shared.outer_used.iter().for_each(|used| used.set(true));
     }

@@ -107,3 +107,98 @@ impl Exchange {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ctap::tests::{request, used};
+    use crate::noise::answer;
+    use alloc::string::String;
+    use alloc::vec;
+
+    fn random(buf: &mut [u8]) {
+        buf.fill(3);
+    }
+
+    const PSK: [u8; 32] = [8; 32];
+
+    fn frame(data: &[u8]) -> Vec<u8> {
+        [&[0x82, 126][..], &(data.len() as u16).to_be_bytes(), data].concat()
+    }
+
+    /// 送るものから、1 通を取り出す
+    fn sent(exchange: &mut Exchange) -> Vec<u8> {
+        let (start, len) = match exchange.output[1] & 0x7F {
+            126 => (4, u16::from_be_bytes([exchange.output[2], exchange.output[3]]) as usize),
+            len => (2, len as usize),
+        };
+        let mut data: Vec<u8> = exchange.output.drain(..start + 4 + len).skip(start).collect();
+        let mask = data.drain(..4).collect::<Vec<u8>>();
+        data.iter().zip(mask.iter().cycle()).map(|(byte, mask)| byte ^ mask).collect()
+    }
+
+    /// 中継サーバーにつなぎ、最初の 1 通を送った所まで
+    fn open() -> (Exchange, Vec<u8>) {
+        let tunnel = Tunnel { host: "a.test".into(), path: "/p".into(), psk: PSK };
+        let mut exchange = Exchange::new(Session::new(&mut random, false), &tunnel, request(false), &mut random);
+        assert!(String::from_utf8(core::mem::take(&mut exchange.output)).unwrap().starts_with("GET /p HTTP/1.1\r\nHost: a.test\r\n"));
+        assert!(matches!(exchange.receive(b"HTTP/1.1 101 Switching Protocols\r\n\r\n", &mut random), Progress::Waiting));
+        let hello = sent(&mut exchange);
+        (exchange, hello)
+    }
+
+    fn phone(exchange: &Exchange, psk: [u8; 32], hello: &[u8]) -> Option<(Channel, Vec<u8>)> {
+        answer(&exchange.session.identity.public_key(), &psk, hello, &mut |buf| buf.fill(4))
+    }
+
+    /// スマートフォンに頼んだ所まで
+    fn ask() -> (Exchange, Channel) {
+        let (mut exchange, hello) = open();
+        let (mut channel, reply) = phone(&exchange, PSK, &hello).unwrap();
+        assert!(matches!(exchange.receive(&frame(&reply), &mut random), Progress::Waiting));
+        assert!(matches!(exchange.receive(&frame(&channel.seal(&[0xA0]).unwrap()), &mut random), Progress::Asking));
+        assert_eq!(channel.open(&sent(&mut exchange)).unwrap(), [&[CTAP], &request(false).encode()[..]].concat());
+        (exchange, channel)
+    }
+
+    fn broken(progress: Progress) -> bool {
+        matches!(progress, Progress::Done(Err(Refusal::Broken)))
+    }
+
+    #[test]
+    fn asks_phone() {
+        let (mut exchange, mut channel) = ask();
+        // 答えの前に、ほかの知らせが届くことがある
+        assert!(matches!(exchange.receive(&frame(&channel.seal(&[2, 0xA0]).unwrap()), &mut random), Progress::Waiting));
+        let reply = channel.seal(&[&[CTAP], &used(5, &[5, 6])[..]].concat()).unwrap();
+        assert!(matches!(exchange.receive(&frame(&reply), &mut random), Progress::Done(Ok(Answer::Used { .. }))));
+        assert_eq!(channel.open(&sent(&mut exchange)).unwrap(), [SHUTDOWN]);
+    }
+
+    #[test]
+    fn refuses_wrong_phone() {
+        let (mut exchange, hello) = open();
+        assert!(phone(&exchange, [7; 32], &hello).is_none(), "広告と違う鍵では、読めない");
+        let (_, mut reply) = phone(&exchange, PSK, &hello).unwrap();
+        *reply.last_mut().unwrap() ^= 1;
+        assert!(broken(exchange.receive(&frame(&reply), &mut random)));
+        for reply in [vec![], vec![4; 65], vec![0; 81]] {
+            assert!(broken(open().0.receive(&frame(&reply), &mut random)));
+        }
+    }
+
+    #[test]
+    fn refuses_wrong_messages() {
+        let reply = [&[CTAP], &used(5, &[5, 6])[..]].concat();
+        let (mut exchange, mut channel) = ask();
+        let mut changed = channel.seal(&reply).unwrap();
+        changed[0] ^= 1;
+        assert!(broken(exchange.receive(&frame(&changed), &mut random)));
+        let (mut exchange, mut channel) = ask();
+        channel.seal(&reply).unwrap();
+        let late = channel.seal(&reply).unwrap();
+        assert!(broken(exchange.receive(&frame(&late), &mut random)), "順番が違う");
+        let (mut exchange, mut channel) = ask();
+        assert!(broken(exchange.receive(&frame(&channel.seal(&[SHUTDOWN]).unwrap()), &mut random)));
+    }
+}

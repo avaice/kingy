@@ -139,6 +139,31 @@ impl Channel {
     }
 }
 
+/// 相手（スマートフォン）の側。identity は QR コードの公開鍵
+#[cfg(test)]
+pub(crate) fn answer(identity: &PublicKey, psk: &[u8; 32], message: &[u8], random: Random) -> Option<(Channel, Vec<u8>)> {
+    let (theirs, sealed) = message.split_at_checked(POINT)?;
+    let other = PublicKey::from_sec1_bytes(theirs).ok()?;
+    let mut noise = Handshake { chain: *PROTOCOL, hash: *PROTOCOL, key: [0; 32], used: 0, ephemeral: new_key(random) };
+    noise.mix_hash(&PROLOGUE);
+    noise.mix_hash(identity.to_sec1_point(false).as_bytes());
+    let [chain, hash, key] = expand(&noise.chain, psk);
+    (noise.chain, noise.key) = (chain, key);
+    noise.mix_hash(&hash);
+    noise.mix_hash(theirs);
+    noise.mix_key(theirs);
+    noise.cipher().decrypt(&noise.nonce(), Payload { msg: sealed, aad: &noise.hash }).ok()?;
+    noise.mix_hash(sealed);
+    let mut reply = point(&noise.ephemeral);
+    noise.mix_hash(&reply);
+    noise.mix_key(&reply);
+    noise.mix_key(&shared(&noise.ephemeral, &other));
+    noise.mix_key(&shared(&noise.ephemeral, identity));
+    reply.extend(noise.cipher().encrypt(&noise.nonce(), Payload { msg: &[], aad: &noise.hash }).ok()?);
+    let [receive, send] = expand(&noise.chain, &[]);
+    Some((Channel { send: Half { key: send, used: 0 }, receive: Half { key: receive, used: 0 }, old: false }, reply))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1269,7 +1269,7 @@ pub enum WebviewOp {
     Reload,
     Stop,
     CancelDownload,
-    CancelPasskey,
+    CancelPasskey(u64), // State::passkey_id。アプリから頼むときは 0 で、出しているものをやめる
     ClearData(String),  // URL のサイトの cookie、localStorage、sessionStorage を消して、読み込み直す
     Edit(String),       // undo・redo・cut・copy・paste・selectAll
     Find(Find, String), // ページの中の字を探す
@@ -1295,7 +1295,7 @@ fn webview(vm: &mut Vm, _this: Value, args: &[Value]) -> R<Value> {
         "forward" => WebviewOp::Forward,
         "reload" => WebviewOp::Reload,
         "cancelDownload" => WebviewOp::CancelDownload,
-        "cancelPasskey" => WebviewOp::CancelPasskey,
+        "cancelPasskey" => WebviewOp::CancelPasskey(0),
         "clearData" => WebviewOp::ClearData(str_arg(vm, args, 2)?),
         "edit" => WebviewOp::Edit(str_arg(vm, args, 2)?),
         "find" => WebviewOp::Find(Find::Here, str_arg(vm, args, 2)?),

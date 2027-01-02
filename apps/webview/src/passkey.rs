@@ -1,7 +1,6 @@
 // 近くのスマートフォンのパスキーを使う。手順は crates/hybrid が受け持ち、ここは BLE の広告を受け取って中継サーバーにつなぐ
 //   QR コードと進み具合は、アプリが <k-webview> の属性から読んで見せる。同時に使うのは、タスクの中で 1 つだけ。待たずに少しずつ進める
 use crate::api::Static;
-use crate::guard;
 use crate::live::now_ms;
 use crate::net::Slot;
 use crate::socket::{Conn, Trouble};
@@ -17,6 +16,7 @@ const SCAN_MS: f64 = 200.0; // 広告をたずねる間隔
 const WIRE_MS: f64 = 50.0; // つないでいる間に、届いたか調べる間隔
 const OPEN_MS: f64 = 30_000.0; // つなぎ始めてから、スマートフォンに頼めるまでを待つ時間
 const CHUNK: usize = 16 << 10; // 1 回に受け取る最大
+const STEP_MS: f64 = 8.0; // 1 回の poll で受け取る時間（ページを止めないため）
 const PORT: u16 = 443;
 
 // アプリに見せるもの。phase は docs/web-app-ui.html の passkey
@@ -25,6 +25,8 @@ pub struct Shown {
     pub phase: &'static str,
     pub site: String,
     pub code: String, // QR コード。1 行に 1 段ずつの、1（黒）と 0
+    pub id: u64,      // 要求の番号。ほかのタスクのものとも重ならない
+    pub acted: u64,   // 頼まれる前に、利用者が最後にページを操作した時刻（kingy::ticks）。なければ 0
 }
 
 enum Stage {
@@ -55,7 +57,7 @@ struct Asking {
 struct Passkeys {
     asking: Option<Asking>,
     done: Vec<(usize, u32, Result<Answer, Refusal>)>, // まだページに渡していない答え
-    cancelled: Option<String>, // 利用者がやめたサイト。続けて何度も頼めないよう、次に操作するまで断る
+    acted: u64,
 }
 
 static PASSKEYS: Static<Option<Passkeys>> = Static(UnsafeCell::new(None));
@@ -74,14 +76,13 @@ fn code(session: &Session) -> Option<String> {
 pub fn start(owner: usize, id: u32, request: Request) {
     let passkeys = passkeys();
     let session = Session::new(&mut tls::random::fill, request.create.is_some());
-    let site = guard::site(&request.rp_id);
-    let cancelled = !request.activated && passkeys.cancelled.as_deref() == Some(site);
-    let Some(code) = code(&session).filter(|_| passkeys.asking.is_none() && !cancelled) else {
+    let Some(code) = code(&session).filter(|_| passkeys.asking.is_none()) else {
         passkeys.done.push((owner, id, Err(Refusal::Declined)));
         return;
     };
-    let shown = Shown { phase: "scan", site: request.rp_id.clone(), code };
-    passkeys.cancelled = None;
+    let mut number = [0; 8];
+    tls::random::fill(&mut number);
+    let shown = Shown { phase: "scan", site: request.rp_id.clone(), code, id: u64::from_le_bytes(number), acted: passkeys.acted };
     passkeys.asking = Some(Asking { owner, id, stage: Stage::Scanning { session, request: convert(request) }, shown, next: 0.0 });
 }
 
@@ -115,11 +116,15 @@ pub fn leave(owner: usize) {
     passkeys.done.retain(|done| done.0 != owner);
 }
 
-// 利用者がやめた
-pub fn cancel() {
+// 利用者がページを操作した
+pub fn acted() {
+    passkeys().acted = kingy::ticks();
+}
+
+// 利用者が id（Shown::id）の要求をやめた
+pub fn cancel(id: u64) {
     let passkeys = passkeys();
-    if let Some(asking) = passkeys.asking.take() {
-        passkeys.cancelled = Some(guard::site(&asking.shown.site).into());
+    if let Some(asking) = passkeys.asking.take_if(|asking| asking.shown.id == id) {
         passkeys.done.push((asking.owner, asking.id, Err(Refusal::Declined)));
     }
 }
@@ -236,7 +241,9 @@ impl Link {
         self.send()?;
         let mut progress = Progress::Waiting;
         let mut buf = vec![0; CHUNK];
-        while let Some(n) = self.conn.read(&mut buf)? {
+        let start = now_ms();
+        while now_ms() - start < STEP_MS
+            && let Some(n) = self.conn.read(&mut buf)? {
             if n == 0 {
                 return Ok(Progress::Done(Err(ctap::Refusal::Broken)));
             }
@@ -244,12 +251,12 @@ impl Link {
                 Progress::Waiting => {}
                 Progress::Asking => progress = Progress::Asking,
                 done => {
-                    progress = done;
-                    break;
+                    let _ = self.send(); // 終わりの知らせ。相手が先に閉じていても、答えは使う
+                    return Ok(done);
                 }
             }
+            self.send()?;
         }
-        self.send()?; // 終わりの知らせも、ここで送る
         Ok(progress)
     }
 

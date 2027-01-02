@@ -54,6 +54,6 @@
  "passkeyScan": "Scan with your phone",
  "passkeyConnect": "Connecting to your phone…",
  "passkeyConfirm": "Confirm on your phone",
- "passkeyUnavailable": "No Bluetooth adapter was found",
+ "passkeyUnavailable": "No usable Bluetooth adapter",
  "passkeyFailed": "Could not connect to your phone"
 }

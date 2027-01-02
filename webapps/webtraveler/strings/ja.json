@@ -54,6 +54,6 @@
  "passkeyScan": "スマートフォンで読み取ってください",
  "passkeyConnect": "スマートフォンに接続中…",
  "passkeyConfirm": "スマートフォンで確認してください",
- "passkeyUnavailable": "Bluetooth アダプターが見つかりません",
+ "passkeyUnavailable": "使える Bluetooth アダプターがありません",
  "passkeyFailed": "スマートフォンに接続できませんでした"
 }
